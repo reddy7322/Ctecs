@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
@@ -96,6 +97,7 @@ fun MainScreen(
     modifier: Modifier = Modifier
 ) {
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
+    val userChatUiState by viewModel.userChatUiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -199,6 +201,7 @@ fun MainScreen(
                             Triple(AppTab.HOME, Icons.Default.Home, "Home"),
                             Triple(AppTab.CAMERA, Icons.Default.CameraAlt, "Camera"),
                             Triple(AppTab.PHOTOS, Icons.Default.PhotoLibrary, "Gallery"),
+                            Triple(AppTab.CHAT, Icons.AutoMirrored.Filled.Chat, "Chat"),
                             Triple(AppTab.SETTINGS, Icons.Default.Settings, "Settings")
                         )
 
@@ -243,6 +246,17 @@ fun MainScreen(
                                         tint = iconTint,
                                         modifier = Modifier.size(20.dp)
                                     )
+                                    if (tab == AppTab.CHAT && userChatUiState.unreadPrivateCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 3.dp, end = 6.dp)
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(c.error)
+                                                .testTag("nav_chat_unread_badge")
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = label,
@@ -399,6 +413,10 @@ fun MainScreen(
                         onUpdateWeatherSettings = { viewModel.updateWeatherIntelligenceSettings(it) }
                     )
                 }
+                AppTab.CHAT -> com.example.ui.chat.ChatScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { viewModel.setTab(AppTab.HOME) }
+                )
                 AppTab.SETTINGS -> SettingsScreen(
                     viewModel = viewModel,
                     onNavigateBack = { viewModel.setTab(AppTab.HOME) }

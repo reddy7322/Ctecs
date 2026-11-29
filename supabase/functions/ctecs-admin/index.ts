@@ -140,6 +140,7 @@ async function verifyPasscode(
 function getServiceClient(): SupabaseClient {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const serviceKey =
+    Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     "";
@@ -846,6 +847,475 @@ Deno.serve(async (req: Request) => {
       installation_id: installationId,
       synced_at: nowIso,
     });
+  }
+
+  // =========================================================================
+  // 9. ADMIN CHAT MANAGEMENT (strictly authenticated via requireAdminSession)
+  // =========================================================================
+
+  // Run opportunistic 48h purge + storage cleanup before Admin chat queries
+  const runChatPurge = async () => {
+    const { data: purgeRes } = await client.rpc("purge_expired_chat_data");
+    const paths = Array.isArray((purgeRes as Record<string, unknown> | null)?.deleted_storage_paths)
+      ? ((purgeRes as Record<string, unknown>).deleted_storage_paths as string[]).filter(Boolean)
+      : [];
+    if (paths.length > 0) {
+      await client.storage.from("chat-attachments").remove(paths);
+    }
+    return purgeRes;
+  };
+
+  if (action === "chat_overview") {
+    await runChatPurge().catch(() => {});
+    const [{ data: convs }, { count: publicCount }, { count: openReports }, { count: onlineUsers }] =
+      await Promise.all([
+        client
+          .from("chat_private_conversations")
+          .select("id, status, is_pinned, unread_by_admin"),
+        client
+          .from("chat_public_messages")
+          .select("id", { count: "exact", head: true }),
+        client
+          .from("chat_reports")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "open"),
+        client
+          .from("chat_users")
+          .select("installation_id", { count: "exact", head: true })
+          .gte("last_seen_at", new Date(now - 10 * 60 * 1000).toISOString()),
+      ]);
+
+    const list = convs ?? [];
+    const totalUnreadAdmin = list.reduce((sum, c) => sum + Number(c.unread_by_admin ?? 0), 0);
+    return jsonResponse({
+      ok: true,
+      synced_at: nowIso,
+      overview: {
+        total_private_conversations: list.length,
+        unread_private_messages: totalUnreadAdmin,
+        pinned_conversations: list.filter((c) => Boolean(c.is_pinned)).length,
+        open_conversations: list.filter((c) => c.status === "open").length,
+        in_progress_conversations: list.filter((c) => c.status === "in_progress").length,
+        resolved_conversations: list.filter((c) => c.status === "resolved").length,
+        total_public_messages: publicCount ?? 0,
+        open_reports: openReports ?? 0,
+        online_users: onlineUsers ?? 0,
+      },
+    });
+  }
+
+  if (action === "chat_public_messages") {
+    await runChatPurge().catch(() => {});
+    const search = String(body.search ?? "").trim().toLowerCase();
+    const { data: messages, error } = await client
+      .from("chat_public_messages")
+      .select(`
+        id, client_message_id, sender_installation_id, sender_name, sender_role,
+        content, reply_to_id, reply_preview_sender, reply_preview_text,
+        is_announcement, is_pinned, pinned_at, is_edited, edited_at,
+        is_deleted, deleted_at, deleted_by_role, created_at, expires_at
+      `)
+      .order("created_at", { ascending: true })
+      .limit(250);
+
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    const filtered = (messages ?? []).filter((m) => {
+      if (!search) return true;
+      return (
+        String(m.sender_name ?? "").toLowerCase().includes(search) ||
+        String(m.content ?? "").toLowerCase().includes(search)
+      );
+    });
+    return jsonResponse({ ok: true, synced_at: nowIso, messages: filtered });
+  }
+
+  if (action === "chat_send_public_announcement") {
+    const content = typeof body.content === "string" ? body.content.trim().slice(0, 2000) : "";
+    if (!content) return jsonResponse({ ok: false, error: "Message content is required." }, 400);
+    const isAnnouncement = body.is_announcement !== false;
+    const isPinned = Boolean(body.is_pinned);
+    const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
+
+    const { data: inserted, error } = await client
+      .from("chat_public_messages")
+      .insert({
+        client_message_id: crypto.randomUUID(),
+        sender_installation_id: null,
+        sender_name: "Admin",
+        sender_role: "admin",
+        content,
+        is_announcement: isAnnouncement,
+        is_pinned: isPinned,
+        pinned_at: isPinned ? nowIso : null,
+        created_at: nowIso,
+        expires_at: expiresAtIso,
+      })
+      .select("*")
+      .single();
+
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    return jsonResponse({ ok: true, message: inserted, synced_at: nowIso });
+  }
+
+  if (action === "chat_private_conversations") {
+    await runChatPurge().catch(() => {});
+    const filter = String(body.filter ?? "all").toLowerCase();
+    const search = String(body.search ?? "").trim().toLowerCase();
+
+    const { data: convs, error } = await client
+      .from("chat_private_conversations")
+      .select("*")
+      .order("is_pinned", { ascending: false })
+      .order("last_message_at", { ascending: false })
+      .limit(200);
+
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+
+    const filtered = (convs ?? []).filter((c) => {
+      if (filter === "unread" && Number(c.unread_by_admin ?? 0) <= 0) return false;
+      if (filter === "pinned" && !Boolean(c.is_pinned)) return false;
+      if (filter === "active" && c.status === "resolved") return false;
+      if (filter === "resolved" && c.status !== "resolved") return false;
+      if (search) {
+        const hay = `${c.user_display_name ?? ""} ${c.last_message_preview ?? ""} ${c.user_installation_id ?? ""}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    return jsonResponse({ ok: true, synced_at: nowIso, conversations: filtered });
+  }
+
+  if (action === "chat_private_messages") {
+    await runChatPurge().catch(() => {});
+    const conversationId = String(body.conversation_id ?? "").trim();
+    if (!UUID_REGEX.test(conversationId)) {
+      return jsonResponse({ ok: false, error: "Valid conversation_id is required." }, 400);
+    }
+
+    const [{ data: conv }, { data: messages, error }] = await Promise.all([
+      client
+        .from("chat_private_conversations")
+        .select("*")
+        .eq("id", conversationId)
+        .maybeSingle(),
+      client
+        .from("chat_private_messages")
+        .select("*")
+        .eq("conversation_id", conversationId)
+        .order("created_at", { ascending: true })
+        .limit(250),
+    ]);
+
+    if (error || !conv) return jsonResponse({ ok: false, error: error?.message ?? "Conversation not found" }, 404);
+
+    if (Number(conv.unread_by_admin ?? 0) > 0) {
+      await client
+        .from("chat_private_conversations")
+        .update({ unread_by_admin: 0, updated_at: nowIso })
+        .eq("id", conversationId);
+      conv.unread_by_admin = 0;
+    }
+
+    return jsonResponse({
+      ok: true,
+      conversation: conv,
+      messages: messages ?? [],
+      synced_at: nowIso,
+    });
+  }
+
+  if (action === "chat_reply_private") {
+    const conversationId = String(body.conversation_id ?? "").trim();
+    const content = typeof body.content === "string" ? body.content.trim().slice(0, 2000) : "";
+    if (!UUID_REGEX.test(conversationId) || !content) {
+      return jsonResponse({ ok: false, error: "Valid conversation_id and content are required." }, 400);
+    }
+
+    const { data: conv } = await client
+      .from("chat_private_conversations")
+      .select("id, unread_by_user, status")
+      .eq("id", conversationId)
+      .maybeSingle();
+    if (!conv) return jsonResponse({ ok: false, error: "Conversation not found" }, 404);
+
+    const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
+    const { data: inserted, error: insErr } = await client
+      .from("chat_private_messages")
+      .insert({
+        client_message_id: crypto.randomUUID(),
+        conversation_id: conversationId,
+        sender_installation_id: null,
+        sender_name: "Admin",
+        sender_role: "admin",
+        content,
+        created_at: nowIso,
+        expires_at: expiresAtIso,
+      })
+      .select("*")
+      .single();
+
+    if (insErr) return jsonResponse({ ok: false, error: insErr.message }, 500);
+
+    const nextStatus = conv.status === "open" ? "in_progress" : conv.status;
+    await client
+      .from("chat_private_conversations")
+      .update({
+        status: nextStatus,
+        unread_by_user: Number(conv.unread_by_user ?? 0) + 1,
+        unread_by_admin: 0,
+        last_message_preview: content.slice(0, 120),
+        last_message_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq("id", conversationId);
+
+    return jsonResponse({ ok: true, message: inserted, synced_at: nowIso });
+  }
+
+  if (action === "chat_edit_message") {
+    const scope = String(body.scope ?? "public") === "private" ? "private" : "public";
+    const messageId = String(body.message_id ?? "").trim();
+    const content = typeof body.content === "string" ? body.content.trim().slice(0, 2000) : "";
+    if (!UUID_REGEX.test(messageId) || !content) {
+      return jsonResponse({ ok: false, error: "Valid message_id and content are required." }, 400);
+    }
+
+    const table = scope === "private" ? "chat_private_messages" : "chat_public_messages";
+    const { data: updated, error } = await client
+      .from(table)
+      .update({ content, is_edited: true, edited_at: nowIso })
+      .eq("id", messageId)
+      .select("*")
+      .single();
+
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    return jsonResponse({ ok: true, message: updated, synced_at: nowIso });
+  }
+
+  if (action === "chat_delete_message") {
+    const scope = String(body.scope ?? "public") === "private" ? "private" : "public";
+    const messageId = String(body.message_id ?? "").trim();
+    if (!UUID_REGEX.test(messageId)) {
+      return jsonResponse({ ok: false, error: "Valid message_id is required." }, 400);
+    }
+
+    const fkCol = scope === "private" ? "private_message_id" : "public_message_id";
+    const { data: atts } = await client
+      .from("chat_attachments")
+      .select("storage_path")
+      .eq(fkCol, messageId);
+    const paths = (atts ?? []).map((a) => String(a.storage_path)).filter(Boolean);
+    if (paths.length > 0) {
+      await client.storage.from("chat-attachments").remove(paths);
+    }
+
+    const table = scope === "private" ? "chat_private_messages" : "chat_public_messages";
+    const { error } = await client.from(table).delete().eq("id", messageId);
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    return jsonResponse({ ok: true, deleted: true, message_id: messageId, synced_at: nowIso });
+  }
+
+  if (action === "chat_toggle_pin_message") {
+    const scope = String(body.scope ?? "public") === "private" ? "private" : "public";
+    const messageId = String(body.message_id ?? "").trim();
+    const pinned = Boolean(body.is_pinned);
+    if (!UUID_REGEX.test(messageId)) {
+      return jsonResponse({ ok: false, error: "Valid message_id is required." }, 400);
+    }
+
+    const table = scope === "private" ? "chat_private_messages" : "chat_public_messages";
+    // IMPORTANT: Never modify expires_at when unpinning — original 48h expiry always applies!
+    const { data: updated, error } = await client
+      .from(table)
+      .update({
+        is_pinned: pinned,
+        pinned_at: pinned ? nowIso : null,
+      })
+      .eq("id", messageId)
+      .select("*")
+      .single();
+
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    // If unpinned and original 48h expiry already passed, purge immediately
+    if (!pinned) {
+      await runChatPurge().catch(() => {});
+    }
+    return jsonResponse({ ok: true, message: updated, synced_at: nowIso });
+  }
+
+  if (action === "chat_update_conversation") {
+    const conversationId = String(body.conversation_id ?? "").trim();
+    if (!UUID_REGEX.test(conversationId)) {
+      return jsonResponse({ ok: false, error: "Valid conversation_id is required." }, 400);
+    }
+    const updates: Record<string, unknown> = { updated_at: nowIso };
+    if (typeof body.is_pinned === "boolean") {
+      updates.is_pinned = body.is_pinned;
+      updates.pinned_at = body.is_pinned ? nowIso : null;
+    }
+    if (typeof body.status === "string" && ["open", "in_progress", "resolved"].includes(body.status)) {
+      updates.status = body.status;
+    }
+
+    const { data: updated, error } = await client
+      .from("chat_private_conversations")
+      .update(updates)
+      .eq("id", conversationId)
+      .select("*")
+      .single();
+
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    // If conversation was unpinned, immediately purge any messages whose original 48h expiry passed
+    if (body.is_pinned === false) {
+      await runChatPurge().catch(() => {});
+    }
+    return jsonResponse({ ok: true, conversation: updated, synced_at: nowIso });
+  }
+
+  // Admin authority: Permanently delete ANY conversation, INCLUDING pinned conversations!
+  if (action === "chat_delete_conversation") {
+    const conversationId = String(body.conversation_id ?? "").trim();
+    if (!UUID_REGEX.test(conversationId)) {
+      return jsonResponse({ ok: false, error: "Valid conversation_id is required." }, 400);
+    }
+
+    const { data: msgs } = await client
+      .from("chat_private_messages")
+      .select("id")
+      .eq("conversation_id", conversationId);
+    const msgIds = (msgs ?? []).map((m) => String(m.id));
+    if (msgIds.length > 0) {
+      const { data: atts } = await client
+        .from("chat_attachments")
+        .select("storage_path")
+        .in("private_message_id", msgIds);
+      const paths = (atts ?? []).map((a) => String(a.storage_path)).filter(Boolean);
+      if (paths.length > 0) {
+        await client.storage.from("chat-attachments").remove(paths);
+      }
+    }
+
+    const { error } = await client
+      .from("chat_private_conversations")
+      .delete()
+      .eq("id", conversationId);
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    return jsonResponse({ ok: true, deleted: true, conversation_id: conversationId, synced_at: nowIso });
+  }
+
+  // Admin action: Clear all eligible unpinned chats (preserves pinned items)
+  if (action === "chat_clear_eligible") {
+    const scope = String(body.scope ?? "all").toLowerCase();
+    const removedPaths: string[] = [];
+
+    if (scope === "all" || scope === "public") {
+      const { data: pubMsgs } = await client
+        .from("chat_public_messages")
+        .select("id")
+        .eq("is_pinned", false);
+      const ids = (pubMsgs ?? []).map((m) => String(m.id));
+      if (ids.length > 0) {
+        const { data: atts } = await client
+          .from("chat_attachments")
+          .select("storage_path")
+          .in("public_message_id", ids);
+        removedPaths.push(...(atts ?? []).map((a) => String(a.storage_path)).filter(Boolean));
+        await client.from("chat_public_messages").delete().in("id", ids);
+      }
+    }
+
+    if (scope === "all" || scope === "private") {
+      const { data: convs } = await client
+        .from("chat_private_conversations")
+        .select("id")
+        .eq("is_pinned", false);
+      const convIds = (convs ?? []).map((c) => String(c.id));
+      if (convIds.length > 0) {
+        const { data: privMsgs } = await client
+          .from("chat_private_messages")
+          .select("id")
+          .in("conversation_id", convIds)
+          .eq("is_pinned", false);
+        const mIds = (privMsgs ?? []).map((m) => String(m.id));
+        if (mIds.length > 0) {
+          const { data: atts } = await client
+            .from("chat_attachments")
+            .select("storage_path")
+            .in("private_message_id", mIds);
+          removedPaths.push(...(atts ?? []).map((a) => String(a.storage_path)).filter(Boolean));
+          await client.from("chat_private_messages").delete().in("id", mIds);
+        }
+        // Delete unpinned conversations that have no pinned messages left
+        for (const cid of convIds) {
+          const { count } = await client
+            .from("chat_private_messages")
+            .select("id", { count: "exact", head: true })
+            .eq("conversation_id", cid);
+          if ((count ?? 0) === 0) {
+            await client.from("chat_private_conversations").delete().eq("id", cid);
+          }
+        }
+      }
+    }
+
+    if (removedPaths.length > 0) {
+      await client.storage.from("chat-attachments").remove(removedPaths);
+    }
+    return jsonResponse({ ok: true, cleared: true, scope, synced_at: nowIso });
+  }
+
+  if (action === "chat_reports") {
+    const { data: reports, error } = await client
+      .from("chat_reports")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(100);
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
+    return jsonResponse({ ok: true, reports: reports ?? [], synced_at: nowIso });
+  }
+
+  if (action === "chat_resolve_report") {
+    const reportId = String(body.report_id ?? "").trim();
+    const nextStatus = String(body.status ?? "reviewed");
+    const deleteReportedMessage = Boolean(body.delete_message);
+    const muteSender = Boolean(body.mute_sender);
+
+    if (!UUID_REGEX.test(reportId) || !["reviewed", "dismissed", "actioned"].includes(nextStatus)) {
+      return jsonResponse({ ok: false, error: "Valid report_id and status are required." }, 400);
+    }
+
+    const { data: report } = await client
+      .from("chat_reports")
+      .select("*")
+      .eq("id", reportId)
+      .maybeSingle();
+
+    if (report && (deleteReportedMessage || muteSender)) {
+      const table = report.scope === "private" ? "chat_private_messages" : "chat_public_messages";
+      const { data: msg } = await client
+        .from(table)
+        .select("id, sender_installation_id")
+        .eq("id", report.message_id)
+        .maybeSingle();
+
+      if (muteSender && msg?.sender_installation_id) {
+        await client
+          .from("chat_users")
+          .update({ is_muted: true, updated_at: nowIso })
+          .eq("installation_id", msg.sender_installation_id);
+      }
+      if (deleteReportedMessage && msg) {
+        await client.from(table).delete().eq("id", msg.id);
+      }
+    }
+
+    await client
+      .from("chat_reports")
+      .update({ status: nextStatus, resolved_at: nowIso })
+      .eq("id", reportId);
+
+    return jsonResponse({ ok: true, resolved: true, report_id: reportId, synced_at: nowIso });
   }
 
   return jsonResponse({ ok: false, error: "Unsupported admin action" }, 400);

@@ -33,4 +33,7 @@ object SupabaseConfig {
 
     val adminFunctionUrl: String
         get() = "$projectUrl/functions/v1/ctecs-admin"
+
+    val chatFunctionUrl: String
+        get() = "$projectUrl/functions/v1/ctecs-chat"
 }

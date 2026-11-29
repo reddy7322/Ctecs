@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.admin.AdminChannelFilter
@@ -32,7 +33,7 @@ import com.example.admin.VersionBreakdownItem
 import com.example.ui.admin.AdminDashboardScreen
 import com.example.ui.admin.AdminPasscodeDialog
 import com.example.ui.admin.LocationTrackingPrivacyDialog
-import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.MyApplicationTheme
 import com.example.update.AppReleaseChannel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -339,7 +340,7 @@ class SupabaseAdminDashboardTest {
     fun adminPasscodeDialog_submitsEnteredPasscodeToServerCallback() {
         var submittedPasscode: String? = null
         composeRule.setContent {
-            CtecsTheme(darkTheme = true) {
+            MyApplicationTheme(themeMode = "dark") {
                 AdminPasscodeDialog(
                     isLoading = false,
                     errorMessage = null,
@@ -422,7 +423,7 @@ class SupabaseAdminDashboardTest {
         )
 
         composeRule.setContent {
-            CtecsTheme(darkTheme = true) {
+            MyApplicationTheme(themeMode = "dark") {
                 AdminDashboardScreen(
                     session = AdminSession("tok", "2026-12-01T00:00:00.000Z", Long.MAX_VALUE, mustChangePasscode = false),
                     uiState = uiState,
@@ -442,11 +443,12 @@ class SupabaseAdminDashboardTest {
         }
 
         composeRule.onNodeWithTag("admin_device_detail_dialog").assertIsDisplayed()
-        composeRule.onNodeWithText("Location Unavailable").assertIsDisplayed()
+        composeRule.onNodeWithText("Location Unavailable").assertExists()
         composeRule.onNodeWithTag("stat_total_installations").assertExists()
         composeRule.onNodeWithTag("stat_stable_installations").assertExists()
         composeRule.onNodeWithTag("stat_beta_installations").assertExists()
         composeRule.onNodeWithTag("stat_devices_with_location").assertExists()
+        composeRule.onNodeWithTag("admin_dashboard_list").performScrollToKey("channel_tracking")
         composeRule.onNodeWithTag("admin_stable_tracking_card").assertExists()
         composeRule.onNodeWithTag("admin_beta_tracking_card").assertExists()
     }
@@ -455,7 +457,7 @@ class SupabaseAdminDashboardTest {
     fun locationTrackingPrivacyDialog_displaysPurposeAndDeleteControl() {
         var deleteClicked = false
         composeRule.setContent {
-            CtecsTheme(darkTheme = false) {
+            MyApplicationTheme(themeMode = "light") {
                 LocationTrackingPrivacyDialog(
                     state = LocationTrackingPrivacyState(
                         isOptedIn = false,

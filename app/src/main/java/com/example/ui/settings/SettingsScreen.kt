@@ -224,10 +224,28 @@ fun SettingsScreen(
     // Hidden Admin Dashboard & Transparent Location Privacy states
     val adminSession by viewModel.adminSession.collectAsStateWithLifecycle()
     val adminDashboardUiState by viewModel.adminDashboardUiState.collectAsStateWithLifecycle()
+    val adminChatUiState by viewModel.adminChatUiState.collectAsStateWithLifecycle()
+    val pendingOpenAdminChat by viewModel.pendingOpenAdminChat.collectAsStateWithLifecycle()
     val locationPrivacyState by viewModel.locationTrackingPrivacyState.collectAsStateWithLifecycle()
     var showAdminPasscodeDialog by remember { mutableStateOf(false) }
     var showAdminDashboard by remember { mutableStateOf(false) }
+    var openAdminInChatMode by remember { mutableStateOf(false) }
     var showLocationPrivacyDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingOpenAdminChat) {
+        if (pendingOpenAdminChat) {
+            viewModel.consumePendingOpenAdminChat()
+            openAdminInChatMode = true
+            val active = adminSession
+            if (active != null && !active.isExpired()) {
+                showAdminDashboard = true
+                viewModel.refreshAdminChat()
+            } else {
+                viewModel.clearAdminAuthError()
+                showAdminPasscodeDialog = true
+            }
+        }
+    }
 
     LaunchedEffect(adminSession) {
         if (showAdminDashboard && (adminSession == null || adminSession?.isExpired() == true)) {
@@ -3323,10 +3341,14 @@ fun SettingsScreen(
             com.example.ui.admin.AdminDashboardScreen(
                 session = activeAdminSession,
                 uiState = adminDashboardUiState,
-                onClose = { showAdminDashboard = false },
+                onClose = {
+                    showAdminDashboard = false
+                    openAdminInChatMode = false
+                },
                 onRefresh = { viewModel.refreshAdminDashboard(isPullRefresh = true) },
                 onLogout = {
                     showAdminDashboard = false
+                    openAdminInChatMode = false
                     viewModel.logoutAdmin()
                 },
                 onDateFilterSelected = { viewModel.setAdminDateFilter(it) },
@@ -3336,7 +3358,36 @@ fun SettingsScreen(
                 onDismissDeviceDetail = { viewModel.dismissAdminDeviceDetail() },
                 onDeleteDeviceLocation = { viewModel.deleteAdminDeviceLocation(it) },
                 onChangePasscode = { current, next -> viewModel.changeAdminPasscode(current, next) },
-                onClearPasscodeStatus = { viewModel.clearAdminPasscodeStatus() }
+                onClearPasscodeStatus = { viewModel.clearAdminPasscodeStatus() },
+                initialChatMode = openAdminInChatMode,
+                adminChatUiState = adminChatUiState,
+                onRefreshAdminChat = { viewModel.refreshAdminChat() },
+                onSelectAdminChatTab = { viewModel.setAdminChatTab(it) },
+                onSelectAdminChatFilter = { viewModel.setAdminChatFilter(it) },
+                onAdminChatSearchChanged = { viewModel.setAdminChatSearch(it) },
+                onOpenAdminChatConversation = { viewModel.openAdminPrivateConversation(it) },
+                onCloseAdminChatConversation = { viewModel.closeAdminPrivateConversation() },
+                onAdminSendPrivateReply = { viewModel.adminSendPrivateReply(it) },
+                onAdminSendPublicAnnouncement = { text, isNotice, isPin ->
+                    viewModel.adminSendPublicAnnouncement(text, isNotice, isPin)
+                },
+                onAdminEditChatMessage = { scope, id, text ->
+                    viewModel.adminEditChatMessage(scope, id, text)
+                },
+                onAdminDeleteChatMessage = { scope, id ->
+                    viewModel.adminDeleteChatMessage(scope, id)
+                },
+                onAdminTogglePinChatMessage = { scope, id, pin ->
+                    viewModel.adminTogglePinChatMessage(scope, id, pin)
+                },
+                onAdminUpdateConversation = { id, pin, status ->
+                    viewModel.adminUpdatePrivateConversation(id, pin, status)
+                },
+                onAdminDeleteConversation = { viewModel.adminDeletePrivateConversation(it) },
+                onAdminClearEligibleChats = { viewModel.adminClearEligibleChats(it) },
+                onAdminResolveChatReport = { id, status, del, mute ->
+                    viewModel.adminResolveChatReport(id, status, del, mute)
+                }
             )
         }
     }

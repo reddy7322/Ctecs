@@ -65,6 +65,12 @@ import com.example.admin.AdminDateFilter
 import com.example.admin.AdminInstallationRecord
 import com.example.admin.AdminSession
 import com.example.admin.ChannelTrackingSummary
+import com.example.chat.AdminChatFilter
+import com.example.chat.AdminChatTab
+import com.example.chat.AdminChatUiState
+import com.example.chat.ChatPrivateConversation
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -82,12 +88,40 @@ fun AdminDashboardScreen(
     onDismissDeviceDetail: () -> Unit,
     onDeleteDeviceLocation: (String) -> Unit,
     onChangePasscode: (currentPasscode: String, newPasscode: String) -> Unit,
-    onClearPasscodeStatus: () -> Unit
+    onClearPasscodeStatus: () -> Unit,
+    initialChatMode: Boolean = false,
+    adminChatUiState: AdminChatUiState = AdminChatUiState(),
+    onRefreshAdminChat: () -> Unit = {},
+    onSelectAdminChatTab: (AdminChatTab) -> Unit = {},
+    onSelectAdminChatFilter: (AdminChatFilter) -> Unit = {},
+    onAdminChatSearchChanged: (String) -> Unit = {},
+    onOpenAdminChatConversation: (ChatPrivateConversation) -> Unit = {},
+    onCloseAdminChatConversation: () -> Unit = {},
+    onAdminSendPrivateReply: (String) -> Unit = {},
+    onAdminSendPublicAnnouncement: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onAdminEditChatMessage: (String, String, String) -> Unit = { _, _, _ -> },
+    onAdminDeleteChatMessage: (String, String) -> Unit = { _, _ -> },
+    onAdminTogglePinChatMessage: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onAdminUpdateConversation: (String, Boolean?, String?) -> Unit = { _, _, _ -> },
+    onAdminDeleteConversation: (String) -> Unit = {},
+    onAdminClearEligibleChats: (String) -> Unit = {},
+    onAdminResolveChatReport: (String, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     BackHandler { onClose() }
 
     val p = rememberAdminPalette()
     var showChangePasscodeDialog by remember { mutableStateOf(false) }
+    var isChatMode by remember(initialChatMode) { mutableStateOf(initialChatMode) }
+
+    LaunchedEffect(isChatMode, adminChatUiState.activeTab, adminChatUiState.selectedConversation?.id) {
+        if (isChatMode) {
+            onRefreshAdminChat()
+            while (true) {
+                delay(5000L)
+                onRefreshAdminChat()
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -145,11 +179,13 @@ fun AdminDashboardScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onRefresh,
+                        onClick = {
+                            if (isChatMode) onRefreshAdminChat() else onRefresh()
+                        },
                         enabled = !uiState.isLoading && !uiState.isRefreshing,
                         modifier = Modifier.testTag("admin_refresh_button")
                     ) {
-                        if (uiState.isRefreshing) {
+                        if (uiState.isRefreshing || (isChatMode && adminChatUiState.isLoading)) {
                             CircularProgressIndicator(
                                 color = p.accent,
                                 strokeWidth = 2.dp,
@@ -189,8 +225,78 @@ fun AdminDashboardScreen(
                 }
             }
 
+            // Compact Overview | Chat Mode Switcher
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(p.card)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val chatAttentionCount = adminChatUiState.overview.unreadPrivateMessages +
+                    adminChatUiState.overview.openReports
+                listOf(false to "Overview", true to "Chat").forEach { (modeChat, label) ->
+                    val selected = isChatMode == modeChat
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) p.accent.copy(alpha = 0.18f) else Color.Transparent)
+                            .clickable { isChatMode = modeChat }
+                            .testTag(if (modeChat) "admin_mode_chat" else "admin_mode_overview"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) p.accent else p.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                            if (modeChat && chatAttentionCount > 0) {
+                                Surface(shape = CircleShape, color = p.error) {
+                                    Text(
+                                        text = if (chatAttentionCount > 99) "99+" else chatAttentionCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             HorizontalDivider(color = p.border)
 
+            if (isChatMode) {
+                AdminChatManagementSection(
+                    uiState = adminChatUiState,
+                    palette = p,
+                    onSelectTab = onSelectAdminChatTab,
+                    onSelectFilter = onSelectAdminChatFilter,
+                    onSearchChanged = onAdminChatSearchChanged,
+                    onOpenConversation = onOpenAdminChatConversation,
+                    onCloseConversation = onCloseAdminChatConversation,
+                    onSendPrivateReply = onAdminSendPrivateReply,
+                    onSendPublicAnnouncement = onAdminSendPublicAnnouncement,
+                    onEditMessage = onAdminEditChatMessage,
+                    onDeleteMessage = onAdminDeleteChatMessage,
+                    onTogglePinMessage = onAdminTogglePinChatMessage,
+                    onUpdateConversation = onAdminUpdateConversation,
+                    onDeleteConversation = onAdminDeleteConversation,
+                    onClearEligibleChats = onAdminClearEligibleChats,
+                    onResolveReport = onAdminResolveChatReport
+                )
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -530,6 +636,7 @@ fun AdminDashboardScreen(
                 item(key = "bottom_spacer") {
                     Spacer(modifier = Modifier.height(24.dp))
                 }
+            }
             }
         }
     }
