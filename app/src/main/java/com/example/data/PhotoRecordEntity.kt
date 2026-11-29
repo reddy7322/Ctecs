@@ -20,7 +20,7 @@ data class PhotoRecordEntity(
     val chainageConfidence: String = "NO_MATCH",
     val isManualChainage: Boolean = false,
     val offsetMetres: Float = 0f,
-    val highwayId: String = "NH-58",
+    val highwayId: String = "",
     val packageSection: String = "",
     val roadSide: String = "RHS",
     val lane: String = "I/L",

@@ -319,12 +319,18 @@ class KmStoneMonitoringForegroundService : Service() {
                         gpsAccuracy = loc.accuracy,
                         bearing = loc.bearing,
                         routeData = route,
-                        previousResult = match
+                        previousResult = match,
+                        fixTimeMs = loc.lastFixTime
+                    )
+                    val calibratedRecovered = com.example.geo.KmzCalibrationEngine.applyCalibrationToMatchResult(
+                        kmzMatch = rawRecovered,
+                        routeData = route,
+                        calibrations = CtecsNavigationTelemetryHub.kmzCalibrations.value
                     )
                     val dirPrefs = CtecsNavigationTelemetryHub.directionPreferences.value
                     val recoveredDir = CtecsNavigationTelemetryHub.sharedDirectionManager.evaluate(
                         locationState = loc,
-                        matchResult = rawRecovered,
+                        matchResult = calibratedRecovered,
                         routeData = route,
                         preferences = dirPrefs
                     )
@@ -352,7 +358,7 @@ class KmStoneMonitoringForegroundService : Service() {
                             isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                         )
                     }
-                    rawRecovered.copy(
+                    calibratedRecovered.copy(
                         detectedSide = recoveredDir.confirmedSide ?: "Unknown",
                         smartDirectionState = recoveredDir
                     )

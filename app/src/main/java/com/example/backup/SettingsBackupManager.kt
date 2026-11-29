@@ -1633,12 +1633,15 @@ class SettingsBackupManager(
             val k = keys.next()
             val obj = calObj.optJSONObject(k) ?: continue
             val cal = KmzManualCalibration.fromJson(obj) ?: continue
-            val normKey = com.example.geo.KmzCalibrationEngine.storageKey(cal.routeId, cal.alignmentId)
+            val normKey = com.example.geo.KmzCalibrationEngine.recordStorageKey(cal)
             importedCalibrations[normKey] = cal
         }
 
-        // Merge calibrations cleanly by (routeId, alignmentId) without wiping other alignments on target device
-        val merged = LinkedHashMap(existingCalibrations)
+        // Merge calibrations cleanly by unique record key without wiping other references or alignments on target device
+        val merged = LinkedHashMap<String, KmzManualCalibration>()
+        existingCalibrations.values.forEach { cal ->
+            merged[com.example.geo.KmzCalibrationEngine.recordStorageKey(cal)] = cal
+        }
         merged.putAll(importedCalibrations)
 
         return CalibrationMergeResult(

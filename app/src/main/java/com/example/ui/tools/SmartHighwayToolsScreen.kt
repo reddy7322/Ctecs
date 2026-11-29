@@ -198,13 +198,22 @@ fun SmartHighwayToolsScreen(
                 aliases = listOf("BC Quantity", "DBM Quantity", "WMM Mix", "GSB Layer", "Tipper Trips", "Bitumen Binder JMF", "Asphalt Mix")
             ),
             ToolGridItem(
-                id = "tack_prime_coat",
-                title = "Tack & Prime Coat",
-                subtitle = "MoRTH Cl. 502/503 spray rates, liters & drums",
+                id = "tack_coat_test",
+                title = "Tack Coat Test",
+                subtitle = "MoRTH Cl. 503 tray spray rate & PDF register",
                 icon = Icons.Default.FormatPaint,
                 badgeBg = Color(0xFF0284C7),
                 category = "Earthwork & Pavements",
-                aliases = listOf("Tack Coat", "Prime Coat", "Emulsion", "RS-1", "SS-1", "Spray Rate", "Tray Test", "Bitumen Emulsion Drums")
+                aliases = listOf("Tack Coat", "RS-1", "RS-2", "CSS-1", "Spray Rate", "Tray Test", "MoRTH 503", "Table 500-4", "Bitumen Emulsion")
+            ),
+            ToolGridItem(
+                id = "prime_coat_test",
+                title = "Prime Coat Test",
+                subtitle = "MoRTH Cl. 502 tray application rate & PDF register",
+                icon = Icons.Default.FormatPaint,
+                badgeBg = Color(0xFF0369A1),
+                category = "Earthwork & Pavements",
+                aliases = listOf("Prime Coat", "SS-1", "MC-30", "MC-70", "Application Rate", "Tray Test", "MoRTH 502", "Table 500-3", "Primer")
             ),
 
             // Category 3: Concrete & Structures
@@ -586,7 +595,8 @@ fun SmartHighwayToolsScreen(
                     "volume_calc" -> VolumeCalculatorScreen(context)
                     "earthwork_eng" -> EarthworkEmbankmentToolScreen(viewModel, context)
                     "pavement_layers" -> PavementLayersCalculatorScreen(context)
-                    "tack_prime_coat" -> TackPrimeCoatToolScreen(viewModel, context)
+                    "tack_coat_test" -> TackCoatTestScreen(viewModel, context)
+                    "prime_coat_test" -> PrimeCoatTestScreen(viewModel, context)
                     "concrete_calc" -> ConcreteCalculatorScreen(context)
                     "steel_calc" -> SteelCalculatorScreen(context)
                     "joint_calc" -> JointCalculatorScreen(context)

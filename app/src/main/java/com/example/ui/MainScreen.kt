@@ -197,7 +197,6 @@ fun MainScreen(
                             Triple(AppTab.HOME, Icons.Default.Home, "Home"),
                             Triple(AppTab.CAMERA, Icons.Default.CameraAlt, "Camera"),
                             Triple(AppTab.PHOTOS, Icons.Default.PhotoLibrary, "Gallery"),
-                            Triple(AppTab.ROUTES, Icons.Default.AltRoute, "Routes"),
                             Triple(AppTab.SETTINGS, Icons.Default.Settings, "Settings")
                         )
 
@@ -268,7 +267,13 @@ fun MainScreen(
                     viewModel = viewModel,
                     onNavigateToCamera = { viewModel.setTab(AppTab.CAMERA) },
                     onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) },
-                    onNavigateToRoutes = { viewModel.setTab(AppTab.ROUTES) },
+                    onNavigateToRoutes = {
+                        viewModel.openProjectManagement(
+                            projectId = viewModel.activeManagedProject.value?.id,
+                            section = com.example.model.ProjectDashboardSection.ROUTES
+                        )
+                    },
+                    onNavigateToProjects = { viewModel.openProjectManagement() },
                     onNavigateToSettings = { viewModel.setTab(AppTab.SETTINGS) },
                     onNavigateToTools = {
                         previousTabBeforeTools = AppTab.HOME
@@ -282,17 +287,31 @@ fun MainScreen(
                     viewModel = viewModel,
                     onNavigateToHome = { viewModel.setTab(AppTab.HOME) },
                     onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) },
-                    onNavigateToRoutes = { viewModel.setTab(AppTab.ROUTES) },
+                    onNavigateToRoutes = {
+                        viewModel.openProjectManagement(
+                            projectId = viewModel.activeManagedProject.value?.id,
+                            section = com.example.model.ProjectDashboardSection.ROUTES
+                        )
+                    },
                     onNavigateToSettings = { viewModel.setTab(AppTab.SETTINGS) }
                 )
                 AppTab.PHOTOS -> PhotosScreen(
                     viewModel = viewModel,
                     onNavigateBack = { viewModel.setTab(AppTab.HOME) }
                 )
-                AppTab.ROUTES -> RoutesScreen(
+                AppTab.PROJECTS -> com.example.ui.projects.ProjectsHubScreen(
                     viewModel = viewModel,
                     onNavigateBack = { viewModel.setTab(AppTab.HOME) },
-                    onNavigateToSurvey = { viewModel.setTab(AppTab.SURVEY) }
+                    onNavigateToSurvey = { viewModel.setTab(AppTab.SURVEY) },
+                    onNavigateToNotes = { viewModel.setTab(AppTab.SMART_NOTES) },
+                    onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) }
+                )
+                AppTab.ROUTES -> com.example.ui.projects.ProjectsHubScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { viewModel.setTab(AppTab.HOME) },
+                    onNavigateToSurvey = { viewModel.setTab(AppTab.SURVEY) },
+                    onNavigateToNotes = { viewModel.setTab(AppTab.SMART_NOTES) },
+                    onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) }
                 )
                 AppTab.HIGHWAY_TOOLS -> SmartHighwayToolsScreen(
                     viewModel = viewModel,

@@ -905,8 +905,8 @@ class PreferencesManager(context: Context) {
         return ProjectProfile(
             highwayId = prefs[KEY_HIGHWAY_ID] ?: "",
             packageSection = prefs[KEY_PACKAGE_SECTION] ?: "",
-            startChainage = prefs[KEY_PROJECT_START_CHAINAGE] ?: "0+000",
-            endChainage = prefs[KEY_PROJECT_END_CHAINAGE] ?: "50+000",
+            startChainage = prefs[KEY_PROJECT_START_CHAINAGE] ?: "",
+            endChainage = prefs[KEY_PROJECT_END_CHAINAGE] ?: "",
             workType = rawWorkType,
             roadSide = RoadSide.fromString(prefs[KEY_ROAD_SIDE]),
             lane = prefs[KEY_LANE] ?: "I/L",
@@ -1059,9 +1059,9 @@ class PreferencesManager(context: Context) {
                         DefinedProject(
                             name = name,
                             stretch = obj.optString("stretch", "").trim(),
-                            workType = obj.optString("workType", "MM").trim(),
-                            startChainage = obj.optString("startChainage", "0+000").trim(),
-                            endChainage = obj.optString("endChainage", "50+000").trim()
+                            workType = obj.optString("workType", "").trim(),
+                            startChainage = obj.optString("startChainage", "").trim(),
+                            endChainage = obj.optString("endChainage", "").trim()
                         )
                     )
                 }

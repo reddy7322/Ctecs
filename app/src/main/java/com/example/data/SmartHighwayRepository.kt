@@ -18,23 +18,22 @@ class SmartHighwayRepository(
     val allProjects: Flow<List<HighwayProjectEntity>> = projectDao.getAllProjects()
     val allQcRecords: Flow<List<QcRecordEntity>> = qcRecordDao.getAllQcRecords()
 
-    init {
-        // Seed default initial project if empty
-        scope.launch(Dispatchers.IO) {
-            val existing = projectDao.getProjectById("NH-48")
-            if (existing == null) {
-                projectDao.insertProject(
-                    HighwayProjectEntity(
-                        id = "NH-48",
-                        name = "NH-48 Delhi-Mumbai Expressway",
-                        clientName = "National Highways Authority of India",
-                        contractorName = "Highway Infra Consortium",
-                        startChainage = "120+000",
-                        endChainage = "195+500",
-                        totalLengthKm = 75.5
-                    )
-                )
+    suspend fun purgeLegacyAutoSeededProject() {
+        withContext(Dispatchers.IO) {
+            val seeded = projectDao.getProjectById("NH-48")
+            if (seeded != null &&
+                seeded.name == "NH-48 Delhi-Mumbai Expressway" &&
+                seeded.clientName == "National Highways Authority of India" &&
+                seeded.contractorName == "Highway Infra Consortium"
+            ) {
+                projectDao.deleteProject(seeded)
             }
+        }
+    }
+
+    suspend fun deleteProjectById(id: String) {
+        withContext(Dispatchers.IO) {
+            projectDao.getProjectById(id)?.let { projectDao.deleteProject(it) }
         }
     }
 

@@ -648,23 +648,35 @@ fun SmartNotesScreen(
 
     // 1. Projects State
     val appProjects by viewModel.allProjects.collectAsStateWithLifecycle()
+    val activeManagedProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
     val projectProfile by viewModel.projectProfile.collectAsStateWithLifecycle()
 
-    var selectedProjectId by remember { mutableStateOf(projectProfile.highwayId.ifBlank { "NH-48" }) }
+    var selectedProjectId by remember(activeManagedProject?.id, projectProfile.highwayId) {
+        mutableStateOf(
+            activeManagedProject?.projectCode?.ifBlank { activeManagedProject?.name }
+                ?: projectProfile.highwayId
+                .ifBlank { appProjects.firstOrNull()?.id.orEmpty() }
+        )
+    }
 
-    val currentProject = remember(selectedProjectId, appProjects, projectProfile) {
-        val found = appProjects.find { it.id.equals(selectedProjectId, true) || it.name.equals(selectedProjectId, true) }
+    val currentProject = remember(selectedProjectId, appProjects, activeManagedProject, projectProfile) {
+        val found = if (selectedProjectId.isNotBlank()) {
+            appProjects.find { it.id.equals(selectedProjectId, true) || it.name.equals(selectedProjectId, true) }
+        } else {
+            null
+        }
+        val activeProj = activeManagedProject
         found?.copy(
             startChainage = if (projectProfile.startChainage.isNotBlank()) projectProfile.startChainage else found.startChainage,
             endChainage = if (projectProfile.endChainage.isNotBlank()) projectProfile.endChainage else found.endChainage
         ) ?: HighwayProjectEntity(
             id = selectedProjectId,
-            name = if (projectProfile.highwayId.isNotBlank()) projectProfile.highwayId else "Highway Project $selectedProjectId",
-            clientName = "National Highways Authority",
-            contractorName = projectProfile.packageSection.ifBlank { "Highway Infra" },
-            startChainage = projectProfile.startChainage.ifBlank { "0+000" },
-            endChainage = projectProfile.endChainage.ifBlank { "50+000" },
-            totalLengthKm = 50.0
+            name = activeProj?.name?.ifBlank { projectProfile.highwayId } ?: projectProfile.highwayId,
+            clientName = activeProj?.client.orEmpty(),
+            contractorName = activeProj?.contractor?.ifBlank { projectProfile.packageSection } ?: projectProfile.packageSection,
+            startChainage = activeProj?.startChainage?.ifBlank { projectProfile.startChainage } ?: projectProfile.startChainage,
+            endChainage = activeProj?.endChainage?.ifBlank { projectProfile.endChainage } ?: projectProfile.endChainage,
+            totalLengthKm = 0.0
         )
     }
 
@@ -964,22 +976,24 @@ fun SmartNotesScreen(
                                 fontSize = 16.sp,
                                 color = ctecsColors.textPrimary
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = ctecsColors.accent.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = currentProject.id,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ctecsColors.accent,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
+                            if (currentProject.id.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ctecsColors.accent.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = currentProject.id,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ctecsColors.accent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                         Text(
-                            text = currentProject.name,
+                            text = currentProject.name.ifBlank { "No Project Selected" },
                             fontSize = 11.sp,
                             color = ctecsColors.textSecondary,
                             maxLines = 1,

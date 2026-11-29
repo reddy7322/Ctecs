@@ -1249,8 +1249,9 @@ fun SurveyScreen(
     // 1. New Survey Configuration Dialog
     if (showNewConfigDialog) {
         NewSurveyConfigDialog(
-            initialProjectName = viewModel.projectProfile.value.highwayId,
-            initialHighwayName = viewModel.projectProfile.value.highwayId.ifBlank { "NH-44" },
+            initialProjectName = viewModel.activeManagedProject.value?.name ?: viewModel.projectProfile.value.highwayId,
+            initialHighwayName = viewModel.activeManagedProject.value?.highwayName?.ifBlank { viewModel.projectProfile.value.highwayId }
+                ?: viewModel.projectProfile.value.highwayId,
             currentGpsLocation = currentGps,
             onDismiss = { showNewConfigDialog = false },
             onStartSurvey = { session ->

@@ -45,6 +45,8 @@ class ChainageProgressionTracker {
     private var lastValidChainage: Chainage? = null
     private var lastValidRawChainage: Chainage? = null
     private var lastCalibrationOffset: Long? = null
+    private var lastCalibrationStatus: String? = null
+    private var lastCalibrationAnchorMetres: Long? = null
     private var lastChainageSource: ChainageSource? = null
     private var lastProjectedPoint: GeoPoint? = null
     private var smoothedMetres: Double? = null
@@ -111,6 +113,8 @@ class ChainageProgressionTracker {
         lastValidChainage = null
         lastValidRawChainage = null
         lastCalibrationOffset = null
+        lastCalibrationStatus = null
+        lastCalibrationAnchorMetres = null
         lastChainageSource = null
         lastProjectedPoint = null
         smoothedMetres = null
@@ -131,6 +135,8 @@ class ChainageProgressionTracker {
         lastValidChainage = null
         lastValidRawChainage = null
         lastCalibrationOffset = null
+        lastCalibrationStatus = null
+        lastCalibrationAnchorMetres = null
         lastChainageSource = null
         lastProjectedPoint = null
         smoothedMetres = null
@@ -350,7 +356,11 @@ class ChainageProgressionTracker {
      * adaptive smoothing, stationary jitter filtering, travel direction tracking, and side hysteresis.
      */
     @Synchronized
-    fun processResult(rawResult: ChainageMatchResult, routeId: String?): ChainageMatchResult {
+    fun processResult(
+        rawResult: ChainageMatchResult,
+        routeId: String?,
+        nowMs: Long = 0L
+    ): ChainageMatchResult {
         if (routeId != currentRouteId) {
             currentRouteId = routeId
             reset()
@@ -388,6 +398,19 @@ class ChainageProgressionTracker {
         val rawUncorrected = rawResult.rawUncorrectedChainage ?: rawChainage
         val projPt = rawResult.projectedPoint
 
+        // Stale fix age guard when caller provides wall-clock reference timestamp
+        if (nowMs > 0L && rawResult.timestamp > 0L && (nowMs - rawResult.timestamp) > MAX_GPS_FIX_AGE_MS) {
+            return rawResult.copy(
+                chainage = lastValidChainage ?: rawChainage,
+                confidence = MatchConfidence.LOW,
+                isUncertain = true,
+                detectedSide = effectiveSide,
+                source = if (lastValidChainage != null) (lastChainageSource ?: rawResult.source) else rawResult.source,
+                lastReliableChainage = lastValidChainage,
+                travelDirection = confirmedTravelDirection
+            )
+        }
+
         // Strict monotonic fix timestamp guard: older delayed callbacks must never regress chainage
         if (rawResult.timestamp > 0L && lastAcceptedAutoFixTimeMs > 0L &&
             rawResult.timestamp + 500L < lastAcceptedAutoFixTimeMs && lastValidChainage != null
@@ -397,21 +420,40 @@ class ChainageProgressionTracker {
                 confidence = MatchConfidence.LOW,
                 isUncertain = true,
                 detectedSide = effectiveSide,
+                source = lastChainageSource ?: rawResult.source,
                 lastReliableChainage = lastValidChainage,
                 travelDirection = confirmedTravelDirection
             )
         }
 
-        // Poor GPS accuracy gate: retain last reliable chainage cleanly instead of blending noisy data
-        if (rawResult.gpsAccuracy > MAX_TRACKING_GPS_ACCURACY_M && lastValidChainage != null) {
-            return rawResult.copy(
-                chainage = lastValidChainage,
-                confidence = MatchConfidence.LOW,
-                isUncertain = true,
-                detectedSide = effectiveSide,
-                lastReliableChainage = lastValidChainage,
-                travelDirection = confirmedTravelDirection
-            )
+        // Poor GPS accuracy gate: reject severely degraded GPS cleanly (even on first fix) without polluting baseline
+        val isPoorGpsAccuracy = !rawResult.gpsAccuracy.isFinite() ||
+            rawResult.gpsAccuracy < 0f ||
+            rawResult.gpsAccuracy > MAX_TRACKING_GPS_ACCURACY_M
+        if (isPoorGpsAccuracy) {
+            return if (lastValidChainage != null) {
+                rawResult.copy(
+                    chainage = lastValidChainage,
+                    confidence = MatchConfidence.LOW,
+                    isUncertain = true,
+                    detectedSide = effectiveSide,
+                    source = lastChainageSource ?: rawResult.source,
+                    lastReliableChainage = lastValidChainage,
+                    travelDirection = confirmedTravelDirection
+                )
+            } else {
+                rawResult.copy(
+                    chainage = rawUncorrected,
+                    rawUncorrectedChainage = rawUncorrected,
+                    confidence = MatchConfidence.LOW,
+                    isUncertain = true,
+                    detectedSide = effectiveSide,
+                    source = ChainageSource.KMZ,
+                    manualCalibrationOffsetMetres = 0L,
+                    lastReliableChainage = null,
+                    travelDirection = confirmedTravelDirection
+                )
+            }
         }
 
         // Independent raw-chainage jump guard: prevents calibrated/uncalibrated chainage from dropping
@@ -478,15 +520,31 @@ class ChainageProgressionTracker {
 
         val prevOffset = lastCalibrationOffset
         val currOffset = rawChainage.metres - rawUncorrected.metres
+        val calibrationStatusChanged = lastCalibrationStatus != null &&
+            rawResult.calibrationValidationStatus != null &&
+            lastCalibrationStatus != rawResult.calibrationValidationStatus
+        val calibrationAnchorChanged = lastCalibrationAnchorMetres != null &&
+            rawResult.manualCalibrationAnchorMetres != null &&
+            lastCalibrationAnchorMetres != rawResult.manualCalibrationAnchorMetres
         val calibrationChanged = !rawResult.isUncertain && (
             (lastChainageSource != null && lastChainageSource != rawResult.source) ||
-                (prevOffset != null && abs(currOffset - prevOffset) >= 2L)
+                (prevOffset != null && currOffset != prevOffset) ||
+                calibrationStatusChanged ||
+                calibrationAnchorChanged
             )
 
         if (calibrationChanged) {
+            if (prevRawCh != null) {
+                val rawDelta = rawUncorrected.metres - prevRawCh.metres
+                if (abs(rawDelta) >= 2L) {
+                    updateTravelDirection(rawDelta.toDouble(), rawResult.gpsAccuracy)
+                }
+            }
             lastValidChainage = rawChainage
             lastValidRawChainage = rawUncorrected
             lastCalibrationOffset = currOffset
+            lastCalibrationStatus = rawResult.calibrationValidationStatus
+            lastCalibrationAnchorMetres = rawResult.manualCalibrationAnchorMetres
             lastChainageSource = rawResult.source
             lastProjectedPoint = projPt
             smoothedMetres = rawChainage.metres.toDouble()
@@ -544,6 +602,8 @@ class ChainageProgressionTracker {
         lastValidChainage = smoothedChainage
         lastValidRawChainage = rawUncorrected
         lastCalibrationOffset = currOffset
+        lastCalibrationStatus = rawResult.calibrationValidationStatus
+        lastCalibrationAnchorMetres = rawResult.manualCalibrationAnchorMetres
         lastChainageSource = rawResult.source
         if (!rawResult.isUncertain && rawResult.timestamp > lastAcceptedAutoFixTimeMs) {
             lastAcceptedAutoFixTimeMs = rawResult.timestamp

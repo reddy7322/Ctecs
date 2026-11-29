@@ -360,18 +360,19 @@ object ChainageMatcher {
     ): ChainageMatchResult {
         val startNs = System.nanoTime()
         val effectiveFixTimeMs = if (fixTimeMs > 0L) fixTimeMs else System.currentTimeMillis()
+        val effectiveGpsAccuracy = if (gpsAccuracy.isFinite() && gpsAccuracy >= 0f) gpsAccuracy else 999.0f
         try {
             if (gpsPoint.latitude.isNaN() || gpsPoint.longitude.isNaN() ||
                 gpsPoint.latitude.isInfinite() || gpsPoint.longitude.isInfinite() ||
                 (gpsPoint.latitude == 0.0 && gpsPoint.longitude == 0.0)
             ) {
-                return ChainageMatchResult.noRoute(gpsAccuracy).copy(
+                return ChainageMatchResult.noRoute(effectiveGpsAccuracy).copy(
                     statusMessage = "Invalid GPS coordinates",
                     timestamp = effectiveFixTimeMs
                 )
             }
             if (routeData == null || (routeData.markers.isEmpty() && routeData.alignments.isEmpty())) {
-                return ChainageMatchResult.noRoute(gpsAccuracy).copy(timestamp = effectiveFixTimeMs)
+                return ChainageMatchResult.noRoute(effectiveGpsAccuracy).copy(timestamp = effectiveFixTimeMs)
             }
 
             val prevAlignmentName = previousResult?.matchedAlignmentName.orEmpty()
@@ -556,7 +557,13 @@ object ChainageMatcher {
 
                 if (bestDistanceAlongM <= first.distanceAlongAlignmentM) {
                     val distFromFirst = bestDistanceAlongM - first.distanceAlongAlignmentM
-                    val sign = if (first.chainageMetres <= last.chainageMetres) 1 else -1
+                    val second = mappedMarkers[1]
+                    val sign = when {
+                        first.chainageMetres < second.chainageMetres -> 1
+                        first.chainageMetres > second.chainageMetres -> -1
+                        first.chainageMetres <= last.chainageMetres -> 1
+                        else -> -1
+                    }
                     val exactMetres = first.chainageMetres + sign * distFromFirst
                     estimatedChainageMillimetres = Chainage.metresToMillimetres(exactMetres)
                     estimatedChainageMetres = Chainage.millimetresToRoundedMetres(estimatedChainageMillimetres)
@@ -565,7 +572,13 @@ object ChainageMatcher {
                     referenceStatus = "Extrapolated (Pre-Start)"
                 } else if (bestDistanceAlongM >= last.distanceAlongAlignmentM) {
                     val distFromLast = bestDistanceAlongM - last.distanceAlongAlignmentM
-                    val sign = if (first.chainageMetres <= last.chainageMetres) 1 else -1
+                    val prevLast = mappedMarkers[mappedMarkers.size - 2]
+                    val sign = when {
+                        prevLast.chainageMetres < last.chainageMetres -> 1
+                        prevLast.chainageMetres > last.chainageMetres -> -1
+                        first.chainageMetres <= last.chainageMetres -> 1
+                        else -> -1
+                    }
                     val exactMetres = last.chainageMetres + sign * distFromLast
                     estimatedChainageMillimetres = Chainage.metresToMillimetres(exactMetres)
                     estimatedChainageMetres = Chainage.millimetresToRoundedMetres(estimatedChainageMillimetres)
@@ -728,8 +741,14 @@ object ChainageMatcher {
                 synchronized(jumpValidationLock) { pendingJumpCandidate = null }
             }
 
+            // Reject severely degraded GPS accuracy (> 35 m) cleanly rather than reporting false precision
+            if (effectiveGpsAccuracy > 35.0f && !isUncertain) {
+                isUncertain = true
+                uncertainReason = "POOR_GPS_ACCURACY"
+            }
+
             // 5. Four-Tier Confidence Scoring
-            val isAccuracyAcceptable = gpsAccuracy <= DEFAULT_MAX_GPS_ACCURACY_METRES
+            val isAccuracyAcceptable = effectiveGpsAccuracy <= DEFAULT_MAX_GPS_ACCURACY_METRES
             val confidence: MatchConfidence
             val statusMessage: String
 
@@ -738,21 +757,29 @@ object ChainageMatcher {
                     confidence = MatchConfidence.NO_MATCH
                     statusMessage = String.format(Locale.US, "Off Route (%.0fm from %s)", effectiveOffset, bestAlignment.alignmentName)
                 }
+                isUncertain && uncertainReason == "POOR_GPS_ACCURACY" -> {
+                    confidence = MatchConfidence.LOW
+                    statusMessage = String.format(Locale.US, "Weak GPS Signal (±%.1fm) — unreliable match", effectiveGpsAccuracy)
+                }
+                isUncertain && uncertainReason == "STALE_GPS_FIX" -> {
+                    confidence = MatchConfidence.LOW
+                    statusMessage = String.format(Locale.US, "Stale GPS Fix Ignored (Offset: %.1fm)", effectiveOffset)
+                }
                 isUncertain -> {
                     confidence = MatchConfidence.LOW
-                    statusMessage = String.format(Locale.US, "Sudden Jump (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, gpsAccuracy)
+                    statusMessage = String.format(Locale.US, "Sudden Jump (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, effectiveGpsAccuracy)
                 }
                 effectiveOffset <= highConfidenceOffsetMetres && isAccuracyAcceptable -> {
                     confidence = MatchConfidence.HIGH
-                    statusMessage = String.format(Locale.US, "High Precision Match (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, gpsAccuracy)
+                    statusMessage = String.format(Locale.US, "High Precision Match (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, effectiveGpsAccuracy)
                 }
-                effectiveOffset <= maxMatchOffsetMetres && gpsAccuracy <= 25.0f -> {
+                effectiveOffset <= maxMatchOffsetMetres && effectiveGpsAccuracy <= 25.0f -> {
                     confidence = MatchConfidence.MEDIUM
-                    statusMessage = String.format(Locale.US, "Medium Confidence (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, gpsAccuracy)
+                    statusMessage = String.format(Locale.US, "Medium Confidence (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, effectiveGpsAccuracy)
                 }
                 else -> {
                     confidence = MatchConfidence.LOW
-                    statusMessage = String.format(Locale.US, "Low Confidence (Offset: %.1fm > 35m, GPS: ±%.1fm)", effectiveOffset, gpsAccuracy)
+                    statusMessage = String.format(Locale.US, "Low Confidence (Offset: %.1fm > 35m, GPS: ±%.1fm)", effectiveOffset, effectiveGpsAccuracy)
                 }
             }
 
@@ -798,7 +825,7 @@ object ChainageMatcher {
                 rawUncorrectedChainage = finalChainage,
                 projectedPoint = finalProjectionPoint,
                 offsetMetres = effectiveOffset,
-                gpsAccuracy = gpsAccuracy,
+                gpsAccuracy = effectiveGpsAccuracy,
                 confidence = confidence,
                 statusMessage = statusMessage,
                 isManual = false,

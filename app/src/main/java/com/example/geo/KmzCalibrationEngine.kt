@@ -3,6 +3,7 @@ package com.example.geo
 import com.example.model.CenterlineOffsetZone
 import com.example.model.Chainage
 import com.example.model.ChainageMatchResult
+import com.example.model.ChainageSource
 import com.example.model.GeoPoint
 import com.example.model.KmzCalibrationApplicationResult
 import com.example.model.KmzCalibrationCoverageStatus
@@ -594,15 +595,17 @@ object KmzCalibrationEngine {
                     withinCoverage.minWithOrNull(
                         compareBy<KmzManualCalibration> { abs(currentDistanceAlongMetres - it.anchorDistanceAlongMetres) }
                             .thenByDescending { it.updatedAtMs }
+                            .thenBy { it.id }
                     )
                 } else {
                     candidates.minWithOrNull(
                         compareBy<KmzManualCalibration> { abs(currentDistanceAlongMetres - it.anchorDistanceAlongMetres) }
                             .thenByDescending { it.updatedAtMs }
+                            .thenBy { it.id }
                     )
                 }
             }
-            else -> candidates.maxByOrNull { it.updatedAtMs }
+            else -> candidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
         } ?: return null to null
 
         val currentFingerprint = computeAlignmentFingerprint(routeData, targetAlign)
@@ -667,6 +670,20 @@ object KmzCalibrationEngine {
             )
         }
 
+        if (!distanceAlongAlignmentMetres.isFinite()) {
+            return KmzCalibrationApplicationResult(
+                status = KmzCalibrationCoverageStatus.GPS_UNAVAILABLE,
+                outputChainage = rawChainage,
+                rawKmzChainage = rawChainage,
+                appliedOffsetMetres = 0L,
+                distanceFromAnchorMetres = null,
+                calibration = calibration,
+                statusMessage = KmzCalibrationCoverageStatus.GPS_UNAVAILABLE.detailLabel,
+                outputChainageMillimetres = rawChainageMillimetres,
+                rawKmzChainageMillimetres = rawChainageMillimetres
+            )
+        }
+
         val distFromAnchor = abs(distanceAlongAlignmentMetres - calibration.anchorDistanceAlongMetres)
         val withinRange = calibration.isWithinCoverage(distanceAlongAlignmentMetres)
 
@@ -696,6 +713,110 @@ object KmzCalibrationEngine {
                 statusMessage = "Outside 2 km calibration range (${distFromAnchor.roundToLong()} m) — using original KMZ",
                 outputChainageMillimetres = rawChainageMillimetres,
                 rawKmzChainageMillimetres = rawChainageMillimetres
+            )
+        }
+    }
+
+    /**
+     * Single centralized entry point for applying KMZ/KML manual reference calibration to any
+     * [ChainageMatchResult] across ViewModel, Camera, Photos, Videos, Survey, Widgets, and Foreground Services.
+     *
+     * Strictly guarantees:
+     * - Always reads [ChainageMatchResult.rawUncorrectedChainage] when present (never double-corrects).
+     * - Never applies calibration to NO_MATCH or unanchored unreliable fixes (poor GPS with no prior reliable anchor).
+     * - Applies offset once within ±2,000 m along the actual road alignment and reverts cleanly outside ±2,000 m.
+     */
+    fun applyCalibrationToMatchResult(
+        kmzMatch: ChainageMatchResult,
+        routeData: RouteData,
+        calibrations: Map<String, KmzManualCalibration>
+    ): ChainageMatchResult {
+        val rawKmzChainage = kmzMatch.rawUncorrectedChainage ?: kmzMatch.chainage
+        if (kmzMatch.confidence == MatchConfidence.NO_MATCH || rawKmzChainage == null) {
+            return kmzMatch
+        }
+
+        // Never claim calibrated precision on an unanchored unreliable fix (e.g., first fix > 35m GPS accuracy)
+        if (kmzMatch.isUncertain && kmzMatch.lastReliableChainage == null && kmzMatch.gpsAccuracy > 35.0f) {
+            return kmzMatch.copy(
+                chainage = rawKmzChainage,
+                rawUncorrectedChainage = rawKmzChainage,
+                source = ChainageSource.KMZ,
+                manualCalibrationOffsetMetres = 0L
+            )
+        }
+
+        val rawMm = if (kmzMatch.source == ChainageSource.CUSTOM_CORRECTION && kmzMatch.rawUncorrectedChainage != null) {
+            rawKmzChainage.totalMillimetres
+        } else {
+            kmzMatch.preciseChainageMillimetres ?: rawKmzChainage.totalMillimetres
+        }
+
+        val calEval = evaluateAndApply(
+            rawChainage = rawKmzChainage,
+            distanceAlongAlignmentMetres = kmzMatch.distanceAlongAlignmentMetres,
+            routeData = routeData,
+            calibrations = calibrations,
+            matchedAlignmentId = kmzMatch.matchedAlignmentId,
+            matchedAlignmentName = kmzMatch.matchedAlignmentName,
+            rawChainageMillimetres = rawMm
+        )
+
+        // When crossing the ±2,000 m calibration coverage boundary on the same alignment,
+        // allow seamless transition back to original KMZ chainage without holding the calibrated anchor.
+        val isBoundaryTransition = calEval.status == KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE &&
+            (calEval.distanceFromAnchorMetres ?: Double.MAX_VALUE) <= 5_000.0 &&
+            kmzMatch.offsetMetres <= ChainageMatcher.DEFAULT_MAX_MATCH_OFFSET_METRES &&
+            kmzMatch.gpsAccuracy <= 25.0f
+
+        val effectiveMatch = if (isBoundaryTransition && kmzMatch.isUncertain) {
+            kmzMatch.copy(
+                isUncertain = false,
+                confidence = if (kmzMatch.offsetMetres <= ChainageMatcher.DEFAULT_HIGH_CONFIDENCE_OFFSET_METRES &&
+                    kmzMatch.gpsAccuracy <= ChainageMatcher.DEFAULT_MAX_GPS_ACCURACY_METRES
+                ) {
+                    MatchConfidence.HIGH
+                } else {
+                    MatchConfidence.MEDIUM
+                }
+            )
+        } else {
+            kmzMatch
+        }
+
+        return if (calEval.isCalibratedOutputActive && calEval.calibration != null) {
+            effectiveMatch.copy(
+                chainage = calEval.outputChainage,
+                source = ChainageSource.CUSTOM_CORRECTION,
+                rawUncorrectedChainage = rawKmzChainage,
+                correctionPointInfo = calEval.statusMessage,
+                statusMessage = calEval.statusMessage,
+                manualCalibrationAnchorMetres = calEval.calibration.manualReferenceMetres,
+                manualCalibrationOffsetMetres = calEval.appliedOffsetMetres,
+                calibrationValidationStatus = calEval.status.name,
+                calibrationValidationReason = calEval.statusMessage,
+                calibrationAttemptedOffsetMetres = calEval.calibration.offsetMetres,
+                distanceFromCalibrationAnchorMetres = calEval.distanceFromAnchorMetres,
+                preciseChainageMillimetres = calEval.outputChainageMillimetres
+            )
+        } else {
+            effectiveMatch.copy(
+                chainage = rawKmzChainage,
+                source = ChainageSource.KMZ,
+                rawUncorrectedChainage = rawKmzChainage,
+                correctionPointInfo = calEval.statusMessage.takeIf { calEval.status != KmzCalibrationCoverageStatus.NOT_CALIBRATED },
+                statusMessage = if (calEval.status == KmzCalibrationCoverageStatus.NOT_CALIBRATED) {
+                    effectiveMatch.statusMessage
+                } else {
+                    calEval.statusMessage
+                },
+                manualCalibrationAnchorMetres = calEval.calibration?.manualReferenceMetres,
+                manualCalibrationOffsetMetres = 0L,
+                calibrationValidationStatus = calEval.status.name,
+                calibrationValidationReason = calEval.statusMessage,
+                calibrationAttemptedOffsetMetres = calEval.calibration?.offsetMetres,
+                distanceFromCalibrationAnchorMetres = calEval.distanceFromAnchorMetres,
+                preciseChainageMillimetres = calEval.outputChainageMillimetres
             )
         }
     }

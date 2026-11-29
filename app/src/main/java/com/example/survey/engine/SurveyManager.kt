@@ -141,7 +141,13 @@ class SurveyManager(
         finalized
     }
 
-    fun processLocationUpdate(point: GeoPoint, accuracy: Float, speedMps: Float, bearing: Float) {
+    fun processLocationUpdate(
+        point: GeoPoint,
+        accuracy: Float,
+        speedMps: Float,
+        bearing: Float,
+        centralizedChainageMetres: Long? = null
+    ) {
         val session = activeSession.value ?: return
         if (session.status != SurveyStatus.RECORDING) return
 
@@ -159,12 +165,16 @@ class SurveyManager(
 
         scope.launch(Dispatchers.IO) {
             val calibrations = repository.getCalibrationsSync(session.id)
-            val calculatedChainage = SurveyGeometryEngine.calculateChainageMetres(
-                startChainageMetres = session.startChainageMetres,
-                distanceTravelledM = newTotalDist,
-                direction = session.direction,
-                calibrations = calibrations
-            )
+            val calculatedChainage = if (calibrations.isEmpty() && centralizedChainageMetres != null) {
+                centralizedChainageMetres
+            } else {
+                SurveyGeometryEngine.calculateChainageMetres(
+                    startChainageMetres = session.startChainageMetres,
+                    distanceTravelledM = newTotalDist,
+                    direction = session.direction,
+                    calibrations = calibrations
+                )
+            }
 
             val surveyPoint = SurveyPoint(
                 sessionId = session.id,

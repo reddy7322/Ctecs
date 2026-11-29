@@ -5,13 +5,13 @@ import androidx.room.PrimaryKey
 
 @Entity(tableName = "highway_projects")
 data class HighwayProjectEntity(
-    @PrimaryKey val id: String, // e.g. "PRJ-01"
+    @PrimaryKey val id: String,
     val name: String,
-    val clientName: String = "National Highways Authority",
-    val contractorName: String = "Highway Infra Ltd.",
-    val startChainage: String = "0+000",
-    val endChainage: String = "50+000",
-    val totalLengthKm: Double = 50.0,
+    val clientName: String = "",
+    val contractorName: String = "",
+    val startChainage: String = "",
+    val endChainage: String = "",
+    val totalLengthKm: Double = 0.0,
     val createdAt: Long = System.currentTimeMillis()
 )
 

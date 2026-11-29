@@ -229,6 +229,7 @@ fun HomeScreen(
     onNavigateToCamera: () -> Unit,
     onNavigateToPhotos: () -> Unit,
     onNavigateToRoutes: () -> Unit,
+    onNavigateToProjects: () -> Unit = {},
     onNavigateToSettings: () -> Unit,
     onNavigateToTools: () -> Unit = {},
     onNavigateToNotes: () -> Unit = {},
@@ -261,7 +262,6 @@ fun HomeScreen(
     val isPageLoading by viewModel.isPageLoading.collectAsStateWithLifecycle()
 
     var showChainageManagementDialog by remember { mutableStateOf(false) }
-    var showEditProjectStretchDialog by remember { mutableStateOf(false) }
     var showNavigateToChainageDialog by remember { mutableStateOf(false) }
     var activeChainageNavTarget by remember { mutableStateOf<ActiveChainageNavigationTarget?>(null) }
     val preferredExternalNavAppId by viewModel.preferredExternalNavAppId.collectAsStateWithLifecycle()
@@ -297,7 +297,6 @@ fun HomeScreen(
     }
 
     val isBlockingScreensaverModal = showChainageManagementDialog ||
-        showEditProjectStretchDialog ||
         showNavigateToChainageDialog ||
         availableUpdate != null ||
         showWhatsNewDialog ||
@@ -557,7 +556,7 @@ fun HomeScreen(
                 speedKmh = speedKmh,
                 projectName = projectProfile.highwayId,
                 stretchName = projectProfile.packageSection,
-                onEditProjectStretch = { showEditProjectStretchDialog = true },
+                onEditProjectStretch = onNavigateToProjects,
                 cardBgColor = cardBgColor,
                 mainTextColor = mainTextColor,
                 subTextColor = subTextColor,
@@ -626,23 +625,6 @@ fun HomeScreen(
                     currentGpsAccuracy = locationState.accuracy,
                     activeCalibration = activeCalibration,
                     onDismiss = { showChainageManagementDialog = false }
-                )
-            }
-
-            if (showEditProjectStretchDialog) {
-                EditProjectStretchDialog(
-                    initialProject = projectProfile.highwayId,
-                    initialStretch = projectProfile.packageSection,
-                    onDismiss = { showEditProjectStretchDialog = false },
-                    onSave = { newProj, newStretch ->
-                        viewModel.saveProjectProfile(
-                            projectProfile.copy(
-                                highwayId = newProj,
-                                packageSection = newStretch
-                            )
-                        )
-                        viewModel.showToast("Project & Stretch updated", com.example.ui.ToastType.SUCCESS)
-                    }
                 )
             }
 

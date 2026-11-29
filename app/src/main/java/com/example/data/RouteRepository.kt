@@ -204,7 +204,12 @@ class RouteRepository(
         }
     }
 
-    suspend fun importRouteFromUri(uri: Uri, displayName: String): Result<RouteData> = withContext(Dispatchers.IO) {
+    suspend fun importRouteFromUri(
+        uri: Uri,
+        displayName: String,
+        activateImmediately: Boolean = true,
+        forceNewId: Boolean = false
+    ): Result<RouteData> = withContext(Dispatchers.IO) {
         importMutex.withLock {
             var tempFile: File? = null
             try {
@@ -301,8 +306,12 @@ class RouteRepository(
 
                 // Check if the same file was already imported previously to avoid duplicate database records
                 val existingRoutes = routeDao.getAllRoutes().firstOrNull().orEmpty()
-                val existingSameFile = existingRoutes.firstOrNull {
-                    it.fileName.equals(resolvedName, ignoreCase = true)
+                val existingSameFile = if (forceNewId) {
+                    null
+                } else {
+                    existingRoutes.firstOrNull {
+                        it.fileName.equals(resolvedName, ignoreCase = true)
+                    }
                 }
 
                 val effectiveRouteId = existingSameFile?.id ?: parsedRoute.id
@@ -337,19 +346,22 @@ class RouteRepository(
                     minLng = finalRoute.bounds.minLng,
                     maxLng = finalRoute.bounds.maxLng,
                     importedAt = finalRoute.importedAt,
-                    isActive = true,
+                    isActive = activateImmediately,
                     localFilePath = targetFile.absolutePath
                 )
 
-                // Clear cached geometry from previous route before activating new route
-                ChainageMatcher.clearCache()
-                routeDao.deactivateAllRoutes()
-                routeDao.insertRoute(entity)
-                loadedSourcePath = targetFile.absolutePath
-                loadedSourceLength = targetFile.length()
-                loadedSourceLastModified = targetFile.lastModified()
-                _activeRouteData.value = finalRoute
-                preferencesManager.setActiveRouteId(finalRoute.id)
+                if (activateImmediately) {
+                    ChainageMatcher.clearCache()
+                    routeDao.deactivateAllRoutes()
+                    routeDao.insertRoute(entity)
+                    loadedSourcePath = targetFile.absolutePath
+                    loadedSourceLength = targetFile.length()
+                    loadedSourceLastModified = targetFile.lastModified()
+                    _activeRouteData.value = finalRoute
+                    preferencesManager.setActiveRouteId(finalRoute.id)
+                } else {
+                    routeDao.insertRoute(entity)
+                }
 
                 logInfo(
                     "Successfully imported & activated '${finalRoute.fileName}' " +
@@ -411,6 +423,31 @@ class RouteRepository(
         loadRouteById(routeId)
     }
 
+    suspend fun clearActiveRoute() = withContext(Dispatchers.IO) {
+        ChainageMatcher.clearCache()
+        routeDao.deactivateAllRoutes()
+        loadedSourcePath = null
+        loadedSourceLength = -1L
+        loadedSourceLastModified = -1L
+        _activeRouteData.value = null
+        preferencesManager.setActiveRouteId(null)
+    }
+
+    suspend fun loadRouteDataPreview(routeId: String): RouteData? = withContext(Dispatchers.IO) {
+        val entity = routeDao.getRouteById(routeId) ?: return@withContext null
+        val filePath = entity.localFilePath ?: return@withContext null
+        val file = File(filePath)
+        if (!file.exists() || file.length() == 0L) return@withContext null
+        runCatching {
+            val parsed = KmzParser.parse(file, entity.fileName)
+            parsed.copy(
+                id = entity.id,
+                name = entity.name.ifBlank { parsed.name },
+                fileName = entity.fileName.ifBlank { parsed.fileName }
+            )
+        }.getOrNull()
+    }
+
     suspend fun deleteRoute(routeId: String) = withContext(Dispatchers.IO) {
         val entity = routeDao.getRouteById(routeId)
         if (entity?.localFilePath != null) {
@@ -446,7 +483,9 @@ class RouteRepository(
 
     suspend fun importRouteFromUrl(
         rawUrl: String,
-        httpClient: okhttp3.OkHttpClient = com.example.parser.KmlUrlImporter.defaultClient
+        httpClient: okhttp3.OkHttpClient = com.example.parser.KmlUrlImporter.defaultClient,
+        activateImmediately: Boolean = true,
+        forceNewId: Boolean = false
     ): Result<RouteData> = withContext(Dispatchers.IO) {
         val payload = try {
             logInfo("Starting KMZ/KML import from URL: '$rawUrl'")
@@ -459,11 +498,19 @@ class RouteRepository(
         return@withContext importRouteFromBytes(
             bytes = payload.bytes,
             fileName = payload.resolvedFileName,
-            displayName = payload.suggestedDisplayName.orEmpty()
+            displayName = payload.suggestedDisplayName.orEmpty(),
+            activateImmediately = activateImmediately,
+            forceNewId = forceNewId
         )
     }
 
-    suspend fun importRouteFromBytes(bytes: ByteArray, fileName: String, displayName: String): Result<RouteData> = withContext(Dispatchers.IO) {
+    suspend fun importRouteFromBytes(
+        bytes: ByteArray,
+        fileName: String,
+        displayName: String,
+        activateImmediately: Boolean = true,
+        forceNewId: Boolean = false
+    ): Result<RouteData> = withContext(Dispatchers.IO) {
         importMutex.withLock {
             var tempFile: File? = null
             try {
@@ -493,8 +540,12 @@ class RouteRepository(
                 }
 
                 val existingRoutes = routeDao.getAllRoutes().firstOrNull().orEmpty()
-                val existingSameFile = existingRoutes.firstOrNull {
-                    it.fileName.equals(fileName, ignoreCase = true)
+                val existingSameFile = if (forceNewId) {
+                    null
+                } else {
+                    existingRoutes.firstOrNull {
+                        it.fileName.equals(fileName, ignoreCase = true)
+                    }
                 }
                 val effectiveRouteId = existingSameFile?.id ?: parsedRoute.id
 
@@ -528,18 +579,22 @@ class RouteRepository(
                     minLng = finalRoute.bounds.minLng,
                     maxLng = finalRoute.bounds.maxLng,
                     importedAt = finalRoute.importedAt,
-                    isActive = true,
+                    isActive = activateImmediately,
                     localFilePath = targetFile.absolutePath
                 )
 
-                ChainageMatcher.clearCache()
-                routeDao.deactivateAllRoutes()
-                routeDao.insertRoute(entity)
-                loadedSourcePath = targetFile.absolutePath
-                loadedSourceLength = targetFile.length()
-                loadedSourceLastModified = targetFile.lastModified()
-                _activeRouteData.value = finalRoute
-                preferencesManager.setActiveRouteId(finalRoute.id)
+                if (activateImmediately) {
+                    ChainageMatcher.clearCache()
+                    routeDao.deactivateAllRoutes()
+                    routeDao.insertRoute(entity)
+                    loadedSourcePath = targetFile.absolutePath
+                    loadedSourceLength = targetFile.length()
+                    loadedSourceLastModified = targetFile.lastModified()
+                    _activeRouteData.value = finalRoute
+                    preferencesManager.setActiveRouteId(finalRoute.id)
+                } else {
+                    routeDao.insertRoute(entity)
+                }
 
                 logInfo(
                     "Successfully imported & activated '${finalRoute.fileName}' " +

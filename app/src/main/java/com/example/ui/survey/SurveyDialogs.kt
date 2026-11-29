@@ -101,7 +101,7 @@ fun NewSurveyConfigDialog(
 ) {
     val colors = rememberSurveyThemeColors()
 
-    var highwayName by remember { mutableStateOf(initialHighwayName.ifBlank { "NH-44" }) }
+    var highwayName by remember { mutableStateOf(initialHighwayName) }
     var surveyName by remember { mutableStateOf("Survey ${SimpleDateFormat("dd-MMM HH:mm", Locale.US).format(Date())}") }
     var projectName by remember { mutableStateOf(initialProjectName) }
     var roadNumber by remember { mutableStateOf("") }
@@ -114,7 +114,7 @@ fun NewSurveyConfigDialog(
     var isLaneDropdownOpen by remember { mutableStateOf(false) }
 
     // Starting & Ending Chainage
-    var startChainageInput by remember { mutableStateOf("190+000") }
+    var startChainageInput by remember { mutableStateOf("") }
     var endingChainageInput by remember { mutableStateOf("") }
     var selectedDirection by remember { mutableStateOf(SurveyDirection.INCREASING) }
 

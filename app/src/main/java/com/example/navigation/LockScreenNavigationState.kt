@@ -10,6 +10,7 @@ import com.example.model.DirectionDetectionState
 import com.example.model.GeoPoint
 import com.example.model.HomeScreensaverSettings
 import com.example.model.KmStoneAlertSettings
+import com.example.model.KmzManualCalibration
 import com.example.model.MatchConfidence
 import com.example.model.NavigationNotificationSettings
 import com.example.model.ProjectProfile
@@ -66,6 +67,7 @@ object CtecsNavigationTelemetryHub {
                 val directionPrefs = prefsManager.getInitialSmartDirectionPreferences()
                 val cam = prefsManager.getInitialCameraSettings()
                 val overlay = prefsManager.getInitialOverlayConfig()
+                val calibrations = prefsManager.getInitialKmzCalibrations()
 
                 _projectProfile.value = profile
                 _screensaverSettings.value = screensaver
@@ -73,6 +75,7 @@ object CtecsNavigationTelemetryHub {
                 _widgetSettings.value = widgets
                 _kmStoneAlertSettings.value = alerts
                 _directionPreferences.value = directionPrefs
+                _kmzCalibrations.value = calibrations
                 _is24HourFormat.value = cam.is24HourFormat
                 if (_locationName.value.isBlank() && overlay.lastDetectedLocationName.isNotBlank()) {
                     _locationName.value = overlay.lastDetectedLocationName
@@ -141,6 +144,9 @@ object CtecsNavigationTelemetryHub {
     private val _directionPreferences = MutableStateFlow(SmartDirectionPreferences())
     val directionPreferences: StateFlow<SmartDirectionPreferences> = _directionPreferences.asStateFlow()
 
+    private val _kmzCalibrations = MutableStateFlow<Map<String, KmzManualCalibration>>(emptyMap())
+    val kmzCalibrations: StateFlow<Map<String, KmzManualCalibration>> = _kmzCalibrations.asStateFlow()
+
     fun updateTelemetry(
         matchResult: ChainageMatchResult? = null,
         routeData: RouteData? = _activeRoute.value,
@@ -154,7 +160,8 @@ object CtecsNavigationTelemetryHub {
         isCameraOrSurveyRecording: Boolean? = null,
         is24HourFormat: Boolean? = null,
         directionState: SmartDirectionState? = null,
-        directionPreferences: SmartDirectionPreferences? = null
+        directionPreferences: SmartDirectionPreferences? = null,
+        kmzCalibrations: Map<String, KmzManualCalibration>? = null
     ) {
         if (matchResult != null) {
             _matchResult.value = matchResult
@@ -172,6 +179,7 @@ object CtecsNavigationTelemetryHub {
         if (is24HourFormat != null) _is24HourFormat.value = is24HourFormat
         if (directionState != null) _directionState.value = directionState
         if (directionPreferences != null) _directionPreferences.value = directionPreferences
+        if (kmzCalibrations != null) _kmzCalibrations.value = kmzCalibrations
     }
 
     fun setServiceRunning(running: Boolean, note: String? = null) {

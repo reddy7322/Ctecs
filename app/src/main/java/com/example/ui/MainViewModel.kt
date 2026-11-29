@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -83,6 +84,7 @@ enum class AppTab(val label: String) {
     HOME("Home"),
     CAMERA("Camera"),
     PHOTOS("Photos"),
+    PROJECTS("Projects"),
     ROUTES("Routes"),
     SURVEY("Survey"),
     HIGHWAY_TOOLS("Tools"),
@@ -132,6 +134,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val surveyRepository = com.example.survey.data.SurveyRepository(db.surveyDao(), viewModelScope)
     val surveyManager = com.example.survey.engine.SurveyManager(application, surveyRepository, viewModelScope)
+
+    // Centralized Project Management System (Single Source of Truth)
+    val centralizedProjectRepository = com.example.data.CentralizedProjectRepository.createDefault(application)
+    val projectPackageBackupManager = com.example.backup.ProjectPackageBackupManager(
+        context = application,
+        db = db,
+        projectRepository = centralizedProjectRepository
+    )
+
+    val managedProjects: StateFlow<List<com.example.model.ManagedProject>> =
+        centralizedProjectRepository.projects
+    val activeManagedProject: StateFlow<com.example.model.ManagedProject?> =
+        centralizedProjectRepository.activeProject
+
+    private val _selectedProjectDashboardId = MutableStateFlow<String?>(null)
+    val selectedProjectDashboardId: StateFlow<String?> = _selectedProjectDashboardId.asStateFlow()
+
+    private val _selectedProjectDashboardSection = MutableStateFlow<com.example.model.ProjectDashboardSection?>(null)
+    val selectedProjectDashboardSection: StateFlow<com.example.model.ProjectDashboardSection?> =
+        _selectedProjectDashboardSection.asStateFlow()
+
+    val allSmartActivities: StateFlow<List<com.example.data.SmartActivityEntity>> =
+        db.smartActivityDao().getAllActivities().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val allDailyProjectReports: StateFlow<List<com.example.data.DailyProjectReportEntity>> =
+        db.dailyReportRecordDao().getAllReports().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val allSurveySessions: StateFlow<List<com.example.survey.data.SurveySessionEntity>> =
+        db.surveyDao().getAllSessions().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
 
     // Interrupted Survey Launch Check
     private val _interruptedSurveySession = MutableStateFlow<com.example.survey.model.SurveySession?>(null)
@@ -291,6 +334,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Route State
     val activeRouteData: StateFlow<RouteData?> = routeRepository.activeRouteData
     val allRoutes: StateFlow<List<RouteEntity>> = routeRepository.allRoutes.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+    val activeProjectRoutes: StateFlow<List<RouteEntity>> = combine(allRoutes, activeManagedProject) { routes, activeProj ->
+        if (activeProj == null) {
+            routes
+        } else {
+            val allowed = activeProj.associatedRouteIds.toSet()
+            routes.filter { it.id in allowed }
+        }
+    }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -1461,6 +1516,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferencesManager.launchSafeEdit {
             preferencesManager.updateSelectedAlignmentId(alignmentId)
         }
+        activeManagedProject.value?.let { currentProj ->
+            centralizedProjectRepository.updateProject(
+                currentProj.copy(selectedAlignmentId = alignmentId)
+            )
+        }
     }
 
     private val effectiveRouteFlow: Flow<RouteData?> = combine(activeRouteData, selectedAlignmentId) { route, selectedAlignId ->
@@ -1536,6 +1596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         _activeKmzCalibration.value = resolveActiveKmzCalibrationSnapshot(route, calibrations, match)
         _routeKmzCalibrationsList.value = resolveRouteKmzCalibrationsListSnapshot(route, calibrations)
+        CtecsNavigationTelemetryHub.updateTelemetry(kmzCalibrations = calibrations)
     }
 
     val calibrationSuggestionState: StateFlow<com.example.model.KmzCalibrationSuggestion> = combine(
@@ -1571,70 +1632,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         route: RouteData,
         calibrations: Map<String, KmzManualCalibration>
     ): ChainageMatchResult {
-        val calEval = KmzCalibrationEngine.evaluateAndApply(
-            rawChainage = rawKmzChainage,
-            distanceAlongAlignmentMetres = kmzMatch.distanceAlongAlignmentMetres,
-            routeData = route,
-            calibrations = calibrations,
-            matchedAlignmentId = kmzMatch.matchedAlignmentId,
-            matchedAlignmentName = kmzMatch.matchedAlignmentName
-        )
-
-        // When crossing the ±2,000 m calibration coverage boundary on the same alignment,
-        // allow seamless transition back to original KMZ chainage without holding the calibrated anchor.
-        val isBoundaryTransition = calEval.status == KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE &&
-            (calEval.distanceFromAnchorMetres ?: Double.MAX_VALUE) <= 5_000.0 &&
-            kmzMatch.offsetMetres <= ChainageMatcher.DEFAULT_MAX_MATCH_OFFSET_METRES &&
-            kmzMatch.gpsAccuracy <= 25.0f
-
-        val effectiveMatch = if (isBoundaryTransition && kmzMatch.isUncertain) {
-            kmzMatch.copy(
-                isUncertain = false,
-                confidence = if (kmzMatch.offsetMetres <= ChainageMatcher.DEFAULT_HIGH_CONFIDENCE_OFFSET_METRES &&
-                    kmzMatch.gpsAccuracy <= ChainageMatcher.DEFAULT_MAX_GPS_ACCURACY_METRES
-                ) {
-                    com.example.model.MatchConfidence.HIGH
-                } else {
-                    com.example.model.MatchConfidence.MEDIUM
-                }
-            )
+        val normalizedMatch = if (kmzMatch.rawUncorrectedChainage == null) {
+            kmzMatch.copy(rawUncorrectedChainage = rawKmzChainage)
         } else {
             kmzMatch
         }
-
-        return if (calEval.isCalibratedOutputActive && calEval.calibration != null) {
-            effectiveMatch.copy(
-                chainage = calEval.outputChainage,
-                source = ChainageSource.CUSTOM_CORRECTION,
-                rawUncorrectedChainage = rawKmzChainage,
-                correctionPointInfo = calEval.statusMessage,
-                statusMessage = calEval.statusMessage,
-                manualCalibrationAnchorMetres = calEval.calibration.manualReferenceMetres,
-                manualCalibrationOffsetMetres = calEval.appliedOffsetMetres,
-                calibrationValidationStatus = calEval.status.name,
-                calibrationValidationReason = calEval.statusMessage,
-                calibrationAttemptedOffsetMetres = calEval.calibration.offsetMetres,
-                distanceFromCalibrationAnchorMetres = calEval.distanceFromAnchorMetres
-            )
-        } else {
-            effectiveMatch.copy(
-                chainage = rawKmzChainage,
-                source = ChainageSource.KMZ,
-                rawUncorrectedChainage = rawKmzChainage,
-                correctionPointInfo = calEval.statusMessage.takeIf { calEval.status != KmzCalibrationCoverageStatus.NOT_CALIBRATED },
-                statusMessage = if (calEval.status == KmzCalibrationCoverageStatus.NOT_CALIBRATED) {
-                    effectiveMatch.statusMessage
-                } else {
-                    calEval.statusMessage
-                },
-                manualCalibrationAnchorMetres = calEval.calibration?.manualReferenceMetres,
-                manualCalibrationOffsetMetres = 0L,
-                calibrationValidationStatus = calEval.status.name,
-                calibrationValidationReason = calEval.statusMessage,
-                calibrationAttemptedOffsetMetres = calEval.calibration?.offsetMetres,
-                distanceFromCalibrationAnchorMetres = calEval.distanceFromAnchorMetres
-            )
-        }
+        return KmzCalibrationEngine.applyCalibrationToMatchResult(
+            kmzMatch = normalizedMatch,
+            routeData = route,
+            calibrations = calibrations
+        )
     }
 
     private fun maybePersistLastReliableSnapshot(route: RouteData, result: ChainageMatchResult) {
@@ -2364,7 +2371,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             locationTracker.locationState.collect { state ->
                 val pt = state.point
                 if (pt != null) {
-                    surveyManager.processLocationUpdate(pt, state.accuracy, state.speed ?: 0f, state.bearing ?: 0f)
+                    val syncedMatch = liveMatchResult.value
+                    val centralizedMetres = syncedMatch.chainage?.metres?.takeIf {
+                        syncedMatch.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                            !syncedMatch.isUncertain &&
+                            (syncedMatch.source == ChainageSource.CUSTOM_CORRECTION ||
+                                syncedMatch.source == ChainageSource.KMZ ||
+                                syncedMatch.source == ChainageSource.MANUAL)
+                    }
+                    surveyManager.processLocationUpdate(
+                        point = pt,
+                        accuracy = state.accuracy,
+                        speedMps = state.speed ?: 0f,
+                        bearing = state.bearing ?: 0f,
+                        centralizedChainageMetres = centralizedMetres
+                    )
                 }
             }
         }
@@ -2459,6 +2480,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(1_500L)
             photoRepository.syncMediaFilesFromStorage()
+        }
+
+        // Initialize Centralized Project Management (non-destructive migration + active project restoration)
+        viewModelScope.launch {
+            initializeCentralizedProjects()
         }
 
         // Seed initial persisted signatures so initial load/recomposition never triggers spurious save animations
@@ -2951,6 +2977,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             put(recordKey, calibration)
         }.toMap()
         _kmzCalibrationsMap.value = updatedMap
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
@@ -3080,6 +3107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             put(newKey, edited)
         }.toMap()
         _kmzCalibrationsMap.value = updatedMap
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
@@ -3135,6 +3163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val updatedMap = currentMap.toMap()
         _kmzCalibrationsMap.value = updatedMap
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.removeKmzCalibrationById(calibrationId)
@@ -3196,6 +3225,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val updatedMap = currentMap.toMap()
         _kmzCalibrationsMap.value = updatedMap
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.removeKmzCalibration(baseRoute.id, alignmentIdOverride)
@@ -3477,8 +3507,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 id = profile.highwayId,
                 name = profile.highwayId,
                 contractorName = profile.packageSection,
-                startChainage = profile.startChainage.ifBlank { "0+000" },
-                endChainage = profile.endChainage.ifBlank { "50+000" }
+                startChainage = profile.startChainage,
+                endChainage = profile.endChainage
             )
             smartHighwayRepository.saveProject(updated)
         }
@@ -4291,6 +4321,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = routeRepository.importRouteFromUri(uri, displayName)
                 if (result.isSuccess) {
                     val data = result.getOrNull()
+                    if (data != null) {
+                        activeManagedProject.value?.let { proj ->
+                            centralizedProjectRepository.attachRouteToProject(proj.id, data.id, setAsPrimary = true)
+                        }
+                    }
                     selectedAlignmentId.value = null
                     preferencesManager.updateSelectedAlignmentId(null)
                     lastCalculatedMatchResult = null
@@ -4354,6 +4389,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val result = routeRepository.importRouteFromUrl(trimmedUrl)
                 if (result.isSuccess) {
                     val data = result.getOrNull()
+                    if (data != null) {
+                        activeManagedProject.value?.let { proj ->
+                            centralizedProjectRepository.attachRouteToProject(
+                                projectId = proj.id,
+                                routeId = data.id,
+                                setAsPrimary = true,
+                                sourceUrl = trimmedUrl
+                            )
+                        }
+                    }
                     selectedAlignmentId.value = null
                     lastCalculatedMatchResult = null
                     progressionTracker.resetChainageFilter()
@@ -4396,6 +4441,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastCalculatedMatchResult = null
             progressionTracker.resetChainageFilter()
             routeRepository.setActiveRoute(id)
+            activeManagedProject.value?.let { proj ->
+                centralizedProjectRepository.attachRouteToProject(proj.id, id, setAsPrimary = true)
+            }
             _uiMessages.emit(UiMessage.Info("Active route updated"))
         }
     }
@@ -4406,8 +4454,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesManager.updateSelectedAlignmentId(null)
             lastCalculatedMatchResult = null
             progressionTracker.resetChainageFilter()
-            routeRepository.deleteRoute(id)
-            offlineMapSyncManager.deleteProjectOfflineData(getApplication(), id)
+            activeManagedProject.value?.let { proj ->
+                centralizedProjectRepository.removeRouteFromProject(proj.id, id)
+            }
+            val stillUsedByOther = centralizedProjectRepository.projects.value.any { it.associatedRouteIds.contains(id) }
+            if (!stillUsedByOther) {
+                routeRepository.deleteRoute(id)
+                offlineMapSyncManager.deleteProjectOfflineData(getApplication(), id)
+            } else if (activeRouteData.value?.id == id) {
+                val nextPrimary = activeManagedProject.value?.primaryRouteId
+                if (nextPrimary != null) routeRepository.setActiveRoute(nextPrimary) else routeRepository.clearActiveRoute()
+            }
             _routeImportStatus.value = null
             _routeImportError.value = null
             _uiMessages.emit(UiMessage.Info("Alignment removed"))
@@ -4928,6 +4985,694 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getShareBackupUri(item: BackupHistoryItem): Uri? {
         return settingsBackupManager.getShareUriForBackup(item.filePath)
+    }
+
+    // ====================================================
+    // CENTRALIZED PROJECT MANAGEMENT & PACKAGE BACKUP/RESTORE
+    // ====================================================
+    private val _isProjectBackupBusy = MutableStateFlow(false)
+    val isProjectBackupBusy: StateFlow<Boolean> = _isProjectBackupBusy.asStateFlow()
+
+    private val _projectBackupProgress = MutableStateFlow(0f)
+    val projectBackupProgress: StateFlow<Float> = _projectBackupProgress.asStateFlow()
+
+    private val _projectBackupStatusMessage = MutableStateFlow<String?>(null)
+    val projectBackupStatusMessage: StateFlow<String?> = _projectBackupStatusMessage.asStateFlow()
+
+    private val _lastProjectExportReport = MutableStateFlow<com.example.backup.ProjectExportReport?>(null)
+    val lastProjectExportReport: StateFlow<com.example.backup.ProjectExportReport?> = _lastProjectExportReport.asStateFlow()
+
+    private val _pendingProjectImportPreview = MutableStateFlow<com.example.backup.ProjectImportPreview?>(null)
+    val pendingProjectImportPreview: StateFlow<com.example.backup.ProjectImportPreview?> = _pendingProjectImportPreview.asStateFlow()
+
+    private val _lastProjectImportReport = MutableStateFlow<com.example.backup.ProjectImportReport?>(null)
+    val lastProjectImportReport: StateFlow<com.example.backup.ProjectImportReport?> = _lastProjectImportReport.asStateFlow()
+
+    fun openProjectManagement(
+        projectId: String? = null,
+        section: com.example.model.ProjectDashboardSection? = null
+    ) {
+        _selectedProjectDashboardId.value = projectId
+        _selectedProjectDashboardSection.value = if (projectId != null) section else null
+        setTab(AppTab.PROJECTS)
+    }
+
+    fun openProjectDashboard(
+        projectId: String,
+        section: com.example.model.ProjectDashboardSection? = null
+    ) {
+        _selectedProjectDashboardId.value = projectId
+        _selectedProjectDashboardSection.value = section
+    }
+
+    fun selectProjectDashboardSection(section: com.example.model.ProjectDashboardSection?) {
+        _selectedProjectDashboardSection.value = section
+    }
+
+    fun closeProjectDashboard() {
+        _selectedProjectDashboardSection.value = null
+        _selectedProjectDashboardId.value = null
+    }
+
+    fun getRoutesForProject(
+        project: com.example.model.ManagedProject,
+        all: List<RouteEntity> = allRoutes.value
+    ): List<RouteEntity> {
+        val allowed = project.associatedRouteIds.toSet()
+        return all.filter { it.id in allowed }
+            .sortedWith(compareByDescending<RouteEntity> { it.id == project.primaryRouteId }.thenByDescending { it.importedAt })
+    }
+
+    private fun syncActiveProjectCalibrations(calibrations: Map<String, KmzManualCalibration>) {
+        val active = activeManagedProject.value ?: return
+        centralizedProjectRepository.updateCalibrations(active.id, calibrations)
+    }
+
+    private fun captureLiveStateIntoActiveProject() {
+        val current = activeManagedProject.value ?: return
+        val liveDir = _smartDirectionPreferences.value
+        val liveCam = cameraSettings.value
+        val liveOverlay = overlayConfig.value
+        val liveProfile = _projectProfile.value
+        val updated = current.copy(
+            selectedAlignmentId = selectedAlignmentId.value,
+            calibrations = _kmzCalibrationsMap.value,
+            gpsDirectionConfig = current.gpsDirectionConfig.copy(
+                gpsAccuracyThresholdMeters = liveCam.gpsAccuracyThresholdMeters,
+                routeMatchingRadiusMeters = liveCam.routeMatchingRadiusMeters,
+                directionControlMode = liveDir.controlMode,
+                manualSide = liveDir.normalizedManualSide ?: current.gpsDirectionConfig.manualSide,
+                alignmentDirectionConvention = liveDir.alignmentConvention,
+                voiceDirectionAnnouncementsEnabled = liveDir.voiceDirectionAnnouncementsEnabled
+            ),
+            cameraConfig = current.cameraConfig.copy(
+                showProjectInfo = liveOverlay.showProjectInfo,
+                showChainage = liveOverlay.showChainage,
+                defaultRoadSide = liveProfile.roadSide.label,
+                defaultLane = liveProfile.lane,
+                defaultWorkType = liveProfile.workType,
+                defaultActivity = liveProfile.activity,
+                defaultSubActivity = liveProfile.subActivity,
+                customDescription = liveProfile.customDescription,
+                separator = liveProfile.separator
+            )
+        )
+        centralizedProjectRepository.updateProject(updated)
+    }
+
+    suspend fun initializeCentralizedProjects() {
+        smartHighwayRepository.purgeLegacyAutoSeededProject()
+        val existingRoutes = db.routeDao().getAllRoutes().first()
+        val highwayProjects = db.highwayProjectDao().getAllProjects().first()
+        val activeRouteId = activeRouteData.value?.id ?: existingRoutes.firstOrNull { it.isActive }?.id
+        val active = centralizedProjectRepository.migrateLegacyIfNeeded(
+            currentProfile = _projectProfile.value,
+            definedProjects = definedProjects.value,
+            highwayProjects = highwayProjects,
+            existingRoutes = existingRoutes,
+            activeRouteId = activeRouteId,
+            existingCalibrations = _kmzCalibrationsMap.value,
+            smartDirectionPrefs = _smartDirectionPreferences.value,
+            cameraSettings = cameraSettings.value,
+            overlayConfig = overlayConfig.value
+        )
+        if (active != null) {
+            applyManagedProjectToRuntime(active)
+        } else if (
+            _projectProfile.value.highwayId == "NH-48 Delhi-Mumbai Expressway" ||
+            _projectProfile.value.highwayId == "Default Highway Project"
+        ) {
+            val cleanProfile = _projectProfile.value.copy(
+                highwayId = "",
+                packageSection = "",
+                startChainage = "",
+                endChainage = ""
+            )
+            _projectProfile.value = cleanProfile
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateProjectProfile(cleanProfile)
+                preferencesManager.updateDefinedProjects(emptyList())
+            }
+        }
+    }
+
+    private suspend fun applyManagedProjectToRuntime(project: com.example.model.ManagedProject) {
+        // 1. Project profile & legacy definedProjects mirror
+        val nextProfile = project.toProjectProfile()
+        _projectProfile.value = nextProfile
+        preferencesManager.executeSafeEdit {
+            preferencesManager.updateProjectProfile(nextProfile)
+            preferencesManager.updateDefinedProjects(
+                centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+            )
+        }
+        syncProjectToRepository(nextProfile)
+
+        // 2. Project-isolated KMZ/KML alignment
+        val primaryId = project.primaryRouteId
+            ?: project.associatedRouteIds.firstOrNull()
+        selectedAlignmentId.value = project.selectedAlignmentId
+        preferencesManager.executeSafeEdit {
+            preferencesManager.updateSelectedAlignmentId(project.selectedAlignmentId)
+        }
+        lastCalculatedMatchResult = null
+        progressionTracker.resetChainageFilter()
+        ChainageMatcher.resetJumpValidationState()
+
+        if (!primaryId.isNullOrBlank()) {
+            routeRepository.setActiveRoute(primaryId)
+        } else {
+            routeRepository.clearActiveRoute()
+        }
+
+        // 3. Project-isolated manual KMZ calibrations (zero cross-project bleed!)
+        _kmzCalibrationsMap.value = project.calibrations
+        preferencesManager.executeSafeEdit {
+            preferencesManager.saveAllKmzCalibrations(project.calibrations)
+        }
+
+        // 4. Project-specific GPS & Direction configuration
+        val gpsCfg = project.gpsDirectionConfig
+        val nextDirPrefs = _smartDirectionPreferences.value.copy(
+            controlMode = gpsCfg.directionControlMode,
+            manualOverrideSide = gpsCfg.manualSide,
+            alignmentConvention = gpsCfg.alignmentDirectionConvention,
+            voiceDirectionAnnouncementsEnabled = gpsCfg.voiceDirectionAnnouncementsEnabled
+        )
+        _smartDirectionPreferences.value = nextDirPrefs
+        preferencesManager.executeSafeEdit {
+            preferencesManager.updateSmartDirectionPreferences(nextDirPrefs)
+            preferencesManager.updateCameraSettings(
+                cameraSettings.value.copy(
+                    gpsAccuracyThresholdMeters = gpsCfg.gpsAccuracyThresholdMeters,
+                    routeMatchingRadiusMeters = gpsCfg.routeMatchingRadiusMeters
+                )
+            )
+            preferencesManager.updateOverlayConfig(
+                overlayConfig.value.copy(
+                    showProjectInfo = project.cameraConfig.showProjectInfo,
+                    showChainage = project.cameraConfig.showChainage
+                )
+            )
+        }
+
+        // 5. Recompute live chainage match against the newly active project's alignment & calibrations
+        val activeRoute = activeRouteData.value?.let { r ->
+            project.selectedAlignmentId?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
+        }
+        val refreshedMatch = computeAutoMatchForState(
+            loc = locationTracker.locationState.value,
+            route = activeRoute,
+            calibrations = project.calibrations
+        )
+        _autoMatchStateFlow.value = refreshedMatch
+        syncKmzCalibrationDerivedState(activeRoute, project.calibrations, refreshedMatch)
+        CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+    }
+
+    suspend fun activateManagedProjectSync(projectId: String): com.example.model.ManagedProject? {
+        if (activeManagedProject.value?.id != projectId) {
+            captureLiveStateIntoActiveProject()
+        }
+        val activated = centralizedProjectRepository.activateProject(projectId) ?: return null
+        applyManagedProjectToRuntime(activated)
+        return activated
+    }
+
+    fun activateManagedProject(projectId: String) {
+        viewModelScope.launch {
+            val activated = activateManagedProjectSync(projectId)
+            if (activated != null) {
+                showToast("Active project: ${activated.name}", ToastType.SUCCESS)
+                _uiMessages.emit(UiMessage.Success("Activated project '${activated.name}'"))
+            }
+        }
+    }
+
+    suspend fun createManagedProjectSync(
+        project: com.example.model.ManagedProject,
+        activateImmediately: Boolean = false
+    ): com.example.model.ManagedProject {
+        if (activateImmediately) {
+            captureLiveStateIntoActiveProject()
+        }
+        val created = centralizedProjectRepository.createProject(project, activateImmediately = activateImmediately)
+        if (created.isActive) {
+            applyManagedProjectToRuntime(created)
+        } else {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateDefinedProjects(
+                    centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+                )
+            }
+        }
+        return created
+    }
+
+    fun createManagedProject(
+        project: com.example.model.ManagedProject,
+        activateImmediately: Boolean = false,
+        onCreated: ((com.example.model.ManagedProject) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val created = createManagedProjectSync(project, activateImmediately)
+            showToast("Created project '${created.name}'", ToastType.SUCCESS)
+            onCreated?.invoke(created)
+        }
+    }
+
+    suspend fun updateManagedProjectSync(updated: com.example.model.ManagedProject): com.example.model.ManagedProject {
+        val saved = centralizedProjectRepository.updateProject(updated)
+        if (saved.isActive) {
+            applyManagedProjectToRuntime(saved)
+        } else {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateDefinedProjects(
+                    centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+                )
+            }
+        }
+        return saved
+    }
+
+    fun updateManagedProject(updated: com.example.model.ManagedProject, silent: Boolean = false) {
+        viewModelScope.launch {
+            val saved = updateManagedProjectSync(updated)
+            if (!silent) {
+                showToast("Saved '${saved.name}'", ToastType.SETTINGS_SAVED)
+            }
+        }
+    }
+
+    fun archiveManagedProject(projectId: String, archived: Boolean) {
+        viewModelScope.launch {
+            val wasActive = activeManagedProject.value?.id == projectId
+            if (wasActive && archived) {
+                captureLiveStateIntoActiveProject()
+            }
+            val updated = centralizedProjectRepository.setArchived(projectId, archived)
+            if (wasActive && archived) {
+                centralizedProjectRepository.activeProject.value?.let { nextActive ->
+                    applyManagedProjectToRuntime(nextActive)
+                }
+            }
+            if (updated != null) {
+                showToast(
+                    if (archived) "Archived '${updated.name}'" else "Restored '${updated.name}'",
+                    ToastType.INFO
+                )
+            }
+        }
+    }
+
+    suspend fun deleteManagedProjectSync(projectId: String): Boolean {
+        val target = centralizedProjectRepository.getProjectById(projectId) ?: return false
+        val wasActive = target.isActive
+        val deleted = centralizedProjectRepository.deleteProject(projectId)
+        if (!deleted) return false
+
+        // Clean up orphaned KMZ routes exclusively owned by the deleted project
+        val remainingProjects = centralizedProjectRepository.projects.value
+        val stillReferencedRouteIds = remainingProjects.flatMap { it.associatedRouteIds }.toSet()
+        target.associatedRouteIds.forEach { rid ->
+            if (rid !in stillReferencedRouteIds) {
+                routeRepository.deleteRoute(rid)
+                offlineMapSyncManager.deleteProjectOfflineData(getApplication(), rid)
+            }
+        }
+
+        if (_selectedProjectDashboardId.value == projectId) {
+            closeProjectDashboard()
+        }
+
+        smartHighwayRepository.deleteProjectById(target.id)
+        if (target.name.isNotBlank()) {
+            smartHighwayRepository.deleteProjectById(target.name)
+        }
+
+        if (wasActive) {
+            val nextActive = centralizedProjectRepository.activeProject.value
+            if (nextActive != null) {
+                applyManagedProjectToRuntime(nextActive)
+            } else {
+                val clearedProfile = _projectProfile.value.copy(
+                    highwayId = "",
+                    packageSection = "",
+                    startChainage = "",
+                    endChainage = ""
+                )
+                _projectProfile.value = clearedProfile
+                routeRepository.clearActiveRoute()
+                _kmzCalibrationsMap.value = emptyMap()
+                preferencesManager.executeSafeEdit {
+                    preferencesManager.updateProjectProfile(clearedProfile)
+                    preferencesManager.saveAllKmzCalibrations(emptyMap())
+                }
+                syncKmzCalibrationDerivedState(null, emptyMap())
+            }
+        }
+        preferencesManager.executeSafeEdit {
+            preferencesManager.updateDefinedProjects(remainingProjects.map { it.toDefinedProject() })
+        }
+        return true
+    }
+
+    fun deleteManagedProject(projectId: String) {
+        viewModelScope.launch {
+            val name = centralizedProjectRepository.getProjectById(projectId)?.name ?: "Project"
+            if (deleteManagedProjectSync(projectId)) {
+                showToast("Deleted '$name'", ToastType.INFO)
+            }
+        }
+    }
+
+    fun importAlignmentForProject(
+        projectId: String,
+        uri: Uri,
+        displayName: String,
+        onComplete: ((Result<RouteData>) -> Unit)? = null
+    ) {
+        if (_isImportingRoute.value) {
+            showToast("Import already in progress...", ToastType.INFO)
+            return
+        }
+        viewModelScope.launch {
+            _isImportingRoute.value = true
+            _routeImportError.value = null
+            _routeImportStatus.value = "Importing & parsing $displayName..."
+            try {
+                val isTargetActive = activeManagedProject.value?.id == projectId
+                val result = routeRepository.importRouteFromUri(
+                    uri = uri,
+                    displayName = displayName,
+                    activateImmediately = isTargetActive,
+                    forceNewId = true
+                )
+                if (result.isSuccess) {
+                    val data = result.getOrThrow()
+                    centralizedProjectRepository.attachRouteToProject(
+                        projectId = projectId,
+                        routeId = data.id,
+                        setAsPrimary = true
+                    )
+                    if (isTargetActive) {
+                        selectedAlignmentId.value = null
+                        preferencesManager.updateSelectedAlignmentId(null)
+                        lastCalculatedMatchResult = null
+                        progressionTracker.resetChainageFilter()
+                    }
+                    val msg = "Imported '${data.fileName}' (${data.markers.size} markers)"
+                    _routeImportStatus.value = msg
+                    showToast(msg, ToastType.SUCCESS)
+                } else {
+                    val err = result.exceptionOrNull()?.message ?: "Import failed"
+                    _routeImportStatus.value = null
+                    _routeImportError.value = err
+                    showToast("Import failed: $err", ToastType.ERROR)
+                }
+                onComplete?.invoke(result)
+            } finally {
+                _isImportingRoute.value = false
+            }
+        }
+    }
+
+    fun importAlignmentUrlForProject(
+        projectId: String,
+        rawUrl: String,
+        onComplete: ((Result<RouteData>) -> Unit)? = null
+    ) {
+        val trimmedUrl = rawUrl.trim()
+        if (trimmedUrl.isEmpty()) {
+            _routeImportError.value = "Please enter a Google My Maps or direct KML/KMZ URL."
+            showToast("Please enter a valid KML or My Maps URL", ToastType.ERROR)
+            return
+        }
+        if (_isImportingRoute.value) {
+            showToast("Import already in progress...", ToastType.INFO)
+            return
+        }
+        viewModelScope.launch {
+            _isImportingRoute.value = true
+            _routeImportError.value = null
+            _routeImportStatus.value = "Downloading & parsing KML/KMZ URL..."
+            try {
+                val isTargetActive = activeManagedProject.value?.id == projectId
+                val result = routeRepository.importRouteFromUrl(
+                    rawUrl = trimmedUrl,
+                    activateImmediately = isTargetActive,
+                    forceNewId = true
+                )
+                if (result.isSuccess) {
+                    val data = result.getOrThrow()
+                    centralizedProjectRepository.attachRouteToProject(
+                        projectId = projectId,
+                        routeId = data.id,
+                        setAsPrimary = true,
+                        sourceUrl = trimmedUrl
+                    )
+                    if (isTargetActive) {
+                        selectedAlignmentId.value = null
+                        preferencesManager.updateSelectedAlignmentId(null)
+                        lastCalculatedMatchResult = null
+                        progressionTracker.resetChainageFilter()
+                    }
+                    val msg = "Imported '${data.name}' (${data.markers.size} markers)"
+                    _routeImportStatus.value = msg
+                    showToast(msg, ToastType.SUCCESS)
+                } else {
+                    val err = result.exceptionOrNull()?.message ?: "URL import failed"
+                    _routeImportStatus.value = null
+                    _routeImportError.value = err
+                    showToast("URL import failed: $err", ToastType.ERROR)
+                }
+                onComplete?.invoke(result)
+            } finally {
+                _isImportingRoute.value = false
+            }
+        }
+    }
+
+    fun replaceAlignmentForProject(
+        projectId: String,
+        oldRouteId: String,
+        uri: Uri,
+        displayName: String,
+        onComplete: ((Result<RouteData>) -> Unit)? = null
+    ) {
+        if (_isImportingRoute.value) {
+            showToast("Import already in progress...", ToastType.INFO)
+            return
+        }
+        viewModelScope.launch {
+            _isImportingRoute.value = true
+            _routeImportError.value = null
+            _routeImportStatus.value = "Validating replacement alignment $displayName..."
+            try {
+                val isTargetActive = activeManagedProject.value?.id == projectId
+                val result = routeRepository.importRouteFromUri(
+                    uri = uri,
+                    displayName = displayName,
+                    activateImmediately = isTargetActive,
+                    forceNewId = true
+                )
+                if (result.isSuccess) {
+                    val newData = result.getOrThrow()
+                    val updatedProj = centralizedProjectRepository.replaceRouteInProject(
+                        projectId = projectId,
+                        oldRouteId = oldRouteId,
+                        newRouteId = newData.id
+                    )
+                    val stillReferenced = centralizedProjectRepository.projects.value
+                        .any { it.associatedRouteIds.contains(oldRouteId) }
+                    if (!stillReferenced) {
+                        routeRepository.deleteRoute(oldRouteId)
+                        offlineMapSyncManager.deleteProjectOfflineData(getApplication(), oldRouteId)
+                    }
+                    if (isTargetActive && updatedProj != null) {
+                        applyManagedProjectToRuntime(updatedProj)
+                    }
+                    val msg = "Replaced alignment with '${newData.fileName}' (${newData.markers.size} markers)"
+                    _routeImportStatus.value = msg
+                    showToast(msg, ToastType.SUCCESS)
+                } else {
+                    val err = result.exceptionOrNull()?.message ?: "Replacement failed"
+                    _routeImportStatus.value = null
+                    _routeImportError.value = err
+                    showToast("Replacement failed: $err", ToastType.ERROR)
+                }
+                onComplete?.invoke(result)
+            } finally {
+                _isImportingRoute.value = false
+            }
+        }
+    }
+
+    fun setPrimaryAlignmentForProject(projectId: String, routeId: String) {
+        viewModelScope.launch {
+            val updated = centralizedProjectRepository.attachRouteToProject(
+                projectId = projectId,
+                routeId = routeId,
+                setAsPrimary = true
+            )
+            if (updated != null && activeManagedProject.value?.id == projectId) {
+                selectedAlignmentId.value = null
+                preferencesManager.updateSelectedAlignmentId(null)
+                lastCalculatedMatchResult = null
+                progressionTracker.resetChainageFilter()
+                routeRepository.setActiveRoute(routeId)
+                showToast("Primary alignment updated", ToastType.SUCCESS)
+            } else if (updated != null) {
+                showToast("Primary alignment set for '${updated.name}'", ToastType.INFO)
+            }
+        }
+    }
+
+    fun removeAlignmentFromProject(projectId: String, routeId: String) {
+        viewModelScope.launch {
+            val updated = centralizedProjectRepository.removeRouteFromProject(projectId, routeId)
+            val stillReferenced = centralizedProjectRepository.projects.value
+                .any { it.associatedRouteIds.contains(routeId) }
+            if (!stillReferenced) {
+                routeRepository.deleteRoute(routeId)
+                offlineMapSyncManager.deleteProjectOfflineData(getApplication(), routeId)
+            }
+            if (updated != null && activeManagedProject.value?.id == projectId) {
+                applyManagedProjectToRuntime(updated)
+            }
+            showToast("Alignment removed from project", ToastType.INFO)
+        }
+    }
+
+    fun upsertProjectRoute(projectId: String, route: com.example.model.ProjectRouteRecord) {
+        centralizedProjectRepository.upsertProjectRoute(projectId, route)
+        showToast("Saved route '${route.name}'", ToastType.SUCCESS)
+    }
+
+    fun deleteProjectRoute(projectId: String, routeRecordId: String) {
+        centralizedProjectRepository.deleteProjectRoute(projectId, routeRecordId)
+        showToast("Deleted route", ToastType.INFO)
+    }
+
+    fun upsertProjectRelatedLink(projectId: String, link: com.example.model.ProjectRelatedLink) {
+        centralizedProjectRepository.upsertRelatedLink(projectId, link)
+        showToast("Saved link '${link.title}'", ToastType.SUCCESS)
+    }
+
+    fun deleteProjectRelatedLink(projectId: String, linkId: String) {
+        centralizedProjectRepository.deleteRelatedLink(projectId, linkId)
+        showToast("Deleted link", ToastType.INFO)
+    }
+
+    fun exportManagedProjectToUri(projectId: String, outputUri: Uri) {
+        if (_isProjectBackupBusy.value) return
+        viewModelScope.launch {
+            if (activeManagedProject.value?.id == projectId) {
+                captureLiveStateIntoActiveProject()
+            }
+            _isProjectBackupBusy.value = true
+            _projectBackupProgress.value = 0.05f
+            _projectBackupStatusMessage.value = "Preparing project export..."
+            _lastProjectExportReport.value = null
+            try {
+                val res = projectPackageBackupManager.exportProjectToUri(
+                    projectId = projectId,
+                    outputUri = outputUri,
+                    onProgress = { p, msg ->
+                        _projectBackupProgress.value = p
+                        _projectBackupStatusMessage.value = msg
+                    }
+                )
+                if (res.isSuccess) {
+                    val report = res.getOrThrow()
+                    _lastProjectExportReport.value = report
+                    val msg = "Exported '${report.projectName}' (${report.counts.alignments} alignments, ${report.counts.calibrations} calibrations, ${report.counts.totalRecords} records)"
+                    showToast(msg, ToastType.SUCCESS)
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Project export failed"
+                    showToast(err, ToastType.ERROR)
+                }
+            } finally {
+                _isProjectBackupBusy.value = false
+                _projectBackupProgress.value = 0f
+                _projectBackupStatusMessage.value = null
+            }
+        }
+    }
+
+    fun inspectProjectBackupUri(uri: Uri, sourceLabel: String = "Selected Project Backup") {
+        if (_isProjectBackupBusy.value) return
+        viewModelScope.launch {
+            _isProjectBackupBusy.value = true
+            _projectBackupProgress.value = 0.35f
+            _projectBackupStatusMessage.value = "Validating ZIP manifest, SHA-256 checksums & KMZ files..."
+            _lastProjectImportReport.value = null
+            try {
+                val preview = projectPackageBackupManager.inspectProjectUri(uri, sourceLabel)
+                _pendingProjectImportPreview.value = preview
+                if (!preview.canImport) {
+                    showToast(preview.errors.firstOrNull() ?: "Invalid project backup package", ToastType.ERROR)
+                }
+            } finally {
+                _isProjectBackupBusy.value = false
+                _projectBackupProgress.value = 0f
+                _projectBackupStatusMessage.value = null
+            }
+        }
+    }
+
+    fun confirmProjectImport(conflictMode: com.example.backup.ProjectImportConflictMode) {
+        val preview = _pendingProjectImportPreview.value ?: return
+        if (_isProjectBackupBusy.value) return
+        viewModelScope.launch {
+            _isProjectBackupBusy.value = true
+            _projectBackupProgress.value = 0.1f
+            _projectBackupStatusMessage.value = "Restoring project package..."
+            try {
+                val report = projectPackageBackupManager.importProjectFromPreview(
+                    preview = preview,
+                    conflictMode = conflictMode,
+                    onProgress = { p, msg ->
+                        _projectBackupProgress.value = p
+                        _projectBackupStatusMessage.value = msg
+                    }
+                )
+                _pendingProjectImportPreview.value = null
+                _lastProjectImportReport.value = report
+                if (report.success) {
+                    // Refresh active project runtime ONLY if the updated project was already active
+                    if (activeManagedProject.value?.id == report.restoredProjectId) {
+                        centralizedProjectRepository.getProjectById(report.restoredProjectId)?.let {
+                            applyManagedProjectToRuntime(it)
+                        }
+                    }
+                    preferencesManager.executeSafeEdit {
+                        preferencesManager.updateDefinedProjects(
+                            centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+                        )
+                    }
+                    showToast("Imported '${report.restoredProjectName}' successfully", ToastType.SUCCESS)
+                } else {
+                    showToast(report.errorMessage ?: "Project import failed", ToastType.ERROR)
+                }
+            } finally {
+                _isProjectBackupBusy.value = false
+                _projectBackupProgress.value = 0f
+                _projectBackupStatusMessage.value = null
+            }
+        }
+    }
+
+    fun dismissProjectImportPreview() {
+        _pendingProjectImportPreview.value = null
+    }
+
+    fun dismissProjectExportReport() {
+        _lastProjectExportReport.value = null
+    }
+
+    fun dismissProjectImportReport() {
+        _lastProjectImportReport.value = null
     }
 
     override fun onCleared() {
