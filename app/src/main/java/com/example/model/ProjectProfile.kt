@@ -25,29 +25,36 @@ enum class RoadSide(val label: String) {
  * Road construction project parameters and field tagging.
  */
 data class ProjectProfile(
-    val highwayId: String = "",              // e.g. "NH-44" (Project Name)
-    val packageSection: String = "",         // e.g. "Pkg-02" (Stretch)
+    val highwayId: String = "",              // Project Name / Highway Name
+    val packageSection: String = "",         // Stretch Name
     val startChainage: String = "",          // Project Start Chainage (no prefill)
     val endChainage: String = "",            // Project End Chainage (no prefill)
-    val workType: String = "",               // Work Type: MM, RM, LIE, or "None"/""
+    val workType: String = "",               // Work Type: MM, RM, NC, COS, or custom
     val roadSide: RoadSide = RoadSide.RHS,      // RHS / LHS / MEDIAN / BOTH / NONE
     val lane: String = "I/L",                  // I/L (Inner), M/L (Middle), O/L (Outer), Shoulder, None
     val activity: String = "DBM",              // Activity / Layer: DBM, BC, GSB, None, or custom
     val subActivity: String = "",              // Sub-Activity / Layer detail: Layer 1, Tack Coat, None, or custom
     val customDescription: String = "",        // Custom Comment (shown on next line)
     val inspectorName: String = "",            // Optional site supervisor / engineer
-    val separator: String = "||"               // Default "||" separator
+    val separator: String = "||",              // Default "||" separator
+    val projectId: String = "",                // Unique Active Project ID
+    val natureOfWork: String = "",             // PMC, GMC, LIE, SI, Tech DD, or custom
+    val laneConfiguration: String = ""         // 4 Lane, 6 Lane, 8 Lane, or custom
 ) {
     /**
      * Builds the structured highway text line:
-     * Line 1: Project Name | Stretch | Work Type | {Chainage} { RHS } { I/L} {Activity} {SubActivity}
+     * Line 1 (Managed Project): Project ID | Work Type | Stretch Name | Nature of Work | {Chainage} {Side} {Lane} {Activity}
      * Line 2: { Custom Comment } (handled via getCustomCommentLine())
      */
     fun buildHighwayText(
         chainageFormatted: String,
         includeProjectName: Boolean = true,
         sideOverride: String? = null,
-        useSideOverride: Boolean = false
+        useSideOverride: Boolean = false,
+        includeProjectId: Boolean = true,
+        includeWorkType: Boolean = true,
+        includeStretchName: Boolean = true,
+        includeNatureOfWork: Boolean = false
     ): String {
         fun isValid(s: String?): Boolean {
             if (s == null) return false
@@ -61,17 +68,29 @@ data class ProjectProfile(
 
         val parts = mutableListOf<String>()
 
-        if (includeProjectName && isValid(highwayId)) parts.add(highwayId.trim())
-        if (isValid(packageSection)) parts.add(packageSection.trim())
+        if (includeProjectName) {
+            val hasManagedProjectId = isValid(projectId)
+            val resolvedIdOrName = if (hasManagedProjectId) projectId.trim() else highwayId.trim()
+            val effectiveWorkTypeRaw = when {
+                isValid(workType) -> workType.trim()
+                isValid(activity) && (activity.equals("MM", true) || activity.equals("RM", true) || activity.equals("LIE", true)) -> activity.trim()
+                else -> ""
+            }
+            val conciseWorkType = ManagedProject.shortWorkTypeTag(effectiveWorkTypeRaw)
+            val conciseNature = ManagedProject.shortNatureOfWorkTag(natureOfWork)
 
-        // Work Type: MM, RM, LIE. "None" or blank means empty Work type
-        val effectiveWorkType = when {
-            isValid(workType) -> workType.trim()
-            isValid(activity) && (activity.equals("MM", true) || activity.equals("RM", true) || activity.equals("LIE", true)) -> activity.trim()
-            else -> ""
-        }
-        if (isValid(effectiveWorkType)) {
-            parts.add(effectiveWorkType)
+            if (hasManagedProjectId) {
+                if (includeProjectId && isValid(resolvedIdOrName)) parts.add(resolvedIdOrName)
+                if (includeWorkType && isValid(conciseWorkType)) parts.add(conciseWorkType)
+                if (includeStretchName && isValid(packageSection)) parts.add(packageSection.trim())
+                if (includeNatureOfWork && isValid(conciseNature)) parts.add(conciseNature)
+            } else {
+                // Legacy unlinked ProjectProfile compatibility
+                if (includeProjectId && isValid(resolvedIdOrName)) parts.add(resolvedIdOrName)
+                if (includeStretchName && isValid(packageSection)) parts.add(packageSection.trim())
+                if (includeWorkType && isValid(conciseWorkType)) parts.add(conciseWorkType)
+                if (includeNatureOfWork && isValid(conciseNature)) parts.add(conciseNature)
+            }
         }
 
         // Road segment telemetry: {Chainage} { RHS } { I/L} {Activity} {SubActivity}

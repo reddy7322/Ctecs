@@ -799,6 +799,11 @@ object OverlayRenderer {
                     resolvedExifSide
                         ?.takeIf { it.isNotBlank() && !it.equals("None", ignoreCase = true) }
                         ?.let { descParts.add("Side: $it") }
+                    if (snapshot.projectProfile.projectId.isNotBlank() &&
+                        !snapshot.projectProfile.projectId.equals(snapshot.projectProfile.highwayId, ignoreCase = true)
+                    ) {
+                        descParts.add("Project ID: ${snapshot.projectProfile.projectId}")
+                    }
                     if (snapshot.projectProfile.highwayId.isNotBlank()) {
                         descParts.add("Project: ${snapshot.projectProfile.highwayId}")
                     }
@@ -813,6 +818,9 @@ object OverlayRenderer {
                     }
 
                     val userComment = listOfNotNull(
+                        snapshot.projectProfile.projectId.takeIf {
+                            it.isNotBlank() && !it.equals(snapshot.projectProfile.highwayId, ignoreCase = true)
+                        }?.let { "ID:$it" },
                         snapshot.projectProfile.highwayId.takeIf { it.isNotBlank() && !it.equals("None", ignoreCase = true) },
                         snapshot.projectProfile.packageSection.takeIf { it.isNotBlank() && !it.equals("None", ignoreCase = true) },
                         snapshot.displayChainage.takeIf { it.isNotBlank() && !it.equals("None", ignoreCase = true) },

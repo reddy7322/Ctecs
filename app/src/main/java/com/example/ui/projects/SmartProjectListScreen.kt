@@ -1,6 +1,12 @@
 package com.example.ui.projects
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,37 +28,34 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LinearScale
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -66,7 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,18 +78,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.RouteEntity
 import com.example.model.ManagedProject
+import com.example.model.ProjectCameraConfig
+import com.example.model.ProjectProfile
 import com.example.model.ProjectSortOrder
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.ctecsBorderlessInputColors
 import com.example.ui.theme.rememberDialogColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Top-level Centralized Project Management hub.
- * Displays [SmartProjectListScreen] or [ProjectDashboardScreen] when a project is selected.
+ * Always opens directly into [SmartProjectListScreen].
+ * Navigates to [CreateProjectScreen] only when "+ Create New Project" is tapped,
+ * or to [ProjectDashboardScreen] when a project row is clicked.
  */
 @Composable
 fun ProjectsHubScreen(
@@ -98,27 +103,43 @@ fun ProjectsHubScreen(
 ) {
     val selectedProjectId by viewModel.selectedProjectDashboardId.collectAsStateWithLifecycle()
     val projects by viewModel.managedProjects.collectAsStateWithLifecycle()
+    var showCreateProjectScreen by remember { mutableStateOf(false) }
+
     val selectedProject = remember(selectedProjectId, projects) {
         selectedProjectId?.let { id -> projects.firstOrNull { it.id == id } }
     }
 
-    if (selectedProject != null) {
-        ProjectDashboardScreen(
-            viewModel = viewModel,
-            project = selectedProject,
-            onNavigateBackToList = { viewModel.closeProjectDashboard() },
-            onNavigateToSurvey = onNavigateToSurvey,
-            onNavigateToNotes = onNavigateToNotes,
-            onNavigateToPhotos = onNavigateToPhotos,
-            modifier = modifier
-        )
-    } else {
-        SmartProjectListScreen(
-            viewModel = viewModel,
-            onNavigateBack = onNavigateBack,
-            onOpenProject = { project -> viewModel.openProjectDashboard(project.id) },
-            modifier = modifier
-        )
+    when {
+        showCreateProjectScreen -> {
+            CreateProjectScreen(
+                viewModel = viewModel,
+                onCancel = { showCreateProjectScreen = false },
+                onProjectCreated = {
+                    showCreateProjectScreen = false
+                },
+                modifier = modifier
+            )
+        }
+        selectedProject != null -> {
+            ProjectDashboardScreen(
+                viewModel = viewModel,
+                project = selectedProject,
+                onNavigateBackToList = { viewModel.closeProjectDashboard() },
+                onNavigateToSurvey = onNavigateToSurvey,
+                onNavigateToNotes = onNavigateToNotes,
+                onNavigateToPhotos = onNavigateToPhotos,
+                modifier = modifier
+            )
+        }
+        else -> {
+            SmartProjectListScreen(
+                viewModel = viewModel,
+                onNavigateBack = onNavigateBack,
+                onCreateNewProject = { showCreateProjectScreen = true },
+                onOpenProject = { project -> viewModel.openProjectDashboard(project.id) },
+                modifier = modifier
+            )
+        }
     }
 }
 
@@ -127,6 +148,7 @@ fun ProjectsHubScreen(
 fun SmartProjectListScreen(
     viewModel: MainViewModel,
     onNavigateBack: () -> Unit,
+    onCreateNewProject: () -> Unit,
     onOpenProject: (ManagedProject) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -134,15 +156,14 @@ fun SmartProjectListScreen(
 
     val c = CtecsTheme.colors
     val projects by viewModel.managedProjects.collectAsStateWithLifecycle()
+    val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
     val allRoutes by viewModel.allRoutes.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(ProjectSortOrder.ACTIVE_FIRST) }
     var showArchived by remember { mutableStateOf(false) }
-
-    var showCreateEditDialog by remember { mutableStateOf(false) }
-    var projectBeingEdited by remember { mutableStateOf<ManagedProject?>(null) }
     var projectToDelete by remember { mutableStateOf<ManagedProject?>(null) }
+    var showTimestampMetadataPopup by remember { mutableStateOf(false) }
 
     val orderedProjects = remember(projects, searchQuery, sortOrder, showArchived) {
         viewModel.centralizedProjectRepository.getOrderedProjects(
@@ -168,9 +189,9 @@ fun SmartProjectListScreen(
                         )
                         Text(
                             text = if (projects.isEmpty()) {
-                                "No projects yet • Tap New to create one"
+                                "No projects yet"
                             } else {
-                                "${projects.count { !it.isArchived }} active/saved • Active project pinned first"
+                                "${projects.count { !it.isArchived }} project(s) • Active project pinned first"
                             },
                             fontSize = 11.sp,
                             color = c.textSecondary
@@ -190,17 +211,18 @@ fun SmartProjectListScreen(
                     }
                 },
                 actions = {
+                    TimestampMetadataShortcutButton(
+                        onClick = { showTimestampMetadataPopup = true },
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
                     Button(
-                        onClick = {
-                            projectBeingEdited = null
-                            showCreateEditDialog = true
-                        },
-                        shape = RoundedCornerShape(12.dp),
+                        onClick = onCreateNewProject,
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = c.accent,
                             contentColor = c.onAccent
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier
                             .padding(end = 10.dp)
                             .defaultMinSize(minHeight = 40.dp)
@@ -208,7 +230,7 @@ fun SmartProjectListScreen(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("New", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("New Project", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -223,82 +245,114 @@ fun SmartProjectListScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp)
         ) {
-            // Search bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search name, ID/code, NH, or location...", fontSize = 13.sp, color = c.textMuted) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search", tint = c.textSecondary, modifier = Modifier.size(16.dp))
+            if (projects.isNotEmpty()) {
+                // Search bar & compact sort/archive strip
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Search Project ID, name, stretch, work type...",
+                                fontSize = 13.sp,
+                                color = c.textMuted
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = c.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ctecsBorderlessInputColors(containerColor = c.surface, accentColor = c.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("project_search_input")
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ProjectSortOrder.entries.forEach { order ->
+                            val selected = sortOrder == order
+                            FilterChip(
+                                selected = selected,
+                                onClick = { sortOrder = order },
+                                label = {
+                                    Text(
+                                        order.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                border = null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = c.accent.copy(alpha = 0.18f),
+                                    selectedLabelColor = c.accent,
+                                    containerColor = c.surface,
+                                    labelColor = c.textSecondary
+                                ),
+                                modifier = Modifier.testTag("project_sort_${order.name.lowercase()}")
+                            )
+                        }
+                        if (archivedCount > 0) {
+                            FilterChip(
+                                selected = showArchived,
+                                onClick = { showArchived = !showArchived },
+                                label = { Text("Archived ($archivedCount)", fontSize = 11.sp) },
+                                border = null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = c.warning.copy(alpha = 0.18f),
+                                    selectedLabelColor = c.warning,
+                                    containerColor = c.surface,
+                                    labelColor = c.textSecondary
+                                ),
+                                modifier = Modifier.testTag("project_toggle_archived")
+                            )
                         }
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = ctecsBorderlessInputColors(containerColor = c.surface, accentColor = c.accent),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("project_search_input")
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // Sort & Archive filter chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ProjectSortOrder.entries.forEach { order ->
-                    val selected = sortOrder == order
-                    FilterChip(
-                        selected = selected,
-                        onClick = { sortOrder = order },
-                        label = { Text(order.label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
-                        border = null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = c.accent.copy(alpha = 0.18f),
-                            selectedLabelColor = c.accent,
-                            containerColor = c.surface,
-                            labelColor = c.textSecondary
-                        ),
-                        modifier = Modifier.testTag("project_sort_${order.name.lowercase()}")
-                    )
                 }
-                if (archivedCount > 0) {
-                    FilterChip(
-                        selected = showArchived,
-                        onClick = { showArchived = !showArchived },
-                        label = { Text("Archived ($archivedCount)", fontSize = 11.sp) },
-                        border = null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = c.warning.copy(alpha = 0.18f),
-                            selectedLabelColor = c.warning,
-                            containerColor = c.surface,
-                            labelColor = c.textSecondary
-                        ),
-                        modifier = Modifier.testTag("project_toggle_archived")
-                    )
-                }
+                HorizontalDivider(color = c.subtleSeparator)
             }
-
-            Spacer(Modifier.height(10.dp))
 
             if (orderedProjects.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.FolderOpen,
                             contentDescription = null,
@@ -306,22 +360,29 @@ fun SmartProjectListScreen(
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = if (searchQuery.isBlank()) "No projects yet" else "No projects match \"$searchQuery\"",
+                            text = if (searchQuery.isBlank()) "No projects created yet" else "No projects match \"$searchQuery\"",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = c.textPrimary
                         )
-                        Button(
-                            onClick = {
-                                projectBeingEdited = null
-                                showCreateEditDialog = true
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add New Project", fontWeight = FontWeight.Bold)
+                        if (searchQuery.isBlank()) {
+                            Text(
+                                text = "Create your first project to configure alignments, chainage calibration, camera stamping, and records.",
+                                fontSize = 12.5.sp,
+                                color = c.textSecondary
+                            )
+                            Button(
+                                onClick = onCreateNewProject,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("empty_create_project_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Create New Project", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -331,25 +392,24 @@ fun SmartProjectListScreen(
                         .fillMaxWidth()
                         .weight(1f)
                         .testTag("smart_project_list"),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     itemsIndexed(orderedProjects, key = { _, p -> p.id }) { index, project ->
                         val primaryRoute = project.primaryRouteId?.let { routesById[it] }
                             ?: project.associatedRouteIds.firstOrNull()?.let { routesById[it] }
-                        val isRecentlyAccessed = !project.isActive && index == 1 &&
-                            (System.currentTimeMillis() - project.lastAccessedAtMs) < 86_400_000L
 
-                        SmartProjectCard(
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = c.subtleSeparator,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+
+                        ProjectListRow(
                             project = project,
                             primaryRoute = primaryRoute,
-                            isRecentlyAccessed = isRecentlyAccessed,
                             onOpen = { onOpenProject(project) },
                             onActivate = { viewModel.activateManagedProject(project.id) },
-                            onEdit = {
-                                projectBeingEdited = project
-                                showCreateEditDialog = true
-                            },
                             onToggleArchive = { viewModel.archiveManagedProject(project.id, !project.isArchived) },
                             onDelete = { projectToDelete = project }
                         )
@@ -357,27 +417,6 @@ fun SmartProjectListScreen(
                 }
             }
         }
-    }
-
-    if (showCreateEditDialog) {
-        ProjectCreateEditDialog(
-            existing = projectBeingEdited,
-            onDismiss = {
-                showCreateEditDialog = false
-                projectBeingEdited = null
-            },
-            onSave = { draft, activateNow ->
-                if (projectBeingEdited == null) {
-                    viewModel.createManagedProject(draft, activateImmediately = activateNow) { created ->
-                        if (activateNow) onOpenProject(created)
-                    }
-                } else {
-                    viewModel.updateManagedProject(draft)
-                }
-                showCreateEditDialog = false
-                projectBeingEdited = null
-            }
-        )
     }
 
     projectToDelete?.let { target ->
@@ -393,7 +432,7 @@ fun SmartProjectListScreen(
             text = {
                 Text(
                     text = "Delete '${target.name}' (${target.projectCode.ifBlank { target.id }})? " +
-                        if (target.isActive) "Another saved project will automatically become active."
+                        if (target.isActive) "Another saved project will become active if available."
                         else "This removes the project and its exclusive alignment associations.",
                     color = dialogColors.textSecondaryColor,
                     fontSize = 13.sp
@@ -417,434 +456,523 @@ fun SmartProjectListScreen(
             }
         )
     }
+
+    if (showTimestampMetadataPopup) {
+        CameraTimestampMetadataPopup(
+            activeProject = activeProject,
+            onToggleProjectId = { checked ->
+                viewModel.updateActiveProjectTimestampMetadataVisibility(showProjectId = checked)
+            },
+            onToggleWorkType = { checked ->
+                viewModel.updateActiveProjectTimestampMetadataVisibility(showWorkType = checked)
+            },
+            onToggleStretchName = { checked ->
+                viewModel.updateActiveProjectTimestampMetadataVisibility(showStretchName = checked)
+            },
+            onToggleNatureOfWork = { checked ->
+                viewModel.updateActiveProjectTimestampMetadataVisibility(showNatureOfWork = checked)
+            },
+            onDismiss = { showTimestampMetadataPopup = false }
+        )
+    }
 }
 
 @Composable
-private fun SmartProjectCard(
-    project: ManagedProject,
-    primaryRoute: RouteEntity?,
-    isRecentlyAccessed: Boolean,
-    onOpen: () -> Unit,
-    onActivate: () -> Unit,
-    onEdit: () -> Unit,
-    onToggleArchive: () -> Unit,
-    onDelete: () -> Unit
+private fun TimestampMetadataShortcutButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    val border = when {
-        project.isActive -> BorderStroke(1.5.dp, c.accent)
-        isRecentlyAccessed -> BorderStroke(1.dp, c.accent.copy(alpha = 0.35f))
-        else -> BorderStroke(1.dp, c.subtleSeparator)
-    }
-    val container = if (project.isActive) {
-        c.accent.copy(alpha = if (c.isDark) 0.11f else 0.06f)
-    } else {
-        c.surface
-    }
+    val infiniteTransition = rememberInfiniteTransition(label = "timestamp_shortcut_anim")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "timestamp_shortcut_scale"
+    )
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 0.65f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "timestamp_shortcut_glow"
+    )
 
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = container),
-        border = border,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onOpen)
-            .testTag("project_card_${project.id}")
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = c.accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, c.accent.copy(alpha = glowAlpha)),
+        modifier = modifier
+            .size(40.dp)
+            .scale(pulseScale)
+            .testTag("timestamp_metadata_shortcut_button")
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Top Status & Name Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (project.isActive) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(c.success)
-                            )
-                        }
-                        Text(
-                            text = project.name,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    val codeAndHighway = listOfNotNull(
-                        project.projectCode.takeIf { it.isNotBlank() },
-                        project.highwayName.takeIf { it.isNotBlank() && !it.equals(project.name, ignoreCase = true) }
-                    ).joinToString(" • ")
-                    if (codeAndHighway.isNotBlank()) {
-                        Text(
-                            text = codeAndHighway,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = c.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (isRecentlyAccessed) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = c.accent.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = "RECENT",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = c.accent,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = when {
-                            project.isActive -> c.success.copy(alpha = 0.18f)
-                            project.isArchived -> c.warning.copy(alpha = 0.16f)
-                            else -> c.secondarySurface
-                        }
-                    ) {
-                        Text(
-                            text = when {
-                                project.isActive -> "ACTIVE"
-                                project.isArchived -> "ARCHIVED"
-                                else -> "INACTIVE"
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                project.isActive -> c.success
-                                project.isArchived -> c.warning
-                                else -> c.textMuted
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-
-            // Location & Chainage metadata
-            val locLine = buildString {
-                if (project.location.isNotBlank()) append(project.location)
-                if (project.startChainage.isNotBlank() && project.endChainage.isNotBlank()) {
-                    if (isNotEmpty()) append(" • ")
-                    append("${project.startChainage} → ${project.endChainage}")
-                }
-            }
-            if (locLine.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.LocationOn, contentDescription = null, tint = c.textMuted, modifier = Modifier.size(13.dp))
-                    Text(locLine, fontSize = 12.sp, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-
-            // Associated KMZ/KML Alignment Status + Last Accessed
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LinearScale,
-                        contentDescription = null,
-                        tint = if (primaryRoute != null) c.success else c.textMuted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (primaryRoute != null) {
-                            "${primaryRoute.name} (${project.associatedRouteIds.size} KMZ)"
-                        } else {
-                            "No KMZ/KML attached"
-                        },
-                        fontSize = 11.5.sp,
-                        color = if (primaryRoute != null) c.textPrimary else c.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = formatLastAccessed(project.lastAccessedAtMs),
-                    fontSize = 10.5.sp,
-                    color = c.textMuted
-                )
-            }
-
-            // Compact Action Strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!project.isActive) {
-                        Button(
-                            onClick = onActivate,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = c.accent.copy(alpha = 0.16f),
-                                contentColor = c.accent
-                            ),
-                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 36.dp)
-                                .testTag("activate_project_${project.id}")
-                        ) {
-                            Icon(Icons.Default.RadioButtonUnchecked, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Activate", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = c.success.copy(alpha = 0.12f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(14.dp))
-                                Text("Current Active", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.success)
-                            }
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onOpen,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, c.subtleSeparator),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("open_project_dashboard_${project.id}")
-                    ) {
-                        Text("Settings", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("edit_project_${project.id}")
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit project", tint = c.textSecondary, modifier = Modifier.size(17.dp))
-                    }
-                    IconButton(
-                        onClick = onToggleArchive,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("archive_project_${project.id}")
-                    ) {
-                        Icon(
-                            imageVector = if (project.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-                            contentDescription = if (project.isArchived) "Unarchive project" else "Archive project",
-                            tint = c.textSecondary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("delete_project_${project.id}")
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete project", tint = c.error.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
-                    }
-                }
-            }
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.Schedule,
+                contentDescription = "Timestamp Metadata",
+                tint = c.accent,
+                modifier = Modifier.size(19.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun ProjectCreateEditDialog(
-    existing: ManagedProject?,
-    onDismiss: () -> Unit,
-    onSave: (ManagedProject, Boolean) -> Unit
+private fun CameraTimestampMetadataPopup(
+    activeProject: ManagedProject?,
+    onToggleProjectId: (Boolean) -> Unit,
+    onToggleWorkType: (Boolean) -> Unit,
+    onToggleStretchName: (Boolean) -> Unit,
+    onToggleNatureOfWork: (Boolean) -> Unit,
+    onDismiss: () -> Unit
 ) {
     val c = CtecsTheme.colors
     val dialogColors = rememberDialogColors()
+    val camCfg = activeProject?.cameraConfig ?: ProjectCameraConfig()
+    val activeProjectId = activeProject?.projectCode?.ifBlank { activeProject.id }.orEmpty()
+    val activeWorkType = activeProject?.workType?.ifBlank { activeProject.cameraConfig.defaultWorkType }.orEmpty()
+    val shortWorkType = ManagedProject.shortWorkTypeTag(activeWorkType)
+    val activeStretch = activeProject?.location.orEmpty()
+    val shortNature = ManagedProject.shortNatureOfWorkTag(activeProject?.natureOfWork.orEmpty())
 
-    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
-    var code by remember(existing) { mutableStateOf(existing?.projectCode.orEmpty()) }
-    var highway by remember(existing) { mutableStateOf(existing?.highwayName.orEmpty()) }
-    var location by remember(existing) { mutableStateOf(existing?.location.orEmpty()) }
-    var startCh by remember(existing) { mutableStateOf(existing?.startChainage.orEmpty()) }
-    var endCh by remember(existing) { mutableStateOf(existing?.endChainage.orEmpty()) }
-    var activateNow by remember(existing) { mutableStateOf(existing == null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val previewLine = remember(activeProject, camCfg) {
+        val sampleProfile = (activeProject?.toProjectProfile() ?: ProjectProfile(
+            projectId = "MH",
+            workType = "MM",
+            lane = "MCW",
+            activity = "BC"
+        )).let { p ->
+            p.copy(
+                lane = "MCW",
+                activity = "BC",
+                subActivity = ""
+            )
+        }
+        sampleProfile.buildHighwayText(
+            chainageFormatted = "168+100",
+            includeProjectName = true,
+            sideOverride = "RHS",
+            useSideOverride = true,
+            includeProjectId = camCfg.showTimestampProjectId,
+            includeWorkType = camCfg.showTimestampWorkType,
+            includeStretchName = camCfg.showTimestampStretchName,
+            includeNatureOfWork = camCfg.showTimestampNatureOfWork
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = dialogColors.shape,
         containerColor = dialogColors.containerColor,
         tonalElevation = 0.dp,
+        modifier = Modifier.testTag("timestamp_metadata_popup"),
         title = {
-            Text(
-                text = if (existing == null) "Add New Project" else "Edit Project",
-                fontWeight = FontWeight.Bold,
-                color = dialogColors.titleColor
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Camera Timestamp Metadata",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = dialogColors.titleColor
+                )
+                Text(
+                    text = if (activeProject != null) {
+                        "$activeProjectId • ${activeProject.name}"
+                    } else {
+                        "No Active Project selected"
+                    },
+                    fontSize = 11.5.sp,
+                    color = c.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it; errorMsg = null },
-                    label = { Text("Project Name *") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ctecsBorderlessInputColors(containerColor = c.secondarySurface, accentColor = c.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_project_name_input")
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text("Project ID / Code") },
-                    placeholder = { Text("e.g. NH44-PKG2", color = c.textMuted) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ctecsBorderlessInputColors(containerColor = c.secondarySurface, accentColor = c.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_project_code_input")
-                )
-                OutlinedTextField(
-                    value = highway,
-                    onValueChange = { highway = it },
-                    label = { Text("Highway Name / NH Number") },
-                    placeholder = { Text("e.g. NH-44", color = c.textMuted) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ctecsBorderlessInputColors(containerColor = c.secondarySurface, accentColor = c.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_project_highway_input")
-                )
-                OutlinedTextField(
-                    value = location,
-                    onValueChange = { location = it },
-                    label = { Text("Project Location / Stretch") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ctecsBorderlessInputColors(containerColor = c.secondarySurface, accentColor = c.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_project_location_input")
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = startCh,
-                        onValueChange = { startCh = it },
-                        label = { Text("Start Ch.") },
-                        placeholder = { Text("e.g. 0+000", color = c.textMuted) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ctecsBorderlessInputColors(containerColor = c.secondarySurface, accentColor = c.accent),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = endCh,
-                        onValueChange = { endCh = it },
-                        label = { Text("End Ch.") },
-                        placeholder = { Text("e.g. 50+000", color = c.textMuted) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ctecsBorderlessInputColors(containerColor = c.secondarySurface, accentColor = c.accent),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (existing == null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = c.background,
+                    border = BorderStroke(1.dp, c.subtleSeparator),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = previewLine,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { activateNow = !activateNow }
-                    ) {
-                        Checkbox(checked = activateNow, onCheckedChange = { activateNow = it })
-                        Text("Activate immediately after creation", fontSize = 12.5.sp, color = c.textPrimary)
-                    }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("timestamp_metadata_preview_text")
+                    )
                 }
-                errorMsg?.let {
-                    Text(it, fontSize = 11.5.sp, color = c.error)
-                }
+
+                TimestampMetadataToggleRow(
+                    label = "Project ID",
+                    valueText = activeProjectId.ifBlank { "Not set" },
+                    checked = camCfg.showTimestampProjectId,
+                    enabled = activeProject != null,
+                    onCheckedChange = onToggleProjectId,
+                    tag = "ts_meta_toggle_project_id"
+                )
+                TimestampMetadataToggleRow(
+                    label = "Work Type (MM / RM)",
+                    valueText = shortWorkType.ifBlank { "Not set" },
+                    checked = camCfg.showTimestampWorkType,
+                    enabled = activeProject != null,
+                    onCheckedChange = onToggleWorkType,
+                    tag = "ts_meta_toggle_work_type"
+                )
+                TimestampMetadataToggleRow(
+                    label = "Stretch Name",
+                    valueText = activeStretch.ifBlank { "Not set" },
+                    checked = camCfg.showTimestampStretchName,
+                    enabled = activeProject != null,
+                    onCheckedChange = onToggleStretchName,
+                    tag = "ts_meta_toggle_stretch_name"
+                )
+                TimestampMetadataToggleRow(
+                    label = "Nature of Work (PMC)",
+                    valueText = shortNature.ifBlank { "Not set" },
+                    checked = camCfg.showTimestampNatureOfWork,
+                    enabled = activeProject != null,
+                    onCheckedChange = onToggleNatureOfWork,
+                    tag = "ts_meta_toggle_nature_of_work"
+                )
+
+                Text(
+                    text = if (activeProject != null) {
+                        "Auto-saved for $activeProjectId • Hidden fields keep EXIF & records intact."
+                    } else {
+                        "Create or activate a project to customize its overlay fields."
+                    },
+                    fontSize = 10.5.sp,
+                    color = dialogColors.textSecondaryColor
+                )
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val cleanName = name.trim()
-                    if (cleanName.isEmpty()) {
-                        errorMsg = "Please enter a project name."
-                        return@Button
-                    }
-                    val draft = (existing ?: ManagedProject(name = cleanName)).copy(
-                        name = cleanName,
-                        projectCode = code.trim(),
-                        highwayName = highway.trim(),
-                        location = location.trim(),
-                        startChainage = startCh.trim(),
-                        endChainage = endCh.trim()
-                    )
-                    onSave(draft, activateNow)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                modifier = Modifier.testTag("dialog_save_project_button")
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("timestamp_metadata_popup_done")
             ) {
-                Text("Save", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = dialogColors.textSecondaryColor)
+                Text("Done", color = c.accent, fontWeight = FontWeight.Bold)
             }
         }
     )
 }
 
-private fun formatLastAccessed(timestampMs: Long): String {
-    if (timestampMs <= 0L) return ""
-    val diff = (System.currentTimeMillis() - timestampMs).coerceAtLeast(0L)
-    return when {
-        diff < 60_000L -> "Just now"
-        diff < 3_600_000L -> "${diff / 60_000L}m ago"
-        diff < 86_400_000L -> "${diff / 3_600_000L}h ago"
-        else -> SimpleDateFormat("dd MMM", Locale.US).format(Date(timestampMs))
+@Composable
+private fun TimestampMetadataToggleRow(
+    label: String,
+    valueText: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) c.textPrimary else c.textMuted
+            )
+            Text(
+                text = valueText,
+                fontSize = 11.sp,
+                color = c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = c.onAccent,
+                checkedTrackColor = c.accent
+            ),
+            modifier = Modifier.testTag(tag)
+        )
+    }
+}
+
+/**
+ * Clean, borderless project list row showing all 6 required fields:
+ * Project ID, Project Name, Stretch Name, Work Type, Nature of Work, Start–End Chainage.
+ */
+@Composable
+private fun ProjectListRow(
+    project: ManagedProject,
+    primaryRoute: RouteEntity?,
+    onOpen: () -> Unit,
+    onActivate: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    val rowBg = if (project.isActive) {
+        c.accent.copy(alpha = if (c.isDark) 0.10f else 0.06f)
+    } else {
+        c.background
+    }
+
+    val displayProjectId = project.projectCode.ifBlank { project.id }
+    val displayStretch = project.location.ifBlank { project.highwayName }
+    val displayWorkType = project.workType.ifBlank { project.cameraConfig.defaultWorkType }
+    val displayNature = project.natureOfWork
+    val displayChainage = when {
+        project.startChainage.isNotBlank() && project.endChainage.isNotBlank() ->
+            "${project.startChainage} – ${project.endChainage}"
+        project.startChainage.isNotBlank() -> "From ${project.startChainage}"
+        project.endChainage.isNotBlank() -> "To ${project.endChainage}"
+        else -> ""
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(rowBg)
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("project_card_${project.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Line 1: Project ID + Status Pill + Chevron
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (project.isActive) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(c.success)
+                    )
+                }
+                Text(
+                    text = displayProjectId,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = when {
+                        project.isActive -> c.success.copy(alpha = 0.18f)
+                        project.isArchived -> c.warning.copy(alpha = 0.16f)
+                        else -> c.surface
+                    }
+                ) {
+                    Text(
+                        text = when {
+                            project.isActive -> "ACTIVE"
+                            project.isArchived -> "ARCHIVED"
+                            else -> "INACTIVE"
+                        },
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            project.isActive -> c.success
+                            project.isArchived -> c.warning
+                            else -> c.textMuted
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open project settings",
+                tint = c.textMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        // Line 2: Project Name
+        Text(
+            text = project.name,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = c.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        // Line 3: Stretch Name
+        if (displayStretch.isNotBlank()) {
+            Text(
+                text = displayStretch,
+                fontSize = 13.sp,
+                color = c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Line 4: Work Type & Nature of Work
+        val classificationLine = listOfNotNull(
+            displayWorkType.takeIf { it.isNotBlank() },
+            displayNature.takeIf { it.isNotBlank() }
+        ).joinToString("  •  ")
+        if (classificationLine.isNotBlank()) {
+            Text(
+                text = classificationLine,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.textPrimary.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Line 5: Start Chainage – End Chainage & KMZ alignment indicator
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (displayChainage.isNotBlank()) "Ch. $displayChainage" else "Chainage not set",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (displayChainage.isNotBlank()) c.textPrimary else c.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (primaryRoute != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LinearScale,
+                        contentDescription = null,
+                        tint = c.success,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "${project.associatedRouteIds.size} KMZ",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.success
+                    )
+                }
+            }
+        }
+
+        // Line 6: Compact Action Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!project.isActive) {
+                    Button(
+                        onClick = onActivate,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = c.accent.copy(alpha = 0.16f),
+                            contentColor = c.accent
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .testTag("activate_project_${project.id}")
+                    ) {
+                        Icon(Icons.Default.RadioButtonUnchecked, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Set Active", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(15.dp))
+                        Text("Active Project", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.success)
+                    }
+                }
+
+                TextButton(
+                    onClick = onOpen,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .testTag("open_project_dashboard_${project.id}")
+                ) {
+                    Text("Details & Settings", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onToggleArchive,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("archive_project_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = if (project.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                        contentDescription = if (project.isArchived) "Unarchive project" else "Archive project",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("delete_project_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete project",
+                        tint = c.error.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     }
 }

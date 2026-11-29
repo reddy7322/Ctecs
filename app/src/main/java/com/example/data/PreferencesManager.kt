@@ -191,6 +191,10 @@ class PreferencesManager(context: Context) {
         val KEY_SAVE_ORIGINAL_IMAGE = booleanPreferencesKey("save_original_image")
         val KEY_TIMESTAMP_MARGIN_MODE = stringPreferencesKey("timestamp_margin_mode")
         val KEY_SHOW_INDEX_NUMBER = booleanPreferencesKey("show_index_number")
+        val KEY_SHOW_TIMESTAMP_PROJECT_ID = booleanPreferencesKey("show_timestamp_project_id")
+        val KEY_SHOW_TIMESTAMP_WORK_TYPE = booleanPreferencesKey("show_timestamp_work_type")
+        val KEY_SHOW_TIMESTAMP_STRETCH_NAME = booleanPreferencesKey("show_timestamp_stretch_name")
+        val KEY_SHOW_TIMESTAMP_NATURE_OF_WORK = booleanPreferencesKey("show_timestamp_nature_of_work")
 
         // Dynamic Location Name Keys
         val KEY_SHOW_LOCATION_NAME = booleanPreferencesKey("show_location_name")
@@ -935,6 +939,10 @@ class PreferencesManager(context: Context) {
             showChainage = prefs[KEY_SHOW_CHAINAGE] ?: true,
             showMapInset = prefs[KEY_SHOW_MAP_INSET] ?: true,
             showProjectInfo = prefs[KEY_SHOW_PROJECT_INFO] ?: true,
+            showTimestampProjectId = prefs[KEY_SHOW_TIMESTAMP_PROJECT_ID] ?: true,
+            showTimestampWorkType = prefs[KEY_SHOW_TIMESTAMP_WORK_TYPE] ?: true,
+            showTimestampStretchName = prefs[KEY_SHOW_TIMESTAMP_STRETCH_NAME] ?: true,
+            showTimestampNatureOfWork = prefs[KEY_SHOW_TIMESTAMP_NATURE_OF_WORK] ?: false,
             showCompass = prefs[KEY_SHOW_COMPASS] ?: true,
             showAltitude = prefs[KEY_SHOW_ALTITUDE] ?: true,
             showAccuracy = prefs[KEY_SHOW_ACCURACY] ?: true,
@@ -1159,6 +1167,10 @@ class PreferencesManager(context: Context) {
         prefs[KEY_SHOW_CHAINAGE] = config.showChainage
         prefs[KEY_SHOW_MAP_INSET] = config.showMapInset
         prefs[KEY_SHOW_PROJECT_INFO] = config.showProjectInfo
+        prefs[KEY_SHOW_TIMESTAMP_PROJECT_ID] = config.showTimestampProjectId
+        prefs[KEY_SHOW_TIMESTAMP_WORK_TYPE] = config.showTimestampWorkType
+        prefs[KEY_SHOW_TIMESTAMP_STRETCH_NAME] = config.showTimestampStretchName
+        prefs[KEY_SHOW_TIMESTAMP_NATURE_OF_WORK] = config.showTimestampNatureOfWork
         prefs[KEY_SHOW_COMPASS] = config.showCompass
         prefs[KEY_SHOW_ALTITUDE] = config.showAltitude
         prefs[KEY_SHOW_ACCURACY] = config.showAccuracy

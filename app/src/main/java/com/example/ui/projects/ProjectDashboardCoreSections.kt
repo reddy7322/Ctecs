@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -76,6 +77,7 @@ import com.example.model.KmzManualCalibration
 import com.example.model.ManagedProject
 import com.example.model.MatchConfidence
 import com.example.model.ProjectRouteRecord
+import com.example.model.RouteData
 import com.example.ui.MainViewModel
 import com.example.ui.calibration.SmartAnimatedAlignmentTrack
 import com.example.ui.components.SmartDirectionIndicatorBadge
@@ -100,13 +102,17 @@ import java.io.File
 @Composable
 fun ProjectInformationSection(
     project: ManagedProject,
-    onSave: (ManagedProject) -> Unit
+    onSave: (ManagedProject) -> Unit,
+    isProjectIdAvailable: (String) -> Boolean = { true }
 ) {
     val c = CtecsTheme.colors
     var name by remember(project.id) { mutableStateOf(project.name) }
-    var code by remember(project.id) { mutableStateOf(project.projectCode) }
+    var code by remember(project.id) { mutableStateOf(project.projectCode.ifBlank { project.id }) }
     var highway by remember(project.id) { mutableStateOf(project.highwayName) }
     var location by remember(project.id) { mutableStateOf(project.location) }
+    var workType by remember(project.id) { mutableStateOf(project.workType.ifBlank { project.cameraConfig.defaultWorkType }) }
+    var natureOfWork by remember(project.id) { mutableStateOf(project.natureOfWork) }
+    var laneConfig by remember(project.id) { mutableStateOf(project.laneConfiguration) }
     var startCh by remember(project.id) { mutableStateOf(project.startChainage) }
     var endCh by remember(project.id) { mutableStateOf(project.endChainage) }
     var client by remember(project.id) { mutableStateOf(project.client) }
@@ -115,6 +121,19 @@ fun ProjectInformationSection(
     var pm by remember(project.id) { mutableStateOf(project.projectManager) }
     var contractor by remember(project.id) { mutableStateOf(project.contractor) }
     var description by remember(project.id) { mutableStateOf(project.description) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val idDuplicateError = remember(code, project.id) {
+        val trimmed = code.trim()
+        if (trimmed.isNotEmpty() && !isProjectIdAvailable(trimmed)) {
+            "Project ID '$trimmed' is already used by another project."
+        } else {
+            null
+        }
+    }
+    val chainageRangeError = remember(startCh, endCh) {
+        ManagedProject.validateChainageRange(startCh, endCh)
+    }
 
     Column(
         modifier = Modifier
@@ -123,15 +142,39 @@ fun ProjectInformationSection(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ProjectField("Project Name *", name, { name = it }, "project_info_name")
-        ProjectField("Project ID / Code", code, { code = it }, "project_info_code")
+        ProjectField("Project ID *", code, { code = it; validationError = null }, "project_info_code")
+        idDuplicateError?.let { Text(it, fontSize = 11.5.sp, color = c.error) }
+        ProjectField("Project Name *", name, { name = it; validationError = null }, "project_info_name")
+        ProjectField("Stretch Name", location, { location = it }, "project_info_location")
         ProjectField("Highway Name / NH Number", highway, { highway = it }, "project_info_highway")
-        ProjectField("Project Location / Stretch", location, { location = it }, "project_info_location")
+
+        ProjectDropdownWithCustom(
+            label = "Work Type",
+            options = ManagedProject.WORK_TYPE_OPTIONS,
+            value = workType,
+            onValueChange = { workType = it },
+            testTagPrefix = "project_info_work_type"
+        )
+        ProjectDropdownWithCustom(
+            label = "Nature of Work",
+            options = ManagedProject.NATURE_OF_WORK_OPTIONS,
+            value = natureOfWork,
+            onValueChange = { natureOfWork = it },
+            testTagPrefix = "project_info_nature"
+        )
+        ProjectDropdownWithCustom(
+            label = "Lane Configuration",
+            options = ManagedProject.LANE_CONFIGURATION_OPTIONS,
+            value = laneConfig,
+            onValueChange = { laneConfig = it },
+            testTagPrefix = "project_info_lane"
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ProjectField("Start Chainage", startCh, { startCh = it }, "project_info_start_ch", Modifier.weight(1f))
-            ProjectField("End Chainage", endCh, { endCh = it }, "project_info_end_ch", Modifier.weight(1f))
+            ProjectField("Start Chainage", startCh, { startCh = it; validationError = null }, "project_info_start_ch", Modifier.weight(1f))
+            ProjectField("End Chainage", endCh, { endCh = it; validationError = null }, "project_info_end_ch", Modifier.weight(1f))
         }
+        chainageRangeError?.let { Text(it, fontSize = 11.5.sp, color = c.error) }
 
         ProjectField("Client / Authority", client, { client = it }, "project_info_client")
         ProjectField("Independent Engineer (IE)", ie, { ie = it }, "project_info_ie")
@@ -140,15 +183,41 @@ fun ProjectInformationSection(
         ProjectField("Contractor", contractor, { contractor = it }, "project_info_contractor")
         ProjectField("Project Description", description, { description = it }, "project_info_desc", singleLine = false)
 
+        validationError?.let { Text(it, fontSize = 12.sp, color = c.error, fontWeight = FontWeight.Medium) }
+
         Spacer(Modifier.height(4.dp))
         Button(
             onClick = {
+                val cleanName = name.trim()
+                val cleanCode = code.trim()
+                when {
+                    cleanCode.isEmpty() -> {
+                        validationError = "Project ID is required."
+                        return@Button
+                    }
+                    idDuplicateError != null -> {
+                        validationError = idDuplicateError
+                        return@Button
+                    }
+                    cleanName.isEmpty() -> {
+                        validationError = "Project Name is required."
+                        return@Button
+                    }
+                    chainageRangeError != null -> {
+                        validationError = chainageRangeError
+                        return@Button
+                    }
+                }
+                val cleanWorkType = workType.trim()
                 onSave(
                     project.copy(
-                        name = name.trim().ifBlank { project.name },
-                        projectCode = code.trim(),
+                        name = cleanName,
+                        projectCode = cleanCode,
                         highwayName = highway.trim(),
                         location = location.trim(),
+                        workType = cleanWorkType,
+                        natureOfWork = natureOfWork.trim(),
+                        laneConfiguration = laneConfig.trim(),
                         startChainage = startCh.trim(),
                         endChainage = endCh.trim(),
                         client = client.trim(),
@@ -156,11 +225,12 @@ fun ProjectInformationSection(
                         concessionaire = concessionaire.trim(),
                         projectManager = pm.trim(),
                         contractor = contractor.trim(),
-                        description = description.trim()
+                        description = description.trim(),
+                        cameraConfig = project.cameraConfig.copy(defaultWorkType = cleanWorkType)
                     )
                 )
             },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
             modifier = Modifier
                 .fillMaxWidth()
@@ -394,8 +464,10 @@ fun KmzKmlManagementSection(
     val importError by viewModel.routeImportError.collectAsStateWithLifecycle()
 
     var showUrlDialog by remember { mutableStateOf(false) }
+    var routeConfirmReplace by remember { mutableStateOf<RouteEntity?>(null) }
     var routePendingReplace by remember { mutableStateOf<RouteEntity?>(null) }
     var routePendingDelete by remember { mutableStateOf<RouteEntity?>(null) }
+    var previewRouteData by remember { mutableStateOf<RouteData?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -433,7 +505,7 @@ fun KmzKmlManagementSection(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Upload or Import KMZ / KML", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
                     Text(
-                        text = "Files imported here are attached exclusively to '${project.name}' and their original KMZ/KML source is preserved for offline matching & export.",
+                        text = "Files imported here are attached exclusively to '${project.name}' (${project.projectCode.ifBlank { project.id }}) and their original KMZ/KML source is preserved for offline matching & export.",
                         fontSize = 12.sp,
                         color = c.textSecondary
                     )
@@ -441,29 +513,47 @@ fun KmzKmlManagementSection(
                         Button(
                             onClick = { uploadLauncher.launch(arrayOf("*/*")) },
                             enabled = !isImporting,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("project_upload_kmz_button")
                         ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isImporting) "Importing..." else "Upload KMZ/KML", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isImporting) "Importing..." else "KMZ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                            enabled = !isImporting,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, c.accent.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("project_upload_kml_button")
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("KML", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.accent)
                         }
                         OutlinedButton(
                             onClick = { showUrlDialog = true },
                             enabled = !isImporting,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, c.accent.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, c.subtleSeparator),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .height(48.dp)
                                 .testTag("project_import_url_button")
                         ) {
-                            Icon(Icons.Default.Link, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Link, contentDescription = null, tint = c.textPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("URL", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                            Text("URL", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
                         }
                     }
 
@@ -489,7 +579,7 @@ fun KmzKmlManagementSection(
                 val isPrimary = project.primaryRouteId == route.id
                 val fileExists = remember(route.localFilePath) { !route.localFilePath.isNullOrBlank() && File(route.localFilePath).exists() }
                 Card(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = c.surface),
                     border = BorderStroke(1.dp, if (isPrimary) c.accent else c.subtleSeparator),
                     modifier = Modifier
@@ -505,39 +595,44 @@ fun KmzKmlManagementSection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(route.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
                                 Text(
-                                    text = "${route.fileName} • ${route.markerCount} markers • ${if (fileExists) "Original file preserved" else "Missing source file"}",
+                                    text = "${route.fileName} • ${route.markerCount} markers • ${if (fileExists) "Validated & preserved" else "Missing source file"}",
                                     fontSize = 11.5.sp,
                                     color = if (fileExists) c.textSecondary else c.error
                                 )
                             }
                             if (isPrimary) {
                                 Surface(shape = RoundedCornerShape(8.dp), color = c.success.copy(alpha = 0.16f)) {
-                                    Text("ACTIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.success, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                    Text("PRIMARY", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.success, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                                 }
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (!isPrimary) {
-                                OutlinedButton(
+                                TextButton(
                                     onClick = { viewModel.setPrimaryAlignmentForProject(project.id, route.id) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
-                                    Text("Select Active", fontSize = 11.5.sp, color = c.accent, fontWeight = FontWeight.SemiBold)
+                                    Text("Set Primary", fontSize = 11.5.sp, color = c.accent, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            OutlinedButton(
+                            TextButton(
                                 onClick = {
-                                    routePendingReplace = route
-                                    replaceLauncher.launch(arrayOf("*/*"))
+                                    viewModel.loadAlignmentPreview(route.id) { loaded ->
+                                        if (loaded != null) previewRouteData = loaded
+                                    }
                                 },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 36.dp)
-                                    .testTag("replace_kmz_${route.id}")
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("preview_kmz_${route.id}")
+                            ) {
+                                Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(15.dp), tint = c.textPrimary)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Preview", fontSize = 11.5.sp, color = c.textPrimary)
+                            }
+                            TextButton(
+                                onClick = { routeConfirmReplace = route },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("replace_kmz_${route.id}")
                             ) {
                                 Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(15.dp), tint = c.textPrimary)
                                 Spacer(Modifier.width(4.dp))
@@ -578,6 +673,34 @@ fun KmzKmlManagementSection(
         KmlUrlImportDialog(
             onDismiss = { showUrlDialog = false },
             onImportUrl = { url -> viewModel.importAlignmentUrlForProject(project.id, url) }
+        )
+    }
+
+    previewRouteData?.let { loaded ->
+        AlignmentMapPreviewDialog(
+            routeData = loaded,
+            onDismiss = { previewRouteData = null }
+        )
+    }
+
+    routeConfirmReplace?.let { target ->
+        val dialogColors = rememberDialogColors()
+        AlertDialog(
+            onDismissRequest = { routeConfirmReplace = null },
+            shape = dialogColors.shape,
+            containerColor = dialogColors.containerColor,
+            title = { Text("Replace Alignment File?", fontWeight = FontWeight.Bold, color = dialogColors.titleColor) },
+            text = { Text("Replace '${target.fileName}' in '${project.name}' with another KMZ/KML file?", color = dialogColors.textSecondaryColor) },
+            confirmButton = {
+                TextButton(onClick = {
+                    routePendingReplace = target
+                    routeConfirmReplace = null
+                    replaceLauncher.launch(arrayOf("*/*"))
+                }) { Text("Choose File", color = c.accent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { routeConfirmReplace = null }) { Text("Cancel", color = dialogColors.textSecondaryColor) }
+            }
         )
     }
 

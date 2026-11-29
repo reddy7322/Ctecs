@@ -162,6 +162,10 @@ data class ProjectGpsDirectionConfig(
 data class ProjectCameraConfig(
     val showProjectInfo: Boolean = true,
     val showChainage: Boolean = true,
+    val showTimestampProjectId: Boolean = true,
+    val showTimestampWorkType: Boolean = true,
+    val showTimestampStretchName: Boolean = false,
+    val showTimestampNatureOfWork: Boolean = false,
     val defaultRoadSide: String = "RHS",
     val defaultLane: String = "I/L",
     val defaultWorkType: String = "",
@@ -173,6 +177,10 @@ data class ProjectCameraConfig(
     fun toJson(): JSONObject = JSONObject().apply {
         put("showProjectInfo", showProjectInfo)
         put("showChainage", showChainage)
+        put("showTimestampProjectId", showTimestampProjectId)
+        put("showTimestampWorkType", showTimestampWorkType)
+        put("showTimestampStretchName", showTimestampStretchName)
+        put("showTimestampNatureOfWork", showTimestampNatureOfWork)
         put("defaultRoadSide", defaultRoadSide)
         put("defaultLane", defaultLane)
         put("defaultWorkType", defaultWorkType)
@@ -188,6 +196,10 @@ data class ProjectCameraConfig(
             return ProjectCameraConfig(
                 showProjectInfo = obj.optBoolean("showProjectInfo", true),
                 showChainage = obj.optBoolean("showChainage", true),
+                showTimestampProjectId = obj.optBoolean("showTimestampProjectId", true),
+                showTimestampWorkType = obj.optBoolean("showTimestampWorkType", true),
+                showTimestampStretchName = obj.optBoolean("showTimestampStretchName", false),
+                showTimestampNatureOfWork = obj.optBoolean("showTimestampNatureOfWork", false),
                 defaultRoadSide = obj.optString("defaultRoadSide", "RHS").ifBlank { "RHS" },
                 defaultLane = obj.optString("defaultLane", "I/L"),
                 defaultWorkType = obj.optString("defaultWorkType", ""),
@@ -246,6 +258,9 @@ data class ManagedProject(
     val name: String,
     val highwayName: String = "",
     val location: String = "",
+    val workType: String = "",
+    val natureOfWork: String = "",
+    val laneConfiguration: String = "",
     val startChainage: String = "",
     val endChainage: String = "",
     val client: String = "",
@@ -272,15 +287,18 @@ data class ManagedProject(
     val lastImportedAtMs: Long? = null
 ) {
     /**
-     * Converts this centralized project into the legacy [ProjectProfile] model used by
-     * camera overlay, DPR headers, and home display for 100% compatibility.
+     * Converts this centralized project into the [ProjectProfile] model used by
+     * camera overlay, EXIF metadata, DPR headers, tools, and home display.
      */
     fun toProjectProfile(): ProjectProfile = ProjectProfile(
+        projectId = projectCode.ifBlank { id },
         highwayId = name.ifBlank { highwayName },
         packageSection = location,
         startChainage = startChainage,
         endChainage = endChainage,
-        workType = cameraConfig.defaultWorkType,
+        workType = workType.ifBlank { cameraConfig.defaultWorkType },
+        natureOfWork = natureOfWork,
+        laneConfiguration = laneConfiguration,
         roadSide = RoadSide.fromString(cameraConfig.defaultRoadSide),
         lane = cameraConfig.defaultLane,
         activity = cameraConfig.defaultActivity,
@@ -293,7 +311,7 @@ data class ManagedProject(
     fun toDefinedProject(): DefinedProject = DefinedProject(
         name = name,
         stretch = location,
-        workType = cameraConfig.defaultWorkType,
+        workType = workType.ifBlank { cameraConfig.defaultWorkType },
         startChainage = startChainage,
         endChainage = endChainage
     )
@@ -304,6 +322,9 @@ data class ManagedProject(
         put("name", name)
         put("highwayName", highwayName)
         put("location", location)
+        put("workType", workType)
+        put("natureOfWork", natureOfWork)
+        put("laneConfiguration", laneConfiguration)
         put("startChainage", startChainage)
         put("endChainage", endChainage)
         put("client", client)
@@ -339,6 +360,82 @@ data class ManagedProject(
     }
 
     companion object {
+        const val CUSTOM_OPTION_LABEL = "Custom / Manual Input"
+
+        val WORK_TYPE_OPTIONS = listOf(
+            "MM – Major Maintenance",
+            "RM – Routine Maintenance",
+            "NC – New Construction",
+            "COS",
+            CUSTOM_OPTION_LABEL
+        )
+
+        val NATURE_OF_WORK_OPTIONS = listOf(
+            "PMC",
+            "GMC",
+            "LIE – Lenders Investment Engineer",
+            "SI – Structure Investigation",
+            "Tech DD – Technical Due Diligence",
+            CUSTOM_OPTION_LABEL
+        )
+
+        val LANE_CONFIGURATION_OPTIONS = listOf(
+            "4 Lane",
+            "6 Lane",
+            "8 Lane",
+            CUSTOM_OPTION_LABEL
+        )
+
+        /**
+         * Validates optional or required start/end chainage inputs in standard highway format
+         * (e.g. "168+100"). Returns null when valid, or a human-readable validation error message.
+         */
+        fun validateChainageRange(startRaw: String, endRaw: String): String? {
+            val s = startRaw.trim()
+            val e = endRaw.trim()
+            if (s.isEmpty() && e.isEmpty()) return null
+            val parsedStart = if (s.isNotEmpty()) Chainage.parse(s) else null
+            if (s.isNotEmpty() && parsedStart == null) {
+                return "Invalid Start Chainage format (use e.g. 168+100)."
+            }
+            val parsedEnd = if (e.isNotEmpty()) Chainage.parse(e) else null
+            if (e.isNotEmpty() && parsedEnd == null) {
+                return "Invalid End Chainage format (use e.g. 192+500)."
+            }
+            if (parsedStart != null && parsedEnd != null && parsedEnd.metres <= parsedStart.metres) {
+                return "End Chainage (${parsedEnd.format()}) must be greater than Start Chainage (${parsedStart.format()})."
+            }
+            return null
+        }
+
+        /**
+         * Extracts concise work type code for compact overlays while preserving custom labels.
+         */
+        fun shortWorkTypeTag(workType: String): String {
+            val trimmed = workType.trim()
+            if (trimmed.isEmpty()) return ""
+            return when {
+                trimmed.startsWith("MM", ignoreCase = true) && trimmed.contains("Major", ignoreCase = true) -> "MM"
+                trimmed.startsWith("RM", ignoreCase = true) && trimmed.contains("Routine", ignoreCase = true) -> "RM"
+                trimmed.startsWith("NC", ignoreCase = true) && trimmed.contains("New", ignoreCase = true) -> "NC"
+                else -> trimmed
+            }
+        }
+
+        /**
+         * Extracts concise nature-of-work code (e.g. PMC, GMC, LIE, SI, Tech DD) while preserving custom inputs.
+         */
+        fun shortNatureOfWorkTag(natureOfWork: String): String {
+            val trimmed = natureOfWork.trim()
+            if (trimmed.isEmpty()) return ""
+            return when {
+                trimmed.startsWith("LIE", ignoreCase = true) && trimmed.contains("Lenders", ignoreCase = true) -> "LIE"
+                trimmed.startsWith("SI", ignoreCase = true) && trimmed.contains("Structure", ignoreCase = true) -> "SI"
+                trimmed.startsWith("Tech DD", ignoreCase = true) && trimmed.contains("Due Diligence", ignoreCase = true) -> "Tech DD"
+                else -> trimmed
+            }
+        }
+
         fun generateProjectId(): String = "PRJ-${UUID.randomUUID().toString().take(8).uppercase()}"
 
         fun fromJson(obj: JSONObject): ManagedProject? {
@@ -393,12 +490,19 @@ data class ManagedProject(
                 routeIds.add(0, primaryRoute)
             }
 
+            val cameraCfg = ProjectCameraConfig.fromJson(obj.optJSONObject("cameraConfig"))
+            val parsedWorkType = obj.optString("workType", "").trim()
+                .ifBlank { cameraCfg.defaultWorkType.trim() }
+
             return ManagedProject(
                 id = id,
                 projectCode = obj.optString("projectCode", ""),
                 name = name,
                 highwayName = obj.optString("highwayName", ""),
                 location = obj.optString("location", ""),
+                workType = parsedWorkType,
+                natureOfWork = obj.optString("natureOfWork", ""),
+                laneConfiguration = obj.optString("laneConfiguration", ""),
                 startChainage = obj.optString("startChainage", ""),
                 endChainage = obj.optString("endChainage", ""),
                 client = obj.optString("client", ""),
@@ -418,7 +522,7 @@ data class ManagedProject(
                 calibrations = calMap,
                 savedRoutes = savedRoutes,
                 gpsDirectionConfig = ProjectGpsDirectionConfig.fromJson(obj.optJSONObject("gpsDirectionConfig")),
-                cameraConfig = ProjectCameraConfig.fromJson(obj.optJSONObject("cameraConfig")),
+                cameraConfig = cameraCfg,
                 surveyDprConfig = ProjectSurveyDprConfig.fromJson(obj.optJSONObject("surveyDprConfig")),
                 relatedLinks = links,
                 lastExportedAtMs = if (obj.has("lastExportedAtMs")) obj.optLong("lastExportedAtMs") else null,

@@ -78,6 +78,8 @@ class RealtimeVideoOverlayManager(
     private var lastRenderedWeatherSig: String = ""
     @Volatile
     private var lastRenderedCropMode: com.example.model.CameraCropMode? = null
+    @Volatile
+    private var lastRenderedProjectOverlaySig: String = ""
 
     @Volatile
     private var sessionLastValidLocation: com.example.model.GeoPoint? = null
@@ -232,6 +234,25 @@ class RealtimeVideoOverlayManager(
             } else 0
             val effectiveCanvasRotation = ((delta - frameRotation) % 360 + 360) % 360
 
+            val p = baseSnapshot.projectProfile
+            val oc = baseSnapshot.overlayConfig
+            val currentProjectOverlaySig = listOf(
+                p.projectId,
+                p.highwayId,
+                p.packageSection,
+                p.workType,
+                p.natureOfWork,
+                p.subActivity,
+                p.customDescription,
+                p.separator,
+                oc.showProjectInfo,
+                oc.showChainage,
+                oc.showTimestampProjectId,
+                oc.showTimestampWorkType,
+                oc.showTimestampStretchName,
+                oc.showTimestampNatureOfWork
+            ).joinToString("|")
+
             val isDirty = (currentSecond != lastRenderedSecond) ||
                     (effectiveCanvasRotation != lastRenderedRotation) ||
                     (currentChainage != lastRenderedChainage) ||
@@ -249,7 +270,8 @@ class RealtimeVideoOverlayManager(
                     (currentMiniMapSig != lastRenderedMiniMapSig) ||
                     (isRetained != lastRenderedRetained) ||
                     (currentWeatherSig != lastRenderedWeatherSig) ||
-                    (baseSnapshot.cropMode != lastRenderedCropMode)
+                    (baseSnapshot.cropMode != lastRenderedCropMode) ||
+                    (currentProjectOverlaySig != lastRenderedProjectOverlaySig)
 
             if (isDirty) {
                 val canvas = frame.overlayCanvas
@@ -296,6 +318,7 @@ class RealtimeVideoOverlayManager(
                 lastRenderedRetained = isRetained
                 lastRenderedWeatherSig = currentWeatherSig
                 lastRenderedCropMode = baseSnapshot.cropMode
+                lastRenderedProjectOverlaySig = currentProjectOverlaySig
             }
             return true
         } catch (e: Throwable) {

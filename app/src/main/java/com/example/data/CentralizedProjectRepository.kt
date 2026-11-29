@@ -181,6 +181,10 @@ class CentralizedProjectRepository(private val storageFile: File) {
                 cameraConfig = ProjectCameraConfig(
                     showProjectInfo = overlayConfig.showProjectInfo,
                     showChainage = overlayConfig.showChainage,
+                    showTimestampProjectId = overlayConfig.showTimestampProjectId,
+                    showTimestampWorkType = overlayConfig.showTimestampWorkType,
+                    showTimestampStretchName = currentProfile.packageSection.isNotBlank() && overlayConfig.showTimestampStretchName,
+                    showTimestampNatureOfWork = overlayConfig.showTimestampNatureOfWork,
                     defaultRoadSide = currentProfile.roadSide.label,
                     defaultLane = currentProfile.lane,
                     defaultWorkType = currentProfile.workType,
@@ -251,6 +255,16 @@ class CentralizedProjectRepository(private val storageFile: File) {
         }
     }
 
+    fun isProjectIdUnique(candidateId: String, excludeInternalId: String? = null): Boolean {
+        val clean = candidateId.trim()
+        if (clean.isEmpty()) return false
+        return _projects.value.none { existing ->
+            if (excludeInternalId != null && existing.id == excludeInternalId) return@none false
+            existing.id.equals(clean, ignoreCase = true) ||
+                (existing.projectCode.isNotBlank() && existing.projectCode.equals(clean, ignoreCase = true))
+        }
+    }
+
     fun getProjectById(projectId: String): ManagedProject? =
         _projects.value.firstOrNull { it.id == projectId }
 
@@ -267,6 +281,8 @@ class CentralizedProjectRepository(private val storageFile: File) {
                 project.projectCode.lowercase().contains(trimmed) ||
                 project.highwayName.lowercase().contains(trimmed) ||
                 project.location.lowercase().contains(trimmed) ||
+                project.workType.lowercase().contains(trimmed) ||
+                project.natureOfWork.lowercase().contains(trimmed) ||
                 project.id.lowercase().contains(trimmed)
             archiveOk && searchOk
         }
@@ -286,17 +302,25 @@ class CentralizedProjectRepository(private val storageFile: File) {
     fun createProject(project: ManagedProject, activateImmediately: Boolean = false): ManagedProject {
         synchronized(lock) {
             val now = System.currentTimeMillis()
-            val uniqueId = if (_projects.value.any { it.id == project.id } || project.id.isBlank()) {
-                ManagedProject.generateProjectId()
+            val requestedCode = project.projectCode.trim()
+            val uniqueId = when {
+                project.id.isNotBlank() && _projects.value.none { it.id.equals(project.id, ignoreCase = true) } -> project.id
+                requestedCode.isNotBlank() && _projects.value.none { it.id.equals(requestedCode, ignoreCase = true) } -> requestedCode
+                else -> ManagedProject.generateProjectId()
+            }
+            val resolvedCode = requestedCode.ifBlank { uniqueId }
+            val resolvedWorkType = project.workType.trim().ifBlank { project.cameraConfig.defaultWorkType.trim() }
+            val syncedCameraCfg = if (resolvedWorkType.isNotBlank() && project.cameraConfig.defaultWorkType.isBlank()) {
+                project.cameraConfig.copy(defaultWorkType = ManagedProject.shortWorkTypeTag(resolvedWorkType))
             } else {
-                project.id
+                project.cameraConfig
             }
             val shouldBeActive = activateImmediately || _projects.value.none { it.isActive }
             val created = project.copy(
                 id = uniqueId,
-                projectCode = project.projectCode.ifBlank {
-                    project.name.trim().take(16).uppercase().replace(Regex("[^A-Z0-9]+"), "-")
-                },
+                projectCode = resolvedCode,
+                workType = resolvedWorkType,
+                cameraConfig = syncedCameraCfg,
                 isActive = shouldBeActive,
                 isArchived = false,
                 createdAtMs = now,
@@ -315,19 +339,30 @@ class CentralizedProjectRepository(private val storageFile: File) {
     fun updateProject(updated: ManagedProject): ManagedProject {
         synchronized(lock) {
             val existing = _projects.value.firstOrNull { it.id == updated.id }
+            val resolvedWorkType = updated.workType.trim()
+            val normalizedUpdated = if (resolvedWorkType != existing?.workType?.trim()) {
+                updated.copy(
+                    workType = resolvedWorkType,
+                    cameraConfig = updated.cameraConfig.copy(
+                        defaultWorkType = ManagedProject.shortWorkTypeTag(resolvedWorkType)
+                    )
+                )
+            } else {
+                updated
+            }
             val nextList = if (existing == null) {
-                _projects.value + updated
+                _projects.value + normalizedUpdated
             } else {
                 _projects.value.map { item ->
                     when {
-                        item.id == updated.id -> updated.copy(lastAccessedAtMs = System.currentTimeMillis())
-                        updated.isActive -> item.copy(isActive = false)
+                        item.id == normalizedUpdated.id -> normalizedUpdated.copy(lastAccessedAtMs = System.currentTimeMillis())
+                        normalizedUpdated.isActive -> item.copy(isActive = false)
                         else -> item
                     }
                 }
             }
             commitInternal(nextList)
-            return getProjectById(updated.id) ?: updated
+            return getProjectById(normalizedUpdated.id) ?: normalizedUpdated
         }
     }
 

@@ -42,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -140,13 +141,13 @@ fun ProjectDashboardScreen(
                         )
                         Text(
                             text = if (selectedSection != null) {
-                                "${project.name} • Project Settings"
+                                "${project.projectCode.ifBlank { project.id }} • ${project.name}"
                             } else {
                                 listOfNotNull(
-                                    project.projectCode.takeIf { it.isNotBlank() },
-                                    project.highwayName.takeIf { it.isNotBlank() && !it.equals(project.name, ignoreCase = true) },
-                                    if (project.startChainage.isNotBlank() || project.endChainage.isNotBlank()) {
-                                        "${project.startChainage.ifBlank { "—" }} → ${project.endChainage.ifBlank { "—" }}"
+                                    project.projectCode.ifBlank { project.id }.takeIf { it.isNotBlank() },
+                                    project.location.ifBlank { project.highwayName }.takeIf { it.isNotBlank() && !it.equals(project.name, ignoreCase = true) },
+                                    if (project.startChainage.isNotBlank() && project.endChainage.isNotBlank()) {
+                                        "Ch. ${project.startChainage} – ${project.endChainage}"
                                     } else {
                                         null
                                     }
@@ -236,7 +237,10 @@ fun ProjectDashboardScreen(
                 }
                 ProjectDashboardSection.PROJECT_INFO -> ProjectInformationSection(
                     project = project,
-                    onSave = { updated -> viewModel.updateManagedProject(updated) }
+                    onSave = { updated -> viewModel.updateManagedProject(updated) },
+                    isProjectIdAvailable = { candidate ->
+                        viewModel.isProjectIdAvailable(candidate, excludeInternalId = project.id)
+                    }
                 )
                 ProjectDashboardSection.HIGHWAY_ALIGNMENT -> HighwayAlignmentSystemSection(
                     viewModel = viewModel,
@@ -320,28 +324,41 @@ private fun ProjectDashboardIndexList(
     onSelectSection: (ProjectDashboardSection) -> Unit
 ) {
     val c = CtecsTheme.colors
+    val metaTags = remember(project) {
+        listOfNotNull(
+            project.workType.ifBlank { project.cameraConfig.defaultWorkType }.takeIf { it.isNotBlank() },
+            project.natureOfWork.takeIf { it.isNotBlank() },
+            project.laneConfiguration.takeIf { it.isNotBlank() }
+        ).joinToString("  •  ")
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp)
             .testTag("project_dashboard_index"),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        // Compact Project Overview Strip
+        // Compact Borderless Project Metadata & Counts Strip
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = c.surface),
-                border = BorderStroke(1.dp, c.subtleSeparator),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (metaTags.isNotBlank()) {
+                    Text(
+                        text = metaTags,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.accent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -351,6 +368,7 @@ private fun ProjectDashboardIndexList(
                     OverviewStat("Links", project.relatedLinks.size.toString())
                 }
             }
+            HorizontalDivider(color = c.subtleSeparator)
         }
 
         items(ProjectDashboardSection.entries, key = { it.name }) { section ->
@@ -371,6 +389,10 @@ private fun ProjectDashboardIndexList(
                 testTag = "project_section_${section.name.lowercase()}",
                 onClick = { onSelectSection(section) }
             )
+            HorizontalDivider(
+                color = c.subtleSeparator,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
         }
     }
 }
@@ -379,7 +401,7 @@ private fun ProjectDashboardIndexList(
 private fun OverviewStat(label: String, value: String) {
     val c = CtecsTheme.colors
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = c.accent)
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.accent)
         Text(label, fontSize = 10.5.sp, color = c.textSecondary)
     }
 }
@@ -394,58 +416,48 @@ private fun ProjectSectionRowCard(
     onClick: () -> Unit
 ) {
     val c = CtecsTheme.colors
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = c.surface),
-        border = BorderStroke(1.dp, c.subtleSeparator),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 62.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .defaultMinSize(minHeight = 60.dp)
             .clickable(onClick = onClick)
-            .testTag(testTag)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.accent.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(c.accent.copy(alpha = 0.13f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$number. $title",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = c.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    fontSize = 11.5.sp,
-                    color = c.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = c.textMuted,
-                modifier = Modifier.size(20.dp)
+            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "$number. $title",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                color = c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = c.textMuted,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -459,11 +471,15 @@ private fun sectionMeta(
     recordsCount: Int
 ): Pair<ImageVector, String> = when (section) {
     ProjectDashboardSection.PROJECT_INFO ->
-        Icons.Default.Info to "${project.highwayName.ifBlank { project.name }} • ${project.location.ifBlank { "Details & stakeholders" }}"
+        Icons.Default.Info to listOfNotNull(
+            project.projectCode.ifBlank { project.id }.takeIf { it.isNotBlank() },
+            project.location.ifBlank { project.highwayName }.takeIf { it.isNotBlank() },
+            project.workType.ifBlank { project.cameraConfig.defaultWorkType }.takeIf { it.isNotBlank() }
+        ).joinToString(" • ").ifBlank { "Details, classification & chainage range" }
     ProjectDashboardSection.HIGHWAY_ALIGNMENT ->
         Icons.Default.Map to (primaryKmzName?.let { "Primary: $it • Offline corridor cache" } ?: "Select alignment, preview & offline cache")
     ProjectDashboardSection.KMZ_KML_MANAGEMENT ->
-        Icons.Default.LinearScale to "$kmzCount file(s) • Upload, URL import & replace"
+        Icons.Default.LinearScale to "$kmzCount file(s) • Upload KMZ/KML, URL, preview & replace"
     ProjectDashboardSection.CHAINAGE_CALIBRATION ->
         Icons.Default.Tune to "${project.calibrations.size} reference(s) • ±2 km manual calibration"
     ProjectDashboardSection.ROUTES ->
@@ -471,7 +487,7 @@ private fun sectionMeta(
     ProjectDashboardSection.GPS_DIRECTION ->
         Icons.Default.MyLocation to "±${project.gpsDirectionConfig.gpsAccuracyThresholdMeters.toInt()}m • ${project.gpsDirectionConfig.routeMatchingRadiusMeters.toInt()}m radius • ${project.gpsDirectionConfig.directionControlMode.name}"
     ProjectDashboardSection.CAMERA_CONFIG ->
-        Icons.Default.CameraAlt to "Side: ${project.cameraConfig.defaultRoadSide} • Work: ${project.cameraConfig.defaultWorkType.ifBlank { "None" }}"
+        Icons.Default.CameraAlt to "Side: ${project.cameraConfig.defaultRoadSide} • Work: ${project.workType.ifBlank { project.cameraConfig.defaultWorkType }.ifBlank { "None" }}"
     ProjectDashboardSection.SURVEY_DPR ->
         Icons.Default.Engineering to "$surveysCount survey(s) • $dprCount DPR report(s)"
     ProjectDashboardSection.PROGRESS_RECORDS ->

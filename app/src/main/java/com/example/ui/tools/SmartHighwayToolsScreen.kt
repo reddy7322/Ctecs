@@ -1454,7 +1454,7 @@ private fun BcTemperatureRegisterForm(viewModel: MainViewModel, context: Context
                             viewModel.saveQcRecord(
                                 QcRecordEntity(
                                     type = "BC_TEMP",
-                                    projectId = "PRJ-01",
+                                    projectId = viewModel.activeProjectKey(),
                                     dateString = todayDate,
                                     chainage = chainage,
                                     side = side,
@@ -1615,7 +1615,7 @@ private fun GlassGridInspectionForm(viewModel: MainViewModel, context: Context) 
                             viewModel.saveQcRecord(
                                 QcRecordEntity(
                                     type = "GLASS_GRID",
-                                    projectId = "PRJ-01",
+                                    projectId = viewModel.activeProjectKey(),
                                     dateString = todayDate,
                                     chainage = "$fromCh to $toCh",
                                     side = side,
@@ -1735,7 +1735,7 @@ private fun TackCoatVerificationForm(viewModel: MainViewModel, context: Context)
                             viewModel.saveQcRecord(
                                 QcRecordEntity(
                                     type = "TACK_COAT",
-                                    projectId = "PRJ-01",
+                                    projectId = viewModel.activeProjectKey(),
                                     dateString = todayDate,
                                     chainage = chainage,
                                     side = "Full Width",
@@ -1854,7 +1854,7 @@ private fun PreConstructionSurveyForm(viewModel: MainViewModel, context: Context
                             viewModel.saveQcRecord(
                                 QcRecordEntity(
                                     type = "PRE_SURVEY",
-                                    projectId = "PRJ-01",
+                                    projectId = viewModel.activeProjectKey(),
                                     dateString = todayDate,
                                     chainage = chainage,
                                     side = benchmarkId,
@@ -1946,7 +1946,7 @@ private fun SiteObservationLogForm(viewModel: MainViewModel, context: Context) {
                     viewModel.saveQcRecord(
                         QcRecordEntity(
                             type = "SITE_OBS",
-                            projectId = "PRJ-01",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = todayDate,
                             chainage = chainage,
                             side = category,
@@ -2041,7 +2041,7 @@ private fun NcrQualityTrackerForm(viewModel: MainViewModel, context: Context) {
                     viewModel.saveQcRecord(
                         QcRecordEntity(
                             type = "NCR",
-                            projectId = "PRJ-01",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = todayDate,
                             chainage = chainage,
                             side = "QA/QC",

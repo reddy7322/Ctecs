@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.backup.ProjectImportConflictMode
 import com.example.backup.ProjectPackageBackupManager
@@ -18,12 +20,18 @@ import com.example.data.RouteEntity
 import com.example.data.SmartActivityEntity
 import com.example.geo.KmzCalibrationEngine
 import com.example.model.AlignmentDirectionConvention
+import com.example.model.CameraMode
 import com.example.model.CameraSettings
+import com.example.model.CaptureSnapshot
+import com.example.model.CoordinateFormat
 import com.example.model.DefinedProject
 import com.example.model.DirectionControlMode
+import com.example.model.GeoPoint
 import com.example.model.KmzManualCalibration
 import com.example.model.ManagedProject
 import com.example.model.OverlayConfig
+import com.example.overlay.OverlayTextGenerator
+import com.example.overlay.SmartTimestampComposer
 import com.example.model.ProjectCameraConfig
 import com.example.model.ProjectDashboardSection
 import com.example.model.ProjectGpsDirectionConfig
@@ -628,6 +636,388 @@ class CentralizedProjectManagementTest {
         assertTrue("Deleting last project must leave empty project list", vm.managedProjects.value.isEmpty())
         assertEquals(null, vm.activeManagedProject.value)
         assertEquals("", vm.projectProfile.value.highwayId)
+    }
+
+    @Test
+    fun test09_createProjectValidation_uniqueId_dropdownsAndCustom_chainageRange() {
+        val storeFile = File(app.cacheDir, "test_validation_${System.nanoTime()}.json")
+        val repo = CentralizedProjectRepository(storeFile)
+
+        // Chainage range validation
+        assertEquals(null, ManagedProject.validateChainageRange("", ""))
+        assertEquals(null, ManagedProject.validateChainageRange("168+100", "192+500"))
+        assertNotNull(ManagedProject.validateChainageRange("bad_ch", "192+500"))
+        assertNotNull(ManagedProject.validateChainageRange("168+100", "bad_end"))
+        assertNotNull(ManagedProject.validateChainageRange("192+500", "168+100"))
+        assertNotNull(ManagedProject.validateChainageRange("168+100", "168+100"))
+
+        // Create project with dropdown values & custom lane config
+        val p1 = repo.createProject(
+            ManagedProject(
+                id = "NH44-MM-01",
+                projectCode = "NH44-MM-01",
+                name = "NH-44 Nag-Hyd Package",
+                location = "Nagpur – Adilabad",
+                workType = "MM – Major Maintenance",
+                natureOfWork = "LIE – Lenders Investment Engineer",
+                laneConfiguration = "10 Lane Custom",
+                startChainage = "168+100",
+                endChainage = "210+450"
+            ),
+            activateImmediately = true
+        )
+
+        // Unique Project ID checks (case-insensitive)
+        assertFalse(repo.isProjectIdUnique("NH44-MM-01"))
+        assertFalse(repo.isProjectIdUnique("nh44-mm-01"))
+        assertTrue(repo.isProjectIdUnique("NH44-MM-01", excludeInternalId = p1.id))
+        assertTrue(repo.isProjectIdUnique("NH44-MM-02"))
+
+        // JSON persistence round-trip preserves Work Type, Nature of Work, Lane Configuration
+        val reloaded = CentralizedProjectRepository(storeFile)
+        val restored = reloaded.getProjectById(p1.id)
+        assertNotNull(restored)
+        assertEquals("MM – Major Maintenance", restored!!.workType)
+        assertEquals("LIE – Lenders Investment Engineer", restored.natureOfWork)
+        assertEquals("10 Lane Custom", restored.laneConfiguration)
+        assertEquals("168+100", restored.startChainage)
+        assertEquals("210+450", restored.endChainage)
+
+        val profile = restored.toProjectProfile()
+        assertEquals("NH44-MM-01", profile.projectId)
+        assertEquals("MM – Major Maintenance", profile.workType)
+        assertEquals("LIE – Lenders Investment Engineer", profile.natureOfWork)
+        assertEquals("10 Lane Custom", profile.laneConfiguration)
+    }
+
+    @Test
+    fun test10_projectManagementUI_listFirst_allSixFields_andSeparateCreateScreen() {
+        val vm = MainViewModel(app)
+        val activeProj = runBlocking {
+            vm.initializeCentralizedProjects()
+            vm.createManagedProjectSync(
+                ManagedProject(
+                    id = "PRJ-168",
+                    projectCode = "PRJ-168",
+                    name = "NH-48 Corridor Package",
+                    location = "Surat – Bharuch Stretch",
+                    workType = "MM – Major Maintenance",
+                    natureOfWork = "PMC",
+                    laneConfiguration = "6 Lane",
+                    startChainage = "168+100",
+                    endChainage = "212+500"
+                ),
+                activateImmediately = true
+            )
+        }
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                ProjectsHubScreen(
+                    viewModel = vm,
+                    onNavigateBack = {},
+                    onNavigateToSurvey = {},
+                    onNavigateToNotes = {},
+                    onNavigateToPhotos = {}
+                )
+            }
+        }
+
+        // Default open shows project list immediately, NOT Create New Project form
+        composeRule.onNodeWithTag("smart_project_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_project_screen").assertDoesNotExist()
+        composeRule.onNodeWithTag("project_card_${activeProj.id}").assertIsDisplayed()
+
+        // All 6 required fields displayed on the list item
+        composeRule.onNodeWithText("PRJ-168").assertIsDisplayed()
+        composeRule.onNodeWithText("NH-48 Corridor Package").assertIsDisplayed()
+        composeRule.onNodeWithText("Surat – Bharuch Stretch").assertIsDisplayed()
+        composeRule.onNodeWithText("MM – Major Maintenance  •  PMC").assertIsDisplayed()
+        composeRule.onNodeWithText("Ch. 168+100 – 212+500").assertIsDisplayed()
+
+        // Tapping "+ Create New Project" opens dedicated CreateProjectScreen with Sections A-F
+        composeRule.onNodeWithTag("add_project_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("create_project_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_project_id_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_project_name_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_project_stretch_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("create_project_work_type_dropdown").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("create_project_nature_dropdown").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun test11_activeProjectScoping_qcRecordsAndDynamicSwitching() = runBlocking {
+        val db = AppDatabase.getDatabase(app)
+        val vm = MainViewModel(app)
+        vm.initializeCentralizedProjects()
+
+        val p1 = vm.createManagedProjectSync(
+            ManagedProject(
+                id = "PRJ-SCOPE-A",
+                projectCode = "PRJ-SCOPE-A",
+                name = "Scope Project A",
+                workType = "NC – New Construction",
+                natureOfWork = "GMC",
+                laneConfiguration = "4 Lane"
+            ),
+            activateImmediately = true
+        )
+        val p2 = vm.createManagedProjectSync(
+            ManagedProject(
+                id = "PRJ-SCOPE-B",
+                projectCode = "PRJ-SCOPE-B",
+                name = "Scope Project B",
+                workType = "RM – Routine Maintenance",
+                natureOfWork = "SI – Structure Investigation",
+                laneConfiguration = "8 Lane"
+            ),
+            activateImmediately = false
+        )
+
+        assertEquals("PRJ-SCOPE-A", vm.activeProjectKey())
+
+        // Legacy placeholder projectId is automatically re-scoped to Active Project ID
+        val insertedId = vm.saveQcRecord(
+            QcRecordEntity(
+                projectId = "DEFAULT_PRJ",
+                title = "Prime Coat Test A",
+                dateString = "2026-11-28",
+                type = "Prime Coat",
+                chainage = "10+200",
+                side = "LHS",
+                layer = "WMM",
+                status = "PASS"
+            )
+        )
+        val savedA = db.qcRecordDao().getAllQcRecords().first().first { it.id == insertedId }
+        assertEquals("PRJ-SCOPE-A", savedA.projectId)
+
+        // Switching to Project B immediately updates activeProjectKey and profile metadata
+        vm.activateManagedProjectSync(p2.id)
+        assertEquals("PRJ-SCOPE-B", vm.activeProjectKey())
+        assertEquals("PRJ-SCOPE-B", vm.projectProfile.value.projectId)
+        assertEquals("RM – Routine Maintenance", vm.projectProfile.value.workType)
+        assertEquals("SI – Structure Investigation", vm.projectProfile.value.natureOfWork)
+        assertEquals("8 Lane", vm.projectProfile.value.laneConfiguration)
+
+        // Verify OverlayConfig / ProjectProfile.buildHighwayText renders Project ID & concise Work Type without injecting unrequested fields
+        val text = vm.projectProfile.value.buildHighwayText(chainageFormatted = "10+200", includeProjectName = true)
+        assertTrue("Expected Project ID PRJ-SCOPE-B in '$text'", text.contains("PRJ-SCOPE-B"))
+        assertTrue("Expected concise Work Type RM in '$text'", text.contains("RM"))
+        assertTrue(text.contains("10+200"))
+        assertFalse("Unrequested laneConfiguration must not be forced into camera overlay", text.contains("8 Lane"))
+        assertFalse("Unrequested natureOfWork must not be forced into camera overlay", text.contains("Structure Investigation"))
+    }
+
+    @Test
+    fun test12_cameraTimestampMetadataShortcut_exactFormat_perProjectAutoSave_andUiPopup(): Unit = runBlocking {
+        val prefs = com.example.data.PreferencesManager(app)
+        prefs.resetAllSettings()
+        com.example.data.PreferencesManager.clearMemoryCacheForProcessRestart()
+
+        val vm = MainViewModel(app)
+        vm.initializeCentralizedProjects()
+
+        val projMh = vm.createManagedProjectSync(
+            ManagedProject(
+                id = "MH",
+                projectCode = "MH",
+                name = "Maharashtra Highway Corridor",
+                location = "Pune-Satara",
+                workType = "MM – Major Maintenance",
+                natureOfWork = "PMC",
+                cameraConfig = ProjectCameraConfig(
+                    defaultRoadSide = "RHS",
+                    defaultLane = "MCW",
+                    defaultWorkType = "MM",
+                    defaultActivity = "BC",
+                    defaultSubActivity = ""
+                )
+            ),
+            activateImmediately = true
+        )
+        val projRj = vm.createManagedProjectSync(
+            ManagedProject(
+                id = "RJ",
+                projectCode = "RJ",
+                name = "Rajasthan Ring Road",
+                location = "Jaipur Bypass",
+                workType = "RM – Routine Maintenance",
+                natureOfWork = "LIE – Lenders Investment Engineer",
+                cameraConfig = ProjectCameraConfig(
+                    defaultRoadSide = "LHS",
+                    defaultLane = "I/L",
+                    defaultWorkType = "RM",
+                    defaultActivity = "DBM",
+                    defaultSubActivity = ""
+                )
+            ),
+            activateImmediately = false
+        )
+
+        // 1. Default exact format for active Project MH: "MH | MM | 168+100 RHS MCW BC"
+        val defaultConfig = vm.overlayConfig.value
+        val defaultLines = OverlayTextGenerator.generateLines(
+            config = defaultConfig,
+            project = vm.projectProfile.value,
+            location = GeoPoint(18.5204, 73.8567),
+            accuracy = 4f,
+            compassHeading = "N",
+            speedMps = null,
+            bearing = null,
+            chainageStr = "168+100",
+            cameraMode = CameraMode.HIGHWAY,
+            coordinateFormat = CoordinateFormat.DECIMAL,
+            is24HourFormat = false,
+            authoritativeSideOverride = "RHS",
+            useAuthoritativeSide = true
+        )
+        assertTrue(
+            "Expected exact format 'MH | MM | 168+100 RHS MCW BC' in $defaultLines",
+            defaultLines.contains("MH | MM | 168+100 RHS MCW BC")
+        )
+
+        val smartWeatherLines = SmartTimestampComposer.composeLines(
+            config = defaultConfig.copy(showWeatherInfo = true),
+            project = vm.projectProfile.value,
+            location = GeoPoint(18.5204, 73.8567),
+            chainageStr = "168+100",
+            coordinateFormat = CoordinateFormat.DECIMAL,
+            is24HourFormat = false,
+            timestampMs = System.currentTimeMillis(),
+            locationName = "Pune",
+            weatherObservation = null,
+            authoritativeSideOverride = "RHS",
+            useAuthoritativeSide = true
+        )
+        assertTrue(
+            "SmartTimestampComposer must also emit 'MH | MM | 168+100 RHS MCW BC' in $smartWeatherLines",
+            smartWeatherLines.contains("MH | MM | 168+100 RHS MCW BC")
+        )
+
+        // 2. Toggle individual Show/Hide options for Project MH and verify auto-save & overlay reflection
+        vm.updateActiveProjectTimestampMetadataVisibilitySync(
+            showProjectId = true,
+            showWorkType = true,
+            showStretchName = true,
+            showNatureOfWork = true
+        )
+        val allOnLines = OverlayTextGenerator.generateLines(
+            config = vm.overlayConfig.value,
+            project = vm.projectProfile.value,
+            location = GeoPoint(18.5204, 73.8567),
+            accuracy = 4f,
+            compassHeading = "N",
+            speedMps = null,
+            bearing = null,
+            chainageStr = "168+100",
+            cameraMode = CameraMode.HIGHWAY,
+            coordinateFormat = CoordinateFormat.DECIMAL,
+            is24HourFormat = false,
+            authoritativeSideOverride = "RHS",
+            useAuthoritativeSide = true
+        )
+        assertTrue(
+            "Expected all 4 fields visible in $allOnLines",
+            allOnLines.contains("MH | MM | Pune-Satara | PMC | 168+100 RHS MCW BC")
+        )
+
+        // Hide all 4 overlay metadata fields -> visible line keeps dynamic chainage/side/lane/activity,
+        // while underlying ProjectProfile & ManagedProject metadata remain completely intact
+        vm.updateActiveProjectTimestampMetadataVisibilitySync(
+            showProjectId = false,
+            showWorkType = false,
+            showStretchName = false,
+            showNatureOfWork = false
+        )
+        val hiddenLines = OverlayTextGenerator.generateLines(
+            config = vm.overlayConfig.value,
+            project = vm.projectProfile.value,
+            location = GeoPoint(18.5204, 73.8567),
+            accuracy = 4f,
+            compassHeading = "N",
+            speedMps = null,
+            bearing = null,
+            chainageStr = "168+100",
+            cameraMode = CameraMode.HIGHWAY,
+            coordinateFormat = CoordinateFormat.DECIMAL,
+            is24HourFormat = false,
+            authoritativeSideOverride = "RHS",
+            useAuthoritativeSide = true
+        )
+        assertTrue("Expected compact chainage line '168+100 RHS MCW BC' in $hiddenLines", hiddenLines.contains("168+100 RHS MCW BC"))
+        assertEquals("MH", vm.projectProfile.value.projectId)
+        assertEquals("Pune-Satara", vm.projectProfile.value.packageSection)
+        assertEquals("PMC", vm.projectProfile.value.natureOfWork)
+        assertEquals("MM – Major Maintenance", vm.projectProfile.value.workType)
+
+        // 3. Per-Project ID isolation: switch to RJ, confirm RJ has its own defaults ("RJ | RM | ..."),
+        // enable only Nature of Work on RJ, then switch back to MH and confirm MH kept its all-hidden setting
+        vm.activateManagedProjectSync(projRj.id)
+        assertTrue(vm.overlayConfig.value.showTimestampProjectId)
+        assertTrue(vm.overlayConfig.value.showTimestampWorkType)
+        assertFalse(vm.overlayConfig.value.showTimestampStretchName)
+        assertFalse(vm.overlayConfig.value.showTimestampNatureOfWork)
+        vm.updateActiveProjectTimestampMetadataVisibilitySync(
+            showProjectId = true,
+            showWorkType = true,
+            showStretchName = false,
+            showNatureOfWork = true
+        )
+        val rjLines = OverlayTextGenerator.generateLines(
+            config = vm.overlayConfig.value,
+            project = vm.projectProfile.value,
+            location = GeoPoint(26.9124, 75.7873),
+            accuracy = 4f,
+            compassHeading = "E",
+            speedMps = null,
+            bearing = null,
+            chainageStr = "045+200",
+            cameraMode = CameraMode.HIGHWAY,
+            coordinateFormat = CoordinateFormat.DECIMAL,
+            is24HourFormat = false,
+            authoritativeSideOverride = "LHS",
+            useAuthoritativeSide = true
+        )
+        assertTrue("Expected 'RJ | RM | LIE | 045+200 LHS I/L DBM' in $rjLines", rjLines.contains("RJ | RM | LIE | 045+200 LHS I/L DBM"))
+
+        vm.activateManagedProjectSync(projMh.id)
+        assertFalse(vm.overlayConfig.value.showTimestampProjectId)
+        assertFalse(vm.overlayConfig.value.showTimestampWorkType)
+        assertFalse(vm.overlayConfig.value.showTimestampStretchName)
+        assertFalse(vm.overlayConfig.value.showTimestampNatureOfWork)
+
+        // Restore MH default format for UI popup verification
+        vm.updateActiveProjectTimestampMetadataVisibilitySync(
+            showProjectId = true,
+            showWorkType = true,
+            showStretchName = false,
+            showNatureOfWork = false
+        )
+
+        // 4. UI check: Project Manager shows one small animated shortcut button & opens compact popup
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                ProjectsHubScreen(
+                    viewModel = vm,
+                    onNavigateBack = {},
+                    onNavigateToSurvey = {},
+                    onNavigateToNotes = {},
+                    onNavigateToPhotos = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("timestamp_metadata_shortcut_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("timestamp_metadata_popup").assertIsDisplayed()
+        composeRule.onNodeWithText("MH | MM | 168+100 RHS MCW BC").assertIsDisplayed()
+        composeRule.onNodeWithTag("ts_meta_toggle_project_id").assertIsDisplayed()
+        composeRule.onNodeWithTag("ts_meta_toggle_work_type").assertIsDisplayed()
+        composeRule.onNodeWithTag("ts_meta_toggle_stretch_name").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ts_meta_toggle_nature_of_work").assertIsDisplayed()
+        composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS MCW BC").assertIsDisplayed()
     }
 
     private fun tamperZipEntry(zipBytes: ByteArray, entryToTamper: String): ByteArray {

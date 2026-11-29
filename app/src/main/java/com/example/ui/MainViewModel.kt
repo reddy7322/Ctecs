@@ -239,8 +239,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun saveProject(project: com.example.data.HighwayProjectEntity) =
         smartHighwayRepository.saveProject(project)
 
-    suspend fun saveQcRecord(record: com.example.data.QcRecordEntity) =
-        smartHighwayRepository.saveQcRecord(record)
+    suspend fun saveQcRecord(record: com.example.data.QcRecordEntity): Long {
+        val scopedProjectId = record.projectId.trim().let { raw ->
+            if (raw.isBlank() || raw == "PRJ-01" || raw == "DEFAULT_PRJ") {
+                activeProjectKey()
+            } else {
+                raw
+            }
+        }
+        return smartHighwayRepository.saveQcRecord(record.copy(projectId = scopedProjectId))
+    }
 
     suspend fun deleteQcRecord(record: com.example.data.QcRecordEntity) =
         smartHighwayRepository.deleteQcRecord(record)
@@ -361,11 +369,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = preferencesManager.getInitialDefinedProjects()
     )
 
-    val overlayConfig: StateFlow<OverlayConfig> = preferencesManager.overlayConfigFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = preferencesManager.getInitialOverlayConfig()
-    )
+    private val _overlayConfig = MutableStateFlow(preferencesManager.getInitialOverlayConfig())
+    val overlayConfig: StateFlow<OverlayConfig> = _overlayConfig.asStateFlow()
 
     val galleryViewMode: StateFlow<String> = preferencesManager.galleryViewModeFlow.stateIn(
         scope = viewModelScope,
@@ -410,6 +415,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesManager.themeModeFlow.collect { savedMode ->
                 _themeMode.value = savedMode
+            }
+        }
+        viewModelScope.launch {
+            preferencesManager.overlayConfigFlow.collect { savedOverlay ->
+                _overlayConfig.value = savedOverlay
             }
         }
     }
@@ -3567,6 +3577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveOverlayConfig(config: OverlayConfig) {
+        _overlayConfig.value = config
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "overlay_config",
             sectionKey = "timestamp",
@@ -3582,6 +3593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveOverlayConfigSilent(config: OverlayConfig) {
+        _overlayConfig.value = config
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "overlay_config",
             sectionKey = "timestamp",
@@ -4257,8 +4269,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetOverlayDefaults() {
+        val reset = OverlayConfig()
+        _overlayConfig.value = reset
         viewModelScope.launch {
-            preferencesManager.updateOverlayConfig(OverlayConfig())
+            preferencesManager.updateOverlayConfig(reset)
             _uiMessages.emit(UiMessage.Info("Reset to default overlay settings"))
         }
     }
@@ -5068,6 +5082,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cameraConfig = current.cameraConfig.copy(
                 showProjectInfo = liveOverlay.showProjectInfo,
                 showChainage = liveOverlay.showChainage,
+                showTimestampProjectId = liveOverlay.showTimestampProjectId,
+                showTimestampWorkType = liveOverlay.showTimestampWorkType,
+                showTimestampStretchName = liveOverlay.showTimestampStretchName,
+                showTimestampNatureOfWork = liveOverlay.showTimestampNatureOfWork,
                 defaultRoadSide = liveProfile.roadSide.label,
                 defaultLane = liveProfile.lane,
                 defaultWorkType = liveProfile.workType,
@@ -5103,10 +5121,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _projectProfile.value.highwayId == "Default Highway Project"
         ) {
             val cleanProfile = _projectProfile.value.copy(
+                projectId = "",
                 highwayId = "",
                 packageSection = "",
                 startChainage = "",
-                endChainage = ""
+                endChainage = "",
+                workType = "",
+                natureOfWork = "",
+                laneConfiguration = ""
             )
             _projectProfile.value = cleanProfile
             preferencesManager.executeSafeEdit {
@@ -5160,6 +5182,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             voiceDirectionAnnouncementsEnabled = gpsCfg.voiceDirectionAnnouncementsEnabled
         )
         _smartDirectionPreferences.value = nextDirPrefs
+        val nextOverlayConfig = _overlayConfig.value.copy(
+            showProjectInfo = project.cameraConfig.showProjectInfo,
+            showChainage = project.cameraConfig.showChainage,
+            showTimestampProjectId = project.cameraConfig.showTimestampProjectId,
+            showTimestampWorkType = project.cameraConfig.showTimestampWorkType,
+            showTimestampStretchName = project.cameraConfig.showTimestampStretchName,
+            showTimestampNatureOfWork = project.cameraConfig.showTimestampNatureOfWork
+        )
+        _overlayConfig.value = nextOverlayConfig
         preferencesManager.executeSafeEdit {
             preferencesManager.updateSmartDirectionPreferences(nextDirPrefs)
             preferencesManager.updateCameraSettings(
@@ -5168,12 +5199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     routeMatchingRadiusMeters = gpsCfg.routeMatchingRadiusMeters
                 )
             )
-            preferencesManager.updateOverlayConfig(
-                overlayConfig.value.copy(
-                    showProjectInfo = project.cameraConfig.showProjectInfo,
-                    showChainage = project.cameraConfig.showChainage
-                )
-            )
+            preferencesManager.updateOverlayConfig(nextOverlayConfig)
         }
 
         // 5. Recompute live chainage match against the newly active project's alignment & calibrations
@@ -5188,6 +5214,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(activeRoute, project.calibrations, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+    }
+
+    /**
+     * Authoritative Active Project identifier for associating photos, videos, surveys,
+     * DPRs, site activities, and QC records under the currently selected Active Project.
+     */
+    fun activeProjectKey(): String {
+        val active = activeManagedProject.value
+        return active?.projectCode?.takeIf { it.isNotBlank() }
+            ?: active?.id?.takeIf { it.isNotBlank() }
+            ?: _projectProfile.value.projectId.takeIf { it.isNotBlank() }
+            ?: _projectProfile.value.highwayId.takeIf { it.isNotBlank() }
+            ?: ""
+    }
+
+    fun isProjectIdAvailable(candidateId: String, excludeInternalId: String? = null): Boolean =
+        centralizedProjectRepository.isProjectIdUnique(candidateId, excludeInternalId)
+
+    fun stageAlignmentFromUri(
+        uri: Uri,
+        displayName: String,
+        onComplete: (Result<RouteData>) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isImportingRoute.value = true
+            _routeImportError.value = null
+            _routeImportStatus.value = "Validating & parsing $displayName..."
+            try {
+                val result = routeRepository.importRouteFromUri(
+                    uri = uri,
+                    displayName = displayName,
+                    activateImmediately = false,
+                    forceNewId = true
+                )
+                if (result.isSuccess) {
+                    val data = result.getOrThrow()
+                    _routeImportStatus.value = "Validated '${data.fileName}' (${data.markers.size} markers)"
+                } else {
+                    _routeImportStatus.value = null
+                    _routeImportError.value = result.exceptionOrNull()?.message ?: "Invalid KMZ/KML file"
+                }
+                onComplete(result)
+            } finally {
+                _isImportingRoute.value = false
+            }
+        }
+    }
+
+    fun stageAlignmentFromUrl(
+        rawUrl: String,
+        onComplete: (Result<RouteData>) -> Unit
+    ) {
+        val trimmedUrl = rawUrl.trim()
+        if (trimmedUrl.isEmpty()) {
+            onComplete(Result.failure(IllegalArgumentException("Please enter a valid KMZ/KML URL.")))
+            return
+        }
+        viewModelScope.launch {
+            _isImportingRoute.value = true
+            _routeImportError.value = null
+            _routeImportStatus.value = "Downloading & validating KMZ/KML URL..."
+            try {
+                val result = routeRepository.importRouteFromUrl(
+                    rawUrl = trimmedUrl,
+                    activateImmediately = false,
+                    forceNewId = true
+                )
+                if (result.isSuccess) {
+                    val data = result.getOrThrow()
+                    _routeImportStatus.value = "Validated '${data.name}' (${data.markers.size} markers)"
+                } else {
+                    _routeImportStatus.value = null
+                    _routeImportError.value = result.exceptionOrNull()?.message ?: "URL import failed"
+                }
+                onComplete(result)
+            } finally {
+                _isImportingRoute.value = false
+            }
+        }
+    }
+
+    fun deleteStagedAlignment(routeId: String) {
+        viewModelScope.launch {
+            routeRepository.deleteRoute(routeId)
+        }
+    }
+
+    fun loadAlignmentPreview(routeId: String, onLoaded: (RouteData?) -> Unit) {
+        viewModelScope.launch {
+            val preview = routeRepository.loadRouteDataPreview(routeId)
+            onLoaded(preview)
+        }
     }
 
     suspend fun activateManagedProjectSync(projectId: String): com.example.model.ManagedProject? {
@@ -5264,6 +5382,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Auto-saves Camera Timestamp Metadata visibility (Project ID, Work Type, Stretch Name, Nature of Work)
+     * strictly for the currently Active Project ID and updates live Camera/Photo/Video overlay config immediately.
+     */
+    suspend fun updateActiveProjectTimestampMetadataVisibilitySync(
+        showProjectId: Boolean? = null,
+        showWorkType: Boolean? = null,
+        showStretchName: Boolean? = null,
+        showNatureOfWork: Boolean? = null
+    ): com.example.model.ManagedProject? {
+        val current = activeManagedProject.value ?: return null
+        val nextCameraCfg = current.cameraConfig.copy(
+            showProjectInfo = true,
+            showTimestampProjectId = showProjectId ?: current.cameraConfig.showTimestampProjectId,
+            showTimestampWorkType = showWorkType ?: current.cameraConfig.showTimestampWorkType,
+            showTimestampStretchName = showStretchName ?: current.cameraConfig.showTimestampStretchName,
+            showTimestampNatureOfWork = showNatureOfWork ?: current.cameraConfig.showTimestampNatureOfWork
+        )
+        val saved = centralizedProjectRepository.updateProject(current.copy(cameraConfig = nextCameraCfg))
+        val nextOverlay = _overlayConfig.value.copy(
+            showProjectInfo = true,
+            showTimestampProjectId = saved.cameraConfig.showTimestampProjectId,
+            showTimestampWorkType = saved.cameraConfig.showTimestampWorkType,
+            showTimestampStretchName = saved.cameraConfig.showTimestampStretchName,
+            showTimestampNatureOfWork = saved.cameraConfig.showTimestampNatureOfWork
+        )
+        _overlayConfig.value = nextOverlay
+        preferencesManager.executeSafeEdit {
+            preferencesManager.editOverlayConfig { cfg ->
+                cfg.copy(
+                    showProjectInfo = true,
+                    showTimestampProjectId = saved.cameraConfig.showTimestampProjectId,
+                    showTimestampWorkType = saved.cameraConfig.showTimestampWorkType,
+                    showTimestampStretchName = saved.cameraConfig.showTimestampStretchName,
+                    showTimestampNatureOfWork = saved.cameraConfig.showTimestampNatureOfWork
+                )
+            }
+        }
+        return saved
+    }
+
+    fun updateActiveProjectTimestampMetadataVisibility(
+        showProjectId: Boolean? = null,
+        showWorkType: Boolean? = null,
+        showStretchName: Boolean? = null,
+        showNatureOfWork: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            updateActiveProjectTimestampMetadataVisibilitySync(
+                showProjectId = showProjectId,
+                showWorkType = showWorkType,
+                showStretchName = showStretchName,
+                showNatureOfWork = showNatureOfWork
+            )
+        }
+    }
+
     fun archiveManagedProject(projectId: String, archived: Boolean) {
         viewModelScope.launch {
             val wasActive = activeManagedProject.value?.id == projectId
@@ -5316,18 +5491,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 applyManagedProjectToRuntime(nextActive)
             } else {
                 val clearedProfile = _projectProfile.value.copy(
+                    projectId = "",
                     highwayId = "",
                     packageSection = "",
                     startChainage = "",
-                    endChainage = ""
+                    endChainage = "",
+                    workType = "",
+                    natureOfWork = "",
+                    laneConfiguration = ""
                 )
                 _projectProfile.value = clearedProfile
+                lastCalculatedMatchResult = null
+                progressionTracker.resetChainageFilter()
+                ChainageMatcher.resetJumpValidationState()
                 routeRepository.clearActiveRoute()
                 _kmzCalibrationsMap.value = emptyMap()
                 preferencesManager.executeSafeEdit {
                     preferencesManager.updateProjectProfile(clearedProfile)
                     preferencesManager.saveAllKmzCalibrations(emptyMap())
                 }
+                _autoMatchStateFlow.value = computeAutoMatchForState(
+                    loc = locationTracker.locationState.value,
+                    route = null,
+                    calibrations = emptyMap()
+                )
                 syncKmzCalibrationDerivedState(null, emptyMap())
             }
         }

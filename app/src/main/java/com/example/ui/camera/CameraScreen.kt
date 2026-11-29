@@ -2511,24 +2511,50 @@ fun CameraScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             }
-                            // Project / Stretch / Chainage info
+                            // Project ID / Work Type / Stretch / Nature of Work / Chainage info
                             val projTokens = mutableListOf<String>()
-                            if (projectProfile.highwayId.isNotBlank() && !projectProfile.highwayId.equals("None", ignoreCase = true)) {
-                                projTokens.add(projectProfile.highwayId)
+                            if (overlayConfig.showProjectInfo) {
+                                val hasManagedProjectId = projectProfile.projectId.isNotBlank() &&
+                                    !projectProfile.projectId.equals("None", ignoreCase = true)
+                                val resolvedIdOrName = if (hasManagedProjectId) projectProfile.projectId else projectProfile.highwayId
+                                val conciseWorkType = com.example.model.ManagedProject.shortWorkTypeTag(projectProfile.workType)
+                                val conciseNature = com.example.model.ManagedProject.shortNatureOfWorkTag(projectProfile.natureOfWork)
+                                if (hasManagedProjectId) {
+                                    if (overlayConfig.showTimestampProjectId && resolvedIdOrName.isNotBlank() && !resolvedIdOrName.equals("None", ignoreCase = true)) {
+                                        projTokens.add(resolvedIdOrName.trim())
+                                    }
+                                    if (overlayConfig.showTimestampWorkType && conciseWorkType.isNotBlank() && !conciseWorkType.equals("None", ignoreCase = true)) {
+                                        projTokens.add(conciseWorkType)
+                                    }
+                                    if (overlayConfig.showTimestampStretchName && projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
+                                        projTokens.add(projectProfile.packageSection.trim())
+                                    }
+                                    if (overlayConfig.showTimestampNatureOfWork && conciseNature.isNotBlank() && !conciseNature.equals("None", ignoreCase = true)) {
+                                        projTokens.add(conciseNature)
+                                    }
+                                } else {
+                                    if (overlayConfig.showTimestampProjectId && resolvedIdOrName.isNotBlank() && !resolvedIdOrName.equals("None", ignoreCase = true)) {
+                                        projTokens.add(resolvedIdOrName.trim())
+                                    }
+                                    if (overlayConfig.showTimestampStretchName && projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
+                                        projTokens.add(projectProfile.packageSection.trim())
+                                    }
+                                    if (overlayConfig.showTimestampWorkType && conciseWorkType.isNotBlank() && !conciseWorkType.equals("None", ignoreCase = true)) {
+                                        projTokens.add(conciseWorkType)
+                                    }
+                                    if (overlayConfig.showTimestampNatureOfWork && conciseNature.isNotBlank() && !conciseNature.equals("None", ignoreCase = true)) {
+                                        projTokens.add(conciseNature)
+                                    }
+                                }
                             }
-                            if (projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
-                                projTokens.add(projectProfile.packageSection)
-                            }
-                            if (projectProfile.workType.isNotBlank() && !projectProfile.workType.equals("None", ignoreCase = true)) {
-                                projTokens.add(projectProfile.workType)
-                            }
-                            val chDisplay = matchResult.displayChainage
+                            val chDisplay = if (overlayConfig.showChainage) matchResult.displayChainage else ""
                             if (chDisplay.isNotBlank() && !chDisplay.equals("None", ignoreCase = true)) {
                                 projTokens.add(chDisplay)
                             }
+                            val effectiveProjSep = if (projectProfile.separator.trim() == "||") "|" else projectProfile.separator.trim().ifBlank { "|" }
                             if (projTokens.isNotEmpty() && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
                                 Text(
-                                    text = projTokens.joinToString(" | "),
+                                    text = projTokens.joinToString(" $effectiveProjSep "),
                                     color = Color.White,
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.SemiBold

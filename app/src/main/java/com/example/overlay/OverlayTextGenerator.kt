@@ -232,7 +232,11 @@ object OverlayTextGenerator {
                         chainageFormatted = if (config.showChainage) chainageStr else "",
                         includeProjectName = config.showProjectInfo,
                         sideOverride = authoritativeSideOverride,
-                        useSideOverride = useAuthoritativeSide
+                        useSideOverride = useAuthoritativeSide,
+                        includeProjectId = config.showTimestampProjectId,
+                        includeWorkType = config.showTimestampWorkType,
+                        includeStretchName = config.showTimestampStretchName,
+                        includeNatureOfWork = config.showTimestampNatureOfWork
                     )
                     if (highwayLine.isNotBlank()) {
                         lines.add(highwayLine)

@@ -222,7 +222,7 @@ fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "EARTHWORK_QC",
                             title = "Earthwork $layerType Compaction",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "$startCh - $endCh",
                             side = "Both",
@@ -347,7 +347,7 @@ fun SoilSubgradeLabToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "SOIL_LAB_TEST",
                             title = "Soil Atterberg & CBR Test ($soilSampleId)",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = soilSampleId,
                             side = "Subgrade",
@@ -520,7 +520,7 @@ fun AggregateQuarryToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "AGGREGATE_QC",
                             title = "Aggregate Quality Test ($aggregateLayer)",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "Quarry Stockpile",
                             side = "Stockpile",
@@ -683,7 +683,7 @@ fun BitumenBinderTestingToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "BITUMEN_QC",
                             title = "Bitumen Binder Quality ($binderGrade)",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "Refinery / Tank No.",
                             side = "Tanker",
@@ -853,7 +853,7 @@ fun AsphaltPlantMixToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "ASPHALT_JMF_QC",
                             title = "Marshall Plant Mix QC ($mixType)",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "HMP Plant Batch",
                             side = "Plant",
@@ -1002,7 +1002,7 @@ fun TackPrimeCoatToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "TACK_PRIME_QC",
                             title = "$coatType Verification",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "$startCh - $endCh",
                             side = "Both",
@@ -1118,7 +1118,7 @@ fun DrainageCulvertToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "DRAINAGE_RECORD",
                             title = "$structureType Quantity Calculation",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "Highway Drain",
                             side = "LHS/RHS",
@@ -1251,7 +1251,7 @@ fun RoadMarkingSignageToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "ROAD_FURNITURE_RECORD",
                             title = "Thermoplastic Road Marking Estimate",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = "Highway Stretch",
                             side = "Both",
@@ -1456,7 +1456,7 @@ fun RoadSafetyWorkZoneToolScreen(viewModel: MainViewModel, context: Context) {
                         val record = QcRecordEntity(
                             type = "SAFETY_INSPECTION",
                             title = "Work-Zone Safety Inspection ($projectStretch)",
-                            projectId = "DEFAULT_PRJ",
+                            projectId = viewModel.activeProjectKey(),
                             dateString = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             chainage = projectStretch,
                             side = "Both",
