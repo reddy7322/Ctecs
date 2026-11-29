@@ -170,14 +170,24 @@ jobs:
         run: |
           set -euo pipefail
           PROJECT_REF="${{ steps.validate_config.outputs.project_ref }}"
+          SECRETS_HELP=$(supabase secrets set --help 2>&1 || true)
+          SECRETS_ARGS=()
+          if echo "$SECRETS_HELP" | grep -q -- '--remote'; then
+            SECRETS_ARGS+=(--remote="$PROJECT_REF")
+          else
+            SECRETS_ARGS+=(--project-ref "$PROJECT_REF")
+          fi
+          if echo "$SECRETS_HELP" | grep -q -- '--yes'; then
+            SECRETS_ARGS+=(--yes)
+          fi
           # Supabase reserves the SUPABASE_* prefix for built-in runtime vars, so store
           # the project secret under CTECS_SUPABASE_SECRET_KEY for Edge Functions.
           if [ -n "${CTECS_ADMIN_INITIAL_PASSCODE:-}" ]; then
-            supabase secrets set --project-ref "$PROJECT_REF" \
+            supabase secrets set "${SECRETS_ARGS[@]}" \
               "CTECS_SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY}" \
               "CTECS_ADMIN_INITIAL_PASSCODE=${CTECS_ADMIN_INITIAL_PASSCODE}" >/dev/null
           else
-            supabase secrets set --project-ref "$PROJECT_REF" \
+            supabase secrets set "${SECRETS_ARGS[@]}" \
               "CTECS_SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY}" >/dev/null
           fi
           echo "Supabase backend secrets synchronized."
@@ -189,11 +199,16 @@ jobs:
         run: |
           set -euo pipefail
           PROJECT_REF="${{ steps.validate_config.outputs.project_ref }}"
-          supabase functions deploy ctecs-telemetry --project-ref "$PROJECT_REF" --no-verify-jwt
-          supabase functions deploy ctecs-admin --project-ref "$PROJECT_REF" --no-verify-jwt
-          supabase functions deploy ctecs-chat --project-ref "$PROJECT_REF" --no-verify-jwt
+          DEPLOY_HELP=$(supabase functions deploy --help 2>&1 || true)
+          DEPLOY_ARGS=(--project-ref "$PROJECT_REF" --no-verify-jwt)
+          if echo "$DEPLOY_HELP" | grep -q -- '--yes'; then
+            DEPLOY_ARGS+=(--yes)
+          fi
+          supabase functions deploy ctecs-telemetry "${DEPLOY_ARGS[@]}"
+          supabase functions deploy ctecs-admin "${DEPLOY_ARGS[@]}"
+          supabase functions deploy ctecs-chat "${DEPLOY_ARGS[@]}"
           if [ -d "supabase/functions/ctecs-sharing-code" ]; then
-            supabase functions deploy ctecs-sharing-code --project-ref "$PROJECT_REF" --no-verify-jwt
+            supabase functions deploy ctecs-sharing-code "${DEPLOY_ARGS[@]}"
           fi
 
       - name: Verify Deployed Edge Functions Health
