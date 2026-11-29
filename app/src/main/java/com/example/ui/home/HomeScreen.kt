@@ -565,12 +565,16 @@ fun HomeScreen(
             )
 
             // 2. Dominant Central Chainage Display (Borderless Hero Focus)
-            val displayChainageText = when {
-                matchResult.source == ChainageSource.MANUAL || matchResult.isManual -> matchResult.displayChainage
-                activeRoute == null -> "NO KMZ"
-                matchResult.chainage != null -> matchResult.displayChainage
-                locationState.point == null -> "--+---"
-                else -> "--+---"
+            val homeChainageDisplay = remember(
+                matchResult,
+                activeRoute?.id,
+                locationState.point
+            ) {
+                com.example.model.resolveHomeChainageDisplayParts(
+                    matchResult = matchResult,
+                    hasActiveRoute = activeRoute != null,
+                    hasLocationFix = locationState.point != null
+                )
             }
 
             val isAwaitingReliableFix = activeRoute != null &&
@@ -580,8 +584,12 @@ fun HomeScreen(
             val detectedSide = smartDirectionState.confirmedSide
                 ?: smartDirectionState.detectionState.shortLabel
 
+            val hasSavedKmzCalibration by viewModel.hasSavedKmzCalibration.collectAsStateWithLifecycle()
+            val isPrimaryKmzCalibrationActive by viewModel.isPrimaryKmzCalibrationActive.collectAsStateWithLifecycle()
+
             CentralChainageDisplay(
-                chainageText = displayChainageText,
+                chainageText = homeChainageDisplay.mainChainage,
+                millimetreText = homeChainageDisplay.millimetreText,
                 detectedSide = detectedSide,
                 confidence = matchResult.confidence,
                 offsetMetres = matchResult.offsetMetres,
@@ -590,6 +598,9 @@ fun HomeScreen(
                 rawChainage = matchResult.rawUncorrectedChainage?.format(),
                 calibrationValidationStatus = matchResult.calibrationValidationStatus,
                 smartDirectionState = smartDirectionState,
+                hasSavedCalibration = hasSavedKmzCalibration,
+                isPrimaryCalibrationActive = isPrimaryKmzCalibrationActive,
+                onTogglePrimaryCalibration = { viewModel.togglePrimaryKmzCalibrationActive() },
                 cardBgColor = cardBgColor,
                 cardBorderColor = cardBorderColor,
                 mainTextColor = mainTextColor,
@@ -606,7 +617,7 @@ fun HomeScreen(
                 },
                 onResetSideToAuto = {
                     viewModel.resetSideToAuto()
-                    viewModel.showToast("Smart Auto LHS/RHS detection resumed", com.example.ui.ToastType.INFO)
+                    viewModel.showToast("Auto LHS/RHS detection resumed", com.example.ui.ToastType.INFO)
                 },
                 onToggleSide = {
                     val nextSide = if (detectedSide == "LHS") com.example.model.RoadSide.RHS else com.example.model.RoadSide.LHS
@@ -1034,6 +1045,10 @@ fun CentralChainageDisplay(
     rawChainage: String? = null,
     calibrationValidationStatus: String? = null,
     smartDirectionState: SmartDirectionState? = null,
+    millimetreText: String = "--- mm",
+    hasSavedCalibration: Boolean = false,
+    isPrimaryCalibrationActive: Boolean = false,
+    onTogglePrimaryCalibration: (() -> Unit)? = null,
     cardBgColor: Color,
     cardBorderColor: Color,
     mainTextColor: Color,
@@ -1458,28 +1473,116 @@ fun CentralChainageDisplay(
             }
         }
 
-        // Exclusive tiny "mm" precision visual indicator at the bottom-right corner of the Home Page Chainage Card
+        // Bottom-right corner of the Home Page Chainage Card:
+        // Preserves the exclusive live fractional-metre mm readout and adds a tiny animated
+        // primary calibration Active/Inactive toggle synchronized with calibration settings.
+        val hasNumericMm = millimetreText != "--- mm"
         val mmColor by animateColorAsState(
-            targetValue = if (source == ChainageSource.CUSTOM_CORRECTION) {
-                c.accentSecondary.copy(alpha = if (isDark) 0.72f else 0.78f)
-            } else {
-                subTextColor.copy(alpha = if (isDark) 0.56f else 0.64f)
+            targetValue = when {
+                !hasNumericMm -> subTextColor.copy(alpha = if (isDark) 0.45f else 0.52f)
+                source == ChainageSource.CUSTOM_CORRECTION ->
+                    c.accentSecondary.copy(alpha = if (isDark) 0.88f else 0.90f)
+                else -> subTextColor.copy(alpha = if (isDark) 0.78f else 0.82f)
             },
-            animationSpec = tween(durationMillis = 280),
+            animationSpec = tween(durationMillis = 220),
             label = "home_chainage_mm_color"
         )
-        Text(
-            text = "mm",
-            color = mmColor,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            letterSpacing = 0.4.sp,
-            maxLines = 1,
+        val isCalibrationEffectivelyActive = hasSavedCalibration && isPrimaryCalibrationActive
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = if (isCompact) 7.dp else 10.dp, bottom = if (isCompact) 3.dp else 4.dp)
-                .testTag("home_chainage_card_mm_indicator")
+                .padding(end = if (isCompact) 6.dp else 9.dp, bottom = if (isCompact) 3.dp else 4.dp)
+        ) {
+            Text(
+                text = millimetreText,
+                color = mmColor,
+                fontSize = if (isCompact) 9.sp else 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                letterSpacing = 0.2.sp,
+                maxLines = 1,
+                modifier = Modifier.testTag("home_chainage_card_mm_indicator")
+            )
+
+            if (onTogglePrimaryCalibration != null) {
+                HomeChainageCalibrationMiniToggle(
+                    isActive = isCalibrationEffectivelyActive,
+                    hasSavedCalibration = hasSavedCalibration,
+                    isDark = isDark,
+                    isCompact = isCompact,
+                    onToggle = onTogglePrimaryCalibration
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeChainageCalibrationMiniToggle(
+    isActive: Boolean,
+    hasSavedCalibration: Boolean,
+    isDark: Boolean,
+    isCompact: Boolean,
+    onToggle: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    val trackWidth = if (isCompact) 24.dp else 26.dp
+    val trackHeight = if (isCompact) 13.dp else 14.dp
+    val thumbSize = if (isCompact) 9.dp else 10.dp
+    val thumbOffset by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isActive) (trackWidth - thumbSize - 2.dp) else 2.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "home_cal_toggle_thumb"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            isActive -> c.success.copy(alpha = if (isDark) 0.88f else 0.92f)
+            hasSavedCalibration -> c.textSecondary.copy(alpha = if (isDark) 0.32f else 0.26f)
+            else -> c.textSecondary.copy(alpha = if (isDark) 0.18f else 0.16f)
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "home_cal_toggle_track"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isActive -> c.success
+            hasSavedCalibration -> c.textSecondary.copy(alpha = 0.45f)
+            else -> c.subtleSeparator
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "home_cal_toggle_border"
+    )
+    val accessibilityDesc = when {
+        !hasSavedCalibration -> "Chainage Calibration Inactive (No saved calibration)"
+        isActive -> "Chainage Calibration Active"
+        else -> "Chainage Calibration Inactive"
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(0.75.dp, borderColor, CircleShape)
+            .clickable(onClick = onToggle)
+            .semantics {
+                contentDescription = accessibilityDesc
+            }
+            .testTag("home_chainage_card_calibration_toggle")
+            .size(width = trackWidth, height = trackHeight),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = thumbOffset)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(
+                    if (isActive) Color.White
+                    else if (isDark) Color.White.copy(alpha = 0.72f)
+                    else Color.White.copy(alpha = 0.95f)
+                )
         )
     }
 }

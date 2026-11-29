@@ -195,6 +195,8 @@ class PreferencesManager(context: Context) {
         val KEY_SHOW_TIMESTAMP_WORK_TYPE = booleanPreferencesKey("show_timestamp_work_type")
         val KEY_SHOW_TIMESTAMP_STRETCH_NAME = booleanPreferencesKey("show_timestamp_stretch_name")
         val KEY_SHOW_TIMESTAMP_NATURE_OF_WORK = booleanPreferencesKey("show_timestamp_nature_of_work")
+        val KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE = booleanPreferencesKey("primary_kmz_calibration_active")
+        val KEY_PRIMARY_KMZ_CALIBRATION_ID = stringPreferencesKey("primary_kmz_calibration_id")
 
         // Dynamic Location Name Keys
         val KEY_SHOW_LOCATION_NAME = booleanPreferencesKey("show_location_name")
@@ -1575,6 +1577,47 @@ class PreferencesManager(context: Context) {
             root.put(k, cal.toJson())
         }
         return root.toString()
+    }
+
+    val primaryKmzCalibrationActiveFlow: Flow<Boolean> = observedDataFlow.map { prefs ->
+        prefs[KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE] ?: true
+    }.distinctUntilChanged()
+
+    val primaryKmzCalibrationIdFlow: Flow<String?> = observedDataFlow.map { prefs ->
+        prefs[KEY_PRIMARY_KMZ_CALIBRATION_ID]?.takeIf { it.isNotBlank() }
+    }.distinctUntilChanged()
+
+    fun getInitialPrimaryKmzCalibrationActive(): Boolean = runBlocking {
+        try {
+            primaryKmzCalibrationActiveFlow.first()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun getInitialPrimaryKmzCalibrationId(): String? = runBlocking {
+        try {
+            primaryKmzCalibrationIdFlow.first()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun updatePrimaryKmzCalibrationActive(active: Boolean) {
+        safeEdit { prefs ->
+            prefs[KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE] = active
+        }
+    }
+
+    suspend fun updatePrimaryKmzCalibrationId(calibrationId: String?) {
+        safeEdit { prefs ->
+            val clean = calibrationId?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                prefs.remove(KEY_PRIMARY_KMZ_CALIBRATION_ID)
+            } else {
+                prefs[KEY_PRIMARY_KMZ_CALIBRATION_ID] = clean
+            }
+        }
     }
 
     suspend fun setManualChainageOverride(chainage: Chainage?, customText: String? = null) {

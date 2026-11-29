@@ -202,11 +202,8 @@ fun MiniMapSettingsSection(
                 ) {
                     SmartFadeDivider()
 
-                    // A. ENABLE / DISABLE
-                    MiniMapGroupTitle("A. ENABLE / DISABLE", accentColor)
                     MiniMapSwitchRow(
                         title = "Master Mini Map ON/OFF",
-                        subtitle = "Apply across preview, photos & videos",
                         checked = draftOverlay.showMapInset,
                         onCheckedChange = { draftOverlay = draftOverlay.copy(showMapInset = it) },
                         accentColor = accentColor,
@@ -419,8 +416,7 @@ fun MiniMapSettingsSection(
                         }
                     }
 
-                    // B. SIZE
-                    MiniMapGroupTitle("B. MINI MAP SIZE", accentColor)
+                    Text("Size", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -460,8 +456,7 @@ fun MiniMapSettingsSection(
                         )
                     }
 
-                    // C. OPACITY
-                    MiniMapGroupTitle("C. MINI MAP OPACITY", accentColor)
+
                     MiniMapSliderRow(
                         title = "Overall Mini Map Opacity",
                         value = activeStyleConfig.opacity * 100f,
@@ -471,8 +466,7 @@ fun MiniMapSettingsSection(
                         onValueChange = { pct -> updateActiveStyle { it.copy(opacity = (pct / 100f).coerceIn(0f, 1f)) } }
                     )
 
-                    // D. POSITION
-                    MiniMapGroupTitle("D. MINI MAP POSITION", accentColor)
+                    Text("Position", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -512,8 +506,6 @@ fun MiniMapSettingsSection(
                         )
                     }
 
-                    // E. MAP APPEARANCE
-                    MiniMapGroupTitle("E. MAP APPEARANCE & STYLING", accentColor)
                     Text("Corner Shape", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -664,8 +656,7 @@ fun MiniMapSettingsSection(
                         accentColor = accentColor
                     )
 
-                    // F. MAP ZOOM & ORIENTATION
-                    MiniMapGroupTitle("F. MAP ZOOM & ORIENTATION", accentColor)
+
 
                     // Global Mini Map Top View Distance (single setting across Home, Camera, Screensaver, Survey & Routes)
                     var customUnitIsKm by remember(viewDistancePreference.customDistanceMetres) {
@@ -704,19 +695,13 @@ fun MiniMapSettingsSection(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Mini Map Top View Distance",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Viewing ground range across all Mini Maps (Default: 250 M)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = "Mini Map Top View Distance",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = accentColor.copy(alpha = 0.14f)
@@ -768,13 +753,7 @@ fun MiniMapSettingsSection(
                                 }
                             }
 
-                            if (viewDistancePreference.mode == MiniMapViewDistanceMode.SMART_AUTO) {
-                                Text(
-                                    text = "Smart Auto smoothly adapts top view distance based on speed, GPS accuracy, road curvature, junctions, and stationary state.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+
 
                             if (viewDistancePreference.mode == MiniMapViewDistanceMode.CUSTOM) {
                                 Row(
@@ -868,7 +847,6 @@ fun MiniMapSettingsSection(
 
                     MiniMapSwitchRow(
                         title = "Automatic Zoom",
-                        subtitle = "Use Mini Map Top View Distance for photo/video overlay",
                         checked = activeStyleConfig.autoZoom,
                         onCheckedChange = { az -> updateActiveStyle { it.copy(autoZoom = az) } },
                         accentColor = accentColor
@@ -906,8 +884,6 @@ fun MiniMapSettingsSection(
                         }
                     }
 
-                    // G. MAP INFORMATION TOGGLES
-                    MiniMapGroupTitle("G. MAP INFORMATION TOGGLES", accentColor)
                     MiniMapSwitchRow(
                         title = "Current Position Marker",
                         checked = activeStyleConfig.showCurrentPositionMarker,
@@ -916,7 +892,6 @@ fun MiniMapSettingsSection(
                     )
                     MiniMapSwitchRow(
                         title = "Road Alignment",
-                        subtitle = "Show imported KMZ/KML corridor",
                         checked = activeStyleConfig.showRoadAlignment,
                         onCheckedChange = { v -> updateActiveStyle { it.copy(showRoadAlignment = v) } },
                         accentColor = accentColor
@@ -941,7 +916,6 @@ fun MiniMapSettingsSection(
                     )
                     MiniMapSwitchRow(
                         title = "Nearby Chainage Markers",
-                        subtitle = "Show KM dots along corridor",
                         checked = activeStyleConfig.showNearbyChainageMarkers,
                         onCheckedChange = { v -> updateActiveStyle { it.copy(showNearbyChainageMarkers = v) } },
                         accentColor = accentColor
@@ -1014,17 +988,6 @@ fun MiniMapSettingsSection(
             }
         }
     }
-}
-
-@Composable
-private fun MiniMapGroupTitle(title: String, accentColor: Color) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
-        color = accentColor,
-        modifier = Modifier.padding(top = 4.dp)
-    )
 }
 
 @Composable

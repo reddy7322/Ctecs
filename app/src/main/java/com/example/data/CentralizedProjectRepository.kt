@@ -507,6 +507,25 @@ class CentralizedProjectRepository(private val storageFile: File) {
         }
     }
 
+    fun updateCalibrationState(
+        projectId: String,
+        calibrations: Map<String, KmzManualCalibration>? = null,
+        primaryCalibrationActive: Boolean? = null,
+        primaryCalibrationId: String? = null,
+        updatePrimaryId: Boolean = false
+    ): ManagedProject? {
+        synchronized(lock) {
+            val target = getProjectById(projectId) ?: return null
+            return updateProject(
+                target.copy(
+                    calibrations = calibrations ?: target.calibrations,
+                    primaryCalibrationActive = primaryCalibrationActive ?: target.primaryCalibrationActive,
+                    primaryCalibrationId = if (updatePrimaryId) primaryCalibrationId else target.primaryCalibrationId
+                )
+            )
+        }
+    }
+
     fun upsertProjectRoute(projectId: String, route: ProjectRouteRecord): ManagedProject? {
         synchronized(lock) {
             val target = getProjectById(projectId) ?: return null

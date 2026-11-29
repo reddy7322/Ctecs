@@ -119,13 +119,13 @@ enum class CameraOutputFormat(
     SQUARE(
         title = "Square",
         shortLabel = "1:1",
-        subtitle = "Smart 1:1 square framing",
+        subtitle = "1:1 square framing",
         legacyAspectRatioId = "1:1"
     ),
     RECTANGULAR_CROP(
         title = "Rectangular",
         shortLabel = "Rect",
-        subtitle = "Smart 4:3 / 3:4 orientation crop",
+        subtitle = "4:3 / 3:4 orientation crop",
         legacyAspectRatioId = "4:3"
     );
 

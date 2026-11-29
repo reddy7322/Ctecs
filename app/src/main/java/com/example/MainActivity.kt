@@ -208,6 +208,14 @@ class MainActivity : ComponentActivity() {
     }
 
     fun handleWidgetLaunchIntent(intent: Intent?) {
+        val updateAction = intent?.getStringExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_ACTION)
+        if (updateAction == com.example.update.UpdateNotificationManager.ACTION_UPDATE_NOW) {
+            val tag = intent.getStringExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_TAG)
+            viewModel.handleUpdateNotificationAction(tag)
+            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_ACTION)
+            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_TAG)
+            return
+        }
         val target = intent?.getStringExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET) ?: return
         when (target) {
             CtecsWidgetUpdater.TARGET_CHAINAGE,

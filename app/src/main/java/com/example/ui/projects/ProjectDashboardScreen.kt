@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -74,11 +76,12 @@ import com.example.ui.theme.CtecsTheme
 fun ProjectDashboardScreen(
     viewModel: MainViewModel,
     project: ManagedProject,
-    onNavigateBackToList: () -> Unit,
+    onNavigateBack: () -> Unit,
     onNavigateToSurvey: () -> Unit,
     onNavigateToNotes: () -> Unit,
     onNavigateToPhotos: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    indexListState: LazyListState = rememberLazyListState()
 ) {
     val c = CtecsTheme.colors
     val selectedSection by viewModel.selectedProjectDashboardSection.collectAsStateWithLifecycle()
@@ -118,11 +121,7 @@ fun ProjectDashboardScreen(
     }
 
     BackHandler {
-        if (selectedSection != null) {
-            viewModel.selectProjectDashboardSection(null)
-        } else {
-            onNavigateBackToList()
-        }
+        onNavigateBack()
     }
 
     Scaffold(
@@ -162,13 +161,7 @@ fun ProjectDashboardScreen(
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = {
-                            if (selectedSection != null) {
-                                viewModel.selectProjectDashboardSection(null)
-                            } else {
-                                onNavigateBackToList()
-                            }
-                        },
+                        onClick = onNavigateBack,
                         modifier = Modifier.testTag("project_dashboard_back_button")
                     ) {
                         Icon(
@@ -226,6 +219,7 @@ fun ProjectDashboardScreen(
                 null -> {
                     ProjectDashboardIndexList(
                         project = project,
+                        listState = indexListState,
                         kmzCount = projectKmzRoutes.size,
                         primaryKmzName = projectKmzRoutes.firstOrNull { it.id == project.primaryRouteId }?.name
                             ?: projectKmzRoutes.firstOrNull()?.name,
@@ -316,6 +310,7 @@ fun ProjectDashboardScreen(
 @Composable
 private fun ProjectDashboardIndexList(
     project: ManagedProject,
+    listState: LazyListState,
     kmzCount: Int,
     primaryKmzName: String?,
     surveysCount: Int,
@@ -333,6 +328,7 @@ private fun ProjectDashboardIndexList(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("project_dashboard_index"),

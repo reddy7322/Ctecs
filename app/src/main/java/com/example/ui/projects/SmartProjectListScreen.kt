@@ -24,10 +24,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -62,8 +64,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +107,18 @@ fun ProjectsHubScreen(
 ) {
     val selectedProjectId by viewModel.selectedProjectDashboardId.collectAsStateWithLifecycle()
     val projects by viewModel.managedProjects.collectAsStateWithLifecycle()
-    var showCreateProjectScreen by remember { mutableStateOf(false) }
+    val showCreateProjectScreen by viewModel.isCreateProjectOpen.collectAsStateWithLifecycle()
+
+    // Preserve Project List & Dashboard scroll positions and list filters across subpage transitions
+    val projectListScrollState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val dashboardScrollStates = remember { mutableStateMapOf<String, LazyListState>() }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortOrderName by rememberSaveable { mutableStateOf(ProjectSortOrder.ACTIVE_FIRST.name) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+
+    val sortOrder = remember(sortOrderName) {
+        runCatching { ProjectSortOrder.valueOf(sortOrderName) }.getOrDefault(ProjectSortOrder.ACTIVE_FIRST)
+    }
 
     val selectedProject = remember(selectedProjectId, projects) {
         selectedProjectId?.let { id -> projects.firstOrNull { it.id == id } }
@@ -113,18 +128,20 @@ fun ProjectsHubScreen(
         showCreateProjectScreen -> {
             CreateProjectScreen(
                 viewModel = viewModel,
-                onCancel = { showCreateProjectScreen = false },
+                onCancel = { viewModel.closeCreateProject() },
                 onProjectCreated = {
-                    showCreateProjectScreen = false
+                    viewModel.closeCreateProject()
                 },
                 modifier = modifier
             )
         }
         selectedProject != null -> {
+            val dashboardListState = dashboardScrollStates.getOrPut(selectedProject.id) { LazyListState() }
             ProjectDashboardScreen(
                 viewModel = viewModel,
                 project = selectedProject,
-                onNavigateBackToList = { viewModel.closeProjectDashboard() },
+                indexListState = dashboardListState,
+                onNavigateBack = onNavigateBack,
                 onNavigateToSurvey = onNavigateToSurvey,
                 onNavigateToNotes = onNavigateToNotes,
                 onNavigateToPhotos = onNavigateToPhotos,
@@ -134,8 +151,15 @@ fun ProjectsHubScreen(
         else -> {
             SmartProjectListScreen(
                 viewModel = viewModel,
+                listState = projectListScrollState,
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                sortOrder = sortOrder,
+                onSortOrderChange = { sortOrderName = it.name },
+                showArchived = showArchived,
+                onShowArchivedChange = { showArchived = it },
                 onNavigateBack = onNavigateBack,
-                onCreateNewProject = { showCreateProjectScreen = true },
+                onCreateNewProject = { viewModel.openCreateProject() },
                 onOpenProject = { project -> viewModel.openProjectDashboard(project.id) },
                 modifier = modifier
             )
@@ -150,7 +174,14 @@ fun SmartProjectListScreen(
     onNavigateBack: () -> Unit,
     onCreateNewProject: () -> Unit,
     onOpenProject: (ManagedProject) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    listState: LazyListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
+    searchQuery: String? = null,
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    sortOrder: ProjectSortOrder? = null,
+    onSortOrderChange: ((ProjectSortOrder) -> Unit)? = null,
+    showArchived: Boolean? = null,
+    onShowArchivedChange: ((Boolean) -> Unit)? = null
 ) {
     BackHandler(onBack = onNavigateBack)
 
@@ -159,17 +190,25 @@ fun SmartProjectListScreen(
     val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
     val allRoutes by viewModel.allRoutes.collectAsStateWithLifecycle()
 
-    var searchQuery by remember { mutableStateOf("") }
-    var sortOrder by remember { mutableStateOf(ProjectSortOrder.ACTIVE_FIRST) }
-    var showArchived by remember { mutableStateOf(false) }
+    var internalSearchQuery by remember { mutableStateOf("") }
+    var internalSortOrder by remember { mutableStateOf(ProjectSortOrder.ACTIVE_FIRST) }
+    var internalShowArchived by remember { mutableStateOf(false) }
+
+    val activeSearchQuery = searchQuery ?: internalSearchQuery
+    val updateSearchQuery: (String) -> Unit = onSearchQueryChange ?: { internalSearchQuery = it }
+    val activeSortOrder = sortOrder ?: internalSortOrder
+    val updateSortOrder: (ProjectSortOrder) -> Unit = onSortOrderChange ?: { internalSortOrder = it }
+    val activeShowArchived = showArchived ?: internalShowArchived
+    val updateShowArchived: (Boolean) -> Unit = onShowArchivedChange ?: { internalShowArchived = it }
+
     var projectToDelete by remember { mutableStateOf<ManagedProject?>(null) }
     var showTimestampMetadataPopup by remember { mutableStateOf(false) }
 
-    val orderedProjects = remember(projects, searchQuery, sortOrder, showArchived) {
+    val orderedProjects = remember(projects, activeSearchQuery, activeSortOrder, activeShowArchived) {
         viewModel.centralizedProjectRepository.getOrderedProjects(
-            query = searchQuery,
-            sortOrder = sortOrder,
-            includeArchived = showArchived
+            query = activeSearchQuery,
+            sortOrder = activeSortOrder,
+            includeArchived = activeShowArchived
         )
     }
     val archivedCount = remember(projects) { projects.count { it.isArchived } }
@@ -255,8 +294,8 @@ fun SmartProjectListScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        value = activeSearchQuery,
+                        onValueChange = updateSearchQuery,
                         placeholder = {
                             Text(
                                 "Search Project ID, name, stretch, work type...",
@@ -273,8 +312,8 @@ fun SmartProjectListScreen(
                             )
                         },
                         trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
+                            if (activeSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { updateSearchQuery("") }) {
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Clear search",
@@ -300,10 +339,10 @@ fun SmartProjectListScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ProjectSortOrder.entries.forEach { order ->
-                            val selected = sortOrder == order
+                            val selected = activeSortOrder == order
                             FilterChip(
                                 selected = selected,
-                                onClick = { sortOrder = order },
+                                onClick = { updateSortOrder(order) },
                                 label = {
                                     Text(
                                         order.label,
@@ -323,8 +362,8 @@ fun SmartProjectListScreen(
                         }
                         if (archivedCount > 0) {
                             FilterChip(
-                                selected = showArchived,
-                                onClick = { showArchived = !showArchived },
+                                selected = activeShowArchived,
+                                onClick = { updateShowArchived(!activeShowArchived) },
                                 label = { Text("Archived ($archivedCount)", fontSize = 11.sp) },
                                 border = null,
                                 colors = FilterChipDefaults.filterChipColors(
@@ -360,12 +399,12 @@ fun SmartProjectListScreen(
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = if (searchQuery.isBlank()) "No projects created yet" else "No projects match \"$searchQuery\"",
+                            text = if (activeSearchQuery.isBlank()) "No projects created yet" else "No projects match \"$activeSearchQuery\"",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = c.textPrimary
                         )
-                        if (searchQuery.isBlank()) {
+                        if (activeSearchQuery.isBlank()) {
                             Text(
                                 text = "Create your first project to configure alignments, chainage calibration, camera stamping, and records.",
                                 fontSize = 12.5.sp,
@@ -388,6 +427,7 @@ fun SmartProjectListScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -595,7 +635,10 @@ private fun CameraTimestampMetadataPopup(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = c.background,
@@ -687,7 +730,7 @@ private fun TimestampMetadataToggleRow(
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

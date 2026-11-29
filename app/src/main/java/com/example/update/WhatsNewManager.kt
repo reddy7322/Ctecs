@@ -18,14 +18,29 @@ class WhatsNewManager(private val context: Context) {
 
         val SIMPLIFIED_FEATURES = listOf(
             WhatsNewFeature(
-                title = "Minor Bugs Fixed",
-                description = "General stability, UI layout, and performance improvements across modules.",
+                title = "Improved app stability and performance.",
+                description = "",
+                category = "IMPROVEMENT"
+            ),
+            WhatsNewFeature(
+                title = "Fixed chainage display issues.",
+                description = "",
                 category = "FIX"
             ),
             WhatsNewFeature(
-                title = "New Improved Features Added",
-                description = "Complete Dark/Light theme consistency and enhanced workflow capabilities.",
-                category = "FEATURE"
+                title = "Improved Project Management and navigation.",
+                description = "",
+                category = "IMPROVEMENT"
+            ),
+            WhatsNewFeature(
+                title = "Simplified Settings interface.",
+                description = "",
+                category = "IMPROVEMENT"
+            ),
+            WhatsNewFeature(
+                title = "General bug fixes and optimizations.",
+                description = "",
+                category = "FIX"
             )
         )
 
@@ -46,16 +61,17 @@ class WhatsNewManager(private val context: Context) {
          * Parses release notes markdown into structured features with graceful fallback.
          */
         fun parseReleaseNotesToFeatures(notes: String): List<WhatsNewFeature> {
-            if (notes.isBlank()) return DEFAULT_FEATURES
+            val sanitized = ReleaseNotesSanitizer.sanitize(notes, fallback = "")
+            if (sanitized.isBlank()) return DEFAULT_FEATURES
 
-            val lines = notes.lines()
+            val lines = sanitized.lines()
             val parsed = mutableListOf<WhatsNewFeature>()
 
             for (rawLine in lines) {
                 val line = rawLine.trim()
-                if (!line.startsWith("-") && !line.startsWith("*")) continue
-                val content = line.removePrefix("-").removePrefix("*").trim()
-                if (content.isBlank()) continue
+                if (!line.startsWith("-") && !line.startsWith("*") && !line.startsWith("•")) continue
+                val content = line.removePrefix("-").removePrefix("*").removePrefix("•").trim()
+                if (content.isBlank() || ReleaseNotesSanitizer.containsGitHubLink(content)) continue
 
                 val boldRegex = Regex("""\*\*(.+?)\*\*:\s*(.*)""")
                 val boldMatch = boldRegex.find(content)
@@ -63,24 +79,39 @@ class WhatsNewManager(private val context: Context) {
                 if (boldMatch != null) {
                     val title = boldMatch.groupValues[1].trim()
                     val desc = boldMatch.groupValues[2].trim()
-                    parsed.add(
-                        WhatsNewFeature(
-                            title = title,
-                            description = desc,
-                            category = if (title.contains("Fix", ignoreCase = true) || title.contains("Bug", ignoreCase = true)) "FIX" else "FEATURE"
+                    if (title.isNotBlank()) {
+                        parsed.add(
+                            WhatsNewFeature(
+                                title = title,
+                                description = desc,
+                                category = if (title.contains("Fix", ignoreCase = true) || title.contains("Bug", ignoreCase = true)) "FIX" else "FEATURE"
+                            )
                         )
-                    )
+                    }
                 } else if (content.contains(":")) {
                     val idx = content.indexOf(":")
                     val title = content.substring(0, idx).replace("*", "").trim()
                     val desc = content.substring(idx + 1).trim()
-                    parsed.add(
-                        WhatsNewFeature(
-                            title = title,
-                            description = desc,
-                            category = if (title.contains("Fix", ignoreCase = true) || title.contains("Bug", ignoreCase = true)) "FIX" else "FEATURE"
+                    if (title.isNotBlank()) {
+                        parsed.add(
+                            WhatsNewFeature(
+                                title = title,
+                                description = desc,
+                                category = if (title.contains("Fix", ignoreCase = true) || title.contains("Bug", ignoreCase = true)) "FIX" else "FEATURE"
+                            )
                         )
-                    )
+                    }
+                } else {
+                    val cleanText = content.replace("**", "").replace("*", "").trim()
+                    if (cleanText.isNotBlank()) {
+                        parsed.add(
+                            WhatsNewFeature(
+                                title = cleanText,
+                                description = "",
+                                category = if (cleanText.contains("Fix", ignoreCase = true) || cleanText.contains("Bug", ignoreCase = true)) "FIX" else "IMPROVEMENT"
+                            )
+                        )
+                    }
                 }
             }
 

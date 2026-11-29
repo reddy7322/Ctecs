@@ -261,7 +261,7 @@ class EnhancementsAndBugFixesTest {
         // Verify all 10 required modes exist
         val expectedLabels = listOf(
             "100 M", "250 M", "500 M", "1 KM", "2 KM",
-            "5 KM", "10 KM", "20 KM", "Custom Distance", "Smart Auto"
+            "5 KM", "10 KM", "20 KM", "Custom Distance", "Auto"
         )
         assertEquals(expectedLabels, MiniMapViewDistanceMode.entries.map { it.label })
 

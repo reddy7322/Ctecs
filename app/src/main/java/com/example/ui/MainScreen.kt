@@ -154,10 +154,12 @@ fun MainScreen(
 
     var previousTabBeforeTools by remember { mutableStateOf<AppTab?>(null) }
 
-    // BackHandler to return to Home or previous tab if on another tab
+    // BackHandler to return to previous page / step back through Project Management history
     if (currentTab != AppTab.HOME) {
         BackHandler {
             when {
+                currentTab == AppTab.PROJECTS || currentTab == AppTab.ROUTES ->
+                    viewModel.navigateBackInProjectManagement()
                 currentTab == AppTab.HIGHWAY_TOOLS && previousTabBeforeTools != null ->
                     viewModel.setTab(previousTabBeforeTools ?: AppTab.HOME)
                 else ->
@@ -301,14 +303,14 @@ fun MainScreen(
                 )
                 AppTab.PROJECTS -> com.example.ui.projects.ProjectsHubScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { viewModel.setTab(AppTab.HOME) },
+                    onNavigateBack = { viewModel.navigateBackInProjectManagement() },
                     onNavigateToSurvey = { viewModel.setTab(AppTab.SURVEY) },
                     onNavigateToNotes = { viewModel.setTab(AppTab.SMART_NOTES) },
                     onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) }
                 )
                 AppTab.ROUTES -> com.example.ui.projects.ProjectsHubScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { viewModel.setTab(AppTab.HOME) },
+                    onNavigateBack = { viewModel.navigateBackInProjectManagement() },
                     onNavigateToSurvey = { viewModel.setTab(AppTab.SURVEY) },
                     onNavigateToNotes = { viewModel.setTab(AppTab.SMART_NOTES) },
                     onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) }

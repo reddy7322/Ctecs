@@ -524,7 +524,7 @@ fun ActiveRouteCard(
                     ) {
                         Icon(imageVector = Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.size(4.dp))
-                        Text("Smart Calibration", maxLines = 1, fontWeight = FontWeight.Bold)
+                        Text("Calibration", maxLines = 1, fontWeight = FontWeight.Bold)
                     }
                 }
             } else {

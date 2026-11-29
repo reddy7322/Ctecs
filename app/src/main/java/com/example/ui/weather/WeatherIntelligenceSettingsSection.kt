@@ -85,8 +85,6 @@ fun WeatherIntelligenceSettingsSectionContent(
             Text("Open Weather & Highway Intelligence Dashboard", fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
 
-        // 1. Weather Display
-        SettingsSubsectionHeader("1. Weather Display")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TemperatureUnit.entries.forEach { unit ->
                 FilterChip(
@@ -98,49 +96,39 @@ fun WeatherIntelligenceSettingsSectionContent(
             }
         }
         WeatherSettingSwitchRow(
-            title = "Animated Weather Icons",
-            subtitle = "Smooth condition-aware animations (falls back to static icons when OFF)",
+            title = "Weather Icons",
             checked = settings.animationsEnabled,
             tag = "settings_weather_animations_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(animationsEnabled = enabled) } }
         )
         WeatherSettingSwitchRow(
             title = "Home Card Full-Day Hourly Strip",
-            subtitle = "Show 12:00 AM–11:00 PM horizontal hourly forecast on Home Page",
             checked = settings.showHomeHourlyStrip,
             tag = "settings_home_hourly_strip_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(showHomeHourlyStrip = enabled) } }
         )
         WeatherSettingSwitchRow(
             title = "Rain Probability Chip on Home Card",
-            subtitle = "Display live precipitation probability alongside humidity and wind",
             checked = settings.showRainProbabilityOnHomeCard,
             tag = "settings_home_rain_prob_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(showRainProbabilityOnHomeCard = enabled) } }
         )
 
-        // 2. Hourly and Daily Forecast
-        SettingsSubsectionHeader("2. Hourly and Daily Forecast")
         WeatherSettingSwitchRow(
             title = "Hourly Temperature Trend Chart",
-            subtitle = "Show temperature curve above 24-hour forecast on Weather Dashboard",
             checked = settings.showHourlyTrendChart,
             tag = "settings_hourly_chart_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(showHourlyTrendChart = enabled) } }
         )
         WeatherSettingSwitchRow(
             title = "7-Day Forecast Uncertainty Indicators",
-            subtitle = "Flag higher meteorological uncertainty on extended days 4–7",
             checked = settings.showSevenDayUncertaintyIndicators,
             tag = "settings_7day_uncertainty_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(showSevenDayUncertaintyIndicators = enabled) } }
         )
 
-        // 3. Weather Notifications
-        SettingsSubsectionHeader("3. Weather Notifications")
         WeatherSettingSwitchRow(
             title = "Enable Weather & Work Alerts",
-            subtitle = "Deduplicated notifications for severe weather and restricted laying windows",
             checked = settings.weatherAlertsEnabled,
             tag = "settings_weather_alerts_master_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(weatherAlertsEnabled = enabled) } }
@@ -148,7 +136,6 @@ fun WeatherIntelligenceSettingsSectionContent(
         if (settings.weatherAlertsEnabled) {
             WeatherSettingSwitchRow(
                 title = "Expected & Heavy Rain Alerts",
-                subtitle = "Trigger when rain probability ≥ ${settings.alertRainProbabilityThresholdPercent}% or heavy rain arrives",
                 checked = settings.alertExpectedRain && settings.alertHeavyRain,
                 tag = "settings_alert_rain_switch",
                 onCheckedChange = { enabled ->
@@ -157,7 +144,6 @@ fun WeatherIntelligenceSettingsSectionContent(
             )
             WeatherSettingSwitchRow(
                 title = "Thunderstorm & Strong Wind Alerts",
-                subtitle = "Alert for storms and winds ≥ ${settings.alertStrongWindThresholdKmh} km/h (MoRTH limit)",
                 checked = settings.alertThunderstorms && settings.alertStrongWind,
                 tag = "settings_alert_storm_wind_switch",
                 onCheckedChange = { enabled ->
@@ -166,7 +152,6 @@ fun WeatherIntelligenceSettingsSectionContent(
             )
             WeatherSettingSwitchRow(
                 title = "Extreme Temperature & Fog Alerts",
-                subtitle = "Warn on ambient ≥ ${settings.alertHighTempThresholdC}°C, ≤ ${settings.alertLowTempThresholdC}°C, or fog",
                 checked = settings.alertExtremeTemps && settings.alertFogVisibility,
                 tag = "settings_alert_temp_fog_switch",
                 onCheckedChange = { enabled ->
@@ -175,7 +160,6 @@ fun WeatherIntelligenceSettingsSectionContent(
             )
             WeatherSettingSwitchRow(
                 title = "Unsuitable BC/DBM Laying Alerts",
-                subtitle = "Notify when weather restricts bituminous laying",
                 checked = settings.alertUnsuitableBituminousConditions,
                 tag = "settings_alert_bituminous_switch",
                 onCheckedChange = { enabled ->
@@ -186,12 +170,10 @@ fun WeatherIntelligenceSettingsSectionContent(
             )
         }
 
-        // 4. Highway Work Activities
-        SettingsSubsectionHeader("4. Highway Work Activities")
         Text(
-            text = "Primary Highway Activity & Alert Filter:",
+            text = "Primary Highway Activity",
             color = c.textMuted,
-            fontSize = 10.5.sp
+            fontSize = 11.sp
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             HighwayWorkActivity.entries.forEach { act ->
@@ -205,9 +187,7 @@ fun WeatherIntelligenceSettingsSectionContent(
             }
         }
 
-        // 5. BC / DBM Suitability
-        SettingsSubsectionHeader("5. BC / DBM Suitability")
-        Text("BC Binder Grade (MoRTH Cl. 507.4.1 / 501.5.1):", color = c.textMuted, fontSize = 10.5.sp)
+        Text("BC Binder Grade", color = c.textMuted, fontSize = 11.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 BitumenBinderType.CONVENTIONAL_VG30,
@@ -224,7 +204,7 @@ fun WeatherIntelligenceSettingsSectionContent(
                 )
             }
         }
-        Text("DBM Binder Grade (MoRTH Cl. 505 / 501.5.1):", color = c.textMuted, fontSize = 10.5.sp)
+        Text("DBM Binder Grade", color = c.textMuted, fontSize = 11.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf(
                 BitumenBinderType.CONVENTIONAL_VG30,
@@ -242,8 +222,7 @@ fun WeatherIntelligenceSettingsSectionContent(
             }
         }
 
-        // 6. Applicable IRC / MoRTH References
-        SettingsSubsectionHeader("6. Applicable IRC / MoRTH References")
+        Text("MoRTH Revision", color = c.textMuted, fontSize = 11.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             MoRTHRevision.entries.forEach { rev ->
                 FilterChip(
@@ -272,17 +251,15 @@ fun WeatherIntelligenceSettingsSectionContent(
                 amendmentText = txt
                 onUpdateSettings { it.copy(contractSpec = it.contractSpec.copy(contractAmendments = txt)) }
             },
-            label = { Text("Contract Amendments / Engineer Weather Notes", fontSize = 10.5.sp) },
+            label = { Text("Contract Amendments / Notes", fontSize = 10.5.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
-        // 7. Forecast and Data Preferences
-        SettingsSubsectionHeader("7. Forecast and Data Preferences")
         Text(
-            text = "Auto-Refresh Interval: ${settings.autoRefreshIntervalMinutes} min • Stale Threshold: ${settings.staleDataThresholdMinutes} min",
+            text = "Auto-Refresh Interval (${settings.autoRefreshIntervalMinutes} min)",
             color = c.textMuted,
-            fontSize = 10.5.sp
+            fontSize = 11.sp
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(10, 15, 30, 60).forEach { mins ->
@@ -294,8 +271,7 @@ fun WeatherIntelligenceSettingsSectionContent(
             }
         }
         WeatherSettingSwitchRow(
-            title = "Use Offline Cached Forecast When Disconnected",
-            subtitle = "Keep last persisted 24h & 7-day forecast accessible offline with stale badge",
+            title = "Use Offline Cached Forecast",
             checked = settings.preferCachedForecastOffline,
             tag = "settings_offline_forecast_switch",
             onCheckedChange = { enabled -> onUpdateSettings { it.copy(preferCachedForecastOffline = enabled) } }
@@ -315,49 +291,24 @@ fun WeatherIntelligenceSettingsSectionContent(
 }
 
 @Composable
-private fun SettingsSubsectionHeader(title: String) {
-    val c = CtecsTheme.colors
-    Text(
-        text = title.uppercase(Locale.US),
-        color = c.accent,
-        fontSize = 10.5.sp,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = 0.6.sp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(c.secondarySurface)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-    )
-}
-
-@Composable
 private fun WeatherSettingSwitchRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
     tag: String,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    val c = CtecsTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = subtitle,
-                color = c.textMuted,
-                fontSize = 10.5.sp
-            )
-        }
+        Text(
+            text = title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).padding(end = 10.dp)
+        )
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

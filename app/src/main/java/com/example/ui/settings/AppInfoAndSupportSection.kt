@@ -93,24 +93,18 @@ fun MinimalistThemeSelectorBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Appearance",
-                        color = c.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    ScopedSettingSaveBadge(settingKey = "theme_mode")
-                }
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = if (isDarkSelected) "True Black AMOLED Dark" else "Clean Minimalist Light",
-                    color = c.textSecondary,
-                    fontSize = 11.5.sp
+                    text = "Appearance",
+                    color = c.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
+                ScopedSettingSaveBadge(settingKey = "theme_mode")
             }
             // Compact Dark / Light toggle pill
             Row(
@@ -212,6 +206,7 @@ fun AlwaysVisibleAppInfoSection(
     onCheckForUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onRequestResetDefaults: () -> Unit,
+    onOpenLocationPrivacy: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -256,15 +251,6 @@ fun AlwaysVisibleAppInfoSection(
             .testTag("settings_app_info_section"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Section label (static, borderless — NEVER expandable or collapsible)
-        Text(
-            text = "APP INFORMATION",
-            color = c.textMuted,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.9.sp
-        )
-
         // App Icon + CTECS Name + Version & Build + Release Channel
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -333,11 +319,32 @@ fun AlwaysVisibleAppInfoSection(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.testTag("app_info_version")
                 )
-                Text(
-                    text = if (isBetaApp) "Update Channel: Beta" else "Update Channel: Stable",
-                    color = c.textMuted,
-                    fontSize = 11.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isBetaApp) "Update Channel: Beta" else "Update Channel: Stable",
+                        color = c.textMuted,
+                        fontSize = 11.sp
+                    )
+                    if (onOpenLocationPrivacy != null) {
+                        Text(
+                            text = "•",
+                            color = c.textMuted,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "Location Privacy",
+                            color = c.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenLocationPrivacy)
+                                .testTag("app_info_location_privacy_btn")
+                        )
+                    }
+                }
             }
         }
 

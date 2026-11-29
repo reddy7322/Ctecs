@@ -130,6 +130,8 @@ fun ChainageManagementDialog(
     val calibrationList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
     val calibrationSuggestion by viewModel.calibrationSuggestionState.collectAsStateWithLifecycle()
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
+    val isPrimaryCalibrationActive by viewModel.isPrimaryKmzCalibrationActive.collectAsStateWithLifecycle()
+    val primaryCalibrationId by viewModel.primaryKmzCalibrationId.collectAsStateWithLifecycle()
 
     val safLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -149,6 +151,8 @@ fun ChainageManagementDialog(
         calibrationList = calibrationList,
         calibrationSuggestion = calibrationSuggestion,
         currentSpeedMps = locationState.speed,
+        isPrimaryCalibrationActive = isPrimaryCalibrationActive,
+        primaryCalibrationId = primaryCalibrationId,
         isImportingRoute = isImportingRoute,
         routeImportStatus = routeImportStatus,
         routeImportError = routeImportError,
@@ -165,6 +169,12 @@ fun ChainageManagementDialog(
             )
         },
         onCaptureGpsClick = { viewModel.refreshLocation() },
+        onTogglePrimaryCalibrationActive = { active ->
+            viewModel.setPrimaryKmzCalibrationActive(active)
+        },
+        onSetPrimaryCalibration = { calId ->
+            viewModel.setPrimaryKmzCalibration(calId)
+        },
         onApplyCalibration = { refText, origMetres, gpsPt, alignId ->
             viewModel.applyManualKmzCalibration(
                 manualReferenceInput = refText,
@@ -203,12 +213,16 @@ fun KmzCalibrationDialogContent(
     calibrationList: List<KmzManualCalibration> = emptyList(),
     calibrationSuggestion: KmzCalibrationSuggestion? = null,
     currentSpeedMps: Float? = null,
+    isPrimaryCalibrationActive: Boolean = true,
+    primaryCalibrationId: String? = null,
     isImportingRoute: Boolean = false,
     routeImportStatus: String? = null,
     routeImportError: String? = null,
     onSelectAlignment: (String?) -> Unit = {},
     onImportKmzClick: () -> Unit = {},
     onCaptureGpsClick: () -> Unit = {},
+    onTogglePrimaryCalibrationActive: ((Boolean) -> Unit)? = null,
+    onSetPrimaryCalibration: ((String) -> Unit)? = null,
     onApplyCalibration: (
         manualReferenceInput: String,
         originalKmzMetres: Long?,
@@ -292,7 +306,9 @@ fun KmzCalibrationDialogContent(
         liveRawKmzChainage,
         activeRoute,
         calibrationMapForEval,
-        effectiveAlignment?.id
+        effectiveAlignment?.id,
+        isPrimaryCalibrationActive,
+        primaryCalibrationId
     ) {
         if (activeRoute != null && liveRawKmzChainage != null) {
             KmzCalibrationEngine.evaluateAndApply(
@@ -301,7 +317,9 @@ fun KmzCalibrationDialogContent(
                 routeData = activeRoute,
                 calibrations = calibrationMapForEval,
                 matchedAlignmentId = effectiveAlignment?.id.orEmpty(),
-                matchedAlignmentName = effectiveAlignment?.name.orEmpty()
+                matchedAlignmentName = effectiveAlignment?.name.orEmpty(),
+                isCalibrationActive = isPrimaryCalibrationActive,
+                primaryCalibrationId = primaryCalibrationId
             )
         } else {
             null
@@ -345,9 +363,16 @@ fun KmzCalibrationDialogContent(
         }
     }
 
-    val coverageStatus: KmzCalibrationCoverageStatus = remember(liveEval, activeCalibration, currentGpsPoint, activeRoute) {
+    val coverageStatus: KmzCalibrationCoverageStatus = remember(
+        liveEval,
+        activeCalibration,
+        currentGpsPoint,
+        activeRoute,
+        isPrimaryCalibrationActive
+    ) {
         when {
             liveEval != null -> liveEval.status
+            activeCalibration != null && !isPrimaryCalibrationActive -> KmzCalibrationCoverageStatus.MANUALLY_INACTIVE
             activeCalibration != null && currentGpsPoint == null -> KmzCalibrationCoverageStatus.GPS_UNAVAILABLE
             activeCalibration != null -> KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE
             else -> KmzCalibrationCoverageStatus.NOT_CALIBRATED
@@ -356,6 +381,7 @@ fun KmzCalibrationDialogContent(
 
     val statusColor = when (coverageStatus) {
         KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE -> c.success
+        KmzCalibrationCoverageStatus.MANUALLY_INACTIVE -> dialogColors.textSecondaryColor
         KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE,
         KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH,
         KmzCalibrationCoverageStatus.GPS_UNAVAILABLE -> c.warning
@@ -432,6 +458,19 @@ fun KmzCalibrationDialogContent(
                             tint = dialogColors.textSecondaryColor
                         )
                     }
+                }
+
+                // Manual Primary Calibration Active / Inactive Control
+                if (onTogglePrimaryCalibrationActive != null) {
+                    PrimaryCalibrationActiveControlCard(
+                        hasSavedCalibration = effectiveCalibrationList.isNotEmpty() || activeCalibration != null,
+                        isPrimaryCalibrationActive = isPrimaryCalibrationActive,
+                        primaryCalibration = effectiveCalibrationList.firstOrNull {
+                            it.id == primaryCalibrationId || it.isPrimary
+                        } ?: activeCalibration,
+                        onToggle = onTogglePrimaryCalibrationActive,
+                        switchTestTag = "calibration_primary_active_switch"
+                    )
                 }
 
                 // Active KMZ/KML Alignment Summary
@@ -874,6 +913,9 @@ fun KmzCalibrationDialogContent(
                     currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres
                         .takeIf { matchResult.confidence != MatchConfidence.NO_MATCH },
                     activeCalibrationId = (liveEval?.calibration ?: activeCalibration)?.id,
+                    isCalibrationActive = isPrimaryCalibrationActive,
+                    primaryCalibrationId = primaryCalibrationId,
+                    onSetPrimaryClick = onSetPrimaryCalibration,
                     onEditClick = { cal -> calibrationToEdit = cal },
                     onDeleteClick = { cal -> calibrationToDelete = cal }
                 )
@@ -955,7 +997,7 @@ fun SmartCalibrationSuggestionCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Smart Calibration Suggestion",
+                        text = "Calibration Suggestion",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = c.textPrimary,
@@ -1026,12 +1068,105 @@ fun SmartCalibrationSuggestionCard(
 }
 
 @Composable
+fun PrimaryCalibrationActiveControlCard(
+    hasSavedCalibration: Boolean,
+    isPrimaryCalibrationActive: Boolean,
+    primaryCalibration: KmzManualCalibration?,
+    onToggle: (Boolean) -> Unit,
+    switchTestTag: String = "calibration_primary_active_switch",
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    val isEffectivelyActive = hasSavedCalibration && isPrimaryCalibrationActive
+    val accentTint = if (isEffectivelyActive) c.success else c.textSecondary
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isEffectivelyActive) c.success.copy(alpha = 0.08f) else c.secondarySurface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isEffectivelyActive) c.success.copy(alpha = 0.35f) else c.subtleSeparator
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("${switchTestTag}_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Primary Calibration",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = accentTint.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = when {
+                                !hasSavedCalibration -> "NO REF"
+                                isPrimaryCalibrationActive -> "ACTIVE"
+                                else -> "INACTIVE"
+                            },
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Black,
+                            color = accentTint,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                val summary = when {
+                    !hasSavedCalibration -> "Save a primary reference to enable ±2 km correction"
+                    isPrimaryCalibrationActive && primaryCalibration != null ->
+                        "Applying Ref ${primaryCalibration.manualReferenceChainage.format()} (${primaryCalibration.formattedOffset}, ±2 km)"
+                    isPrimaryCalibrationActive -> "Applying saved primary calibration within ±2 km"
+                    else -> "Using original KMZ/KML chainage • Saved points preserved"
+                }
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            androidx.compose.material3.Switch(
+                checked = isEffectivelyActive,
+                enabled = hasSavedCalibration,
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag(switchTestTag)
+            )
+        }
+    }
+}
+
+@Composable
 fun SmartCalibrationChainageListSection(
     calibrations: List<KmzManualCalibration>,
     activeRoute: RouteData?,
     activeAlignmentId: String?,
     currentDistanceAlongMetres: Double?,
     activeCalibrationId: String?,
+    isCalibrationActive: Boolean = true,
+    primaryCalibrationId: String? = null,
+    onSetPrimaryClick: ((String) -> Unit)? = null,
     onEditClick: (KmzManualCalibration) -> Unit,
     onDeleteClick: (KmzManualCalibration) -> Unit,
     modifier: Modifier = Modifier
@@ -1051,7 +1186,7 @@ fun SmartCalibrationChainageListSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Smart Calibration Chainage List (${calibrations.size})",
+                text = "Calibration Chainage List (${calibrations.size})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = c.textPrimary,
@@ -1081,14 +1216,26 @@ fun SmartCalibrationChainageListSection(
                 )
             }
         } else {
+            val designatedPrimaryId = primaryCalibrationId
+                ?: calibrations.firstOrNull { it.isPrimary }?.id
+                ?: activeCalibrationId
             calibrations.forEach { cal ->
-                val recordStatus = remember(cal, activeRoute, activeAlignmentId, currentDistanceAlongMetres, activeCalibrationId) {
+                val isPrimaryRef = cal.id == designatedPrimaryId || (designatedPrimaryId == null && cal.isPrimary)
+                val recordStatus = remember(
+                    cal,
+                    activeRoute,
+                    activeAlignmentId,
+                    currentDistanceAlongMetres,
+                    activeCalibrationId,
+                    isCalibrationActive
+                ) {
                     KmzCalibrationEngine.evaluateRecordStatus(
                         calibration = cal,
                         routeData = activeRoute,
                         activeAlignmentId = activeAlignmentId,
                         currentDistanceAlongMetres = currentDistanceAlongMetres,
-                        activeCalibrationId = activeCalibrationId
+                        activeCalibrationId = activeCalibrationId,
+                        isCalibrationActive = isCalibrationActive
                     )
                 }
                 val isHighlightedActive = recordStatus == KmzCalibrationRecordStatus.ACTIVE
@@ -1133,6 +1280,22 @@ fun SmartCalibrationChainageListSection(
                                         color = c.textPrimary,
                                         modifier = Modifier.testTag("calibration_item_manual_ref_${cal.id}")
                                     )
+                                    if (isPrimaryRef) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = c.accent.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "PRIMARY",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = c.accent,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    .testTag("calibration_item_primary_badge_${cal.id}")
+                                            )
+                                        }
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
                                         color = c.accent.copy(alpha = 0.15f)
@@ -1160,6 +1323,22 @@ fun SmartCalibrationChainageListSection(
                                             modifier = Modifier
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                                 .testTag("calibration_item_status_${cal.id}")
+                                        )
+                                    }
+                                }
+                                if (!isPrimaryRef && onSetPrimaryClick != null && calibrations.size > 1) {
+                                    TextButton(
+                                        onClick = { onSetPrimaryClick(cal.id) },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .testTag("calibration_item_set_primary_${cal.id}")
+                                    ) {
+                                        Text(
+                                            text = "Set as Primary",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.accent
                                         )
                                     }
                                 }

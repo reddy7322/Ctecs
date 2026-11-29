@@ -285,7 +285,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Enable KM Stone Monitoring",
-                    subtitle = "Continuously track verified KM Stone progress using CTECS GPS & calibrated chainage",
+                    subtitle = "",
                     checked = settings.enabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_enabled",
@@ -294,7 +294,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Background Monitoring (Foreground Service)",
-                    subtitle = "Keep monitoring active in background and while screen is locked (subject to Android permissions)",
+                    subtitle = "",
                     checked = settings.backgroundMonitoringEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_background_monitoring",
@@ -336,7 +336,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Persistent Monitoring Notification",
-                    subtitle = "Show live chainage, next KM Stone, distance, GPS & speed while foreground service runs",
+                    subtitle = "",
                     checked = settings.persistentNotificationEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_persistent_notif",
@@ -356,7 +356,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Lock-Screen Notification Visibility",
-                    subtitle = "Display chainage & KM Stone details on the lock screen (respects Android lock-screen privacy)",
+                    subtitle = "",
                     checked = settings.lockScreenNotificationsEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_lock_screen_notif",
@@ -376,7 +376,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "KM Stone Arrival Alerts",
-                    subtitle = "Deliver immediate arrival notification, sound & vibration upon confirmed KM Stone arrival",
+                    subtitle = "",
                     checked = settings.arrivalAlertsEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_arrival_alerts",
@@ -387,7 +387,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Enable Haptic Feedback",
-                    subtitle = "Crisp tactile confirmation upon KM Stone arrival",
+                    subtitle = "",
                     checked = settings.hapticFeedbackEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_haptic",
@@ -396,7 +396,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Enable Vibration",
-                    subtitle = "Patterned motor vibration for eyes-free field awareness",
+                    subtitle = "",
                     checked = settings.vibrationEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_vibration",
@@ -405,7 +405,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Enable Sound",
-                    subtitle = "Audio alert tone (respects Silent / Do Not Disturb & active recording)",
+                    subtitle = "",
                     checked = settings.soundEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_sound",
@@ -839,7 +839,7 @@ fun KmStoneAlertSettingsSectionContent(
 
                 KmFlatSwitchRow(
                     title = "Repeat Alert Prevention",
-                    subtitle = "Trigger only once per KM Stone until moving ≥${settings.repeatAlertDistanceMetres}m away",
+                    subtitle = "",
                     checked = settings.repeatAlertPreventionEnabled,
                     accentColor = accentColor,
                     tag = "km_alert_switch_repeat_prevention",
@@ -853,7 +853,7 @@ fun KmStoneAlertSettingsSectionContent(
         SmartFadeDivider()
 
         // ------------------------------------------------------------
-        // 5. SMART ADVANCE WARNING SUBSECTION
+        // 5. ADVANCE WARNING SUBSECTION
         // ------------------------------------------------------------
         val advanceSummary = if (settings.advanceWarningOption == KmAdvanceWarningOption.DISABLED) {
             "Disabled"
@@ -861,7 +861,7 @@ fun KmStoneAlertSettingsSectionContent(
             "${settings.resolveAdvanceWarningDistanceMetres()}m before KM Stone"
         }
         KmFlatExpandableHeader(
-            title = "Smart Advance Warning",
+            title = "Advance Warning",
             subtitle = advanceSummary,
             expanded = expandedSubsections["advance"] == true,
             accentColor = accentColor,

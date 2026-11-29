@@ -808,7 +808,8 @@ object ChainageMatcher {
                 Chainage(estimatedChainageMetres)
             }
             val finalPreciseMm = if (isUncertain && lastReliableChainage != null) {
-                lastReliableChainage.totalMillimetres
+                previousResult?.takeIf { it.chainage == lastReliableChainage }?.preciseChainageMillimetres
+                    ?: lastReliableChainage.totalMillimetres
             } else {
                 estimatedChainageMillimetres
             }

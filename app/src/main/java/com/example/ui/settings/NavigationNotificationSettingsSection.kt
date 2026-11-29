@@ -157,11 +157,7 @@ fun NavigationNotificationSettingsSectionContent(
         // Master Toggle
         NavNotifSwitchRow(
             title = "Enable Navigation Notification",
-            subtitle = if (effectiveEnabled) {
-                "Active on notification shade & status bar"
-            } else {
-                "Off"
-            },
+            subtitle = null,
             checked = effectiveEnabled,
             accentColor = accentColor,
             tag = "nav_notif_switch_enabled",
@@ -361,7 +357,7 @@ fun NavigationNotificationSettingsSectionContent(
 
         NavNotifSwitchRow(
             title = "Show on Lock Screen",
-            subtitle = "Public visibility when device is locked",
+            subtitle = null,
             checked = notifSettings.showOnLockScreen,
             accentColor = accentColor,
             tag = "nav_notif_switch_lock_screen",
@@ -370,7 +366,7 @@ fun NavigationNotificationSettingsSectionContent(
 
         NavNotifSwitchRow(
             title = "Enable Expanded Navigation Information",
-            subtitle = "Includes location & GPS status on expand",
+            subtitle = null,
             checked = notifSettings.expandedInfoEnabled,
             accentColor = accentColor,
             tag = "nav_notif_switch_expanded",
@@ -379,7 +375,7 @@ fun NavigationNotificationSettingsSectionContent(
 
         NavNotifSwitchRow(
             title = "Enable Live Notification / Now Bar",
-            subtitle = "Status bar chip & Samsung Now Bar promotion",
+            subtitle = null,
             checked = notifSettings.liveNotificationEnabled,
             accentColor = accentColor,
             tag = "nav_notif_switch_live",

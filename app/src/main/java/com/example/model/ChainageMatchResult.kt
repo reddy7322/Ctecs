@@ -98,3 +98,89 @@ data class ChainageMatchResult(
         )
     }
 }
+
+/**
+ * Synchronized Home Page Chainage Card display pair.
+ * Derived from the single validated integer-millimetre chainage value so main chainage
+ * and the tiny bottom-right millimetre readout are always mathematically aligned.
+ *
+ * Exclusively used on the Home Page Chainage Card — never in Camera, overlays, Gallery,
+ * Routes, Survey, or other modules.
+ */
+data class HomeChainageDisplayParts(
+    val mainChainage: String,
+    val millimetreText: String,
+    val hasNumericMillimetres: Boolean
+)
+
+/**
+ * Computes synchronized main chainage + fractional millimetre text for the Home Page
+ * Chainage Card from the central validated [ChainageMatchResult].
+ *
+ * Examples:
+ * - 168100.456 m (168_100_456 mm) -> main "168+100", mm "456 mm"
+ * - 168100.789 m (168_100_789 mm) -> main "168+100", mm "789 mm" (no rounding mismatch)
+ * - 168100.000 m (whole metre)    -> main "168+100", mm "000 mm"
+ * - 0.000 m                       -> main "0+000",   mm "000 mm"
+ * - Unavailable / NO KMZ / no fix -> main "NO KMZ" or "--+---", mm "--- mm"
+ */
+fun resolveHomeChainageDisplayParts(
+    matchResult: ChainageMatchResult,
+    hasActiveRoute: Boolean,
+    hasLocationFix: Boolean
+): HomeChainageDisplayParts {
+    fun formatFromPreciseMm(preciseMm: Long): HomeChainageDisplayParts {
+        val wholeMetres = preciseMm / 1000L
+        val fractionalMm = kotlin.math.abs(preciseMm % 1000L)
+        return HomeChainageDisplayParts(
+            mainChainage = Chainage(wholeMetres).format(),
+            millimetreText = String.format(java.util.Locale.US, "%03d mm", fractionalMm),
+            hasNumericMillimetres = true
+        )
+    }
+
+    if (matchResult.source == ChainageSource.MANUAL || matchResult.isManual) {
+        val hasCustomNonNumeric = !matchResult.customChainageText.isNullOrBlank() &&
+            matchResult.chainage == null &&
+            Chainage.parse(matchResult.customChainageText) == null
+        if (hasCustomNonNumeric) {
+            return HomeChainageDisplayParts(
+                mainChainage = matchResult.displayChainage,
+                millimetreText = "--- mm",
+                hasNumericMillimetres = false
+            )
+        }
+        val preciseMm = matchResult.preciseChainageMillimetres
+            ?: matchResult.chainage?.totalMillimetres
+            ?: matchResult.customChainageText?.let { Chainage.parse(it)?.totalMillimetres }
+        return if (preciseMm != null) {
+            formatFromPreciseMm(preciseMm)
+        } else {
+            HomeChainageDisplayParts(
+                mainChainage = matchResult.displayChainage,
+                millimetreText = "--- mm",
+                hasNumericMillimetres = false
+            )
+        }
+    }
+
+    if (!hasActiveRoute) {
+        return HomeChainageDisplayParts(
+            mainChainage = "NO KMZ",
+            millimetreText = "--- mm",
+            hasNumericMillimetres = false
+        )
+    }
+
+    val preciseMm = matchResult.preciseChainageMillimetres ?: matchResult.chainage?.totalMillimetres
+    if (matchResult.chainage != null && preciseMm != null) {
+        return formatFromPreciseMm(preciseMm)
+    }
+
+    return HomeChainageDisplayParts(
+        mainChainage = if (!hasLocationFix) "--+---" else "--+---",
+        millimetreText = "--- mm",
+        hasNumericMillimetres = false
+    )
+}
+

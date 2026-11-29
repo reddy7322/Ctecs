@@ -278,6 +278,8 @@ data class ManagedProject(
     val selectedAlignmentId: String? = null,
     val alignmentUrls: List<String> = emptyList(),
     val calibrations: Map<String, KmzManualCalibration> = emptyMap(),
+    val primaryCalibrationActive: Boolean = true,
+    val primaryCalibrationId: String? = null,
     val savedRoutes: List<ProjectRouteRecord> = emptyList(),
     val gpsDirectionConfig: ProjectGpsDirectionConfig = ProjectGpsDirectionConfig(),
     val cameraConfig: ProjectCameraConfig = ProjectCameraConfig(),
@@ -346,6 +348,8 @@ data class ManagedProject(
             calObj.put(key, cal.toJson())
         }
         put("calibrations", calObj)
+        put("primaryCalibrationActive", primaryCalibrationActive)
+        put("primaryCalibrationId", primaryCalibrationId ?: "")
         val routesArr = JSONArray()
         savedRoutes.forEach { routesArr.put(it.toJson()) }
         put("savedRoutes", routesArr)
@@ -520,6 +524,8 @@ data class ManagedProject(
                 selectedAlignmentId = obj.optString("selectedAlignmentId", "").ifBlank { null },
                 alignmentUrls = urls,
                 calibrations = calMap,
+                primaryCalibrationActive = obj.optBoolean("primaryCalibrationActive", true),
+                primaryCalibrationId = obj.optString("primaryCalibrationId", "").ifBlank { null },
                 savedRoutes = savedRoutes,
                 gpsDirectionConfig = ProjectGpsDirectionConfig.fromJson(obj.optJSONObject("gpsDirectionConfig")),
                 cameraConfig = cameraCfg,

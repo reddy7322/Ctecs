@@ -216,12 +216,11 @@ fun WidgetSettingsSectionContent(
             .testTag("widget_settings_root"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 1. Live Flat Widget Preview Header & Type Selector
         Text(
-            text = "WIDGET TYPE PREVIEW",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = accentColor
+            text = "Widget Type",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = CtecsTheme.colors.textPrimary
         )
 
         Row(
@@ -350,13 +349,12 @@ fun WidgetSettingsSectionContent(
             }
         }
 
-        // 2. Per-Widget Instance Target Selector (Default vs Individual Placed Widgets)
         SmartFadeDivider()
         Text(
-            text = "TARGET WIDGET CONFIGURATION",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = accentColor
+            text = "Target Widget",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = CtecsTheme.colors.textPrimary
         )
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -432,14 +430,7 @@ fun WidgetSettingsSectionContent(
             }
         }
 
-        // 3. Appearance: Theme, Flat Background Style & Restrained Accent Colour
         SmartFadeDivider()
-        Text(
-            text = "THEME, BACKGROUND & ACCENT",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = accentColor
-        )
 
         Text(
             text = "Widget Theme",
@@ -583,14 +574,7 @@ fun WidgetSettingsSectionContent(
             }
         }
 
-        // 4. Data Elements Visibility Toggles
         SmartFadeDivider()
-        Text(
-            text = "VISIBLE WIDGET ELEMENTS",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = accentColor
-        )
 
         WidgetFlatSwitchRow(
             title = "Show Chainage",

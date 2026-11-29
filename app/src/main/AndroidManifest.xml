@@ -159,6 +159,14 @@
                 android:resource="@xml/widget_info_dashboard" />
         </receiver>
 
+        <receiver
+            android:name=".update.UpdateNotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.action.CTECS_UPDATE_LATER" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
