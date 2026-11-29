@@ -850,6 +850,7 @@ fun ProjectChainageCalibrationSection(
                             activeCalibrationId = activeCalibration?.id,
                             isCalibrationActive = effectivePrimaryActive,
                             primaryCalibrationId = effectivePrimaryId,
+                            conflictingCalibrationIds = matchResult.calibrationConflictIds.toSet(),
                             onSetPrimaryClick = { calId -> viewModel.setPrimaryKmzCalibration(calId) },
                             onEditClick = { cal -> recordBeingEdited = cal },
                             onDeleteClick = { cal -> recordBeingDeleted = cal }
@@ -1392,14 +1393,6 @@ fun ProjectGpsDirectionSection(
                         }
                     }
                 }
-
-                ProjectSwitchRow(
-                    title = "Voice Direction Announcements",
-                    subtitle = "Announce confirmed LHS/RHS changes for this project",
-                    checked = cfg.voiceDirectionAnnouncementsEnabled,
-                    onCheckedChange = { saveGpsConfig(cfg.copy(voiceDirectionAnnouncementsEnabled = it)) },
-                    testTag = "project_dir_voice_switch"
-                )
             }
         }
     }

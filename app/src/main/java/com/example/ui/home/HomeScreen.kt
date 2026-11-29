@@ -800,7 +800,9 @@ fun HomeScreen(
 
             if (showNavigateToChainageDialog) {
                 val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
-                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
+                val routeCalibrationsList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
+                val primaryCalId by viewModel.primaryKmzCalibrationId.collectAsStateWithLifecycle()
+                val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
                 NavigateToChainageDialog(
                     matchResult = matchResult,
                     activeRoute = activeRoute,
@@ -811,7 +813,6 @@ fun HomeScreen(
                     nextKmStoneSuggestion = nextKmState.nextChainage.takeIf { nextKmState.isReliable },
                     activeTarget = activeChainageNavTarget?.takeIf { it.routeId == activeRoute?.id },
                     preferredExternalAppId = preferredExternalNavAppId,
-                    voiceAssistantSettings = voiceAssistantSettings,
                     onSavePreferredExternalAppId = { viewModel.setPreferredExternalNavAppId(it) },
                     onStartInAppTarget = { target ->
                         activeChainageNavTarget = target
@@ -823,7 +824,11 @@ fun HomeScreen(
                         viewModel.showToast(msg, com.example.ui.ToastType.INFO)
                     },
                     isDark = isDark,
-                    onDismiss = { showNavigateToChainageDialog = false }
+                    onDismiss = { showNavigateToChainageDialog = false },
+                    calibrations = routeCalibrationsList,
+                    isCalibrationActive = isPrimaryKmzCalibrationActive,
+                    primaryCalibrationId = primaryCalId,
+                    activeProjectId = activeProject?.id
                 )
             }
 
@@ -1093,7 +1098,8 @@ fun CentralChainageDisplay(
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     val subtleGlowAccent = when {
-        calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name -> c.warning
+        calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ||
+            calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION.name -> c.warning
         source == ChainageSource.MANUAL -> c.error
         source == ChainageSource.CUSTOM_CORRECTION -> c.accentSecondary
         else -> Color.Transparent
@@ -1368,12 +1374,16 @@ fun CentralChainageDisplay(
                             "KMZ (OUTSIDE 2 KM)"
                         com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ->
                             "KMZ (ALIGN CHANGED)"
+                        com.example.model.KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION.name ->
+                            "KMZ (CONFLICT)"
                         else -> "KMZ"
                     }
                     ChainageSource.GPS -> "GPS"
                 }
 
                 val (confText, confCol) = when {
+                    calValStatus == com.example.model.KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION.name ->
+                        "Resolve Conflict" to c.warning
                     calValStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ->
                         "Align Changed" to c.warning
                     isAwaitingReliableFix -> "Awaiting GPS" to c.error

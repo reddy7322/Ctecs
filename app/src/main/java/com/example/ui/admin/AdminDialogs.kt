@@ -221,7 +221,7 @@ fun AdminPasscodeDialog(
                 }
 
                 Text(
-                    text = "Enter your administrator passcode to authenticate with Supabase.",
+                    text = "Enter your administrator passcode to continue.",
                     color = p.textSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp

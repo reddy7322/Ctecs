@@ -132,9 +132,9 @@ class CalibrationPriorityAndUpdateNotificationTest {
         assertEquals(103_650L, withinPrimary.outputChainage.metres)
         assertEquals(primaryCal.id, withinPrimary.calibration?.id)
 
-        // At dist=4,500 m (outside primary's ±2,000 m [0..4,000], even though inside secondary's ±2,000 m):
-        // Must NOT silently switch to secondary; must revert to original KMZ chainage cleanly.
-        val outsidePrimary = KmzCalibrationEngine.evaluateAndApply(
+        // At dist=4,500 m (outside primary's ±2,000 m [0..4,000], inside secondary's ±2,000 m [1,600..5,600]):
+        // Primary's unrelated zone does not block secondary; secondary (+300 m) cleanly applies!
+        val insideSecondaryZone = KmzCalibrationEngine.evaluateAndApply(
             rawChainage = Chainage(104_500L),
             distanceAlongAlignmentMetres = 4_500.0,
             routeData = route,
@@ -144,10 +144,26 @@ class CalibrationPriorityAndUpdateNotificationTest {
             isCalibrationActive = true,
             primaryCalibrationId = primaryCal.id
         )
-        assertEquals(KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE, outsidePrimary.status)
-        assertEquals(0L, outsidePrimary.appliedOffsetMetres)
-        assertEquals(104_500L, outsidePrimary.outputChainage.metres)
-        assertEquals(primaryCal.id, outsidePrimary.calibration?.id)
+        assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, insideSecondaryZone.status)
+        assertEquals(300L, insideSecondaryZone.appliedOffsetMetres)
+        assertEquals(104_800L, insideSecondaryZone.outputChainage.metres)
+        assertEquals(secondaryCal.id, insideSecondaryZone.calibration?.id)
+
+        // At dist=6,500 m (outside ALL saved ±2,000 m calibration coverages):
+        // Reverts to original KMZ chainage cleanly without inventing any offset.
+        val outsideAll = KmzCalibrationEngine.evaluateAndApply(
+            rawChainage = Chainage(106_500L),
+            distanceAlongAlignmentMetres = 6_500.0,
+            routeData = route,
+            calibrations = calMap,
+            matchedAlignmentId = align.id,
+            matchedAlignmentName = align.name,
+            isCalibrationActive = true,
+            primaryCalibrationId = primaryCal.id
+        )
+        assertEquals(KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE, outsideAll.status)
+        assertEquals(0L, outsideAll.appliedOffsetMetres)
+        assertEquals(106_500L, outsideAll.outputChainage.metres)
     }
 
     @Test

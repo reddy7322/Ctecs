@@ -59,7 +59,6 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
@@ -303,7 +302,7 @@ fun SettingsScreen(
             "camera", "timestamp", "mini_map", "gps",
             "logo", "storage", "screensaver",
             "navigation_notifications", "widgets", "km_stone_alerts",
-            "chainage_voice_assistant", "backup_restore"
+            "backup_restore"
         )
     }
 
@@ -3078,14 +3077,13 @@ fun SettingsScreen(
             // ====================================================
             // 13e. NAVIGATION ALERTS -> KM STONE MONITORING
             // ====================================================
-            if (matchesSearch("navigation alerts km stone monitoring arrival foreground service background persistent notification lock screen haptic vibration sound beep chime advance warning proximity threshold voice announcement tts speech language speed style custom distance intervals", searchQuery)) {
+            if (matchesSearch("navigation alerts km stone monitoring arrival foreground service background persistent notification lock screen haptic vibration sound beep chime advance warning proximity threshold", searchQuery)) {
                 val isKmStoneServiceRunning by viewModel.isKmStoneServiceRunning.collectAsStateWithLifecycle()
                 val kmStoneServiceStatusNote by viewModel.kmStoneServiceStatusNote.collectAsStateWithLifecycle()
                 val kmAlertSummary = buildString {
                     append(if (kmStoneAlertSettings.enabled) "ON" else "OFF")
                     if (isKmStoneServiceRunning) append(" • Service Running")
                     append(" • ±${kmStoneAlertSettings.proximityThresholdMetres}m")
-                    if (kmStoneAlertSettings.voiceAnnouncementEnabled) append(" • Voice (${kmStoneAlertSettings.voiceStyle.label})")
                     if (kmStoneAlertSettings.vibrationEnabled) append(" • ${kmStoneAlertSettings.vibrationPattern.label}")
                     if (kmStoneAlertSettings.soundEnabled) append(" • ${kmStoneAlertSettings.soundOption.label}")
                 }
@@ -3108,44 +3106,6 @@ fun SettingsScreen(
                         hasActiveRoute = activeRoute != null,
                         onUpdateSettings = { transform -> viewModel.updateKmStoneAlertSettings(transform) },
                         onResetDefaults = { viewModel.resetKmStoneAlertSettings() },
-                        onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 13f. NAVIGATION -> CHAINAGE VOICE ASSISTANT
-            // ====================================================
-            if (matchesSearch("navigation chainage voice assistant speech recognition microphone search tts language english hindi telugu speed volume confirmation auto listen", searchQuery)) {
-                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
-                val voiceAssistantSummary = buildString {
-                    append(if (voiceAssistantSettings.voiceAssistantEnabled) "ON" else "OFF")
-                    append(" • ${voiceAssistantSettings.voiceLanguage.label}")
-                    if (voiceAssistantSettings.voiceOutputEnabled) {
-                        append(" • ${voiceAssistantSettings.speechSpeed.label}")
-                    }
-                    if (voiceAssistantSettings.voiceConfirmationBeforeNav) {
-                        append(" • Confirm")
-                    }
-                }
-                SmartDropdownSection(
-                    title = "Navigation • Chainage Voice Assistant",
-                    subtitle = voiceAssistantSummary,
-                    icon = Icons.Default.Mic,
-                    accentColor = primaryAccent,
-                    sectionKey = "chainage_voice_assistant",
-                    isExpanded = expandedSections["chainage_voice_assistant"] ?: false,
-                    onToggleExpand = {
-                        expandedSections["chainage_voice_assistant"] = !(expandedSections["chainage_voice_assistant"] ?: false)
-                    }
-                ) {
-                    ChainageVoiceAssistantSettingsSectionContent(
-                        settings = voiceAssistantSettings,
-                        accentColor = primaryAccent,
-                        onUpdateSettings = { transform -> viewModel.updateChainageVoiceAssistantSettings(transform) },
-                        onResetDefaults = { viewModel.resetChainageVoiceAssistantSettings() },
                         onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
                     )
                 }

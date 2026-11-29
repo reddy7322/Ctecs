@@ -275,7 +275,7 @@ class SupabaseAdminClient(
         val url = endpointUrlProvider().trim()
         if (key.isBlank() || !url.startsWith("https://")) {
             return AdminResult.Failure(
-                "Supabase client configuration is missing. Configure SUPABASE_PUBLISHABLE_KEY in Secrets."
+                "Unable to connect. Please try again later."
             )
         }
 
@@ -291,8 +291,8 @@ class SupabaseAdminClient(
 
         val http = runCatching {
             transport.post(url, key, token, payload.toString())
-        }.getOrElse { ex ->
-            return AdminResult.Failure("Connection error: ${ex.message ?: "Unable to reach Supabase"}")
+        }.getOrElse {
+            return AdminResult.Failure("Unable to connect. Please try again.")
         }
 
         val parsed = runCatching { JSONObject(http.body) }.getOrNull()

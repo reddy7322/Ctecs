@@ -278,7 +278,7 @@ class InstallationTelemetryManager(
         val endpointUrl = endpointUrlProvider().trim()
         if (publishableKey.isBlank() || !endpointUrl.startsWith("https://")) {
             _syncStatus.value = buildSyncStatus(
-                lastError = "Supabase client key not configured; queued offline."
+                lastError = "Sync paused; queued offline."
             )
             return false
         }
@@ -360,8 +360,8 @@ class InstallationTelemetryManager(
             val item = remaining.first()
             val result = runCatching {
                 transport.post(endpointUrl, publishableKey, item.toString())
-            }.getOrElse { ex ->
-                lastError = ex.message ?: "Network unavailable"
+            }.getOrElse {
+                lastError = "Network unavailable"
                 break
             }
 

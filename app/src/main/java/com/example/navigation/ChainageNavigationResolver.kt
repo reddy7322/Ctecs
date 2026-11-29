@@ -155,6 +155,61 @@ object ChainageNavigationResolver {
     private val STRICT_DIGITS_ONLY_REGEX = Regex("""^\s*(\d{1,8})\s*$""")
     private val STRICT_DECIMAL_KM_REGEX = Regex("""^\s*(\d{1,5})\.(\d{1,3})\s*(?:km)?\s*$""", RegexOption.IGNORE_CASE)
 
+    private val DEVANAGARI_DIGITS = mapOf(
+        '०' to '0', '१' to '1', '२' to '2', '३' to '3', '४' to '4',
+        '५' to '5', '६' to '6', '७' to '7', '८' to '8', '९' to '9'
+    )
+
+    private val TELUGU_DIGITS = mapOf(
+        '౦' to '0', '౧' to '1', '౨' to '2', '౩' to '3', '౪' to '4',
+        '౫' to '5', '౬' to '6', '౭' to '7', '౮' to '8', '౯' to '9'
+    )
+
+    /**
+     * Live typing sanitizer & gentle auto-formatter for the Destination Chainage input box.
+     * - Strips invalid characters (keeps digits and at most one '+')
+     * - Prevents malformed sequences like "++", leading "+", or more than 3 metre digits after '+'
+     */
+    fun sanitizeTypingInput(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val ascii = normalizeLocalizedDigits(raw)
+        val sb = StringBuilder()
+        var seenPlus = false
+        var digitsAfterPlus = 0
+        var digitsBeforePlus = 0
+
+        for (ch in ascii) {
+            when {
+                ch.isDigit() -> {
+                    if (!seenPlus) {
+                        if (digitsBeforePlus < 5) {
+                            sb.append(ch)
+                            digitsBeforePlus++
+                        }
+                    } else {
+                        if (digitsAfterPlus < 3) {
+                            sb.append(ch)
+                            digitsAfterPlus++
+                        }
+                    }
+                }
+                (ch == '+' || ch == '/' || ch == '.') && !seenPlus && digitsBeforePlus > 0 -> {
+                    sb.append('+')
+                    seenPlus = true
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun normalizeLocalizedDigits(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            sb.append(DEVANAGARI_DIGITS[ch] ?: TELUGU_DIGITS[ch] ?: ch)
+        }
+        return sb.toString()
+    }
+
     /**
      * Formats user input into standard `KM+MMM` notation when committed/calculated,
      * or returns the original string if invalid.
@@ -277,7 +332,11 @@ object ChainageNavigationResolver {
         activeRoute: RouteData?,
         activeCalibration: KmzManualCalibration? = null,
         projectRoadSide: RoadSide = RoadSide.RHS,
-        detectedSideOverride: String? = null
+        detectedSideOverride: String? = null,
+        calibrations: List<KmzManualCalibration> = emptyList(),
+        isCalibrationActive: Boolean = true,
+        primaryCalibrationId: String? = null,
+        activeProjectId: String? = null
     ): ChainageDestinationCalculation {
         val currentSide = resolveEffectiveSideLabel(matchResult, projectRoadSide, detectedSideOverride)
         val hasLiveCurrentChainage = matchResult?.chainage != null &&
@@ -398,11 +457,30 @@ object ChainageNavigationResolver {
             matchedAlignmentName = matchResult?.matchedAlignmentName,
             sideLabel = currentSide
         )
-        val effectiveCalibration = activeCalibration?.takeIf { cal ->
-            cal.routeId == activeRoute.id &&
-                (targetAlignment == null || cal.alignmentId.isBlank() ||
-                    cal.alignmentId == (targetAlignment.id.takeIf { it.isNotBlank() } ?: activeRoute.id))
+        val combinedCalibrations = if (calibrations.isNotEmpty()) {
+            (calibrations + listOfNotNull(activeCalibration)).distinctBy { it.id }
+        } else {
+            listOfNotNull(activeCalibration)
         }
+        val effectivePrimaryId = primaryCalibrationId ?: activeCalibration?.id
+        val eligibleCalibrations = if (!isCalibrationActive) {
+            emptyList()
+        } else {
+            combinedCalibrations.filter { cal ->
+                cal.isEnabled &&
+                    cal.isValidated &&
+                    cal.routeId == activeRoute.id &&
+                    (activeProjectId.isNullOrBlank() || cal.projectId.isBlank() || cal.projectId == activeProjectId) &&
+                    (targetAlignment == null || cal.alignmentId.isBlank() ||
+                        cal.alignmentId == (targetAlignment.id.takeIf { it.isNotBlank() } ?: activeRoute.id) ||
+                        (activeRoute.alignments.size <= 1 && cal.alignmentId == activeRoute.id))
+            }.sortedWith(
+                compareByDescending<KmzManualCalibration> { it.id == effectivePrimaryId || it.isPrimary }
+                    .thenByDescending { it.updatedAtMs }
+            )
+        }
+        val effectiveCalibration = activeCalibration?.takeIf { eligibleCalibrations.any { el -> el.id == it.id } }
+            ?: eligibleCalibrations.firstOrNull()
         val cachedGeometry = if (targetAlignment != null && targetAlignment.points.size >= 2) {
             ChainageMatcher.getOrCreateCachedGeometry(targetAlignment, activeRoute.markers)
         } else null
@@ -410,8 +488,10 @@ object ChainageNavigationResolver {
         // 3. Determine calibrated chainage bounds of the active route
         val (boundA, boundB) = KmzCalibrationEngine.computeCalibratedRouteRange(
             routeData = activeRoute,
-            calibration = effectiveCalibration,
-            targetAlignment = targetAlignment
+            calibrations = eligibleCalibrations,
+            targetAlignment = targetAlignment,
+            isCalibrationActive = isCalibrationActive,
+            activeProjectId = activeProjectId
         )
         val effectiveMinCh = minOf(boundA, boundB)
         val effectiveMaxCh = maxOf(boundA, boundB)
@@ -476,12 +556,16 @@ object ChainageNavigationResolver {
         val (destDistAlongM, origKmzMetres) = KmzCalibrationEngine.resolveAlignmentDistanceForCalibratedChainage(
             targetCalibratedMetres = destMetres,
             routeData = activeRoute,
-            calibration = effectiveCalibration,
-            targetAlignment = targetAlignment
+            calibrations = eligibleCalibrations,
+            targetAlignment = targetAlignment,
+            isCalibrationActive = isCalibrationActive,
+            primaryCalibrationId = effectivePrimaryId,
+            activeProjectId = activeProjectId
         )
-        val effectiveAppliedOffset = if (effectiveCalibration != null &&
-            effectiveCalibration.isWithinCoverage(destDistAlongM)
-        ) effectiveCalibration.offsetMetres else 0L
+        val effectiveAppliedOffset = eligibleCalibrations
+            .firstOrNull { it.isWithinCoverage(destDistAlongM) }
+            ?.offsetMetres
+            ?: 0L
 
         val exactMarker = activeRoute.markers.firstOrNull { m ->
             abs((m.chainage.metres + effectiveAppliedOffset) - destMetres) <= 1L
@@ -532,8 +616,11 @@ object ChainageNavigationResolver {
                 KmzCalibrationEngine.resolveAlignmentDistanceForCalibratedChainage(
                     targetCalibratedMetres = currentCh.metres,
                     routeData = activeRoute,
-                    calibration = effectiveCalibration,
-                    targetAlignment = targetAlignment
+                    calibrations = eligibleCalibrations,
+                    targetAlignment = targetAlignment,
+                    isCalibrationActive = isCalibrationActive,
+                    primaryCalibrationId = effectivePrimaryId,
+                    activeProjectId = activeProjectId
                 ).first
             else -> null
         }

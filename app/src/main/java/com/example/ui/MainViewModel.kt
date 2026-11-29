@@ -845,37 +845,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val _chainageVoiceAssistantSettings = MutableStateFlow(
-        preferencesManager.getInitialChainageVoiceAssistantSettings()
-    )
-    val chainageVoiceAssistantSettings: StateFlow<com.example.model.ChainageVoiceAssistantSettings> =
-        _chainageVoiceAssistantSettings.asStateFlow()
-
-    fun updateChainageVoiceAssistantSettings(
-        transform: (com.example.model.ChainageVoiceAssistantSettings) -> com.example.model.ChainageVoiceAssistantSettings
-    ) {
-        val updated = transform(_chainageVoiceAssistantSettings.value)
-        _chainageVoiceAssistantSettings.value = updated
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "chainage_voice_assistant",
-            sectionKey = "chainage_voice_assistant",
-            valueSignature = updated.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateChainageVoiceAssistantSettings(updated)
-            }
-        }
-    }
-
-    fun resetChainageVoiceAssistantSettings() {
-        val defaults = com.example.model.ChainageVoiceAssistantSettings.defaultSettings()
-        _chainageVoiceAssistantSettings.value = defaults
-        preferencesManager.launchSafeEdit {
-            preferencesManager.updateChainageVoiceAssistantSettings(defaults)
-        }
-        showToast("Chainage Voice Assistant settings reset to default", ToastType.SUCCESS)
-    }
-
     val surveyShow200mLabels: StateFlow<Boolean> = preferencesManager.surveyShow200mLabelsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -1600,7 +1569,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             matchedAlignmentName = match.matchedAlignmentName,
             currentDistanceAlongMetres = currentDist,
             isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value
+            primaryCalibrationId = _primaryKmzCalibrationId.value,
+            activeProjectId = activeManagedProject.value?.id
         ).first
     }
 
@@ -1708,7 +1678,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeData = route,
             calibrations = calibrations,
             isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value
+            primaryCalibrationId = _primaryKmzCalibrationId.value,
+            activeProjectId = activeManagedProject.value?.id
         )
     }
 
@@ -1890,8 +1861,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Runs the single shared [com.example.navigation.SmartDirectionManager], publishes the result
      * to [CtecsNavigationTelemetryHub], updates in-memory profile & active survey road side ONLY
-     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override),
-     * and announces confirmed AUTO direction changes via TTS.
+     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override).
      */
     private fun evaluateAndPublishSmartDirection(
         loc: LocationState,
@@ -1933,18 +1903,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-
-        // Announce ONLY genuinely confirmed LHS <-> RHS direction transitions in explicit AUTO mode
-        if (dirState.directionChangedFrom != null && !isManualLocked) {
-            com.example.navigation.KmStoneVoiceAnnouncementManager.announceDirectionChange(
-                context = getApplication(),
-                directionState = dirState,
-                settings = _kmStoneAlertSettings.value,
-                voiceDirectionEnabled = prefs.voiceDirectionAnnouncementsEnabled,
-                isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
-            )
-        }
-
         return dirState
     }
 
@@ -2314,9 +2272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (events.isNotEmpty()) {
                         events.forEach { evt ->
-                            if (evt.kind != com.example.navigation.KmStoneAlertKind.VOICE_DISTANCE) {
-                                _lastKmStoneAlertEvent.value = evt
-                            }
+                            _lastKmStoneAlertEvent.value = evt
                             com.example.navigation.KmStoneAlertFeedbackManager.dispatchAlert(
                                 context = getApplication(),
                                 event = evt,
@@ -2564,7 +2520,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", _navigationNotificationSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", _widgetSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", _kmStoneAlertSettings.value.hashCode())
-        settingsAutoSaveCoordinator.seedPersistedSignature("chainage_voice_assistant", _chainageVoiceAssistantSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", offlineMapAutoPreload.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_wifi_only", offlineMapWifiOnly.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("map_theme", mapThemePreference.value.lowercase().hashCode())
@@ -3050,13 +3005,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 KmzCalibrationEngine.SAME_ANCHOR_MERGE_PROXIMITY_METRES
         }
 
+        val activeProjectId = activeManagedProject.value?.id.orEmpty()
         val hadNoSavedCalibrationsForRoute = _kmzCalibrationsMap.value.values.none { it.routeId == effectiveRoute.id }
-        val existingPrimaryOnRoute = _kmzCalibrationsMap.value.values.firstOrNull {
-            it.routeId == effectiveRoute.id && (it.id == _primaryKmzCalibrationId.value || it.isPrimary)
-        }
-        val shouldBePrimary = hadNoSavedCalibrationsForRoute ||
-            existingPrimaryOnRoute == null ||
-            existingAtSameAnchor?.value?.id == existingPrimaryOnRoute.id
 
         val calibration = if (existingAtSameAnchor != null) {
             KmzCalibrationEngine.editCalibration(
@@ -3067,8 +3017,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 newOriginalKmzMetres = resolvedOriginalKmzMetres,
                 newGpsPoint = effectiveGpsPt ?: resolvedPos.point,
                 newGpsAccuracyMetres = effectiveGpsAccuracy,
-                newSignedLateralOffsetMetres = effectiveSignedLateral
-            ).copy(isPrimary = shouldBePrimary || existingAtSameAnchor.value.isPrimary)
+                newSignedLateralOffsetMetres = effectiveSignedLateral,
+                projectId = activeProjectId
+            ).copy(isPrimary = true)
         } else {
             KmzCalibrationEngine.createCalibration(
                 routeData = effectiveRoute,
@@ -3080,7 +3031,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 gpsAccuracyMetres = effectiveGpsAccuracy,
                 signedLateralOffsetMetres = effectiveSignedLateral,
                 centerlineOffsetZone = effectiveOffsetZone,
-                isPrimary = shouldBePrimary
+                isPrimary = true,
+                projectId = activeProjectId,
+                alignmentDirection = targetAlignment?.direction.orEmpty(),
+                isValidated = true
             )
         }
 
@@ -3088,22 +3042,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             existingAtSameAnchor?.key?.let { remove(it) }
             remove(KmzCalibrationEngine.storageKey(calibration.routeId, calibration.alignmentId))
-            if (calibration.isPrimary) {
-                entries.forEach { (k, existing) ->
-                    if (existing.routeId == calibration.routeId && existing.isPrimary) {
-                        put(k, existing.copy(isPrimary = false))
-                    }
+            // Yield older overlapping primaries ONLY on the same route, alignment & overlapping coverage zone;
+            // disjoint coverage zones and separate alignments keep their existing verified primary records intact.
+            entries.forEach { (k, existing) ->
+                val exAlign = existing.alignmentId.ifBlank { existing.routeId }
+                val overlapsZone = kotlin.math.abs(existing.anchorDistanceAlongMetres - calibration.anchorDistanceAlongMetres) <=
+                    (existing.coverageRadiusMetres + calibration.coverageRadiusMetres)
+                if (existing.routeId == calibration.routeId &&
+                    exAlign == resolvedAlignId &&
+                    overlapsZone &&
+                    existing.isPrimary
+                ) {
+                    put(k, existing.copy(isPrimary = false))
                 }
             }
             put(recordKey, calibration)
         }.toMap()
 
-        if (calibration.isPrimary) {
-            _primaryKmzCalibrationId.value = calibration.id
-        }
-        // Only initialize active state to true when saving the very first calibration on a route;
-        // never override an existing manual Active/Inactive selection.
-        if (hadNoSavedCalibrationsForRoute && _kmzCalibrationsMap.value.isEmpty()) {
+        _primaryKmzCalibrationId.value = calibration.id
+        // Initialize active state to true when saving the first calibration on a route;
+        // never override an existing manual Active/Inactive toggle once calibrations exist for this route.
+        if (hadNoSavedCalibrationsForRoute) {
             _isPrimaryKmzCalibrationActive.value = true
         }
 
@@ -3147,6 +3106,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         val stateTag = if (_isPrimaryKmzCalibrationActive.value) "" else " (Saved — Calibration Inactive)"
         val msg = "Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} within ±2 km)$stateTag"
@@ -3189,6 +3149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, _kmzCalibrationsMap.value, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         if (showFeedback) {
             val statusMsg = if (active) {
@@ -3214,16 +3175,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Explicitly designates a saved calibration reference as the authoritative Primary calibration.
+     * Explicitly designates a saved calibration reference as the authoritative Primary calibration
+     * for its alignment & coverage zone (yielding any overlapping primary while preserving disjoint zones),
+     * and resolves any active overlap conflict cleanly.
      */
     fun setPrimaryKmzCalibration(calibrationId: String) {
         val currentMap = _kmzCalibrationsMap.value
         val target = currentMap.values.firstOrNull { it.id == calibrationId } ?: return
+        val targetAlign = target.alignmentId.ifBlank { target.routeId }
         val updatedMap = currentMap.mapValues { (_, cal) ->
-            if (cal.routeId == target.routeId) {
-                cal.copy(isPrimary = cal.id == target.id)
-            } else {
-                cal
+            val calAlign = cal.alignmentId.ifBlank { cal.routeId }
+            val sameAlign = cal.routeId == target.routeId && calAlign == targetAlign
+            val overlapsTarget = kotlin.math.abs(cal.anchorDistanceAlongMetres - target.anchorDistanceAlongMetres) <=
+                (cal.coverageRadiusMetres + target.coverageRadiusMetres)
+            when {
+                cal.id == target.id -> cal.copy(isPrimary = true)
+                sameAlign && overlapsTarget && cal.isPrimary -> cal.copy(isPrimary = false)
+                else -> cal
             }
         }
         _primaryKmzCalibrationId.value = target.id
@@ -3255,7 +3223,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         showToast("Primary calibration set to ${target.manualReferenceChainage.format()}", ToastType.SUCCESS)
+    }
+
+    fun resolveConflictingKmzCalibration(keepCalibrationId: String) {
+        setPrimaryKmzCalibration(keepCalibrationId)
     }
 
     /**
@@ -3356,19 +3329,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             newManualReferenceMetres = parsedManualRef.metres,
             newOriginalKmzMetres = parsedNewOriginal,
             newGpsPoint = newGpsPointOverride,
-            newGpsAccuracyMetres = newGpsAccuracyOverride
-        )
+            newGpsAccuracyMetres = newGpsAccuracyOverride,
+            projectId = activeManagedProject.value?.id
+        ).copy(isPrimary = true)
 
+        val editedAlign = edited.alignmentId.ifBlank { edited.routeId }
         val newKey = KmzCalibrationEngine.recordStorageKey(edited)
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             remove(existingEntry.key)
+            entries.forEach { (k, existing) ->
+                val exAlign = existing.alignmentId.ifBlank { existing.routeId }
+                val overlapsZone = kotlin.math.abs(existing.anchorDistanceAlongMetres - edited.anchorDistanceAlongMetres) <=
+                    (existing.coverageRadiusMetres + edited.coverageRadiusMetres)
+                if (existing.routeId == edited.routeId &&
+                    exAlign == editedAlign &&
+                    overlapsZone &&
+                    existing.isPrimary
+                ) {
+                    put(k, existing.copy(isPrimary = false))
+                }
+            }
             put(newKey, edited)
         }.toMap()
+        _primaryKmzCalibrationId.value = edited.id
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(updatedMap)
+        syncActiveProjectCalibrations(
+            calibrations = updatedMap,
+            primaryId = edited.id,
+            updatePrimaryId = true
+        )
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
+            preferencesManager.updatePrimaryKmzCalibrationId(edited.id)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -3391,6 +3384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         val msg = "Updated reference ${edited.manualReferenceChainage.format()} (${edited.formattedOffset})"
         showToast(msg, ToastType.SUCCESS)
@@ -3460,8 +3454,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _autoMatchStateFlow.value = refreshedMatch
             syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
             CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         } else {
             syncKmzCalibrationDerivedState(null, updatedMap)
+            CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         }
 
         val msg = "Deleted calibration reference ${deletedRef.manualReferenceChainage.format()}"
@@ -3533,6 +3530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         showToast("Reset to original KMZ/KML chainage", ToastType.INFO)
     }
@@ -3649,21 +3647,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "alignment_direction_convention",
-            sectionKey = "chainage",
-            valueSignature = updatedPrefs.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
-            }
-        }
-    }
-
-    fun setVoiceDirectionAnnouncementsEnabled(enabled: Boolean) {
-        val updatedPrefs = _smartDirectionPreferences.value.copy(voiceDirectionAnnouncementsEnabled = enabled)
-        _smartDirectionPreferences.value = updatedPrefs
-        CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "voice_direction_announcements",
             sectionKey = "chainage",
             valueSignature = updatedPrefs.hashCode()
         ) {
@@ -5484,8 +5467,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeMatchingRadiusMeters = liveCam.routeMatchingRadiusMeters,
                 directionControlMode = liveDir.controlMode,
                 manualSide = liveDir.normalizedManualSide ?: current.gpsDirectionConfig.manualSide,
-                alignmentDirectionConvention = liveDir.alignmentConvention,
-                voiceDirectionAnnouncementsEnabled = liveDir.voiceDirectionAnnouncementsEnabled
+                alignmentDirectionConvention = liveDir.alignmentConvention
             ),
             cameraConfig = current.cameraConfig.copy(
                 showProjectInfo = liveOverlay.showProjectInfo,
@@ -5594,8 +5576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nextDirPrefs = _smartDirectionPreferences.value.copy(
             controlMode = gpsCfg.directionControlMode,
             manualOverrideSide = gpsCfg.manualSide,
-            alignmentConvention = gpsCfg.alignmentDirectionConvention,
-            voiceDirectionAnnouncementsEnabled = gpsCfg.voiceDirectionAnnouncementsEnabled
+            alignmentConvention = gpsCfg.alignmentDirectionConvention
         )
         _smartDirectionPreferences.value = nextDirPrefs
         val nextOverlayConfig = _overlayConfig.value.copy(
@@ -5630,6 +5611,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(activeRoute, project.calibrations, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
     }
 
     /**

@@ -37,8 +37,6 @@ import com.example.model.SmartDirectionState
 import com.example.navigation.ChainageNavigationResolver
 import com.example.navigation.KmStoneArrivalDetector
 import com.example.navigation.KmStoneMonitoringNotificationFormatter
-import com.example.navigation.KmStoneVoiceAnnouncementManager
-import com.example.navigation.KmStoneVoiceScriptFormatter
 import com.example.navigation.LockScreenNavStateResolver
 import com.example.navigation.SmartDirectionManager
 import com.example.overlay.OverlayRenderer
@@ -81,7 +79,6 @@ class SmartDirectionEnhancementTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        KmStoneVoiceAnnouncementManager.resetTestState()
     }
 
     /**
@@ -711,78 +708,6 @@ class SmartDirectionEnhancementTest {
     }
 
     // ------------------------------------------------------------------
-    // Scenario 18: Voice Announcements for Direction Changes, Cooldown & Gating
-    // ------------------------------------------------------------------
-    @Test
-    fun scenario18_voiceDirectionChangeAnnouncementsRespectSettingsCooldownAndStatusText() {
-        assertEquals("Direction changed to RHS.", KmStoneVoiceScriptFormatter.buildDirectionChangeText("RHS"))
-        assertEquals("Direction changed to LHS.", KmStoneVoiceScriptFormatter.buildDirectionChangeText("LHS"))
-        assertEquals(
-            "You are travelling on LHS.",
-            KmStoneVoiceScriptFormatter.buildDirectionStatusText(
-                SmartDirectionState(
-                    detectionState = DirectionDetectionState.LHS_CONFIRMED,
-                    confirmedSide = "LHS"
-                )
-            )
-        )
-        assertEquals(
-            "Travel direction uncertain. Checking road alignment.",
-            KmStoneVoiceScriptFormatter.buildDirectionStatusText(
-                SmartDirectionState(
-                    detectionState = DirectionDetectionState.DIRECTION_UNCERTAIN,
-                    confirmedSide = null
-                )
-            )
-        )
-
-        val enabledSettings = KmStoneAlertSettings(enabled = true, voiceAnnouncementEnabled = true)
-        val changedToRhsState = SmartDirectionState(
-            detectionState = DirectionDetectionState.RHS_CONFIRMED,
-            confirmedSide = "RHS",
-            directionChangedFrom = "LHS",
-            isManualOverride = false
-        )
-
-        // First confirmed change announces cleanly
-        val r1 = KmStoneVoiceAnnouncementManager.announceDirectionChange(
-            context = context,
-            directionState = changedToRhsState,
-            settings = enabledSettings,
-            voiceDirectionEnabled = true,
-            nowMs = 900_000L
-        )
-        assertNotNull(r1)
-        assertEquals("Direction changed to RHS.", r1!!.spokenText)
-
-        // Rapid duplicate within 10s cooldown is suppressed
-        val rDup = KmStoneVoiceAnnouncementManager.announceDirectionChange(
-            context = context,
-            directionState = changedToRhsState,
-            settings = enabledSettings,
-            voiceDirectionEnabled = true,
-            nowMs = 903_000L
-        )
-        assertNull("Cooldown must prevent repetitive voice direction spam", rDup)
-
-        // Disabled voice setting suppresses announcement
-        val changedToLhsState = SmartDirectionState(
-            detectionState = DirectionDetectionState.LHS_CONFIRMED,
-            confirmedSide = "LHS",
-            directionChangedFrom = "RHS",
-            isManualOverride = false
-        )
-        val rDisabled = KmStoneVoiceAnnouncementManager.announceDirectionChange(
-            context = context,
-            directionState = changedToLhsState,
-            settings = KmStoneAlertSettings(enabled = true, voiceAnnouncementEnabled = false),
-            voiceDirectionEnabled = true,
-            nowMs = 920_000L
-        )
-        assertNull("Voice OFF must suppress direction change speech", rDisabled)
-    }
-
-    // ------------------------------------------------------------------
     // Scenario 19: Android Widgets & Manual Override Preferences Persistence
     // ------------------------------------------------------------------
     @Test
@@ -831,8 +756,7 @@ class SmartDirectionEnhancementTest {
         val customPrefs = SmartDirectionPreferences(
             controlMode = DirectionControlMode.MANUAL_OVERRIDE,
             manualOverrideSide = "RHS",
-            alignmentConvention = AlignmentDirectionConvention.INCREASING_IS_RHS,
-            voiceDirectionAnnouncementsEnabled = false
+            alignmentConvention = AlignmentDirectionConvention.INCREASING_IS_RHS
         )
         val prefsMgr = PreferencesManager(context)
         prefsMgr.updateSmartDirectionPreferences(customPrefs)
@@ -843,8 +767,7 @@ class SmartDirectionEnhancementTest {
         val autoPrefs = SmartDirectionPreferences(
             controlMode = DirectionControlMode.AUTO,
             manualOverrideSide = null,
-            alignmentConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT,
-            voiceDirectionAnnouncementsEnabled = true
+            alignmentConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT
         )
         prefsMgr.updateSmartDirectionPreferences(autoPrefs)
         val restoredAuto = prefsMgr.smartDirectionPreferencesFlow.first()
@@ -887,7 +810,10 @@ class SmartDirectionEnhancementTest {
 
         // 2. KM Stone Arrival Detector (move to 198+495 to trigger 500m RHS approach)
         val detector = KmStoneArrivalDetector()
-        val alertSettings = KmStoneAlertSettings(enabled = true, voiceAnnouncementEnabled = true, voiceInterval500m = true)
+        val alertSettings = KmStoneAlertSettings(
+            enabled = true,
+            advanceWarningOption = com.example.model.KmAdvanceWarningOption.M_500
+        )
         detector.evaluate(loc, syncedMatch, route, RoadSide.LHS, alertSettings, 1_003_000L, authState)
         val (loc2, m2) = fixFor(198_495L, 1_006_000L, speedMps = 15f, bearingDeg = 180f)
         val arrivalEvents = detector.evaluate(loc2, m2.copy(smartDirectionState = authState), route, RoadSide.LHS, alertSettings, 1_006_000L, authState)

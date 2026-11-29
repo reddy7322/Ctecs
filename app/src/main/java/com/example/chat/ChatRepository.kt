@@ -792,7 +792,7 @@ class ChatRepository(
         val key = publishableKeyProvider().trim()
         val url = chatEndpointProvider().trim()
         if (key.isBlank() || !url.startsWith("https://")) {
-            return AdminResult.Failure("Chat service is unavailable until Supabase Publishable Key is configured.")
+            return AdminResult.Failure("Chat service is currently unavailable. Please try again.")
         }
         return executeTransport(url, key, bearerToken = null, payload = payload)
     }
@@ -804,7 +804,7 @@ class ChatRepository(
         val key = publishableKeyProvider().trim()
         val url = adminEndpointProvider().trim()
         if (key.isBlank() || !url.startsWith("https://")) {
-            return AdminResult.Failure("Supabase configuration missing.")
+            return AdminResult.Failure("Unable to connect. Please try again.")
         }
         if (adminToken.isBlank()) {
             return AdminResult.Unauthorized("Admin session required.")
@@ -820,8 +820,8 @@ class ChatRepository(
     ): AdminResult<JSONObject> {
         val http = runCatching {
             transport.post(url, publishableKey, bearerToken, payload.toString())
-        }.getOrElse { ex ->
-            return AdminResult.Failure(ex.message ?: "Offline or network unreachable")
+        }.getOrElse {
+            return AdminResult.Failure("Unable to connect. Please try again.")
         }
 
         val parsed = runCatching { JSONObject(http.body) }.getOrNull()

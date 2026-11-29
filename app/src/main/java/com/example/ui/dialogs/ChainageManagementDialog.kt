@@ -384,6 +384,7 @@ fun KmzCalibrationDialogContent(
         KmzCalibrationCoverageStatus.MANUALLY_INACTIVE -> dialogColors.textSecondaryColor
         KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE,
         KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH,
+        KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION,
         KmzCalibrationCoverageStatus.GPS_UNAVAILABLE -> c.warning
         KmzCalibrationCoverageStatus.NOT_CALIBRATED -> dialogColors.textSecondaryColor
     }
@@ -915,6 +916,8 @@ fun KmzCalibrationDialogContent(
                     activeCalibrationId = (liveEval?.calibration ?: activeCalibration)?.id,
                     isCalibrationActive = isPrimaryCalibrationActive,
                     primaryCalibrationId = primaryCalibrationId,
+                    conflictingCalibrationIds = (liveEval?.conflictingCalibrationIds.orEmpty() +
+                        matchResult.calibrationConflictIds).toSet(),
                     onSetPrimaryClick = onSetPrimaryCalibration,
                     onEditClick = { cal -> calibrationToEdit = cal },
                     onDeleteClick = { cal -> calibrationToDelete = cal }
@@ -1166,6 +1169,7 @@ fun SmartCalibrationChainageListSection(
     activeCalibrationId: String?,
     isCalibrationActive: Boolean = true,
     primaryCalibrationId: String? = null,
+    conflictingCalibrationIds: Set<String> = emptySet(),
     onSetPrimaryClick: ((String) -> Unit)? = null,
     onEditClick: (KmzManualCalibration) -> Unit,
     onDeleteClick: (KmzManualCalibration) -> Unit,
@@ -1227,7 +1231,8 @@ fun SmartCalibrationChainageListSection(
                     activeAlignmentId,
                     currentDistanceAlongMetres,
                     activeCalibrationId,
-                    isCalibrationActive
+                    isCalibrationActive,
+                    conflictingCalibrationIds
                 ) {
                     KmzCalibrationEngine.evaluateRecordStatus(
                         calibration = cal,
@@ -1235,23 +1240,34 @@ fun SmartCalibrationChainageListSection(
                         activeAlignmentId = activeAlignmentId,
                         currentDistanceAlongMetres = currentDistanceAlongMetres,
                         activeCalibrationId = activeCalibrationId,
-                        isCalibrationActive = isCalibrationActive
+                        isCalibrationActive = isCalibrationActive,
+                        conflictingCalibrationIds = conflictingCalibrationIds
                     )
                 }
                 val isHighlightedActive = recordStatus == KmzCalibrationRecordStatus.ACTIVE
+                val isConflict = recordStatus == KmzCalibrationRecordStatus.CONFLICT
                 val statusBadgeColor = when (recordStatus) {
                     KmzCalibrationRecordStatus.ACTIVE -> c.success
                     KmzCalibrationRecordStatus.OUTSIDE_COVERAGE -> c.warning
+                    KmzCalibrationRecordStatus.CONFLICT -> c.error
                     KmzCalibrationRecordStatus.INACTIVE -> c.textSecondary
                     KmzCalibrationRecordStatus.INVALID -> c.error
                 }
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isHighlightedActive) c.success.copy(alpha = 0.08f) else c.secondarySurface,
+                    color = when {
+                        isHighlightedActive -> c.success.copy(alpha = 0.08f)
+                        isConflict -> c.warning.copy(alpha = 0.08f)
+                        else -> c.secondarySurface
+                    },
                     border = BorderStroke(
-                        width = if (isHighlightedActive) 1.5.dp else 1.dp,
-                        color = if (isHighlightedActive) c.success.copy(alpha = 0.55f) else c.subtleSeparator
+                        width = if (isHighlightedActive || isConflict) 1.5.dp else 1.dp,
+                        color = when {
+                            isHighlightedActive -> c.success.copy(alpha = 0.55f)
+                            isConflict -> c.warning.copy(alpha = 0.65f)
+                            else -> c.subtleSeparator
+                        }
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1326,7 +1342,7 @@ fun SmartCalibrationChainageListSection(
                                         )
                                     }
                                 }
-                                if (!isPrimaryRef && onSetPrimaryClick != null && calibrations.size > 1) {
+                                if ((isConflict || !isPrimaryRef) && onSetPrimaryClick != null && calibrations.size > 1) {
                                     TextButton(
                                         onClick = { onSetPrimaryClick(cal.id) },
                                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
@@ -1335,10 +1351,10 @@ fun SmartCalibrationChainageListSection(
                                             .testTag("calibration_item_set_primary_${cal.id}")
                                     ) {
                                         Text(
-                                            text = "Set as Primary",
+                                            text = if (isConflict) "Resolve • Set Primary" else "Set as Primary",
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = c.accent
+                                            color = if (isConflict) c.warning else c.accent
                                         )
                                     }
                                 }

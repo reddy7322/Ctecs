@@ -169,7 +169,7 @@ fun AdminDashboardScreen(
                         Text(
                             text = uiState.snapshot.syncedAtIso?.let {
                                 "Synced ${formatAdminTimestamp(it)}"
-                            } ?: "Supabase Live",
+                            } ?: "Live Sync",
                             color = p.textMuted,
                             fontSize = 11.sp,
                             modifier = Modifier.testTag("admin_last_sync_status")
