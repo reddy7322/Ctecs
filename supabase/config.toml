@@ -1,0 +1,28 @@
+# Supabase CLI Project Configuration for CTECS
+# Project: Ctecs (https://ytrolykqyjqwjwtifxmi.supabase.co)
+# Region: ap-northeast-2 (Northeast Asia - Seoul)
+
+project_id = "ytrolykqyjqwjwtifxmi"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 17
+
+[functions.ctecs-telemetry]
+verify_jwt = false
+
+[functions.ctecs-admin]
+verify_jwt = false
+
+[functions.ctecs-chat]
+verify_jwt = false
+
+[functions.ctecs-sharing-code]
+verify_jwt = false

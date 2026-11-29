@@ -485,7 +485,7 @@ class SupabaseAdminDashboardTest {
 
         val androidMainDir = File(projectRoot, "app/src/main")
         assertTrue("app/src/main must exist", androidMainDir.exists())
-        val forbiddenLiterals = listOf("SUPABASE_SECRET_KEY", "Ad7322")
+        val forbiddenLiterals = listOf("SUPABASE_SECRET_KEY", "sb_secret_", "sbp_", "Ad7322")
         androidMainDir.walkTopDown()
             .filter { it.isFile && (it.extension in listOf("kt", "java", "xml")) }
             .forEach { file ->
@@ -503,7 +503,7 @@ class SupabaseAdminDashboardTest {
 
         val migration005 = File(
             projectRoot,
-            "supabase/migrations/005_ctecs_admin_and_installation_tracking.sql"
+            "supabase/migrations/20261128000005_ctecs_admin_and_installation_tracking.sql"
         ).readText()
         val requiredTables = listOf(
             "release_channels",

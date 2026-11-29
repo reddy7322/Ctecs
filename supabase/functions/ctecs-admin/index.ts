@@ -139,10 +139,12 @@ async function verifyPasscode(
 
 function getServiceClient(): SupabaseClient {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  // Prefer Supabase's built-in SUPABASE_SERVICE_ROLE_KEY for PostgREST/Storage compatibility,
+  // falling back to CTECS_SUPABASE_SECRET_KEY / SUPABASE_SECRET_KEY.
   const serviceKey =
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SECRET_KEY") ||
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     "";
   if (!supabaseUrl || !serviceKey) {
     throw new Error("Supabase server configuration is incomplete.");
@@ -162,13 +164,35 @@ async function ensureBootstrapAdminAccount(client: SupabaseClient) {
   if (error) {
     throw new Error(error.message);
   }
-  if (existing) {
-    return existing;
-  }
 
   const bootstrapPasscode = (
     Deno.env.get("CTECS_ADMIN_INITIAL_PASSCODE") ?? ""
   ).trim();
+
+  if (existing) {
+    // If admin has not yet changed passcode in-app and bootstrap secret was updated, sync hash cleanly
+    if (
+      !existing.passcode_changed_at &&
+      bootstrapPasscode.length > 0 &&
+      !(await verifyPasscode(bootstrapPasscode, String(existing.passcode_hash)))
+    ) {
+      const updatedHash = await hashPasscode(bootstrapPasscode);
+      const { data: synced } = await client
+        .from("admin_accounts")
+        .update({
+          passcode_hash: updatedHash,
+          failed_attempts: 0,
+          locked_until: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+      return synced ?? { ...existing, passcode_hash: updatedHash };
+    }
+    return existing;
+  }
+
   if (!bootstrapPasscode) {
     throw new Error(
       "Admin bootstrap credential is not configured on the server. Set CTECS_ADMIN_INITIAL_PASSCODE in Supabase Edge Function secrets."
@@ -853,6 +877,20 @@ Deno.serve(async (req: Request) => {
   // 9. ADMIN CHAT MANAGEMENT (strictly authenticated via requireAdminSession)
   // =========================================================================
 
+  const CHAT_ALLOWED_MIME_TYPES = new Set([
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+    "application/vnd.google-earth.kml+xml",
+    "application/vnd.google-earth.kmz",
+    "application/zip",
+    "application/x-zip-compressed",
+  ]);
+  const CHAT_MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+  const CHAT_TYPING_TTL_MS = 8_000;
+
   // Run opportunistic 48h purge + storage cleanup before Admin chat queries
   const runChatPurge = async () => {
     const { data: purgeRes } = await client.rpc("purge_expired_chat_data");
@@ -864,6 +902,129 @@ Deno.serve(async (req: Request) => {
     }
     return purgeRes;
   };
+
+  const chatAttachSignedUrls = async (attachments: Array<Record<string, unknown>>) => {
+    const out: Array<Record<string, unknown>> = [];
+    for (const att of attachments) {
+      const path = String(att.storage_path ?? "");
+      let signedUrl: string | null = null;
+      if (path) {
+        const { data } = await client.storage
+          .from(String(att.storage_bucket ?? "chat-attachments"))
+          .createSignedUrl(path, 3600);
+        signedUrl = data?.signedUrl ?? null;
+      }
+      out.push({
+        id: att.id,
+        file_name: att.file_name,
+        mime_type: att.mime_type,
+        size_bytes: att.size_bytes,
+        signed_url: signedUrl,
+      });
+    }
+    return out;
+  };
+
+  const chatUploadOptionalAttachment = async (
+    scope: "public" | "private",
+    messageId: string,
+    expiresAtIso: string,
+    rawAttachment: unknown
+  ): Promise<Record<string, unknown> | null> => {
+    if (!rawAttachment || typeof rawAttachment !== "object") return null;
+    const att = rawAttachment as Record<string, unknown>;
+    const base64Data = typeof att.base64_data === "string" ? att.base64_data.trim() : "";
+    const mimeType = typeof att.mime_type === "string" ? att.mime_type.trim().toLowerCase() : "";
+    const fileName = typeof att.file_name === "string"
+      ? att.file_name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80)
+      : "attachment";
+    if (!base64Data || !CHAT_ALLOWED_MIME_TYPES.has(mimeType)) return null;
+    let bytes: Uint8Array;
+    try {
+      bytes = base64ToBytes(base64Data);
+    } catch {
+      return null;
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > CHAT_MAX_ATTACHMENT_BYTES) return null;
+
+    const storagePath = `${scope}/${messageId}/${crypto.randomUUID()}_${fileName}`;
+    const { error: upErr } = await client.storage
+      .from("chat-attachments")
+      .upload(storagePath, bytes, { contentType: mimeType, upsert: false });
+    if (upErr) return null;
+
+    const row: Record<string, unknown> = {
+      scope,
+      storage_bucket: "chat-attachments",
+      storage_path: storagePath,
+      file_name: fileName,
+      mime_type: mimeType,
+      size_bytes: bytes.byteLength,
+      expires_at: expiresAtIso,
+    };
+    if (scope === "public") row.public_message_id = messageId;
+    else row.private_message_id = messageId;
+
+    const { data: inserted, error: dbErr } = await client
+      .from("chat_attachments")
+      .insert(row)
+      .select("id, storage_bucket, storage_path, file_name, mime_type, size_bytes")
+      .single();
+    if (dbErr || !inserted) {
+      await client.storage.from("chat-attachments").remove([storagePath]);
+      return null;
+    }
+    const signed = await chatAttachSignedUrls([inserted]);
+    return signed[0] ?? null;
+  };
+
+  const chatFetchTyping = async (
+    scope: "public" | "private",
+    conversationId: string | null,
+    excludeKey: string
+  ) => {
+    const cutoffIso = new Date(now - CHAT_TYPING_TTL_MS).toISOString();
+    let q = client
+      .from("chat_typing_status")
+      .select("typer_key, display_name, sender_role")
+      .eq("scope", scope)
+      .gte("updated_at", cutoffIso)
+      .neq("typer_key", excludeKey);
+    if (scope === "private" && conversationId) {
+      q = q.eq("conversation_id", conversationId);
+    }
+    const { data } = await q.limit(6);
+    return (data ?? []).map((r) => ({
+      display_name: String(r.display_name ?? ""),
+      sender_role: String(r.sender_role ?? "user"),
+    }));
+  };
+
+  if (action === "chat_set_typing") {
+    const scope = String(body.scope ?? "public") === "private" ? "private" : "public";
+    const isTyping = Boolean(body.is_typing);
+    const convId = UUID_REGEX.test(String(body.conversation_id ?? ""))
+      ? String(body.conversation_id)
+      : null;
+    const typerKey = scope === "public" ? "admin:public" : `admin:${convId ?? "none"}`;
+
+    if (!isTyping || (scope === "private" && !convId)) {
+      await client.from("chat_typing_status").delete().eq("typer_key", typerKey);
+      return jsonResponse({ ok: true, typing: false });
+    }
+    await client.from("chat_typing_status").upsert(
+      {
+        typer_key: typerKey,
+        scope,
+        conversation_id: scope === "private" ? convId : null,
+        display_name: "Admin",
+        sender_role: "admin",
+        updated_at: nowIso,
+      },
+      { onConflict: "typer_key" }
+    );
+    return jsonResponse({ ok: true, typing: true });
+  }
 
   if (action === "chat_overview") {
     await runChatPurge().catch(() => {});
@@ -907,35 +1068,65 @@ Deno.serve(async (req: Request) => {
   if (action === "chat_public_messages") {
     await runChatPurge().catch(() => {});
     const search = String(body.search ?? "").trim().toLowerCase();
-    const { data: messages, error } = await client
-      .from("chat_public_messages")
-      .select(`
-        id, client_message_id, sender_installation_id, sender_name, sender_role,
-        content, reply_to_id, reply_preview_sender, reply_preview_text,
-        is_announcement, is_pinned, pinned_at, is_edited, edited_at,
-        is_deleted, deleted_at, deleted_by_role, created_at, expires_at
-      `)
-      .order("created_at", { ascending: true })
-      .limit(250);
+    const [{ data: messages, error }, typingUsers] = await Promise.all([
+      client
+        .from("chat_public_messages")
+        .select(`
+          id, client_message_id, sender_installation_id, sender_name, sender_role,
+          content, reply_to_id, reply_preview_sender, reply_preview_text,
+          forwarded_from_sender,
+          is_announcement, is_pinned, pinned_at, is_edited, edited_at,
+          is_deleted, deleted_at, deleted_by_role, created_at, expires_at,
+          chat_attachments ( id, storage_bucket, storage_path, file_name, mime_type, size_bytes )
+        `)
+        .order("created_at", { ascending: true })
+        .limit(250),
+      chatFetchTyping("public", null, "admin:public").catch(() => []),
+    ]);
 
     if (error) return jsonResponse({ ok: false, error: error.message }, 500);
-    const filtered = (messages ?? []).filter((m) => {
-      if (!search) return true;
-      return (
-        String(m.sender_name ?? "").toLowerCase().includes(search) ||
-        String(m.content ?? "").toLowerCase().includes(search)
-      );
-    });
-    return jsonResponse({ ok: true, synced_at: nowIso, messages: filtered });
+    const hydrated = [];
+    for (const m of messages ?? []) {
+      if (search) {
+        const hay = `${m.sender_name ?? ""} ${m.content ?? ""}`.toLowerCase();
+        if (!hay.includes(search)) continue;
+      }
+      const atts = Array.isArray(m.chat_attachments)
+        ? await chatAttachSignedUrls(m.chat_attachments as Array<Record<string, unknown>>)
+        : [];
+      hydrated.push({ ...m, attachments: atts, chat_attachments: undefined });
+    }
+    return jsonResponse({ ok: true, synced_at: nowIso, typing_users: typingUsers, messages: hydrated });
   }
 
   if (action === "chat_send_public_announcement") {
     const content = typeof body.content === "string" ? body.content.trim().slice(0, 2000) : "";
-    if (!content) return jsonResponse({ ok: false, error: "Message content is required." }, 400);
+    const hasAttachment = body.attachment && typeof body.attachment === "object";
+    if (!content && !hasAttachment) {
+      return jsonResponse({ ok: false, error: "Message content or attachment is required." }, 400);
+    }
     const isAnnouncement = body.is_announcement !== false;
     const isPinned = Boolean(body.is_pinned);
-    const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
+    const replyToId = UUID_REGEX.test(String(body.reply_to_id ?? "")) ? String(body.reply_to_id) : null;
+    const forwardedFrom = typeof body.forwarded_from_sender === "string"
+      ? body.forwarded_from_sender.trim().slice(0, 40) || null
+      : null;
 
+    let replyPreviewSender: string | null = null;
+    let replyPreviewText: string | null = null;
+    if (replyToId) {
+      const { data: parent } = await client
+        .from("chat_public_messages")
+        .select("sender_name, content, is_deleted")
+        .eq("id", replyToId)
+        .maybeSingle();
+      if (parent) {
+        replyPreviewSender = String(parent.sender_name);
+        replyPreviewText = parent.is_deleted ? "Message deleted" : String(parent.content).slice(0, 120);
+      }
+    }
+
+    const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
     const { data: inserted, error } = await client
       .from("chat_public_messages")
       .insert({
@@ -943,7 +1134,11 @@ Deno.serve(async (req: Request) => {
         sender_installation_id: null,
         sender_name: "Admin",
         sender_role: "admin",
-        content,
+        content: content || "[Attachment]",
+        reply_to_id: replyToId,
+        reply_preview_sender: replyPreviewSender,
+        reply_preview_text: replyPreviewText,
+        forwarded_from_sender: forwardedFrom,
         is_announcement: isAnnouncement,
         is_pinned: isPinned,
         pinned_at: isPinned ? nowIso : null,
@@ -953,8 +1148,14 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
-    return jsonResponse({ ok: true, message: inserted, synced_at: nowIso });
+    if (error || !inserted) return jsonResponse({ ok: false, error: error?.message ?? "Failed to post" }, 500);
+    await client.from("chat_typing_status").delete().eq("typer_key", "admin:public").catch(() => {});
+    const uploaded = await chatUploadOptionalAttachment("public", String(inserted.id), expiresAtIso, body.attachment);
+    return jsonResponse({
+      ok: true,
+      message: { ...inserted, attachments: uploaded ? [uploaded] : [] },
+      synced_at: nowIso,
+    });
   }
 
   if (action === "chat_private_conversations") {
@@ -993,7 +1194,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, error: "Valid conversation_id is required." }, 400);
     }
 
-    const [{ data: conv }, { data: messages, error }] = await Promise.all([
+    const [{ data: conv }, { data: messages, error }, typingUsers] = await Promise.all([
       client
         .from("chat_private_conversations")
         .select("*")
@@ -1001,10 +1202,18 @@ Deno.serve(async (req: Request) => {
         .maybeSingle(),
       client
         .from("chat_private_messages")
-        .select("*")
+        .select(`
+          id, client_message_id, conversation_id, sender_installation_id, sender_name, sender_role,
+          content, reply_to_id, reply_preview_sender, reply_preview_text,
+          forwarded_from_sender, read_at,
+          is_pinned, pinned_at, is_edited, edited_at,
+          is_deleted, deleted_at, deleted_by_role, created_at, expires_at,
+          chat_attachments ( id, storage_bucket, storage_path, file_name, mime_type, size_bytes )
+        `)
         .eq("conversation_id", conversationId)
         .order("created_at", { ascending: true })
         .limit(250),
+      chatFetchTyping("private", conversationId, `admin:${conversationId}`).catch(() => []),
     ]);
 
     if (error || !conv) return jsonResponse({ ok: false, error: error?.message ?? "Conversation not found" }, 404);
@@ -1016,11 +1225,26 @@ Deno.serve(async (req: Request) => {
         .eq("id", conversationId);
       conv.unread_by_admin = 0;
     }
+    await client
+      .from("chat_private_messages")
+      .update({ read_at: nowIso })
+      .eq("conversation_id", conversationId)
+      .eq("sender_role", "user")
+      .is("read_at", null);
+
+    const hydrated = [];
+    for (const row of messages ?? []) {
+      const atts = Array.isArray(row.chat_attachments)
+        ? await chatAttachSignedUrls(row.chat_attachments as Array<Record<string, unknown>>)
+        : [];
+      hydrated.push({ ...row, attachments: atts, chat_attachments: undefined });
+    }
 
     return jsonResponse({
       ok: true,
       conversation: conv,
-      messages: messages ?? [],
+      typing_users: typingUsers,
+      messages: hydrated,
       synced_at: nowIso,
     });
   }
@@ -1028,8 +1252,9 @@ Deno.serve(async (req: Request) => {
   if (action === "chat_reply_private") {
     const conversationId = String(body.conversation_id ?? "").trim();
     const content = typeof body.content === "string" ? body.content.trim().slice(0, 2000) : "";
-    if (!UUID_REGEX.test(conversationId) || !content) {
-      return jsonResponse({ ok: false, error: "Valid conversation_id and content are required." }, 400);
+    const hasAttachment = body.attachment && typeof body.attachment === "object";
+    if (!UUID_REGEX.test(conversationId) || (!content && !hasAttachment)) {
+      return jsonResponse({ ok: false, error: "Valid conversation_id and content or attachment are required." }, 400);
     }
 
     const { data: conv } = await client
@@ -1038,6 +1263,25 @@ Deno.serve(async (req: Request) => {
       .eq("id", conversationId)
       .maybeSingle();
     if (!conv) return jsonResponse({ ok: false, error: "Conversation not found" }, 404);
+
+    const replyToId = UUID_REGEX.test(String(body.reply_to_id ?? "")) ? String(body.reply_to_id) : null;
+    const forwardedFrom = typeof body.forwarded_from_sender === "string"
+      ? body.forwarded_from_sender.trim().slice(0, 40) || null
+      : null;
+    let replyPreviewSender: string | null = null;
+    let replyPreviewText: string | null = null;
+    if (replyToId) {
+      const { data: parent } = await client
+        .from("chat_private_messages")
+        .select("sender_name, content, is_deleted")
+        .eq("id", replyToId)
+        .eq("conversation_id", conversationId)
+        .maybeSingle();
+      if (parent) {
+        replyPreviewSender = String(parent.sender_name);
+        replyPreviewText = parent.is_deleted ? "Message deleted" : String(parent.content).slice(0, 120);
+      }
+    }
 
     const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
     const { data: inserted, error: insErr } = await client
@@ -1048,14 +1292,20 @@ Deno.serve(async (req: Request) => {
         sender_installation_id: null,
         sender_name: "Admin",
         sender_role: "admin",
-        content,
+        content: content || "[Attachment]",
+        reply_to_id: replyToId,
+        reply_preview_sender: replyPreviewSender,
+        reply_preview_text: replyPreviewText,
+        forwarded_from_sender: forwardedFrom,
         created_at: nowIso,
         expires_at: expiresAtIso,
       })
       .select("*")
       .single();
 
-    if (insErr) return jsonResponse({ ok: false, error: insErr.message }, 500);
+    if (insErr || !inserted) return jsonResponse({ ok: false, error: insErr?.message ?? "Failed to reply" }, 500);
+    await client.from("chat_typing_status").delete().eq("typer_key", `admin:${conversationId}`).catch(() => {});
+    const uploaded = await chatUploadOptionalAttachment("private", String(inserted.id), expiresAtIso, body.attachment);
 
     const nextStatus = conv.status === "open" ? "in_progress" : conv.status;
     await client
@@ -1064,13 +1314,17 @@ Deno.serve(async (req: Request) => {
         status: nextStatus,
         unread_by_user: Number(conv.unread_by_user ?? 0) + 1,
         unread_by_admin: 0,
-        last_message_preview: content.slice(0, 120),
+        last_message_preview: (content || "[Attachment]").slice(0, 120),
         last_message_at: nowIso,
         updated_at: nowIso,
       })
       .eq("id", conversationId);
 
-    return jsonResponse({ ok: true, message: inserted, synced_at: nowIso });
+    return jsonResponse({
+      ok: true,
+      message: { ...inserted, attachments: uploaded ? [uploaded] : [] },
+      synced_at: nowIso,
+    });
   }
 
   if (action === "chat_edit_message") {

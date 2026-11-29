@@ -306,6 +306,7 @@ jobs:
           HTTP_CODE=$(curl -sS -o /tmp/release_sync.json -w "%{http_code}" \
             -X POST "${BASE_URL}/functions/v1/ctecs-telemetry" \
             -H "Content-Type: application/json" \
+            -H "apikey: ${SUPABASE_SECRET_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
             -d "$PAYLOAD")
 

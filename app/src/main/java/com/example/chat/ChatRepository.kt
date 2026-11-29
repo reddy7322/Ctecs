@@ -73,12 +73,20 @@ class OkHttpChatTransport(
 data class PublicMessagesResult(
     val messages: List<ChatMessage>,
     val onlineUsersCount: Int,
-    val unreadPrivateCount: Int
+    val unreadPrivateCount: Int,
+    val privateConversation: ChatPrivateConversation? = null,
+    val typingUsers: List<ChatTypingUser> = emptyList()
+)
+
+data class AdminPublicMessagesResult(
+    val messages: List<ChatMessage>,
+    val typingUsers: List<ChatTypingUser> = emptyList()
 )
 
 data class PrivateConversationResult(
     val conversation: ChatPrivateConversation?,
-    val messages: List<ChatMessage>
+    val messages: List<ChatMessage>,
+    val typingUsers: List<ChatTypingUser> = emptyList()
 )
 
 data class ChatUnreadPollResult(
@@ -160,6 +168,9 @@ class ChatRepository(
         if (clean.length < 2) {
             return AdminResult.Failure("Please enter a display name (at least 2 characters).")
         }
+        if (ChatNameValidator.isReservedAdminDisplayName(clean)) {
+            return AdminResult.Failure("This display name is reserved for Administrators.")
+        }
         saveDisplayNameLocally(clean)
         val payload = baseUserPayload("register_user").apply {
             put("display_name", clean)
@@ -193,22 +204,27 @@ class ChatRepository(
         }
     }
 
-    suspend fun fetchPublicMessages(): AdminResult<PublicMessagesResult> {
+    suspend fun fetchPublicMessages(search: String = ""): AdminResult<PublicMessagesResult> {
         flushOfflineOutbox()
         val payload = baseUserPayload("get_public_messages").apply {
             put("limit", 120)
+            if (search.isNotBlank()) put("search", search.trim())
         }
         return when (val res = callChatEndpoint(payload)) {
             is AdminResult.Success -> {
                 val arr = res.data.optJSONArray("messages") ?: JSONArray()
                 val remote = parseMessageArray(arr, "public")
-                saveCachedMessages(KEY_CACHED_PUBLIC, arr)
-                val merged = mergeWithPendingOffline(remote, "public")
+                if (search.isBlank()) saveCachedMessages(KEY_CACHED_PUBLIC, arr)
+                val merged = if (search.isBlank()) mergeWithPendingOffline(remote, "public") else remote
+                val privConv = res.data.optJSONObject("private_conversation")?.let { parseConversation(it) }
+                val typing = parseTypingArray(res.data.optJSONArray("typing_users"))
                 AdminResult.Success(
                     PublicMessagesResult(
                         messages = merged,
-                        onlineUsersCount = res.data.optInt("online_users_count", 1),
-                        unreadPrivateCount = res.data.optInt("unread_private_count", 0)
+                        onlineUsersCount = res.data.optInt("online_users_count", 0),
+                        unreadPrivateCount = res.data.optInt("unread_private_count", 0),
+                        privateConversation = privConv,
+                        typingUsers = typing
                     )
                 )
             }
@@ -229,7 +245,8 @@ class ChatRepository(
                 val remote = parseMessageArray(arr, "private")
                 saveCachedMessages(KEY_CACHED_PRIVATE, arr)
                 val merged = mergeWithPendingOffline(remote, "private")
-                AdminResult.Success(PrivateConversationResult(conv, merged))
+                val typing = parseTypingArray(res.data.optJSONArray("typing_users"))
+                AdminResult.Success(PrivateConversationResult(conv, merged, typing))
             }
             is AdminResult.Unauthorized -> res
             is AdminResult.Failure -> res
@@ -244,7 +261,8 @@ class ChatRepository(
         scope: ChatSection,
         content: String,
         replyTo: ChatMessage? = null,
-        attachment: PendingChatAttachment? = null
+        attachment: PendingChatAttachment? = null,
+        forwardedFromSender: String? = null
     ): AdminResult<ChatMessage> {
         val cleanContent = content.trim().take(2000)
         if (cleanContent.isEmpty() && attachment == null) {
@@ -261,6 +279,9 @@ class ChatRepository(
             put("content", cleanContent)
             if (replyTo != null && !replyTo.isPendingOffline) {
                 put("reply_to_id", replyTo.id)
+            }
+            if (!forwardedFromSender.isNullOrBlank()) {
+                put("forwarded_from_sender", forwardedFromSender.trim().take(40))
             }
             if (attachment != null) {
                 put("attachment", JSONObject().apply {
@@ -282,6 +303,7 @@ class ChatRepository(
             replyToId = replyTo?.id,
             replyPreviewSender = replyTo?.senderName,
             replyPreviewText = replyTo?.content?.take(120),
+            forwardedFromSender = forwardedFromSender?.trim()?.takeIf { it.isNotBlank() },
             createdAtIso = nowIso,
             expiresAtIso = expiresIso,
             isPendingOffline = true
@@ -386,6 +408,27 @@ class ChatRepository(
         }
     }
 
+    suspend fun togglePinOwnPrivateMessage(messageId: String, isPinned: Boolean): AdminResult<Unit> {
+        val payload = baseUserPayload("toggle_pin_own_private_message").apply {
+            put("message_id", messageId)
+            put("is_pinned", isPinned)
+        }
+        return when (val res = callChatEndpoint(payload)) {
+            is AdminResult.Success -> AdminResult.Success(Unit)
+            is AdminResult.Unauthorized -> res
+            is AdminResult.Failure -> res
+        }
+    }
+
+    suspend fun sendTypingStatus(scope: ChatSection, isTyping: Boolean) {
+        if (!hasEnteredChat()) return
+        val payload = baseUserPayload("set_typing").apply {
+            put("scope", scope.key)
+            put("is_typing", isTyping)
+        }
+        runCatching { callChatEndpoint(payload) }
+    }
+
     // =========================================================================
     // ADMIN CHAT MANAGEMENT OPERATIONS (strictly authenticated Admin Bearer)
     // =========================================================================
@@ -414,18 +457,32 @@ class ChatRepository(
         }
     }
 
-    suspend fun adminFetchPublicMessages(
+    suspend fun adminFetchPublicFeed(
         adminToken: String,
         search: String
-    ): AdminResult<List<ChatMessage>> {
+    ): AdminResult<AdminPublicMessagesResult> {
         val payload = JSONObject().apply {
             put("action", "chat_public_messages")
             put("search", search.trim())
         }
         return when (val res = callAdminEndpoint(adminToken, payload)) {
             is AdminResult.Success -> AdminResult.Success(
-                parseMessageArray(res.data.optJSONArray("messages") ?: JSONArray(), "public")
+                AdminPublicMessagesResult(
+                    messages = parseMessageArray(res.data.optJSONArray("messages") ?: JSONArray(), "public"),
+                    typingUsers = parseTypingArray(res.data.optJSONArray("typing_users"))
+                )
             )
+            is AdminResult.Unauthorized -> res
+            is AdminResult.Failure -> res
+        }
+    }
+
+    suspend fun adminFetchPublicMessages(
+        adminToken: String,
+        search: String
+    ): AdminResult<List<ChatMessage>> {
+        return when (val res = adminFetchPublicFeed(adminToken, search)) {
+            is AdminResult.Success -> AdminResult.Success(res.data.messages)
             is AdminResult.Unauthorized -> res
             is AdminResult.Failure -> res
         }
@@ -435,13 +492,25 @@ class ChatRepository(
         adminToken: String,
         content: String,
         isAnnouncement: Boolean,
-        isPinned: Boolean
+        isPinned: Boolean,
+        replyToId: String? = null,
+        forwardedFromSender: String? = null,
+        attachment: PendingChatAttachment? = null
     ): AdminResult<ChatMessage> {
         val payload = JSONObject().apply {
             put("action", "chat_send_public_announcement")
             put("content", content.trim().take(2000))
             put("is_announcement", isAnnouncement)
             put("is_pinned", isPinned)
+            if (!replyToId.isNullOrBlank()) put("reply_to_id", replyToId)
+            if (!forwardedFromSender.isNullOrBlank()) put("forwarded_from_sender", forwardedFromSender.trim().take(40))
+            if (attachment != null) {
+                put("attachment", JSONObject().apply {
+                    put("file_name", attachment.fileName)
+                    put("mime_type", attachment.mimeType)
+                    put("base64_data", attachment.base64Data)
+                })
+            }
         }
         return when (val res = callAdminEndpoint(adminToken, payload)) {
             is AdminResult.Success -> {
@@ -490,7 +559,8 @@ class ChatRepository(
             is AdminResult.Success -> {
                 val conv = res.data.optJSONObject("conversation")?.let { parseConversation(it) }
                 val msgs = parseMessageArray(res.data.optJSONArray("messages") ?: JSONArray(), "private")
-                AdminResult.Success(PrivateConversationResult(conv, msgs))
+                val typing = parseTypingArray(res.data.optJSONArray("typing_users"))
+                AdminResult.Success(PrivateConversationResult(conv, msgs, typing))
             }
             is AdminResult.Unauthorized -> res
             is AdminResult.Failure -> res
@@ -500,12 +570,24 @@ class ChatRepository(
     suspend fun adminReplyPrivate(
         adminToken: String,
         conversationId: String,
-        content: String
+        content: String,
+        replyToId: String? = null,
+        forwardedFromSender: String? = null,
+        attachment: PendingChatAttachment? = null
     ): AdminResult<ChatMessage> {
         val payload = JSONObject().apply {
             put("action", "chat_reply_private")
             put("conversation_id", conversationId)
             put("content", content.trim().take(2000))
+            if (!replyToId.isNullOrBlank()) put("reply_to_id", replyToId)
+            if (!forwardedFromSender.isNullOrBlank()) put("forwarded_from_sender", forwardedFromSender.trim().take(40))
+            if (attachment != null) {
+                put("attachment", JSONObject().apply {
+                    put("file_name", attachment.fileName)
+                    put("mime_type", attachment.mimeType)
+                    put("base64_data", attachment.base64Data)
+                })
+            }
         }
         return when (val res = callAdminEndpoint(adminToken, payload)) {
             is AdminResult.Success -> {
@@ -516,6 +598,21 @@ class ChatRepository(
             is AdminResult.Unauthorized -> res
             is AdminResult.Failure -> res
         }
+    }
+
+    suspend fun adminSetTyping(
+        adminToken: String,
+        scope: String,
+        conversationId: String?,
+        isTyping: Boolean
+    ) {
+        val payload = JSONObject().apply {
+            put("action", "chat_set_typing")
+            put("scope", scope)
+            if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
+            put("is_typing", isTyping)
+        }
+        runCatching { callAdminEndpoint(adminToken, payload) }
     }
 
     suspend fun adminEditMessage(
@@ -854,6 +951,8 @@ class ChatRepository(
             replyToId = obj.optNullableString("reply_to_id"),
             replyPreviewSender = obj.optNullableString("reply_preview_sender"),
             replyPreviewText = obj.optNullableString("reply_preview_text"),
+            forwardedFromSender = obj.optNullableString("forwarded_from_sender"),
+            readAtIso = obj.optNullableString("read_at"),
             isAnnouncement = obj.optBoolean("is_announcement", false),
             isPinned = obj.optBoolean("is_pinned", false),
             pinnedAtIso = obj.optNullableString("pinned_at"),
@@ -866,6 +965,24 @@ class ChatRepository(
             attachments = atts,
             isPendingOffline = false
         )
+    }
+
+    private fun parseTypingArray(arr: JSONArray?): List<ChatTypingUser> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("display_name", "").trim()
+                if (name.isNotEmpty()) {
+                    add(
+                        ChatTypingUser(
+                            displayName = name,
+                            isAdmin = o.optString("sender_role", "").equals("admin", ignoreCase = true)
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun parseConversation(obj: JSONObject): ChatPrivateConversation {

@@ -5,6 +5,7 @@ on:
     branches:
       - main
     paths:
+      - 'supabase/config.toml'
       - 'supabase/migrations/**'
       - 'supabase/functions/**'
       - '.github/workflows/supabase-deploy.yml'
@@ -74,8 +75,8 @@ jobs:
             exit 1
           fi
 
-          if [ ! -d "supabase/migrations" ] || [ ! -d "supabase/functions" ]; then
-            echo "::error::Expected supabase/migrations and supabase/functions directories."
+          if [ ! -f "supabase/config.toml" ] || [ ! -d "supabase/migrations" ] || [ ! -d "supabase/functions" ]; then
+            echo "::error::Expected supabase/config.toml, supabase/migrations, and supabase/functions."
             exit 1
           fi
 
@@ -95,11 +96,11 @@ jobs:
         run: |
           set -euo pipefail
           PROJECT_REF="${{ steps.validate_config.outputs.project_ref }}"
+          LINK_ARGS=(--project-ref "$PROJECT_REF")
           if [ -n "${SUPABASE_DB_PASSWORD:-}" ]; then
-            supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
-          else
-            supabase link --project-ref "$PROJECT_REF"
+            LINK_ARGS+=(--password "$SUPABASE_DB_PASSWORD")
           fi
+          supabase link "${LINK_ARGS[@]}"
 
       - name: Apply Supabase Database Migrations
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_migrations }}
@@ -108,11 +109,20 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${SUPABASE_DB_PASSWORD:-}" ]; then
-            supabase db push --remote --include-all --yes --password "$SUPABASE_DB_PASSWORD"
-          else
-            supabase db push --remote --include-all --yes
+          HELP_TEXT=$(supabase db push --help 2>&1 || true)
+          PUSH_ARGS=(--include-all)
+          if echo "$HELP_TEXT" | grep -q -- '--remote'; then
+            PUSH_ARGS+=(--remote)
+          elif echo "$HELP_TEXT" | grep -q -- '--linked'; then
+            PUSH_ARGS+=(--linked)
           fi
+          if echo "$HELP_TEXT" | grep -q -- '--yes'; then
+            PUSH_ARGS+=(--yes)
+          fi
+          if [ -n "${SUPABASE_DB_PASSWORD:-}" ]; then
+            PUSH_ARGS+=(--password "$SUPABASE_DB_PASSWORD")
+          fi
+          supabase db push "${PUSH_ARGS[@]}"
 
       - name: Configure Supabase Edge Function Secrets
         env:
@@ -145,7 +155,7 @@ jobs:
           supabase functions deploy ctecs-admin --project-ref "$PROJECT_REF" --no-verify-jwt
           supabase functions deploy ctecs-chat --project-ref "$PROJECT_REF" --no-verify-jwt
           if [ -d "supabase/functions/ctecs-sharing-code" ]; then
-            supabase functions deploy ctecs-sharing-code --project-ref "$PROJECT_REF"
+            supabase functions deploy ctecs-sharing-code --project-ref "$PROJECT_REF" --no-verify-jwt
           fi
 
       - name: Verify Deployed Edge Functions Health

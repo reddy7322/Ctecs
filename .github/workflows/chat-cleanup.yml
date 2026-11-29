@@ -34,6 +34,7 @@ jobs:
           HTTP_CODE=$(curl -sS -o /tmp/chat_cleanup.json -w "%{http_code}" \
             -X POST "${BASE_URL}/functions/v1/ctecs-chat" \
             -H "Content-Type: application/json" \
+            -H "apikey: ${SUPABASE_SECRET_KEY}" \
             -H "Authorization: Bearer ${SUPABASE_SECRET_KEY}" \
             -d '{"action":"run_scheduled_cleanup"}')
 

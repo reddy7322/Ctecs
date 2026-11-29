@@ -11,6 +11,7 @@ import com.example.BuildConfig
  */
 object SupabaseConfig {
     private const val DEFAULT_PROJECT_URL = "https://ytrolykqyjqwjwtifxmi.supabase.co"
+    private const val DEFAULT_PUBLISHABLE_KEY = "sb_publishable_b_zpOWPQSOPMtXDlaN3g7A_Ov5MElxg"
     private const val PLACEHOLDER_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
 
     val projectUrl: String
@@ -22,7 +23,11 @@ object SupabaseConfig {
     val publishableKey: String
         get() {
             val raw = runCatching { BuildConfig.SUPABASE_PUBLISHABLE_KEY }.getOrDefault("").trim()
-            return if (raw.isBlank() || raw.equals(PLACEHOLDER_KEY, ignoreCase = true)) "" else raw
+            return if (raw.isBlank() || raw.equals(PLACEHOLDER_KEY, ignoreCase = true)) {
+                DEFAULT_PUBLISHABLE_KEY
+            } else {
+                raw
+            }
         }
 
     val isConfigured: Boolean

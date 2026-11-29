@@ -98,6 +98,8 @@ fun MainScreen(
 ) {
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val userChatUiState by viewModel.userChatUiState.collectAsStateWithLifecycle()
+    val adminChatUiState by viewModel.adminChatUiState.collectAsStateWithLifecycle()
+    val adminSession by viewModel.adminSession.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -246,7 +248,12 @@ fun MainScreen(
                                         tint = iconTint,
                                         modifier = Modifier.size(20.dp)
                                     )
-                                    if (tab == AppTab.CHAT && userChatUiState.unreadPrivateCount > 0) {
+                                    val hasUnreadChat = if (adminSession != null) {
+                                        adminChatUiState.overview.unreadPrivateMessages > 0
+                                    } else {
+                                        userChatUiState.unreadPrivateCount > 0
+                                    }
+                                    if (tab == AppTab.CHAT && hasUnreadChat) {
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)

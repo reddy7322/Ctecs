@@ -22,7 +22,41 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/webp",
   "application/pdf",
   "text/plain",
+  "application/vnd.google-earth.kml+xml",
+  "application/vnd.google-earth.kmz",
+  "application/zip",
+  "application/x-zip-compressed",
 ]);
+const TYPING_TTL_MS = 8_000;
+const RESERVED_ADMIN_NAMES = new Set([
+  "admin",
+  "administrator",
+  "ctecs admin",
+  "ctecsadmin",
+  "ctecs support",
+  "support admin",
+  "system",
+  "moderator",
+  "mod",
+  "root",
+  "official admin",
+  "staff",
+]);
+
+function isReservedAdminName(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const compact = normalized.replace(/\s+/g, "");
+  if (RESERVED_ADMIN_NAMES.has(normalized) || RESERVED_ADMIN_NAMES.has(compact)) {
+    return true;
+  }
+  return (
+    normalized === "admin" ||
+    normalized.startsWith("admin ") ||
+    normalized.endsWith(" admin") ||
+    normalized.includes("ctecs admin") ||
+    normalized.includes("administrator")
+  );
+}
 
 const SPAM_WINDOW_MS = 60_000;
 const MAX_MESSAGES_PER_MINUTE = 15;
@@ -95,10 +129,12 @@ function sanitizeContent(raw: unknown): string {
 
 function getServiceClient() {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  // Prefer Supabase's built-in SUPABASE_SERVICE_ROLE_KEY for PostgREST/Storage compatibility,
+  // while still accepting CTECS_SUPABASE_SECRET_KEY for webhook/cron authentication.
   const serviceKey =
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SECRET_KEY") ||
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     "";
   if (!supabaseUrl || !serviceKey) {
     throw new Error("Supabase server configuration is incomplete.");
@@ -162,6 +198,29 @@ async function attachSignedUrls(
     });
   }
   return out;
+}
+
+async function fetchActiveTypingUsers(
+  client: SupabaseClient,
+  scope: "public" | "private",
+  conversationId: string | null,
+  excludeTyperKey: string
+) {
+  const cutoffIso = new Date(Date.now() - TYPING_TTL_MS).toISOString();
+  let q = client
+    .from("chat_typing_status")
+    .select("typer_key, display_name, sender_role")
+    .eq("scope", scope)
+    .gte("updated_at", cutoffIso)
+    .neq("typer_key", excludeTyperKey);
+  if (scope === "private" && conversationId) {
+    q = q.eq("conversation_id", conversationId);
+  }
+  const { data } = await q.limit(6);
+  return (data ?? []).map((row) => ({
+    display_name: String(row.display_name ?? ""),
+    sender_role: String(row.sender_role ?? "user"),
+  }));
 }
 
 async function uploadOptionalAttachment(
@@ -271,6 +330,15 @@ async function verifyOrRegisterUser(
     }
 
     const cleanName = displayName ? sanitizeDisplayName(displayName) : "";
+    if (cleanName.length >= 2 && isReservedAdminName(cleanName)) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { ok: false, error: "This display name is reserved for Administrators." },
+          400
+        ),
+      };
+    }
     const updates: Record<string, unknown> = {
       last_seen_at: nowIso,
       updated_at: nowIso,
@@ -299,6 +367,15 @@ async function verifyOrRegisterUser(
       ok: false,
       response: jsonResponse(
         { ok: false, error: "Display name (2–40 characters) is required." },
+        400
+      ),
+    };
+  }
+  if (isReservedAdminName(cleanName)) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { ok: false, error: "This display name is reserved for Administrators." },
         400
       ),
     };
@@ -461,14 +538,16 @@ Deno.serve(async (req: Request) => {
   // 4. Fetch Public Chat Messages (STRICTLY public messages only)
   if (action === "get_public_messages") {
     const limit = Math.min(200, Math.max(10, Number(body.limit ?? 100) || 100));
+    const search = String(body.search ?? "").trim().toLowerCase();
     const onlineCutoff = new Date(nowMs - 10 * 60 * 1000).toISOString();
 
-    const [{ data: messages, error }, { count: onlineCount }, { data: conv }] = await Promise.all([
+    const [{ data: messages, error }, { count: onlineCount }, { data: conv }, typingUsers] = await Promise.all([
       client
         .from("chat_public_messages")
         .select(`
           id, client_message_id, sender_installation_id, sender_name, sender_role,
           content, reply_to_id, reply_preview_sender, reply_preview_text,
+          forwarded_from_sender,
           is_announcement, is_pinned, pinned_at, is_edited, edited_at,
           is_deleted, deleted_at, deleted_by_role, created_at, expires_at,
           chat_attachments ( id, storage_bucket, storage_path, file_name, mime_type, size_bytes )
@@ -482,9 +561,10 @@ Deno.serve(async (req: Request) => {
         .gte("last_seen_at", onlineCutoff),
       client
         .from("chat_private_conversations")
-        .select("unread_by_user")
+        .select("*")
         .eq("user_installation_id", installationId)
         .maybeSingle(),
+      fetchActiveTypingUsers(client, "public", null, `user:${installationId}`).catch(() => []),
     ]);
 
     if (error) {
@@ -493,6 +573,10 @@ Deno.serve(async (req: Request) => {
 
     const hydrated = [];
     for (const row of messages ?? []) {
+      if (search) {
+        const hay = `${row.sender_name ?? ""} ${row.content ?? ""}`.toLowerCase();
+        if (!hay.includes(search)) continue;
+      }
       const atts = Array.isArray(row.chat_attachments)
         ? await attachSignedUrls(client, row.chat_attachments as Array<Record<string, unknown>>)
         : [];
@@ -503,6 +587,8 @@ Deno.serve(async (req: Request) => {
       ok: true,
       online_users_count: Math.max(1, onlineCount ?? 1),
       unread_private_count: Number(conv?.unread_by_user ?? 0),
+      private_conversation: conv ?? null,
+      typing_users: typingUsers,
       messages: hydrated,
       synced_at: nowIso,
     });
@@ -528,6 +614,9 @@ Deno.serve(async (req: Request) => {
       : crypto.randomUUID();
     const replyToId = UUID_REGEX.test(String(body.reply_to_id ?? ""))
       ? String(body.reply_to_id)
+      : null;
+    const forwardedFrom = typeof body.forwarded_from_sender === "string"
+      ? body.forwarded_from_sender.trim().slice(0, 40) || null
       : null;
 
     let replyPreviewSender: string | null = null;
@@ -557,6 +646,7 @@ Deno.serve(async (req: Request) => {
           reply_to_id: replyToId,
           reply_preview_sender: replyPreviewSender,
           reply_preview_text: replyPreviewText,
+          forwarded_from_sender: forwardedFrom,
           created_at: nowIso,
           expires_at: expiresAtIso,
         },
@@ -568,6 +658,12 @@ Deno.serve(async (req: Request) => {
     if (insErr || !inserted) {
       return jsonResponse({ ok: false, error: insErr?.message ?? "Failed to send message" }, 500);
     }
+
+    await client
+      .from("chat_typing_status")
+      .delete()
+      .eq("typer_key", `user:${installationId}`)
+      .catch(() => {});
 
     const uploaded = await uploadOptionalAttachment(
       client,
@@ -699,17 +795,26 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({
         ok: true,
         conversation: null,
+        typing_users: [],
         messages: [],
         synced_at: nowIso,
       });
     }
 
-    if (markRead && Number(conv.unread_by_user ?? 0) > 0) {
+    if (markRead) {
+      if (Number(conv.unread_by_user ?? 0) > 0) {
+        await client
+          .from("chat_private_conversations")
+          .update({ unread_by_user: 0, updated_at: nowIso })
+          .eq("id", conv.id);
+        conv.unread_by_user = 0;
+      }
       await client
-        .from("chat_private_conversations")
-        .update({ unread_by_user: 0, updated_at: nowIso })
-        .eq("id", conv.id);
-      conv.unread_by_user = 0;
+        .from("chat_private_messages")
+        .update({ read_at: nowIso })
+        .eq("conversation_id", conv.id)
+        .eq("sender_role", "admin")
+        .is("read_at", null);
     }
 
     let msgQuery = client
@@ -717,6 +822,7 @@ Deno.serve(async (req: Request) => {
       .select(`
         id, client_message_id, conversation_id, sender_installation_id, sender_name, sender_role,
         content, reply_to_id, reply_preview_sender, reply_preview_text,
+        forwarded_from_sender, read_at,
         is_pinned, pinned_at, is_edited, edited_at,
         is_deleted, deleted_at, deleted_by_role, created_at, expires_at,
         chat_attachments ( id, storage_bucket, storage_path, file_name, mime_type, size_bytes )
@@ -729,7 +835,10 @@ Deno.serve(async (req: Request) => {
       msgQuery = msgQuery.or(`is_pinned.eq.true,expires_at.gt.${nowIso}`);
     }
 
-    const { data: messages, error: msgErr } = await msgQuery;
+    const [{ data: messages, error: msgErr }, typingUsers] = await Promise.all([
+      msgQuery,
+      fetchActiveTypingUsers(client, "private", String(conv.id), `user:${installationId}`).catch(() => []),
+    ]);
     if (msgErr) return jsonResponse({ ok: false, error: msgErr.message }, 500);
 
     const hydrated = [];
@@ -743,6 +852,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({
       ok: true,
       conversation: conv,
+      typing_users: typingUsers,
       messages: hydrated,
       synced_at: nowIso,
     });
@@ -798,6 +908,9 @@ Deno.serve(async (req: Request) => {
     const replyToId = UUID_REGEX.test(String(body.reply_to_id ?? ""))
       ? String(body.reply_to_id)
       : null;
+    const forwardedFrom = typeof body.forwarded_from_sender === "string"
+      ? body.forwarded_from_sender.trim().slice(0, 40) || null
+      : null;
 
     let replyPreviewSender: string | null = null;
     let replyPreviewText: string | null = null;
@@ -828,6 +941,7 @@ Deno.serve(async (req: Request) => {
           reply_to_id: replyToId,
           reply_preview_sender: replyPreviewSender,
           reply_preview_text: replyPreviewText,
+          forwarded_from_sender: forwardedFrom,
           created_at: nowIso,
           expires_at: expiresAtIso,
         },
@@ -839,6 +953,12 @@ Deno.serve(async (req: Request) => {
     if (insErr || !inserted) {
       return jsonResponse({ ok: false, error: insErr?.message ?? "Failed to send private message" }, 500);
     }
+
+    await client
+      .from("chat_typing_status")
+      .delete()
+      .eq("typer_key", `user:${installationId}`)
+      .catch(() => {});
 
     const uploaded = await uploadOptionalAttachment(
       client,
@@ -995,6 +1115,84 @@ Deno.serve(async (req: Request) => {
 
     await client.from("chat_private_conversations").delete().eq("id", conv.id);
     return jsonResponse({ ok: true, deleted: true, synced_at: nowIso });
+  }
+
+  // 14. Pin / Unpin Personal Message inside caller's OWN Private Conversation
+  if (action === "toggle_pin_own_private_message") {
+    const messageId = String(body.message_id ?? "").trim();
+    const pinned = Boolean(body.is_pinned);
+    if (!UUID_REGEX.test(messageId)) {
+      return jsonResponse({ ok: false, error: "Valid message_id is required." }, 400);
+    }
+
+    const { data: conv } = await client
+      .from("chat_private_conversations")
+      .select("id")
+      .eq("user_installation_id", installationId)
+      .maybeSingle();
+    if (!conv) return jsonResponse({ ok: false, error: "Conversation not found" }, 404);
+
+    const { data: msg } = await client
+      .from("chat_private_messages")
+      .select("id, conversation_id, is_deleted")
+      .eq("id", messageId)
+      .eq("conversation_id", conv.id)
+      .maybeSingle();
+    if (!msg) return jsonResponse({ ok: false, error: "Message not found" }, 404);
+    if (msg.is_deleted) {
+      return jsonResponse({ ok: false, error: "Deleted messages cannot be pinned." }, 400);
+    }
+
+    // Never alter expires_at — original 48h timer always applies upon unpinning
+    const { data: updated, error: pinErr } = await client
+      .from("chat_private_messages")
+      .update({ is_pinned: pinned, pinned_at: pinned ? nowIso : null })
+      .eq("id", messageId)
+      .select("*")
+      .single();
+    if (pinErr) return jsonResponse({ ok: false, error: pinErr.message }, 500);
+    if (!pinned) {
+      await runPurgeAndStorageCleanup(client).catch(() => {});
+    }
+    return jsonResponse({ ok: true, message: updated, synced_at: nowIso });
+  }
+
+  // 15. Real-time Typing Indicator (server-backed, expires automatically after 8 seconds)
+  if (action === "set_typing") {
+    const scope = String(body.scope ?? "public") === "private" ? "private" : "public";
+    const isTyping = Boolean(body.is_typing);
+    const typerKey = `user:${installationId}`;
+
+    if (!isTyping) {
+      await client.from("chat_typing_status").delete().eq("typer_key", typerKey);
+      return jsonResponse({ ok: true, typing: false });
+    }
+
+    let conversationId: string | null = null;
+    if (scope === "private") {
+      const { data: conv } = await client
+        .from("chat_private_conversations")
+        .select("id")
+        .eq("user_installation_id", installationId)
+        .maybeSingle();
+      conversationId = conv?.id ? String(conv.id) : null;
+      if (!conversationId) {
+        return jsonResponse({ ok: true, typing: false });
+      }
+    }
+
+    await client.from("chat_typing_status").upsert(
+      {
+        typer_key: typerKey,
+        scope,
+        conversation_id: conversationId,
+        display_name: String(user.display_name),
+        sender_role: "user",
+        updated_at: nowIso,
+      },
+      { onConflict: "typer_key" }
+    );
+    return jsonResponse({ ok: true, typing: true });
   }
 
   return jsonResponse({ ok: false, error: "Unsupported chat action" }, 400);

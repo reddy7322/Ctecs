@@ -84,10 +84,12 @@ function safeIsoDate(value: unknown, fallbackIso: string): string {
 
 function getServiceClient() {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  // Prefer Supabase's built-in SUPABASE_SERVICE_ROLE_KEY for PostgREST compatibility,
+  // while still verifying CTECS_SUPABASE_SECRET_KEY on publish_release_channel.
   const serviceKey =
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SECRET_KEY") ||
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     "";
   if (!supabaseUrl || !serviceKey) {
     throw new Error("Supabase server configuration is incomplete.");

@@ -4,9 +4,15 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
+enum class ChatNavTab(val key: String, val label: String) {
+    CHATS("chats", "Chats"),
+    PUBLIC("public", "Public"),
+    PRIVATE("private", "Private")
+}
+
 enum class ChatSection(val key: String, val label: String) {
-    PUBLIC("public", "Public Chat"),
-    PRIVATE("private", "Private Chat")
+    PUBLIC("public", "Public"),
+    PRIVATE("private", "Private")
 }
 
 enum class AdminChatTab(val key: String, val label: String) {
@@ -22,6 +28,11 @@ enum class AdminChatFilter(val apiValue: String, val label: String) {
     ACTIVE("active", "Active"),
     RESOLVED("resolved", "Resolved")
 }
+
+data class ChatTypingUser(
+    val displayName: String,
+    val isAdmin: Boolean = false
+)
 
 data class ChatAttachment(
     val id: String,
@@ -50,6 +61,8 @@ data class ChatMessage(
     val replyToId: String? = null,
     val replyPreviewSender: String? = null,
     val replyPreviewText: String? = null,
+    val forwardedFromSender: String? = null,
+    val readAtIso: String? = null,
     val isAnnouncement: Boolean = false,
     val isPinned: Boolean = false,
     val pinnedAtIso: String? = null,
@@ -63,6 +76,7 @@ data class ChatMessage(
     val isPendingOffline: Boolean = false
 ) {
     val isAdmin: Boolean get() = senderRole.equals("admin", ignoreCase = true)
+    val isReadByRecipient: Boolean get() = !readAtIso.isNullOrBlank()
 }
 
 data class ChatPrivateConversation(
@@ -105,20 +119,25 @@ data class UserChatUiState(
     val installationId: String = "",
     val displayName: String = "",
     val hasEnteredChat: Boolean = false,
+    val activeNavTab: ChatNavTab = ChatNavTab.CHATS,
     val activeSection: ChatSection = ChatSection.PUBLIC,
+    val searchQuery: String = "",
     val isLoading: Boolean = false,
     val isSending: Boolean = false,
     val errorMessage: String? = null,
     val statusNotice: String? = null,
-    val onlineUsersCount: Int = 1,
+    val onlineUsersCount: Int = 0,
     val unreadPrivateCount: Int = 0,
     val pendingOfflineCount: Int = 0,
     val notificationsEnabled: Boolean = true,
     val publicMessages: List<ChatMessage> = emptyList(),
+    val publicTypingUsers: List<ChatTypingUser> = emptyList(),
     val privateConversation: ChatPrivateConversation? = null,
     val privateMessages: List<ChatMessage> = emptyList(),
+    val privateTypingUsers: List<ChatTypingUser> = emptyList(),
     val replyingTo: ChatMessage? = null,
     val editingMessage: ChatMessage? = null,
+    val forwardingMessage: ChatMessage? = null,
     val pendingAttachment: PendingChatAttachment? = null
 )
 
@@ -132,11 +151,46 @@ data class AdminChatUiState(
     val statusNotice: String? = null,
     val overview: AdminChatOverview = AdminChatOverview(),
     val publicMessages: List<ChatMessage> = emptyList(),
+    val publicTypingUsers: List<ChatTypingUser> = emptyList(),
     val privateConversations: List<ChatPrivateConversation> = emptyList(),
     val selectedConversation: ChatPrivateConversation? = null,
     val selectedConversationMessages: List<ChatMessage> = emptyList(),
-    val reports: List<ChatReportItem> = emptyList()
+    val selectedConversationTypingUsers: List<ChatTypingUser> = emptyList(),
+    val reports: List<ChatReportItem> = emptyList(),
+    val replyingTo: ChatMessage? = null,
+    val editingMessage: ChatMessage? = null,
+    val pendingAttachment: PendingChatAttachment? = null
 )
+
+object ChatNameValidator {
+    private val reservedNames = setOf(
+        "admin",
+        "administrator",
+        "ctecs admin",
+        "ctecsadmin",
+        "ctecs support",
+        "support admin",
+        "system",
+        "moderator",
+        "mod",
+        "root",
+        "official admin",
+        "staff"
+    )
+
+    fun isReservedAdminDisplayName(name: String): Boolean {
+        val normalized = name.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+        val compact = normalized.replace(" ", "")
+        if (normalized in reservedNames || compact in reservedNames) return true
+        return normalized == "admin" ||
+            normalized.startsWith("admin ") ||
+            normalized.endsWith(" admin") ||
+            normalized.contains("ctecs admin") ||
+            normalized.contains("administrator")
+    }
+}
 
 object ChatRetentionFormatter {
     const val RETENTION_HOURS = 48L
