@@ -105,9 +105,6 @@ fun AdminDashboardScreen(
     onRequestBulkDeleteDevices: () -> Unit = {},
     onDismissBulkDeleteConfirm: () -> Unit = {},
     onConfirmBulkDeleteDevices: () -> Unit = {},
-    onRequestClearAllStats: () -> Unit = {},
-    onDismissClearAllStatsConfirm: () -> Unit = {},
-    onConfirmClearAllStats: () -> Unit = {},
     initialChatMode: Boolean = false,
     adminChatUiState: AdminChatUiState = AdminChatUiState(),
     onRefreshAdminChat: () -> Unit = {},
@@ -126,17 +123,17 @@ fun AdminDashboardScreen(
     onAdminClearEligibleChats: (String) -> Unit = {},
     onAdminResolveChatReport: (String, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
+    BackHandler {
+        if (uiState.isSelectionMode) {
+            onClearDeviceSelection()
+        } else {
+            onClose()
+        }
+    }
+
     val p = rememberAdminPalette()
     var showChangePasscodeDialog by remember { mutableStateOf(false) }
     var isChatMode by remember(initialChatMode) { mutableStateOf(initialChatMode) }
-
-    BackHandler {
-        when {
-            isChatMode && adminChatUiState.selectedConversation != null -> onCloseAdminChatConversation()
-            uiState.isSelectionMode -> onClearDeviceSelection()
-            else -> onClose()
-        }
-    }
 
     LaunchedEffect(isChatMode, adminChatUiState.activeTab, adminChatUiState.selectedConversation?.id) {
         if (isChatMode) {
@@ -207,7 +204,7 @@ fun AdminDashboardScreen(
                         onClick = {
                             if (isChatMode) onRefreshAdminChat() else onRefresh()
                         },
-                        enabled = if (isChatMode) !adminChatUiState.isLoading else (!uiState.isLoading && !uiState.isRefreshing),
+                        enabled = !uiState.isLoading && !uiState.isRefreshing,
                         modifier = Modifier.testTag("admin_refresh_button")
                     ) {
                         if (uiState.isRefreshing || (isChatMode && adminChatUiState.isLoading)) {
@@ -488,47 +485,12 @@ fun AdminDashboardScreen(
                     item(key = "overview_stats") {
                         val stats = uiState.snapshot.stats
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "Overview",
-                                        color = p.textSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    uiState.snapshot.statsResetAtIso?.takeIf { it.isNotBlank() }?.let { resetIso ->
-                                        Text(
-                                            text = "Tracking since ${formatAdminTimestamp(resetIso)}",
-                                            color = p.textMuted,
-                                            fontSize = 10.5.sp,
-                                            modifier = Modifier.testTag("admin_stats_reset_since_label")
-                                        )
-                                    }
-                                }
-                                TextButton(
-                                    onClick = onRequestClearAllStats,
-                                    enabled = !uiState.isDeletingDevices,
-                                    modifier = Modifier.testTag("admin_clear_all_stats_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Clear all installation statistics",
-                                        tint = p.error,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Clear All Stats",
-                                        color = p.error,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "Overview",
+                                color = p.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -867,14 +829,6 @@ fun AdminDashboardScreen(
             isDeleting = uiState.isDeletingDevices,
             onDismiss = onDismissBulkDeleteConfirm,
             onConfirmBulkDelete = onConfirmBulkDeleteDevices
-        )
-    }
-
-    if (uiState.showClearAllStatsConfirm) {
-        AdminClearAllStatsConfirmDialog(
-            isClearing = uiState.isDeletingDevices,
-            onDismiss = onDismissClearAllStatsConfirm,
-            onConfirmClearAll = onConfirmClearAllStats
         )
     }
 

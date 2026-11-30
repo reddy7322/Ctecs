@@ -2,7 +2,7 @@
 // Rate-limited validation for PMC Project Codes & Register Sharing Codes.
 // Deploy via: supabase functions deploy ctecs-sharing-code
 
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 20;
@@ -37,15 +37,6 @@ function checkRateLimit(clientIp: string): boolean {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { status: 200 });
-  }
-  if (req.method === "GET") {
-    return new Response(JSON.stringify({ ok: true, service: "ctecs-sharing-code" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Method not allowed" }), {
       status: 405,
@@ -71,13 +62,6 @@ Deno.serve(async (req: Request) => {
 
   try {
     const body = await req.json();
-    if (body?.action === "health" || body?.kind === "health") {
-      return new Response(JSON.stringify({ ok: true, service: "ctecs-sharing-code" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
     const kind = String(body?.kind ?? "project_code");
     const code = String(body?.code ?? "").trim().toUpperCase();
 

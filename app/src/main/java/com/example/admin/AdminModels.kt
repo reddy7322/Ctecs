@@ -200,8 +200,7 @@ data class AdminDashboardSnapshot(
     val stableTracking: ChannelTrackingSummary = ChannelTrackingSummary(channel = "stable"),
     val betaTracking: ChannelTrackingSummary = ChannelTrackingSummary(channel = "beta"),
     val installations: List<AdminInstallationRecord> = emptyList(),
-    val syncedAtIso: String? = null,
-    val statsResetAtIso: String? = null
+    val syncedAtIso: String? = null
 )
 
 data class AdminDashboardUiState(
@@ -222,7 +221,6 @@ data class AdminDashboardUiState(
     val selectedInstallationIds: Set<String> = emptySet(),
     val devicePendingDeletion: AdminInstallationRecord? = null,
     val showBulkDeleteConfirm: Boolean = false,
-    val showClearAllStatsConfirm: Boolean = false,
     val isDeletingDevices: Boolean = false,
     val deleteStatusMessage: String? = null,
     val isChangingPasscode: Boolean = false,

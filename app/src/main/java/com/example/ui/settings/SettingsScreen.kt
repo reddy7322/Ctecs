@@ -3152,7 +3152,7 @@ fun SettingsScreen(
             // 14. ALWAYS-VISIBLE APP INFORMATION
             // (NO dropdown, NO expand/collapse, permanently visible)
             // ====================================================
-            if (matchesSearch("permissions app information version build update restore default developer madhureddyainala share ctecs link official download friends colleagues", searchQuery)) {
+            if (matchesSearch("permissions app information version build update restore default developer madhureddyainala", searchQuery)) {
                 AlwaysVisibleAppInfoSection(
                     isCheckingUpdate = isCheckingUpdate,
                     availableUpdate = availableUpdate,
@@ -3330,9 +3330,6 @@ fun SettingsScreen(
                 onRequestBulkDeleteDevices = { viewModel.requestBulkDeleteAdminDevices() },
                 onDismissBulkDeleteConfirm = { viewModel.dismissBulkDeleteAdminDevicesConfirmation() },
                 onConfirmBulkDeleteDevices = { viewModel.confirmBulkDeleteAdminDevices() },
-                onRequestClearAllStats = { viewModel.requestClearAllAdminStats() },
-                onDismissClearAllStatsConfirm = { viewModel.dismissClearAllAdminStatsConfirmation() },
-                onConfirmClearAllStats = { viewModel.confirmClearAllAdminStats() },
                 initialChatMode = openAdminInChatMode,
                 adminChatUiState = adminChatUiState,
                 onRefreshAdminChat = { viewModel.refreshAdminChat() },

@@ -59,9 +59,6 @@ class OkHttpChatTransport(
 
         if (!bearerToken.isNullOrBlank()) {
             builder.header("Authorization", "Bearer $bearerToken")
-            builder.header("x-admin-session", bearerToken)
-        } else {
-            builder.header("Authorization", "Bearer $publishableKey")
         }
 
         client.newCall(builder.build()).execute().use { resp ->
@@ -312,8 +309,8 @@ class ChatRepository(
             isPendingOffline = true
         )
 
-        return when (val res = callChatEndpointRaw(payload)) {
-            is TransportOutcome.Success -> {
+        return when (val res = callChatEndpoint(payload)) {
+            is AdminResult.Success -> {
                 val msgObj = res.data.optJSONObject("message")
                 if (msgObj != null) {
                     AdminResult.Success(parseMessage(msgObj, scope.key))
@@ -321,9 +318,8 @@ class ChatRepository(
                     AdminResult.Success(pendingLocal.copy(isPendingOffline = false))
                 }
             }
-            is TransportOutcome.Unauthorized -> AdminResult.Unauthorized(res.message)
-            is TransportOutcome.ClientFailure -> AdminResult.Failure(res.message)
-            is TransportOutcome.RetryableFailure -> {
+            is AdminResult.Unauthorized -> res
+            is AdminResult.Failure -> {
                 // Queue offline cleanly for deduplicated retry when connectivity returns
                 enqueueOutbox(payload, scope.key, pendingLocal)
                 AdminResult.Success(pendingLocal)
@@ -342,19 +338,15 @@ class ChatRepository(
             val payload = wrapper.optJSONObject("payload") ?: continue
             // Refresh display name in case user updated it while offline
             payload.put("display_name", getSavedDisplayName())
-            when (callChatEndpointRaw(payload)) {
-                is TransportOutcome.Success -> {
-                    syncedCount++
-                }
-                is TransportOutcome.Unauthorized,
-                is TransportOutcome.ClientFailure -> {
-                    // Drop permanently rejected item (e.g. 400 validation / 401 / 403 / 404) so it cannot block the queue
-                }
-                is TransportOutcome.RetryableFailure -> {
-                    // Network or server still unavailable — keep this and remaining items in order
-                    remaining.addAll(items.subList(i, items.size))
-                    break
-                }
+            val res = callChatEndpoint(payload)
+            if (res is AdminResult.Success) {
+                syncedCount++
+            } else if (res is AdminResult.Unauthorized) {
+                // Drop permanently rejected item
+            } else {
+                // Network still unavailable — keep this and remaining items in order
+                remaining.addAll(items.subList(i, items.size))
+                break
             }
         }
 
@@ -796,31 +788,13 @@ class ChatRepository(
         }
     }
 
-    private sealed interface TransportOutcome {
-        data class Success(val data: JSONObject) : TransportOutcome
-        data class Unauthorized(val message: String) : TransportOutcome
-        data class RetryableFailure(val message: String) : TransportOutcome
-        data class ClientFailure(val message: String) : TransportOutcome
-    }
-
-    private fun TransportOutcome.toAdminResult(): AdminResult<JSONObject> = when (this) {
-        is TransportOutcome.Success -> AdminResult.Success(data)
-        is TransportOutcome.Unauthorized -> AdminResult.Unauthorized(message)
-        is TransportOutcome.RetryableFailure -> AdminResult.Failure(message)
-        is TransportOutcome.ClientFailure -> AdminResult.Failure(message)
-    }
-
-    private suspend fun callChatEndpointRaw(payload: JSONObject): TransportOutcome {
+    private suspend fun callChatEndpoint(payload: JSONObject): AdminResult<JSONObject> {
         val key = publishableKeyProvider().trim()
         val url = chatEndpointProvider().trim()
         if (key.isBlank() || !url.startsWith("https://")) {
-            return TransportOutcome.RetryableFailure("Chat service is currently unavailable. Please try again.")
+            return AdminResult.Failure("Chat service is currently unavailable. Please try again.")
         }
-        return executeTransportRaw(url, key, bearerToken = null, payload = payload)
-    }
-
-    private suspend fun callChatEndpoint(payload: JSONObject): AdminResult<JSONObject> {
-        return callChatEndpointRaw(payload).toAdminResult()
+        return executeTransport(url, key, bearerToken = null, payload = payload)
     }
 
     private suspend fun callAdminEndpoint(
@@ -835,38 +809,30 @@ class ChatRepository(
         if (adminToken.isBlank()) {
             return AdminResult.Unauthorized("Admin session required.")
         }
-        if (!payload.has("session_token")) {
-            payload.put("session_token", adminToken)
-        }
-        return executeTransportRaw(url, key, bearerToken = adminToken, payload = payload).toAdminResult()
+        return executeTransport(url, key, bearerToken = adminToken, payload = payload)
     }
 
-    private suspend fun executeTransportRaw(
+    private suspend fun executeTransport(
         url: String,
         publishableKey: String,
         bearerToken: String?,
         payload: JSONObject
-    ): TransportOutcome {
+    ): AdminResult<JSONObject> {
         val http = runCatching {
             transport.post(url, publishableKey, bearerToken, payload.toString())
         }.getOrElse {
-            return TransportOutcome.RetryableFailure("Unable to connect. Please try again.")
+            return AdminResult.Failure("Unable to connect. Please try again.")
         }
 
         val parsed = runCatching { JSONObject(http.body) }.getOrNull()
         val errMsg = parsed?.optNullableString("error")
         if (http.statusCode == 401 || http.statusCode == 403) {
-            return TransportOutcome.Unauthorized(errMsg ?: "Permission denied or session expired.")
+            return AdminResult.Unauthorized(errMsg ?: "Permission denied or session expired.")
         }
         if (!http.isSuccess || parsed == null || !parsed.optBoolean("ok", false)) {
-            val msg = errMsg ?: "Server error (HTTP ${http.statusCode})"
-            return if (http.statusCode == 408 || http.statusCode >= 500 || http.statusCode == 0) {
-                TransportOutcome.RetryableFailure(msg)
-            } else {
-                TransportOutcome.ClientFailure(msg)
-            }
+            return AdminResult.Failure(errMsg ?: "Server error (HTTP ${http.statusCode})")
         }
-        return TransportOutcome.Success(parsed)
+        return AdminResult.Success(parsed)
     }
 
     private suspend fun enqueueOutbox(payload: JSONObject, scope: String, preview: ChatMessage) =

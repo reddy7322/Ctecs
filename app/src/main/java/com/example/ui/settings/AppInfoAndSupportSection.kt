@@ -23,13 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,7 +48,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -66,7 +62,6 @@ import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.update.AppReleaseChannel
 import com.example.update.AppReleaseInfo
-import com.example.util.AppShareHelper
 
 /**
  * Sleek, compact, borderless Dark / Light theme selector placed directly at the top
@@ -200,7 +195,7 @@ private fun ThemeModePillButton(
  * STRICT RULES:
  * - NO dropdown, NO expand/collapse, NO chevron, NO hidden content, NO separate page.
  * - Preserves all existing App Information details (app icon, CTECS name, version & build,
- *   release channel, update checker, reset defaults, share app card, exact developer credit).
+ *   release channel, update checker, reset defaults, exact developer credit).
  */
 @Composable
 fun AlwaysVisibleAppInfoSection(
@@ -213,7 +208,6 @@ fun AlwaysVisibleAppInfoSection(
     onRequestResetDefaults: () -> Unit,
     onOpenLocationPrivacy: (() -> Unit)? = null,
     onOpenWhatsNew: (() -> Unit)? = null,
-    onShareApp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -533,17 +527,6 @@ fun AlwaysVisibleAppInfoSection(
             }
         }
 
-        // Permanent Public Share CTECS Card
-        ShareCtecsCard(
-            onShareApp = {
-                if (onShareApp != null) {
-                    onShareApp()
-                } else {
-                    AppShareHelper.shareApp(context)
-                }
-            }
-        )
-
         SmartFadeDivider(color = c.subtleSeparator)
 
         // Preserved exact Developer Credit
@@ -559,107 +542,3 @@ fun AlwaysVisibleAppInfoSection(
         )
     }
 }
-
-/**
- * Minimalist, high-contrast Share CTECS card integrated into the Settings / About App section.
- * Uses the permanent public Cloudflare Worker link (`https://ctecs.tvtel.workers.dev/`) and launches
- * the native Android Share Sheet via `Intent.ACTION_SEND` + `Intent.createChooser()`.
- */
-@Composable
-fun ShareCtecsCard(
-    onShareApp: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val c = CtecsTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val buttonScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "share_app_btn_scale"
-    )
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.secondarySurface)
-            .padding(horizontal = 14.dp, vertical = 13.dp)
-            .testTag("share_ctecs_card"),
-        verticalArrangement = Arrangement.spacedBy(11.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.accent.copy(alpha = if (c.isDark) 0.16f else 0.11f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Share,
-                    contentDescription = stringResource(R.string.share_ctecs_title),
-                    tint = c.accent,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = AppShareHelper.SHARE_CARD_TITLE,
-                    color = c.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.testTag("share_ctecs_title")
-                )
-                Text(
-                    text = AppShareHelper.SHARE_CARD_SUBTITLE,
-                    color = c.textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.5.sp,
-                    modifier = Modifier.testTag("share_ctecs_description")
-                )
-            }
-        }
-
-        Button(
-            onClick = onShareApp,
-            interactionSource = interactionSource,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = c.accent,
-                contentColor = c.onAccent
-            ),
-            elevation = ButtonDefaults.buttonElevation(
-                defaultElevation = 0.dp,
-                pressedElevation = 0.dp,
-                disabledElevation = 0.dp
-            ),
-            shape = RoundedCornerShape(11.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .scale(buttonScale)
-                .defaultMinSize(minHeight = 48.dp)
-                .testTag("share_app_button")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Share,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = AppShareHelper.SHARE_BUTTON_LABEL,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-    }
-}
-

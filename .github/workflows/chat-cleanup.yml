@@ -17,7 +17,6 @@ jobs:
   purge-expired-chats:
     name: Purge Unpinned Messages Older Than 48 Hours
     runs-on: ubuntu-latest
-    timeout-minutes: 5
 
     steps:
       - name: Run Server-Side 48-Hour Chat Retention Purge
@@ -32,7 +31,7 @@ jobs:
           fi
 
           BASE_URL="${SUPABASE_URL%/}"
-          HTTP_CODE=$(curl -sS --max-time 30 -o /tmp/chat_cleanup.json -w "%{http_code}" \
+          HTTP_CODE=$(curl -sS -o /tmp/chat_cleanup.json -w "%{http_code}" \
             -X POST "${BASE_URL}/functions/v1/ctecs-chat" \
             -H "Content-Type: application/json" \
             -H "apikey: ${SUPABASE_SECRET_KEY}" \

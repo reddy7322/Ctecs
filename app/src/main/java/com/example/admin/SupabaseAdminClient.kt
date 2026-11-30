@@ -257,20 +257,13 @@ class SupabaseAdminClient(
             }
         }
 
-        val statsResetAtIso = if (overviewJson.isNull("stats_reset_at")) {
-            null
-        } else {
-            overviewJson.optString("stats_reset_at", "").takeIf { it.isNotBlank() }
-        }
-
         return AdminResult.Success(
             AdminDashboardSnapshot(
                 stats = stats,
                 stableTracking = stableTracking,
                 betaTracking = betaTracking,
                 installations = installations,
-                syncedAtIso = overviewJson.optString("synced_at", null),
-                statsResetAtIso = statsResetAtIso
+                syncedAtIso = overviewJson.optString("synced_at", null)
             )
         )
     }
@@ -348,27 +341,6 @@ class SupabaseAdminClient(
             is AdminResult.Success -> AdminResult.Success(
                 res.data.optInt("deleted_count", cleanIds.size).coerceAtLeast(1)
             )
-        }
-    }
-
-    /**
-     * Permanently clears all historical installation statistics and device records so
-     * installation tracking starts fresh from now only.
-     */
-    suspend fun resetAllInstallations(): AdminResult<String?> {
-        val req = JSONObject().apply {
-            put("action", "reset_all_installations")
-        }
-        return when (val res = executeRequest(req, requiresSession = true)) {
-            is AdminResult.Unauthorized -> res
-            is AdminResult.Failure -> res
-            is AdminResult.Success -> {
-                val resetIso = res.data.optString(
-                    "reset_at",
-                    res.data.optString("synced_at", "")
-                ).takeIf { it.isNotBlank() }
-                AdminResult.Success(resetIso)
-            }
         }
     }
 

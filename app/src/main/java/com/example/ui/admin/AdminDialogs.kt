@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -299,34 +298,6 @@ fun AdminPasscodeDialog(
                         fontSize = 12.sp,
                         modifier = Modifier.testTag("admin_passcode_error")
                     )
-
-                    if (errorMessage.contains("locked", ignoreCase = true) ||
-                        errorMessage.contains("Too many", ignoreCase = true)
-                    ) {
-                        Surface(
-                            color = p.cardElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, p.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("admin_lockout_help_card")
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = "Forgot or need to unlock passcode?",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.5.sp,
-                                    color = p.accent
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Wait 15 minutes, or unlock instantly via your Supabase SQL Editor: SELECT public.admin_unlock_account(); or reset with SELECT public.admin_reset_passcode('NewPasscode');",
-                                    fontSize = 10.5.sp,
-                                    color = p.textMuted
-                                )
-                            }
-                        }
-                    }
                 }
 
                 Row(
@@ -1076,99 +1047,6 @@ fun AdminBulkDeleteConfirmDialog(
                         } else {
                             Text(
                                 text = "Delete $selectedCount ${if (selectedCount == 1) "Device" else "Devices"}",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun AdminClearAllStatsConfirmDialog(
-    isClearing: Boolean,
-    onDismiss: () -> Unit,
-    onConfirmClearAll: () -> Unit
-) {
-    val p = rememberAdminPalette()
-
-    Dialog(onDismissRequest = { if (!isClearing) onDismiss() }) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = p.card,
-            border = BorderStroke(1.dp, p.border),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_clear_all_stats_confirm_dialog")
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Clear All Installation Stats",
-                        tint = p.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "Clear All Installation Stats?",
-                        color = p.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Text(
-                    text = "This will permanently clear all historical installation statistics, device records, and activity counts so installation tracking starts fresh from now only (0 installations). Previous installation IDs will not automatically repopulate.",
-                    color = p.textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !isClearing,
-                        modifier = Modifier.testTag("admin_clear_all_stats_cancel_button")
-                    ) {
-                        Text("Cancel", color = p.textSecondary)
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = onConfirmClearAll,
-                        enabled = !isClearing,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = p.error,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 44.dp)
-                            .testTag("admin_clear_all_stats_confirm_button")
-                    ) {
-                        if (isClearing) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Clearing...", fontSize = 12.5.sp)
-                        } else {
-                            Text(
-                                text = "Clear All & Start From Now",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

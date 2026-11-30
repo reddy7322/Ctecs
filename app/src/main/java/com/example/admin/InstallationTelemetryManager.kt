@@ -470,14 +470,6 @@ class InstallationTelemetryManager(
         private const val KEY_PENDING_BUILTIN_UPDATER = "pending_builtin_updater_install"
         private const val KEY_PENDING_BUILTIN_UPDATER_VERSION = "pending_builtin_updater_target_version"
         private const val KEY_PENDING_BUILTIN_UPDATER_TS_MS = "pending_builtin_updater_timestamp_ms"
-        private const val KEY_STATS_EPOCH_VERSION = "stats_epoch_version"
-
-        /**
-         * Global Installation Statistics Epoch Version.
-         * Incremented to 2 when clearing all historical installation stats ("start from now only")
-         * so any legacy pre-reset pending queue or stale telemetry state is cleared cleanly.
-         */
-        const val CURRENT_STATS_EPOCH_VERSION = 2
 
         private const val HEARTBEAT_THROTTLE_MS = 15 * 60 * 1000L
         private const val BUILTIN_UPDATER_WINDOW_MS = 24 * 60 * 60 * 1000L
@@ -517,46 +509,6 @@ class InstallationTelemetryManager(
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val syncMutex = Mutex()
-
-    init {
-        ensureCurrentStatsEpoch()
-    }
-
-    @Synchronized
-    private fun ensureCurrentStatsEpoch() {
-        val storedEpoch = prefs.getInt(KEY_STATS_EPOCH_VERSION, 0)
-        if (storedEpoch >= CURRENT_STATS_EPOCH_VERSION) return
-
-        // If this is a brand-new preference file with no prior installation_id, simply stamp the epoch.
-        val hadLegacyInstallation = !prefs.getString(KEY_INSTALLATION_ID, null).isNullOrBlank() ||
-            !prefs.getString(KEY_PENDING_QUEUE, null).isNullOrBlank()
-        if (!hadLegacyInstallation) {
-            prefs.edit().putInt(KEY_STATS_EPOCH_VERSION, CURRENT_STATS_EPOCH_VERSION).commit()
-            return
-        }
-
-        // Preserve user location privacy opt-in & retention preference while resetting
-        // pre-epoch installation telemetry state so all installation stats start from now only.
-        val keepOptIn = prefs.getBoolean(KEY_LOCATION_OPT_IN, false)
-        val keepRetention = prefs.getInt(KEY_LOCATION_RETENTION_DAYS, 30).coerceIn(1, 365)
-        val nowMs = clockProvider()
-        val nowIso = formatIsoUtc(nowMs)
-        val env = runCatching { deviceEnvironmentProvider() }.getOrNull()
-        val freshId = UUID.randomUUID().toString()
-        val freshToken = generateSecureHexToken()
-
-        prefs.edit()
-            .clear()
-            .putInt(KEY_STATS_EPOCH_VERSION, CURRENT_STATS_EPOCH_VERSION)
-            .putString(KEY_INSTALLATION_ID, freshId)
-            .putString(KEY_INSTALL_TOKEN, freshToken)
-            .putString(KEY_INSTALLED_AT_ISO, nowIso)
-            .putLong(KEY_FIRST_INSTALL_TIME_MS, env?.firstInstallTimeMs ?: nowMs)
-            .putBoolean(KEY_LOCATION_OPT_IN, keepOptIn)
-            .putInt(KEY_LOCATION_RETENTION_DAYS, keepRetention)
-            .putBoolean(KEY_INSTALLATION_REVOKED, false)
-            .commit()
-    }
 
     private val _syncStatus = MutableStateFlow(TelemetrySyncStatus.IDLE)
     val syncStatus: StateFlow<TelemetrySyncStatus> = _syncStatus.asStateFlow()
@@ -599,27 +551,21 @@ class InstallationTelemetryManager(
     }
 
     /**
-     * Handles a genuine fresh application reinstall or a global stats reset ("start from now only"),
-     * generating a brand-new installation ID and setting the installation timestamp to now.
+     * Handles a genuine fresh application reinstall (where app data is newly initialized),
+     * generating a brand-new installation ID and clearing any previous tombstone.
      */
     @Synchronized
     fun resetForFreshReinstall(newFirstInstallTimeMs: Long = clockProvider()): String {
         val newId = UUID.randomUUID().toString()
         val newToken = generateSecureHexToken()
-        val nowMs = clockProvider()
-        val nowIso = formatIsoUtc(nowMs)
-        val keepOptIn = prefs.getBoolean(KEY_LOCATION_OPT_IN, false)
-        val keepRetention = prefs.getInt(KEY_LOCATION_RETENTION_DAYS, 30).coerceIn(1, 365)
+        val nowIso = formatIsoUtc(if (newFirstInstallTimeMs > 0L) newFirstInstallTimeMs else clockProvider())
 
         prefs.edit()
             .clear()
-            .putInt(KEY_STATS_EPOCH_VERSION, CURRENT_STATS_EPOCH_VERSION)
             .putString(KEY_INSTALLATION_ID, newId)
             .putString(KEY_INSTALL_TOKEN, newToken)
             .putString(KEY_INSTALLED_AT_ISO, nowIso)
-            .putLong(KEY_FIRST_INSTALL_TIME_MS, if (newFirstInstallTimeMs > 0L) newFirstInstallTimeMs else nowMs)
-            .putBoolean(KEY_LOCATION_OPT_IN, keepOptIn)
-            .putInt(KEY_LOCATION_RETENTION_DAYS, keepRetention)
+            .putLong(KEY_FIRST_INSTALL_TIME_MS, newFirstInstallTimeMs)
             .putBoolean(KEY_INSTALLATION_REVOKED, false)
             .commit()
 
@@ -676,14 +622,13 @@ class InstallationTelemetryManager(
 
         val env = deviceEnvironmentProvider()
         val newId = UUID.randomUUID().toString()
-        val nowMs = clockProvider()
-        val installedIso = formatIsoUtc(nowMs)
+        val installBaseMs = if (env.firstInstallTimeMs > 0L) env.firstInstallTimeMs else clockProvider()
+        val installedIso = formatIsoUtc(installBaseMs)
 
         prefs.edit()
-            .putInt(KEY_STATS_EPOCH_VERSION, CURRENT_STATS_EPOCH_VERSION)
             .putString(KEY_INSTALLATION_ID, newId)
             .putString(KEY_INSTALLED_AT_ISO, installedIso)
-            .putLong(KEY_FIRST_INSTALL_TIME_MS, if (env.firstInstallTimeMs > 0L) env.firstInstallTimeMs else nowMs)
+            .putLong(KEY_FIRST_INSTALL_TIME_MS, env.firstInstallTimeMs)
             .commit()
         return newId
     }
@@ -706,7 +651,9 @@ class InstallationTelemetryManager(
     fun getInstalledAtIso(): String {
         val existing = prefs.getString(KEY_INSTALLED_AT_ISO, null)
         if (!existing.isNullOrBlank()) return existing
-        val nowIso = formatIsoUtc(clockProvider())
+        val env = deviceEnvironmentProvider()
+        val baseMs = if (env.firstInstallTimeMs > 0L) env.firstInstallTimeMs else clockProvider()
+        val nowIso = formatIsoUtc(baseMs)
         prefs.edit().putString(KEY_INSTALLED_AT_ISO, nowIso).commit()
         return nowIso
     }

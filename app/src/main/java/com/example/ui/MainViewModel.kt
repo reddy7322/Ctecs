@@ -7132,90 +7132,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun requestClearAllAdminStats() {
-        if (_adminDashboardUiState.value.isDeletingDevices) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            showClearAllStatsConfirm = true,
-            deleteStatusMessage = null,
-            errorMessage = null
-        )
-    }
-
-    fun dismissClearAllAdminStatsConfirmation() {
-        if (_adminDashboardUiState.value.isDeletingDevices) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            showClearAllStatsConfirm = false
-        )
-    }
-
-    fun confirmClearAllAdminStats() {
-        if (_adminDashboardUiState.value.isDeletingDevices) return
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isDeletingDevices = true,
-                errorMessage = null,
-                deleteStatusMessage = null
-            )
-            when (val res = supabaseAdminClient.resetAllInstallations()) {
-                is com.example.admin.AdminResult.Success -> {
-                    val currentState = _adminDashboardUiState.value
-                    val currentSnap = currentState.snapshot
-                    val nowIso = res.data ?: currentSnap.syncedAtIso
-                    val zeroStats = com.example.admin.AdminOverviewStats()
-                    val zeroStable = currentSnap.stableTracking.copy(
-                        totalInstallations = 0,
-                        newInstallations = 0,
-                        activeDevices = 0,
-                        upToDateCount = 0,
-                        updateAvailableCount = 0,
-                        versionBreakdown = emptyList()
-                    )
-                    val zeroBeta = currentSnap.betaTracking.copy(
-                        totalInstallations = 0,
-                        newInstallations = 0,
-                        activeDevices = 0,
-                        upToDateCount = 0,
-                        updateAvailableCount = 0,
-                        versionBreakdown = emptyList()
-                    )
-                    _adminDashboardUiState.value = currentState.copy(
-                        isDeletingDevices = false,
-                        showClearAllStatsConfirm = false,
-                        showBulkDeleteConfirm = false,
-                        devicePendingDeletion = null,
-                        selectedDeviceDetail = null,
-                        selectedInstallationIds = emptySet(),
-                        deleteStatusMessage = "All installation statistics cleared. Tracking starts from now only.",
-                        snapshot = currentSnap.copy(
-                            stats = zeroStats,
-                            stableTracking = zeroStable,
-                            betaTracking = zeroBeta,
-                            installations = emptyList(),
-                            syncedAtIso = nowIso,
-                            statsResetAtIso = nowIso
-                        )
-                    )
-                    refreshAdminDashboard(isPullRefresh = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isDeletingDevices = false,
-                        showClearAllStatsConfirm = false,
-                        selectedDeviceDetail = null,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isDeletingDevices = false,
-                        showClearAllStatsConfirm = false,
-                        errorMessage = res.message
-                    )
-                }
-            }
-        }
-    }
-
     fun openAdminDeviceDetail(record: com.example.admin.AdminInstallationRecord) {
         _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
             selectedDeviceDetail = record,
@@ -7450,7 +7366,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 displayName = chatRepository.getSavedDisplayName(),
                                 hasEnteredChat = true,
                                 isLoading = false,
-                                errorMessage = res.message,
                                 statusNotice = null
                             )
                         }
@@ -7540,7 +7455,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _userChatUiState.update {
                             it.copy(
                                 isLoading = false,
-                                errorMessage = if (!silent) res.message else it.errorMessage,
                                 privateMessages = chatRepository.getCachedPrivateMessages(),
                                 pendingOfflineCount = chatRepository.getPendingOfflineCount()
                             )
@@ -7570,7 +7484,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _userChatUiState.update {
                             it.copy(
                                 isLoading = false,
-                                errorMessage = if (!silent) res.message else it.errorMessage,
                                 publicMessages = chatRepository.getCachedPublicMessages(),
                                 pendingOfflineCount = chatRepository.getPendingOfflineCount()
                             )
@@ -7783,7 +7696,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         refreshAdminChatUnified(silent = true)
                     }
                     is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(res.message)
+                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
                     }
                     is com.example.admin.AdminResult.Failure -> {
                         _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -7833,7 +7746,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         refreshAdminChatUnified(silent = true)
                     }
                     is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(res.message)
+                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
                     }
                     is com.example.admin.AdminResult.Failure -> {
                         _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -7888,24 +7801,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Admin Chat Management ViewModel Actions ---
 
-    private fun handleAdminChatUnauthorized(message: String) {
-        supabaseAdminClient.clearSessionLocally()
-        _adminChatUiState.update {
-            it.copy(
-                isLoading = false,
-                isSubmitting = false,
-                errorMessage = message.ifBlank { "Admin session expired. Please unlock again." }
-            )
-        }
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            sessionNotice = message.ifBlank { "Admin session expired. Please unlock again." }
-        )
-    }
-
     private fun activeAdminTokenOrNotify(): String? {
         val token = supabaseAdminClient.currentActiveSession()?.sessionToken
         if (token.isNullOrBlank()) {
-            handleAdminChatUnauthorized("Admin session expired. Please unlock again.")
+            _adminChatUiState.update {
+                it.copy(isLoading = false, isSubmitting = false, errorMessage = "Admin session expired.")
+            }
             return null
         }
         return token
@@ -7919,26 +7820,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!silent) {
                 _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
             }
-            when (val overviewRes = chatRepository.adminFetchOverview(token)) {
-                is com.example.admin.AdminResult.Success -> {
-                    val ov = overviewRes.data
-                    _adminChatUiState.update { it.copy(overview = ov) }
-                    if (ov.unreadPrivateMessages > 0) {
-                        chatNotificationManager.notifyAdminNewChatActivity(
-                            dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
-                            title = "CTECS Chat: ${ov.unreadPrivateMessages} unread",
-                            body = "Open Chat to respond."
-                        )
-                    }
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(overviewRes.message)
-                    return@launch
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    if (!silent) {
-                        _adminChatUiState.update { it.copy(errorMessage = overviewRes.message) }
-                    }
+            val overviewRes = chatRepository.adminFetchOverview(token)
+            if (overviewRes is com.example.admin.AdminResult.Success) {
+                val ov = overviewRes.data
+                _adminChatUiState.update { it.copy(overview = ov) }
+                if (ov.unreadPrivateMessages > 0) {
+                    chatNotificationManager.notifyAdminNewChatActivity(
+                        dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
+                        title = "CTECS Chat: ${ov.unreadPrivateMessages} unread",
+                        body = "Open Chat to respond."
+                    )
                 }
             }
 
@@ -7949,7 +7840,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _adminChatUiState.update {
                             it.copy(
                                 isLoading = false,
-                                errorMessage = null,
                                 selectedConversation = msgRes.data.conversation ?: selected,
                                 selectedConversationMessages = msgRes.data.messages,
                                 selectedConversationTypingUsers = msgRes.data.typingUsers
@@ -7957,7 +7847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(msgRes.message)
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
                     }
                     is com.example.admin.AdminResult.Failure -> {
                         _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
@@ -7966,32 +7856,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val latestCur = _adminChatUiState.value
-            val shouldLoadPublic =
-                navTab == com.example.chat.ChatNavTab.CHATS ||
-                    navTab == com.example.chat.ChatNavTab.PUBLIC ||
-                    latestCur.activeTab == com.example.chat.AdminChatTab.PUBLIC
-            val shouldLoadPrivate =
-                navTab == com.example.chat.ChatNavTab.CHATS ||
-                    navTab == com.example.chat.ChatNavTab.PRIVATE ||
-                    latestCur.activeTab == com.example.chat.AdminChatTab.PRIVATE
-            val shouldLoadReports = latestCur.activeTab == com.example.chat.AdminChatTab.REPORTS
-
-            if (shouldLoadPublic) {
-                when (val pubRes = chatRepository.adminFetchPublicFeed(token, latestCur.searchQuery)) {
+            if (navTab == com.example.chat.ChatNavTab.CHATS || navTab == com.example.chat.ChatNavTab.PUBLIC) {
+                when (val pubRes = chatRepository.adminFetchPublicFeed(token, cur.searchQuery)) {
                     is com.example.admin.AdminResult.Success -> {
                         _adminChatUiState.update {
                             it.copy(
                                 isLoading = false,
-                                errorMessage = null,
                                 publicMessages = pubRes.data.messages,
                                 publicTypingUsers = pubRes.data.typingUsers
                             )
                         }
                     }
                     is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(pubRes.message)
-                        return@launch
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = pubRes.message) }
                     }
                     is com.example.admin.AdminResult.Failure -> {
                         _adminChatUiState.update { it.copy(isLoading = false, errorMessage = pubRes.message) }
@@ -7999,36 +7876,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            if (shouldLoadPrivate) {
-                when (val convRes = chatRepository.adminFetchPrivateConversations(token, latestCur.filter, latestCur.searchQuery)) {
+            if (navTab == com.example.chat.ChatNavTab.CHATS || navTab == com.example.chat.ChatNavTab.PRIVATE) {
+                when (val convRes = chatRepository.adminFetchPrivateConversations(token, cur.filter, cur.searchQuery)) {
                     is com.example.admin.AdminResult.Success -> {
                         _adminChatUiState.update {
-                            it.copy(isLoading = false, errorMessage = null, privateConversations = convRes.data)
+                            it.copy(isLoading = false, privateConversations = convRes.data)
                         }
                     }
                     is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(convRes.message)
-                        return@launch
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = convRes.message) }
                     }
                     is com.example.admin.AdminResult.Failure -> {
                         _adminChatUiState.update { it.copy(isLoading = false, errorMessage = convRes.message) }
-                    }
-                }
-            }
-
-            if (shouldLoadReports) {
-                when (val repRes = chatRepository.adminFetchReports(token)) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _adminChatUiState.update {
-                            it.copy(isLoading = false, errorMessage = null, reports = repRes.data)
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(repRes.message)
-                        return@launch
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = repRes.message) }
                     }
                 }
             }
@@ -8043,7 +7902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _adminChatUiState.update { it.copy(reports = res.data) }
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8074,40 +7933,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         adminEditChatMessage(editing.scope, editing.id, newContent)
     }
 
-    fun refreshAdminChat(silent: Boolean = false) {
+    fun refreshAdminChat() {
         val token = activeAdminTokenOrNotify() ?: return
         val cur = _adminChatUiState.value
-        val hasLoadedData = when {
-            cur.selectedConversation != null -> cur.selectedConversationMessages.isNotEmpty()
-            cur.activeTab == com.example.chat.AdminChatTab.PRIVATE -> cur.privateConversations.isNotEmpty()
-            cur.activeTab == com.example.chat.AdminChatTab.PUBLIC -> cur.publicMessages.isNotEmpty()
-            cur.activeTab == com.example.chat.AdminChatTab.REPORTS -> cur.reports.isNotEmpty()
-            else -> false
-        }
         viewModelScope.launch {
-            if (!silent && !hasLoadedData) {
-                _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
-            }
-            when (val overviewRes = chatRepository.adminFetchOverview(token)) {
-                is com.example.admin.AdminResult.Success -> {
-                    val ov = overviewRes.data
-                    _adminChatUiState.update { it.copy(overview = ov) }
-                    if (ov.unreadPrivateMessages > 0) {
-                        chatNotificationManager.notifyAdminNewChatActivity(
-                            dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
-                            title = "CTECS Chat: ${ov.unreadPrivateMessages} unread private message(s)",
-                            body = "Open Chat to respond."
-                        )
-                    }
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(overviewRes.message)
-                    return@launch
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    if (!silent) {
-                        _adminChatUiState.update { it.copy(errorMessage = overviewRes.message) }
-                    }
+            _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val overviewRes = chatRepository.adminFetchOverview(token)
+            if (overviewRes is com.example.admin.AdminResult.Success) {
+                val ov = overviewRes.data
+                _adminChatUiState.update { it.copy(overview = ov) }
+                if (ov.unreadPrivateMessages > 0) {
+                    chatNotificationManager.notifyAdminNewChatActivity(
+                        dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
+                        title = "CTECS Chat: ${ov.unreadPrivateMessages} unread private message(s)",
+                        body = "Open Chat to respond."
+                    )
                 }
             }
 
@@ -8118,7 +7958,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _adminChatUiState.update {
                             it.copy(
                                 isLoading = false,
-                                errorMessage = null,
                                 selectedConversation = msgRes.data.conversation ?: selected,
                                 selectedConversationMessages = msgRes.data.messages,
                                 selectedConversationTypingUsers = msgRes.data.typingUsers
@@ -8126,7 +7965,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is com.example.admin.AdminResult.Unauthorized -> {
-                        handleAdminChatUnauthorized(msgRes.message)
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
                     }
                     is com.example.admin.AdminResult.Failure -> {
                         _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
@@ -8140,11 +7979,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     when (val res = chatRepository.adminFetchPrivateConversations(token, cur.filter, cur.searchQuery)) {
                         is com.example.admin.AdminResult.Success -> {
                             _adminChatUiState.update {
-                                it.copy(isLoading = false, errorMessage = null, privateConversations = res.data)
+                                it.copy(isLoading = false, privateConversations = res.data)
                             }
                         }
                         is com.example.admin.AdminResult.Unauthorized -> {
-                            handleAdminChatUnauthorized(res.message)
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
                         }
                         is com.example.admin.AdminResult.Failure -> {
                             _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
@@ -8157,14 +7996,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _adminChatUiState.update {
                                 it.copy(
                                     isLoading = false,
-                                    errorMessage = null,
                                     publicMessages = res.data.messages,
                                     publicTypingUsers = res.data.typingUsers
                                 )
                             }
                         }
                         is com.example.admin.AdminResult.Unauthorized -> {
-                            handleAdminChatUnauthorized(res.message)
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
                         }
                         is com.example.admin.AdminResult.Failure -> {
                             _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
@@ -8175,11 +8013,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     when (val res = chatRepository.adminFetchReports(token)) {
                         is com.example.admin.AdminResult.Success -> {
                             _adminChatUiState.update {
-                                it.copy(isLoading = false, errorMessage = null, reports = res.data)
+                                it.copy(isLoading = false, reports = res.data)
                             }
                         }
                         is com.example.admin.AdminResult.Unauthorized -> {
-                            handleAdminChatUnauthorized(res.message)
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
                         }
                         is com.example.admin.AdminResult.Failure -> {
                             _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
@@ -8262,7 +8100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshAdminChatUnified(silent = true)
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
@@ -8304,7 +8142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshAdminChatUnified(silent = true)
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
@@ -8319,9 +8157,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = chatRepository.adminEditMessage(token, scope, messageId, newContent)) {
                 is com.example.admin.AdminResult.Success -> {
                     refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8337,9 +8176,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is com.example.admin.AdminResult.Success -> {
                     _adminChatUiState.update { it.copy(statusNotice = "Deleted") }
                     refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8357,9 +8197,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(statusNotice = if (isPinned) "Pinned" else "Unpinned")
                     }
                     refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8380,9 +8221,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cur.copy(selectedConversation = updatedSelected)
                     }
                     refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8404,9 +8246,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8422,9 +8265,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is com.example.admin.AdminResult.Success -> {
                     _adminChatUiState.update { it.copy(statusNotice = "Cleared") }
                     refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }
@@ -8443,7 +8287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshAdminChatUnified(silent = true)
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
-                    handleAdminChatUnauthorized(res.message)
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
                 }
                 is com.example.admin.AdminResult.Failure -> {
                     _adminChatUiState.update { it.copy(errorMessage = res.message) }

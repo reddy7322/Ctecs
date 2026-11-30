@@ -8,8 +8,4 @@
     <string name="widget_minimap_desc">Live KMZ/KML alignment Mini Map with current GPS position, direction, chainage, and speed.</string>
     <string name="widget_dashboard_title">CTECS Highway Dashboard</string>
     <string name="widget_dashboard_desc">Digital chainage, automotive speed readout, LHS/RHS, Next KM marker, location, and optional Mini Map.</string>
-    <string name="share_ctecs_title">Share CTECS</string>
-    <string name="share_ctecs_description">Help others discover CTECS. Share the official app link with friends and colleagues.</string>
-    <string name="share_app_button">Share App</string>
-    <string name="share_ctecs_message_headline">CTECS – Highway Timestamp Camera &amp; Survey App</string>
 </resources>
