@@ -3,7 +3,6 @@ package com.example.geo
 import com.example.model.CenterlineOffsetZone
 import com.example.model.Chainage
 import com.example.model.ChainageMatchResult
-import com.example.model.ChainageSource
 import com.example.model.GeoPoint
 import com.example.model.MatchConfidence
 import com.example.model.ParallelCenterlineOffset
@@ -113,20 +112,8 @@ object ChainageMatcher {
         val chainageMetres: Long
     )
 
-    private const val MAX_GEOMETRY_CACHE_ENTRIES = 16
-
-    // Thread-safe bounded spatial geometry cache keyed by alignment geometry signature
+    // Thread-safe spatial geometry cache keyed by alignment geometry signature
     private val geometryCache = ConcurrentHashMap<String, CachedAlignmentGeometry>()
-
-    fun clearGeometryCache() {
-        geometryCache.clear()
-    }
-
-    fun trimGeometryCache(level: Int = android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE || geometryCache.size > MAX_GEOMETRY_CACHE_ENTRIES) {
-            geometryCache.clear()
-        }
-    }
 
     /**
      * Retrieves or calculates cached geometry for the alignment.
@@ -313,9 +300,6 @@ object ChainageMatcher {
             mappedMarkers = mapped
         )
 
-        if (geometryCache.size >= MAX_GEOMETRY_CACHE_ENTRIES) {
-            geometryCache.keys.firstOrNull()?.let { geometryCache.remove(it) }
-        }
         geometryCache[cacheKey] = cached
         return cached
     }
@@ -335,21 +319,14 @@ object ChainageMatcher {
         if (clampedDist <= 0.0) return pts.first()
         if (clampedDist >= cached.totalLengthM) return pts.last()
 
-        // O(log N) binary search over monotonic cumulativeDistances
-        var low = 0
-        var high = cached.segmentCount - 1
+        // Binary search or linear scan over cumulativeDistances
         var segIdx = 0
-        while (low <= high) {
-            val mid = (low + high) ushr 1
-            val segStart = cached.cumulativeDistances[mid]
-            val segEnd = cached.cumulativeDistances[mid + 1]
-            when {
-                clampedDist < segStart -> high = mid - 1
-                clampedDist > segEnd -> low = mid + 1
-                else -> {
-                    segIdx = mid
-                    break
-                }
+        for (i in 0 until cached.segmentCount) {
+            val segStart = cached.cumulativeDistances[i]
+            val segEnd = cached.cumulativeDistances[i + 1]
+            if (clampedDist in segStart..segEnd) {
+                segIdx = i
+                break
             }
         }
         val segLen = cached.segmentLengths[segIdx]
@@ -609,24 +586,17 @@ object ChainageMatcher {
                     bracketingInfo = "Post-end: Extrapolated from ${last.marker.label}"
                     referenceStatus = "Extrapolated (Post-End)"
                 } else {
-                    var low = 0
-                    var high = mappedMarkers.size - 2
-                    var bracketIdx = 0
-                    while (low <= high) {
-                        val mid = (low + high) ushr 1
-                        val curr = mappedMarkers[mid]
-                        val next = mappedMarkers[mid + 1]
-                        when {
-                            bestDistanceAlongM < curr.distanceAlongAlignmentM -> high = mid - 1
-                            bestDistanceAlongM > next.distanceAlongAlignmentM -> low = mid + 1
-                            else -> {
-                                bracketIdx = mid
-                                break
-                            }
+                    var mA = first
+                    var mB = last
+                    for (k in 0 until mappedMarkers.size - 1) {
+                        val curr = mappedMarkers[k]
+                        val next = mappedMarkers[k + 1]
+                        if (bestDistanceAlongM in curr.distanceAlongAlignmentM..next.distanceAlongAlignmentM) {
+                            mA = curr
+                            mB = next
+                            break
                         }
                     }
-                    val mA = mappedMarkers[bracketIdx]
-                    val mB = mappedMarkers[bracketIdx + 1]
 
                     val spanDistanceM = mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM
                     val fraction = if (spanDistanceM > 0.01) {
@@ -863,7 +833,6 @@ object ChainageMatcher {
                 matchedAlignmentId = bestAlignment.alignmentId,
                 matchedAlignmentName = bestAlignment.alignmentName,
                 detectedSide = detectedSide,
-                source = ChainageSource.KMZ,
                 timestamp = effectiveFixTimeMs,
                 matchedSegmentIndex = bestSegIdx,
                 matchedSegmentLengthM = segLength,
@@ -1076,7 +1045,6 @@ object ChainageMatcher {
             confidence = confidence,
             statusMessage = String.format(Locale.US, "Direct Marker Match (±%.1fm)", dist),
             isManual = false,
-            source = ChainageSource.KMZ,
             nearestReferenceMarkerLabel = nearest.label,
             sourceKmzReferenceStatus = "Direct Marker Match"
         )

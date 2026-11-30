@@ -16,20 +16,7 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 60;
-const MAX_RATE_LIMIT_ENTRIES = 10_000;
 const ipHits = new Map<string, { count: number; resetAt: number }>();
-
-function pruneRateLimitMap(now: number) {
-  if (ipHits.size <= MAX_RATE_LIMIT_ENTRIES / 2) return;
-  for (const [k, v] of ipHits) {
-    if (now >= v.resetAt) ipHits.delete(k);
-  }
-  while (ipHits.size >= MAX_RATE_LIMIT_ENTRIES) {
-    const oldestKey = ipHits.keys().next().value;
-    if (oldestKey === undefined) break;
-    ipHits.delete(oldestKey);
-  }
-}
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -43,7 +30,6 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 
 function checkRateLimit(clientIp: string): boolean {
   const now = Date.now();
-  pruneRateLimitMap(now);
   const entry = ipHits.get(clientIp);
   if (!entry || now >= entry.resetAt) {
     ipHits.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -147,8 +133,7 @@ Deno.serve(async (req: Request) => {
   try {
     serviceBundle = getServiceClient();
   } catch (err) {
-    console.error("[ctecs-telemetry] service client init failed:", err);
-    return jsonResponse({ ok: false, error: "Service configuration unavailable" }, 503);
+    return jsonResponse({ ok: false, error: String(err) }, 503);
   }
 
   const { client, serviceKey } = serviceBundle;
@@ -213,8 +198,7 @@ Deno.serve(async (req: Request) => {
     );
 
     if (upsertErr) {
-      console.error("[ctecs-telemetry] release channel upsert error:", upsertErr);
-      return jsonResponse({ ok: false, error: "Unable to publish release channel metadata" }, 500);
+      return jsonResponse({ ok: false, error: upsertErr.message }, 500);
     }
 
     return jsonResponse({
@@ -254,8 +238,7 @@ Deno.serve(async (req: Request) => {
     .maybeSingle();
 
   if (lookupErr) {
-    console.error("[ctecs-telemetry] installation lookup error:", lookupErr);
-    return jsonResponse({ ok: false, error: "Unable to verify installation" }, 500);
+    return jsonResponse({ ok: false, error: lookupErr.message }, 500);
   }
 
   if (
@@ -280,8 +263,7 @@ Deno.serve(async (req: Request) => {
       .eq("installation_id", installationId);
 
     if (delErr) {
-      console.error("[ctecs-telemetry] delete location error:", delErr);
-      return jsonResponse({ ok: false, error: "Unable to delete location data" }, 500);
+      return jsonResponse({ ok: false, error: delErr.message }, 500);
     }
 
     const eventId = UUID_REGEX.test(String(body.event_id ?? ""))
@@ -392,8 +374,7 @@ Deno.serve(async (req: Request) => {
       .upsert(installRow, { onConflict: "installation_id" });
 
     if (installErr) {
-      console.error("[ctecs-telemetry] installation upsert error:", installErr);
-      return jsonResponse({ ok: false, error: "Unable to sync installation record" }, 500);
+      return jsonResponse({ ok: false, error: installErr.message }, 500);
     }
 
     const manufacturer = sanitizeText(body.device_manufacturer, "Unknown", 80);
@@ -418,8 +399,7 @@ Deno.serve(async (req: Request) => {
       );
 
     if (deviceErr) {
-      console.error("[ctecs-telemetry] device info upsert error:", deviceErr);
-      return jsonResponse({ ok: false, error: "Unable to sync device details" }, 500);
+      return jsonResponse({ ok: false, error: deviceErr.message }, 500);
     }
 
     const eventId = UUID_REGEX.test(String(body.event_id ?? ""))

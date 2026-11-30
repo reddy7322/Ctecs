@@ -41,7 +41,7 @@ interface TelemetryTransport {
 }
 
 class OkHttpTelemetryTransport(
-    private val client: OkHttpClient = com.example.network.CtecsHttpClient.newBuilder()
+    private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

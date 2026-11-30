@@ -446,7 +446,7 @@ object KmzParser {
         }
 
         // Strip UTF-8 BOM if stream was passed directly to parseKmlStream
-        val bomStripped = if (rawBytes.size >= 3 &&
+        val cleanBytes = if (rawBytes.size >= 3 &&
             rawBytes[0] == 0xEF.toByte() &&
             rawBytes[1] == 0xBB.toByte() &&
             rawBytes[2] == 0xBF.toByte()
@@ -454,22 +454,6 @@ object KmzParser {
             rawBytes.copyOfRange(3, rawBytes.size)
         } else {
             rawBytes
-        }
-
-        // Skip leading ASCII whitespace before <?xml / <kml to prevent XML prolog parse failures
-        var firstContentOffset = 0
-        while (firstContentOffset < bomStripped.size) {
-            val b = bomStripped[firstContentOffset].toInt() and 0xFF
-            if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
-                firstContentOffset++
-            } else {
-                break
-            }
-        }
-        val cleanBytes = if (firstContentOffset > 0) {
-            bomStripped.copyOfRange(firstContentOffset, bomStripped.size)
-        } else {
-            bomStripped
         }
 
         if (cleanBytes.isEmpty()) {

@@ -863,14 +863,16 @@ class ChainageDropPreventionAndHomeRefreshTest {
             "<Placemark><name>$km+000</name><Point><coordinates>$baseLng,$lat,240</coordinates></Point></Placemark>"
         }
         kmlFile.writeText(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-                "<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n" +
-                "  <Document>\n" +
-                "    <name>NH-58 130-175</name>\n" +
-                "    <Placemark><name>Mainline</name><LineString><coordinates>$coords</coordinates></LineString></Placemark>\n" +
-                placemarks.prependIndent("    ") + "\n" +
-                "  </Document>\n" +
-                "</kml>"
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <kml xmlns="http://www.opengis.net/kml/2.2">
+              <Document>
+                <name>NH-58 130-175</name>
+                <Placemark><name>Mainline</name><LineString><coordinates>$coords</coordinates></LineString></Placemark>
+                $placemarks
+              </Document>
+            </kml>
+            """.trimIndent()
         )
 
         val routeId = "nh58-refresh-171"

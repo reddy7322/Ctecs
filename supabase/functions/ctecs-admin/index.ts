@@ -19,23 +19,7 @@ const MAX_LOGIN_HITS_PER_WINDOW = 15;
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const MAX_RATE_LIMIT_ENTRIES = 10_000;
 const loginHits = new Map<string, { count: number; resetAt: number }>();
-
-function pruneRateLimitMap(
-  map: Map<string, { count: number; resetAt: number }>,
-  now: number
-) {
-  if (map.size <= MAX_RATE_LIMIT_ENTRIES / 2) return;
-  for (const [k, v] of map) {
-    if (now >= v.resetAt) map.delete(k);
-  }
-  while (map.size >= MAX_RATE_LIMIT_ENTRIES) {
-    const oldestKey = map.keys().next().value;
-    if (oldestKey === undefined) break;
-    map.delete(oldestKey);
-  }
-}
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -49,7 +33,6 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 
 function checkLoginRateLimit(clientIp: string): boolean {
   const now = Date.now();
-  pruneRateLimitMap(loginHits, now);
   const entry = loginHits.get(clientIp);
   if (!entry || now >= entry.resetAt) {
     loginHits.set(clientIp, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
@@ -329,8 +312,7 @@ Deno.serve(async (req: Request) => {
   try {
     client = getServiceClient();
   } catch (err) {
-    console.error("[ctecs-admin] service client init failed:", err);
-    return jsonResponse({ ok: false, error: "Service configuration unavailable" }, 503);
+    return jsonResponse({ ok: false, error: String(err) }, 503);
   }
 
   const now = Date.now();
@@ -356,8 +338,7 @@ Deno.serve(async (req: Request) => {
     try {
       adminAccount = await ensureBootstrapAdminAccount(client);
     } catch (err) {
-      console.error("[ctecs-admin] bootstrap account error:", err);
-      return jsonResponse({ ok: false, error: "Authentication service temporarily unavailable" }, 503);
+      return jsonResponse({ ok: false, error: String(err) }, 503);
     }
 
     if (
@@ -417,8 +398,7 @@ Deno.serve(async (req: Request) => {
     });
 
     if (sessionErr) {
-      console.error("[ctecs-admin] session insert error:", sessionErr);
-      return jsonResponse({ ok: false, error: "Unable to create admin session" }, 500);
+      return jsonResponse({ ok: false, error: sessionErr.message }, 500);
     }
 
     return jsonResponse({
@@ -513,8 +493,7 @@ Deno.serve(async (req: Request) => {
       .eq("id", authCheck.adminId);
 
     if (updateErr) {
-      console.error("[ctecs-admin] passcode update error:", updateErr);
-      return jsonResponse({ ok: false, error: "Unable to update administrator passcode" }, 500);
+      return jsonResponse({ ok: false, error: updateErr.message }, 500);
     }
 
     await client
@@ -556,8 +535,7 @@ Deno.serve(async (req: Request) => {
       ]);
 
     if (instErr) {
-      console.error("[ctecs-admin] overview query error:", instErr);
-      return jsonResponse({ ok: false, error: "Unable to load dashboard overview" }, 500);
+      return jsonResponse({ ok: false, error: instErr.message }, 500);
     }
 
     const allInstalls = installations ?? [];
@@ -706,8 +684,7 @@ Deno.serve(async (req: Request) => {
 
     const { data, error } = await query;
     if (error) {
-      console.error("[ctecs-admin] installations query error:", error);
-      return jsonResponse({ ok: false, error: "Unable to load installation records" }, 500);
+      return jsonResponse({ ok: false, error: error.message }, 500);
     }
 
     const mapped = (data ?? [])
@@ -885,8 +862,7 @@ Deno.serve(async (req: Request) => {
       .eq("installation_id", installationId);
 
     if (delErr) {
-      console.error("[ctecs-admin] delete location error:", delErr);
-      return jsonResponse({ ok: false, error: "Unable to remove device location" }, 500);
+      return jsonResponse({ ok: false, error: delErr.message }, 500);
     }
 
     return jsonResponse({
@@ -1108,10 +1084,7 @@ Deno.serve(async (req: Request) => {
       chatFetchTyping("public", null, "admin:public").catch(() => []),
     ]);
 
-    if (error) {
-      console.error("[ctecs-admin] chat public messages error:", error);
-      return jsonResponse({ ok: false, error: "Unable to load public messages" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     const hydrated = [];
     for (const m of messages ?? []) {
       if (search) {
@@ -1175,10 +1148,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (error || !inserted) {
-      if (error) console.error("[ctecs-admin] post announcement error:", error);
-      return jsonResponse({ ok: false, error: "Failed to post announcement" }, 500);
-    }
+    if (error || !inserted) return jsonResponse({ ok: false, error: error?.message ?? "Failed to post" }, 500);
     await client.from("chat_typing_status").delete().eq("typer_key", "admin:public").catch(() => {});
     const uploaded = await chatUploadOptionalAttachment("public", String(inserted.id), expiresAtIso, body.attachment);
     return jsonResponse({
@@ -1200,10 +1170,7 @@ Deno.serve(async (req: Request) => {
       .order("last_message_at", { ascending: false })
       .limit(200);
 
-    if (error) {
-      console.error("[ctecs-admin] private conversations query error:", error);
-      return jsonResponse({ ok: false, error: "Unable to load conversations" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
 
     const filtered = (convs ?? []).filter((c) => {
       if (filter === "unread" && Number(c.unread_by_admin ?? 0) <= 0) return false;
@@ -1249,10 +1216,7 @@ Deno.serve(async (req: Request) => {
       chatFetchTyping("private", conversationId, `admin:${conversationId}`).catch(() => []),
     ]);
 
-    if (error || !conv) {
-      if (error) console.error("[ctecs-admin] private messages query error:", error);
-      return jsonResponse({ ok: false, error: "Conversation not found" }, 404);
-    }
+    if (error || !conv) return jsonResponse({ ok: false, error: error?.message ?? "Conversation not found" }, 404);
 
     if (Number(conv.unread_by_admin ?? 0) > 0) {
       await client
@@ -1339,10 +1303,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (insErr || !inserted) {
-      if (insErr) console.error("[ctecs-admin] reply private error:", insErr);
-      return jsonResponse({ ok: false, error: "Failed to send reply" }, 500);
-    }
+    if (insErr || !inserted) return jsonResponse({ ok: false, error: insErr?.message ?? "Failed to reply" }, 500);
     await client.from("chat_typing_status").delete().eq("typer_key", `admin:${conversationId}`).catch(() => {});
     const uploaded = await chatUploadOptionalAttachment("private", String(inserted.id), expiresAtIso, body.attachment);
 
@@ -1382,10 +1343,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (error) {
-      console.error("[ctecs-admin] edit message error:", error);
-      return jsonResponse({ ok: false, error: "Unable to edit message" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     return jsonResponse({ ok: true, message: updated, synced_at: nowIso });
   }
 
@@ -1408,10 +1366,7 @@ Deno.serve(async (req: Request) => {
 
     const table = scope === "private" ? "chat_private_messages" : "chat_public_messages";
     const { error } = await client.from(table).delete().eq("id", messageId);
-    if (error) {
-      console.error("[ctecs-admin] delete message error:", error);
-      return jsonResponse({ ok: false, error: "Unable to delete message" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     return jsonResponse({ ok: true, deleted: true, message_id: messageId, synced_at: nowIso });
   }
 
@@ -1435,10 +1390,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (error) {
-      console.error("[ctecs-admin] toggle pin error:", error);
-      return jsonResponse({ ok: false, error: "Unable to update pin state" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     // If unpinned and original 48h expiry already passed, purge immediately
     if (!pinned) {
       await runChatPurge().catch(() => {});
@@ -1467,10 +1419,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (error) {
-      console.error("[ctecs-admin] update conversation error:", error);
-      return jsonResponse({ ok: false, error: "Unable to update conversation" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     // If conversation was unpinned, immediately purge any messages whose original 48h expiry passed
     if (body.is_pinned === false) {
       await runChatPurge().catch(() => {});
@@ -1505,10 +1454,7 @@ Deno.serve(async (req: Request) => {
       .from("chat_private_conversations")
       .delete()
       .eq("id", conversationId);
-    if (error) {
-      console.error("[ctecs-admin] delete conversation error:", error);
-      return jsonResponse({ ok: false, error: "Unable to delete conversation" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     return jsonResponse({ ok: true, deleted: true, conversation_id: conversationId, synced_at: nowIso });
   }
 
@@ -1579,10 +1525,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .order("created_at", { ascending: false })
       .limit(100);
-    if (error) {
-      console.error("[ctecs-admin] chat reports error:", error);
-      return jsonResponse({ ok: false, error: "Unable to load chat reports" }, 500);
-    }
+    if (error) return jsonResponse({ ok: false, error: error.message }, 500);
     return jsonResponse({ ok: true, reports: reports ?? [], synced_at: nowIso });
   }
 

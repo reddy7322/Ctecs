@@ -37,10 +37,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -253,44 +249,21 @@ fun WhatsNewDialog(
     versionName: String,
     features: List<WhatsNewFeature>,
     onDismiss: () -> Unit,
-    channel: com.example.update.AppReleaseChannel = com.example.update.AppReleaseChannel.current(),
-    releaseDate: String? = null
+    channel: com.example.update.AppReleaseChannel = com.example.update.AppReleaseChannel.current()
 ) {
     val dialogColors = rememberDialogColors()
     val c = CtecsTheme.colors
     val isBetaChannel = channel == com.example.update.AppReleaseChannel.BETA ||
         versionName.contains("beta", ignoreCase = true)
-    val resolvedChannel = if (isBetaChannel) {
-        com.example.update.AppReleaseChannel.BETA
-    } else {
-        com.example.update.AppReleaseChannel.STABLE
-    }
     val channelBadgeColor = if (isBetaChannel) c.warning else c.accent
     val channelTitle = if (isBetaChannel) "What's New – Beta Update" else "What's New – Stable Update"
-    val channelHeader = if (isBetaChannel) "CTECS Beta – Latest Release" else "CTECS Stable – Latest Release"
-    val effectiveDate = releaseDate?.takeIf { it.isNotBlank() }
-        ?: com.example.update.WhatsNewManager.getLatestReleaseDateForChannel(resolvedChannel)
 
-    val sourceFeatures = if (features.isNotEmpty()) {
-        features
-    } else {
-        com.example.update.WhatsNewManager.getLatestFeaturesForChannel(resolvedChannel)
-    }
-
-    val displayFeatures = sourceFeatures.map { feature ->
+    val displayFeatures = com.example.update.WhatsNewManager.SIMPLIFIED_FEATURES.map { feature ->
         feature.copy(
             title = com.example.update.ReleaseNotesSanitizer.sanitize(feature.title, fallback = feature.title),
             description = if (feature.description.isBlank()) "" else com.example.update.ReleaseNotesSanitizer.sanitize(feature.description, fallback = "")
         )
-    }.filter { it.title.isNotBlank() }
-
-    val previousReleases = remember(resolvedChannel, versionName) {
-        com.example.update.WhatsNewManager.getPreviousReleasesForChannel(
-            channel = resolvedChannel,
-            excludeVersionName = versionName
-        )
     }
-    var showPreviousReleases by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -321,15 +294,7 @@ fun WhatsNewDialog(
                     fontSize = 18.sp,
                     color = dialogColors.titleColor
                 )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = channelHeader,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                    color = channelBadgeColor,
-                    modifier = Modifier.testTag("whats_new_channel_header")
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -347,11 +312,10 @@ fun WhatsNewDialog(
                         )
                     }
                     Text(
-                        text = "Version $versionName • $effectiveDate",
-                        fontSize = 11.5.sp,
+                        text = "Version $versionName",
+                        fontSize = 12.sp,
                         color = dialogColors.textSecondaryColor,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.testTag("whats_new_version_date")
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -365,61 +329,6 @@ fun WhatsNewDialog(
             ) {
                 displayFeatures.forEach { feature ->
                     WhatsNewSimplifiedRow(feature = feature, dialogColors = dialogColors)
-                }
-
-                if (previousReleases.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    TextButton(
-                        onClick = { showPreviousReleases = !showPreviousReleases },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("whats_new_previous_releases_toggle")
-                    ) {
-                        Text(
-                            text = if (showPreviousReleases) "Hide Previous Releases" else "Previous Releases (${previousReleases.size})",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = channelBadgeColor
-                        )
-                    }
-                    if (showPreviousReleases) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("whats_new_previous_releases_list"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            previousReleases.forEach { entry ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = dialogColors.surfaceColor,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "v${entry.versionName} • ${entry.releaseDate}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = dialogColors.titleColor
-                                        )
-                                        entry.highlights.forEach { h ->
-                                            val cleanTitle = com.example.update.ReleaseNotesSanitizer.sanitize(h.title, fallback = h.title)
-                                            val cleanDesc = if (h.description.isBlank()) "" else com.example.update.ReleaseNotesSanitizer.sanitize(h.description, fallback = "")
-                                            Text(
-                                                text = if (cleanDesc.isNotBlank()) "• $cleanTitle: $cleanDesc" else "• $cleanTitle",
-                                                fontSize = 11.5.sp,
-                                                color = dialogColors.textSecondaryColor,
-                                                lineHeight = 15.sp
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         },

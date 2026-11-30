@@ -60,20 +60,7 @@ function isReservedAdminName(name: string): boolean {
 
 const SPAM_WINDOW_MS = 60_000;
 const MAX_MESSAGES_PER_MINUTE = 15;
-const MAX_RATE_LIMIT_ENTRIES = 10_000;
 const userSendHits = new Map<string, { count: number; resetAt: number }>();
-
-function pruneSpamMap(now: number) {
-  if (userSendHits.size <= MAX_RATE_LIMIT_ENTRIES / 2) return;
-  for (const [k, v] of userSendHits) {
-    if (now >= v.resetAt) userSendHits.delete(k);
-  }
-  while (userSendHits.size >= MAX_RATE_LIMIT_ENTRIES) {
-    const oldestKey = userSendHits.keys().next().value;
-    if (oldestKey === undefined) break;
-    userSendHits.delete(oldestKey);
-  }
-}
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -87,7 +74,6 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 
 function checkSpamLimit(userKey: string): boolean {
   const now = Date.now();
-  pruneSpamMap(now);
   const entry = userSendHits.get(userKey);
   if (!entry || now >= entry.resetAt) {
     userSendHits.set(userKey, { count: 1, resetAt: now + SPAM_WINDOW_MS });
@@ -332,8 +318,7 @@ async function verifyOrRegisterUser(
     .maybeSingle();
 
   if (error) {
-    console.error("[ctecs-chat] user lookup error:", error);
-    return { ok: false, response: jsonResponse({ ok: false, error: "Unable to verify chat identity" }, 500) };
+    return { ok: false, response: jsonResponse({ ok: false, error: error.message }, 500) };
   }
 
   if (existing) {
@@ -409,10 +394,9 @@ async function verifyOrRegisterUser(
     .single();
 
   if (createErr || !created) {
-    if (createErr) console.error("[ctecs-chat] create chat user error:", createErr);
     return {
       ok: false,
-      response: jsonResponse({ ok: false, error: "Failed to create chat profile" }, 500),
+      response: jsonResponse({ ok: false, error: createErr?.message ?? "Failed to create chat user" }, 500),
     };
   }
 
@@ -443,8 +427,7 @@ Deno.serve(async (req: Request) => {
   try {
     bundle = getServiceClient();
   } catch (err) {
-    console.error("[ctecs-chat] service client init error:", err);
-    return jsonResponse({ ok: false, error: "Service configuration unavailable" }, 503);
+    return jsonResponse({ ok: false, error: String(err) }, 503);
   }
 
   const { client, serviceKey } = bundle;
@@ -477,8 +460,7 @@ Deno.serve(async (req: Request) => {
       const cleanupResult = await runPurgeAndStorageCleanup(client);
       return jsonResponse({ ok: true, cleanup: cleanupResult });
     } catch (err) {
-      console.error("[ctecs-chat] scheduled cleanup error:", err);
-      return jsonResponse({ ok: false, error: "Scheduled cleanup failed" }, 500);
+      return jsonResponse({ ok: false, error: String(err) }, 500);
     }
   }
 
@@ -586,8 +568,7 @@ Deno.serve(async (req: Request) => {
     ]);
 
     if (error) {
-      console.error("[ctecs-chat] get public messages error:", error);
-      return jsonResponse({ ok: false, error: "Unable to load public messages" }, 500);
+      return jsonResponse({ ok: false, error: error.message }, 500);
     }
 
     const hydrated = [];
@@ -675,8 +656,7 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (insErr || !inserted) {
-      if (insErr) console.error("[ctecs-chat] send public message error:", insErr);
-      return jsonResponse({ ok: false, error: "Failed to send message" }, 500);
+      return jsonResponse({ ok: false, error: insErr?.message ?? "Failed to send message" }, 500);
     }
 
     await client
@@ -729,10 +709,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (updErr) {
-      console.error("[ctecs-chat] edit public message error:", updErr);
-      return jsonResponse({ ok: false, error: "Unable to edit message" }, 500);
-    }
+    if (updErr) return jsonResponse({ ok: false, error: updErr.message }, 500);
     return jsonResponse({ ok: true, message: updated, synced_at: nowIso });
   }
 
@@ -774,10 +751,7 @@ Deno.serve(async (req: Request) => {
       })
       .eq("id", messageId);
 
-    if (delErr) {
-      console.error("[ctecs-chat] delete public message error:", delErr);
-      return jsonResponse({ ok: false, error: "Unable to delete message" }, 500);
-    }
+    if (delErr) return jsonResponse({ ok: false, error: delErr.message }, 500);
     return jsonResponse({ ok: true, deleted: true, message_id: messageId, synced_at: nowIso });
   }
 
@@ -802,10 +776,7 @@ Deno.serve(async (req: Request) => {
       { onConflict: "message_id,reporter_installation_id", ignoreDuplicates: true }
     );
 
-    if (repErr) {
-      console.error("[ctecs-chat] report message error:", repErr);
-      return jsonResponse({ ok: false, error: "Unable to submit report" }, 500);
-    }
+    if (repErr) return jsonResponse({ ok: false, error: repErr.message }, 500);
     return jsonResponse({ ok: true, reported: true, synced_at: nowIso });
   }
 
@@ -818,10 +789,7 @@ Deno.serve(async (req: Request) => {
       .eq("user_installation_id", installationId)
       .maybeSingle();
 
-    if (convErr) {
-      console.error("[ctecs-chat] get private conversation error:", convErr);
-      return jsonResponse({ ok: false, error: "Unable to load conversation" }, 500);
-    }
+    if (convErr) return jsonResponse({ ok: false, error: convErr.message }, 500);
 
     if (!conv) {
       return jsonResponse({
@@ -871,10 +839,7 @@ Deno.serve(async (req: Request) => {
       msgQuery,
       fetchActiveTypingUsers(client, "private", String(conv.id), `user:${installationId}`).catch(() => []),
     ]);
-    if (msgErr) {
-      console.error("[ctecs-chat] get private messages error:", msgErr);
-      return jsonResponse({ ok: false, error: "Unable to load private messages" }, 500);
-    }
+    if (msgErr) return jsonResponse({ ok: false, error: msgErr.message }, 500);
 
     const hydrated = [];
     for (const row of messages ?? []) {
@@ -932,8 +897,7 @@ Deno.serve(async (req: Request) => {
         .select("*")
         .single();
       if (createConvErr || !createdConv) {
-        if (createConvErr) console.error("[ctecs-chat] create private conversation error:", createConvErr);
-        return jsonResponse({ ok: false, error: "Failed to start private conversation" }, 500);
+        return jsonResponse({ ok: false, error: createConvErr?.message ?? "Failed to create conversation" }, 500);
       }
       conv = createdConv;
     }
@@ -987,8 +951,7 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (insErr || !inserted) {
-      if (insErr) console.error("[ctecs-chat] send private message error:", insErr);
-      return jsonResponse({ ok: false, error: "Failed to send private message" }, 500);
+      return jsonResponse({ ok: false, error: insErr?.message ?? "Failed to send private message" }, 500);
     }
 
     await client
@@ -1064,10 +1027,7 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .single();
 
-    if (updErr) {
-      console.error("[ctecs-chat] edit private message error:", updErr);
-      return jsonResponse({ ok: false, error: "Unable to edit message" }, 500);
-    }
+    if (updErr) return jsonResponse({ ok: false, error: updErr.message }, 500);
     return jsonResponse({ ok: true, message: updated, synced_at: nowIso });
   }
 
@@ -1117,10 +1077,7 @@ Deno.serve(async (req: Request) => {
       })
       .eq("id", messageId);
 
-    if (delErr) {
-      console.error("[ctecs-chat] delete private message error:", delErr);
-      return jsonResponse({ ok: false, error: "Unable to delete message" }, 500);
-    }
+    if (delErr) return jsonResponse({ ok: false, error: delErr.message }, 500);
     return jsonResponse({ ok: true, deleted: true, message_id: messageId, synced_at: nowIso });
   }
 
@@ -1193,10 +1150,7 @@ Deno.serve(async (req: Request) => {
       .eq("id", messageId)
       .select("*")
       .single();
-    if (pinErr) {
-      console.error("[ctecs-chat] pin private message error:", pinErr);
-      return jsonResponse({ ok: false, error: "Unable to update pin state" }, 500);
-    }
+    if (pinErr) return jsonResponse({ ok: false, error: pinErr.message }, 500);
     if (!pinned) {
       await runPurgeAndStorageCleanup(client).catch(() => {});
     }
