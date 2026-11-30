@@ -32,6 +32,11 @@ on:
         required: false
         default: false
         type: boolean
+      allow_debug_fallback:
+        description: 'Allow debug-signed APK if release keystore password fails (conflicts with release installs)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -72,17 +77,20 @@ jobs:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ALLOW_DEBUG_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_debug_fallback }}
         run: |
           set -euo pipefail
           SP="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
           KP="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
           MATCHED_KEYSTORE=""
+          MATCHED_PASSWORD_MODE="both"
 
           verify_keystore() {
             local ks="$1"
             local sp="$2"
             local kp="$3"
             [ -s "$ks" ] || return 1
+            [ -n "$sp" ] && [ -n "$kp" ] || return 1
             rm -f /tmp/verify_key.p12
             keytool -list -keystore "$ks" -alias upload -storepass "$sp" >/dev/null 2>&1 || return 1
             local rc=0
@@ -100,7 +108,7 @@ jobs:
             return $rc
           }
 
-          if [ -n "$SP" ] && [ -n "$KP" ]; then
+          if [ -n "$SP" ] || [ -n "$KP" ]; then
             CANDIDATES=()
             if [ -n "${UPLOAD_KEYSTORE_BASE64:-}" ]; then
               if printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > /tmp/cand_secret.jks 2>/dev/null; then
@@ -120,8 +128,17 @@ jobs:
             fi
 
             for CAND in "${CANDIDATES[@]}"; do
-              if verify_keystore "$CAND" "$SP" "$KP"; then
+              if [ -n "$SP" ] && [ -n "$KP" ] && verify_keystore "$CAND" "$SP" "$KP"; then
                 MATCHED_KEYSTORE="$CAND"
+                MATCHED_PASSWORD_MODE="both"
+                break
+              elif [ -n "$SP" ] && verify_keystore "$CAND" "$SP" "$SP"; then
+                MATCHED_KEYSTORE="$CAND"
+                MATCHED_PASSWORD_MODE="store_only"
+                break
+              elif [ -n "$KP" ] && verify_keystore "$CAND" "$KP" "$KP"; then
+                MATCHED_KEYSTORE="$CAND"
+                MATCHED_PASSWORD_MODE="key_only"
                 break
               fi
             done
@@ -132,21 +149,25 @@ jobs:
               cp /tmp/verified-upload-keystore.jks my-upload-key.jks
               rm -f /tmp/cand_secret.jks /tmp/cand_b64.jks /tmp/verified-upload-keystore.jks
               echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+              echo "PASSWORD_MODE=$MATCHED_PASSWORD_MODE" >> "$GITHUB_ENV"
               echo "Verified release keystore (alias 'upload') successfully."
             else
               rm -f /tmp/cand_secret.jks /tmp/cand_b64.jks
-              echo "::warning::STORE_PASSWORD/KEY_PASSWORD did not match key alias 'upload' in any available upload keystore. Falling back to fast debug-signed APK so the build completes. Update STORE_PASSWORD/KEY_PASSWORD (or UPLOAD_KEYSTORE_BASE64) in GitHub Secrets for release-signed APKs."
             fi
-          else
-            echo "::warning::STORE_PASSWORD/KEY_PASSWORD secrets are not configured. Building fast debug-signed APK instead."
           fi
 
           if [ -z "$MATCHED_KEYSTORE" ]; then
+            if [ "${ALLOW_DEBUG_FALLBACK}" != "true" ]; then
+              echo "::error::Release keystore signing verification failed for key alias 'upload' in upload-keystore.jks."
+              echo "::error::Stopped before building so we do not publish an APK with a mismatched signature (which causes 'App not installed as package conflicts with an existing package' on devices)."
+              echo "::error::Set STORE_PASSWORD and KEY_PASSWORD in GitHub Repository Secrets to the original password for upload-keystore.jks (or enable allow_debug_fallback for an uninstall-first debug test APK)."
+              exit 1
+            fi
+            echo "::warning::allow_debug_fallback=true: building debug-signed APK (will require uninstalling any existing release-signed CTECS installation first)."
             if [ ! -f "debug.keystore" ]; then
               if [ -f "debug.keystore.base64" ]; then
                 tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
               else
-                echo "Generating temporary CI debug.keystore for debugConfig signing..."
                 keytool -genkeypair \
                   -keystore debug.keystore \
                   -storepass android \
@@ -228,11 +249,14 @@ jobs:
 
           if [ "$CHANNEL" = "beta" ]; then
             BETA_REV=$(echo "$NEW_VERSION" | grep -o -E '[0-9]+$' || echo "1")
-            NEW_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 + BETA_REV ))
+            if [ "$BETA_REV" -ge 99 ]; then
+              BETA_REV=98
+            fi
+            NEW_CODE=$(( MAJOR * 1000000 + MINOR * 10000 + PATCH * 100 + BETA_REV ))
             IS_PRERELEASE="true"
             DEFAULT_TITLE="Ctecs Beta $NEW_VERSION"
           else
-            NEW_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 ))
+            NEW_CODE=$(( MAJOR * 1000000 + MINOR * 10000 + PATCH * 100 + 99 ))
             IS_PRERELEASE="false"
             DEFAULT_TITLE="Ctecs Release $NEW_VERSION"
           fi
@@ -304,8 +328,22 @@ jobs:
           BUILD_AAB: ${{ github.event_name == 'workflow_dispatch' && inputs.build_aab }}
         run: |
           set -euo pipefail
-          export STORE_PASSWORD="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
-          export KEY_PASSWORD="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
+          RAW_SP="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
+          RAW_KP="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
+          case "${PASSWORD_MODE:-both}" in
+            store_only)
+              export STORE_PASSWORD="$RAW_SP"
+              export KEY_PASSWORD="$RAW_SP"
+              ;;
+            key_only)
+              export STORE_PASSWORD="$RAW_KP"
+              export KEY_PASSWORD="$RAW_KP"
+              ;;
+            *)
+              export STORE_PASSWORD="$RAW_SP"
+              export KEY_PASSWORD="$RAW_KP"
+              ;;
+          esac
 
           GRADLE_CMD="gradle"
           if [ -f "./gradlew" ]; then
