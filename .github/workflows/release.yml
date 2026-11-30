@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 25
 
     env:
-      GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+      GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Djava.awt.headless=true"
 
     steps:
       - name: Checkout Code
@@ -91,8 +91,21 @@ jobs:
             echo "Release keystore ready."
           else
             echo "::warning::STORE_PASSWORD/KEY_PASSWORD secrets are not configured. Building fast debug-signed APK instead."
-            if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
-              base64 --decode debug.keystore.base64 > debug.keystore
+            if [ ! -f "debug.keystore" ]; then
+              if [ -f "debug.keystore.base64" ]; then
+                base64 --decode debug.keystore.base64 > debug.keystore
+              else
+                echo "Generating temporary CI debug.keystore for debugConfig signing..."
+                keytool -genkeypair \
+                  -keystore debug.keystore \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA \
+                  -keysize 2048 \
+                  -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US"
+              fi
             fi
             echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
           fi

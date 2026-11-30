@@ -86,9 +86,11 @@ jobs:
           echo "Supabase configuration validated for project ref: ${PROJECT_REF}"
 
       - name: Setup Supabase CLI
-        uses: supabase/setup-cli@v1
+        uses: supabase/setup-cli@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          version: latest
+          version: '^2'
 
       - name: Link Supabase Project
         env:
