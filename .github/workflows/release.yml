@@ -32,11 +32,6 @@ on:
         required: false
         default: false
         type: boolean
-      allow_debug_fallback:
-        description: 'Allow debug-signed APK if release keystore password fails (conflicts with release installs)'
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -74,16 +69,19 @@ jobs:
 
       - name: Decode Upload Keystore
         env:
-          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          ALLOW_DEBUG_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_debug_fallback }}
         run: |
           set -euo pipefail
           SP="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
           KP="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
           MATCHED_KEYSTORE=""
           MATCHED_PASSWORD_MODE="both"
+
+          if [ -z "$SP" ] && [ -z "$KP" ]; then
+            echo "::error::STORE_PASSWORD and KEY_PASSWORD secrets are required to sign with existing upload-keystore.jks / upload.keystore.base64."
+            exit 1
+          fi
 
           verify_keystore() {
             local ks="$1"
@@ -108,79 +106,50 @@ jobs:
             return $rc
           }
 
-          if [ -n "$SP" ] || [ -n "$KP" ]; then
-            CANDIDATES=()
-            if [ -n "${UPLOAD_KEYSTORE_BASE64:-}" ]; then
-              if printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > /tmp/cand_secret.jks 2>/dev/null; then
-                CANDIDATES+=("/tmp/cand_secret.jks")
-              fi
-            fi
-            if [ -f "upload-keystore.jks" ]; then
-              CANDIDATES+=("upload-keystore.jks")
-            fi
-            if [ -f "my-upload-key.jks" ]; then
-              CANDIDATES+=("my-upload-key.jks")
-            fi
-            if [ -f "upload.keystore.base64" ]; then
-              if tr -d '[:space:]' < upload.keystore.base64 | base64 --decode > /tmp/cand_b64.jks 2>/dev/null; then
-                CANDIDATES+=("/tmp/cand_b64.jks")
-              fi
-            fi
-
-            for CAND in "${CANDIDATES[@]}"; do
-              if [ -n "$SP" ] && [ -n "$KP" ] && verify_keystore "$CAND" "$SP" "$KP"; then
-                MATCHED_KEYSTORE="$CAND"
-                MATCHED_PASSWORD_MODE="both"
-                break
-              elif [ -n "$SP" ] && verify_keystore "$CAND" "$SP" "$SP"; then
-                MATCHED_KEYSTORE="$CAND"
-                MATCHED_PASSWORD_MODE="store_only"
-                break
-              elif [ -n "$KP" ] && verify_keystore "$CAND" "$KP" "$KP"; then
-                MATCHED_KEYSTORE="$CAND"
-                MATCHED_PASSWORD_MODE="key_only"
-                break
-              fi
-            done
-
-            if [ -n "$MATCHED_KEYSTORE" ]; then
-              cp "$MATCHED_KEYSTORE" /tmp/verified-upload-keystore.jks
-              cp /tmp/verified-upload-keystore.jks upload-keystore.jks
-              cp /tmp/verified-upload-keystore.jks my-upload-key.jks
-              rm -f /tmp/cand_secret.jks /tmp/cand_b64.jks /tmp/verified-upload-keystore.jks
-              echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
-              echo "PASSWORD_MODE=$MATCHED_PASSWORD_MODE" >> "$GITHUB_ENV"
-              echo "Verified release keystore (alias 'upload') successfully."
-            else
-              rm -f /tmp/cand_secret.jks /tmp/cand_b64.jks
+          CANDIDATES=()
+          if [ -f "upload-keystore.jks" ]; then
+            CANDIDATES+=("upload-keystore.jks")
+          fi
+          if [ -f "upload.keystore.base64" ]; then
+            if tr -d '[:space:]' < upload.keystore.base64 | base64 --decode > /tmp/cand_b64.jks 2>/dev/null; then
+              CANDIDATES+=("/tmp/cand_b64.jks")
             fi
           fi
+
+          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
+            echo "::error::Existing upload-keystore.jks and upload.keystore.base64 were not found in the repository."
+            exit 1
+          fi
+
+          for CAND in "${CANDIDATES[@]}"; do
+            if [ -n "$SP" ] && [ -n "$KP" ] && verify_keystore "$CAND" "$SP" "$KP"; then
+              MATCHED_KEYSTORE="$CAND"
+              MATCHED_PASSWORD_MODE="both"
+              break
+            elif [ -n "$SP" ] && verify_keystore "$CAND" "$SP" "$SP"; then
+              MATCHED_KEYSTORE="$CAND"
+              MATCHED_PASSWORD_MODE="store_only"
+              break
+            elif [ -n "$KP" ] && verify_keystore "$CAND" "$KP" "$KP"; then
+              MATCHED_KEYSTORE="$CAND"
+              MATCHED_PASSWORD_MODE="key_only"
+              break
+            fi
+          done
 
           if [ -z "$MATCHED_KEYSTORE" ]; then
-            if [ "${ALLOW_DEBUG_FALLBACK}" != "true" ]; then
-              echo "::error::Release keystore signing verification failed for key alias 'upload' in upload-keystore.jks."
-              echo "::error::Stopped before building so we do not publish an APK with a mismatched signature (which causes 'App not installed as package conflicts with an existing package' on devices)."
-              echo "::error::Set STORE_PASSWORD and KEY_PASSWORD in GitHub Repository Secrets to the original password for upload-keystore.jks (or enable allow_debug_fallback for an uninstall-first debug test APK)."
-              exit 1
-            fi
-            echo "::warning::allow_debug_fallback=true: building debug-signed APK (will require uninstalling any existing release-signed CTECS installation first)."
-            if [ ! -f "debug.keystore" ]; then
-              if [ -f "debug.keystore.base64" ]; then
-                tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
-              else
-                keytool -genkeypair \
-                  -keystore debug.keystore \
-                  -storepass android \
-                  -alias androiddebugkey \
-                  -keypass android \
-                  -keyalg RSA \
-                  -keysize 2048 \
-                  -validity 10000 \
-                  -dname "CN=Android Debug,O=Android,C=US"
-              fi
-            fi
-            echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
+            rm -f /tmp/cand_b64.jks
+            echo "::error::STORE_PASSWORD/KEY_PASSWORD did not match key alias 'upload' in existing upload-keystore.jks / upload.keystore.base64."
+            echo "::error::Build stopped immediately to avoid publishing a conflicting APK. Update STORE_PASSWORD and KEY_PASSWORD in GitHub Secrets to the password for upload-keystore.jks."
+            exit 1
           fi
+
+          cp "$MATCHED_KEYSTORE" /tmp/verified-upload-keystore.jks
+          cp /tmp/verified-upload-keystore.jks upload-keystore.jks
+          cp /tmp/verified-upload-keystore.jks my-upload-key.jks
+          rm -f /tmp/cand_b64.jks /tmp/verified-upload-keystore.jks
+          echo "PASSWORD_MODE=$MATCHED_PASSWORD_MODE" >> "$GITHUB_ENV"
+          echo "Verified existing release upload keystore (alias 'upload') successfully."
 
       - name: Resolve Channel, Auto Increment & Update Version
         run: |
@@ -359,22 +328,18 @@ jobs:
             "--no-daemon"
           )
 
-          if [ "${SIGNING_MODE:-release}" = "release" ]; then
-            TASKS=(":app:assembleRelease")
-            if [ "${BUILD_AAB}" = "true" ]; then
-              TASKS+=(":app:bundleRelease")
-            else
-              GRADLE_FLAGS+=(
-                "-x" "lintVitalRelease"
-                "-x" "lintVitalAnalyzeRelease"
-                "-x" "lintVitalReportRelease"
-              )
-            fi
+          TASKS=(":app:assembleRelease")
+          if [ "${BUILD_AAB}" = "true" ]; then
+            TASKS+=(":app:bundleRelease")
           else
-            TASKS=(":app:assembleDebug")
+            GRADLE_FLAGS+=(
+              "-x" "lintVitalRelease"
+              "-x" "lintVitalAnalyzeRelease"
+              "-x" "lintVitalReportRelease"
+            )
           fi
 
-          echo "Running fast Gradle build: ${TASKS[*]}"
+          echo "Running fast Gradle release build: ${TASKS[*]}"
           "$GRADLE_CMD" "${TASKS[@]}" "${GRADLE_FLAGS[@]}"
 
       - name: Locate and Package Artifacts
@@ -385,13 +350,13 @@ jobs:
 
           TAG_NAME="${NEW_TAG:-v1.0.1}"
 
-          APK_PATH=$(find app/build/outputs/apk -name "*release*.apk" 2>/dev/null | head -n 1 || true)
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" 2>/dev/null | head -n 1 || true)
           if [ -z "$APK_PATH" ]; then
-            APK_PATH=$(find app/build/outputs/apk -name "*.apk" 2>/dev/null | head -n 1 || true)
+            APK_PATH=$(find app/build/outputs/apk -name "*release*.apk" 2>/dev/null | head -n 1 || true)
           fi
 
           if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
-            echo "::error::No built APK found in app/build/outputs/apk."
+            echo "::error::No built release APK found in app/build/outputs/apk."
             exit 1
           fi
 
