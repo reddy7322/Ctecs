@@ -125,9 +125,6 @@ class PreferencesManager(context: Context) {
         val KEY_DESCRIPTION = stringPreferencesKey("description")
         val KEY_INSPECTOR = stringPreferencesKey("inspector")
         val KEY_SEPARATOR = stringPreferencesKey("separator")
-        val KEY_PROJECT_ID = stringPreferencesKey("project_id")
-        val KEY_NATURE_OF_WORK = stringPreferencesKey("nature_of_work")
-        val KEY_LANE_CONFIGURATION = stringPreferencesKey("lane_configuration")
         val KEY_DEFINED_PROJECTS = stringPreferencesKey("defined_projects_list")
 
         val KEY_TEMPLATE = stringPreferencesKey("overlay_template")
@@ -907,10 +904,7 @@ class PreferencesManager(context: Context) {
             subActivity = prefs[KEY_SUB_ACTIVITY] ?: "",
             customDescription = prefs[KEY_DESCRIPTION] ?: "",
             inspectorName = prefs[KEY_INSPECTOR] ?: "",
-            separator = prefs[KEY_SEPARATOR] ?: "||",
-            projectId = prefs[KEY_PROJECT_ID] ?: "",
-            natureOfWork = prefs[KEY_NATURE_OF_WORK] ?: "",
-            laneConfiguration = prefs[KEY_LANE_CONFIGURATION] ?: ""
+            separator = prefs[KEY_SEPARATOR] ?: "||"
         )
     }
 
@@ -1104,9 +1098,6 @@ class PreferencesManager(context: Context) {
         prefs[KEY_DESCRIPTION] = profile.customDescription
         prefs[KEY_INSPECTOR] = profile.inspectorName
         prefs[KEY_SEPARATOR] = profile.separator
-        prefs[KEY_PROJECT_ID] = profile.projectId
-        prefs[KEY_NATURE_OF_WORK] = profile.natureOfWork
-        prefs[KEY_LANE_CONFIGURATION] = profile.laneConfiguration
     }
 
     suspend fun updateOverlayConfig(config: OverlayConfig) {
@@ -1214,6 +1205,7 @@ class PreferencesManager(context: Context) {
         prefs[KEY_CUSTOM_TAG] = config.customTag
         prefs[KEY_GPS_ACCURACY_MARGIN_PRESET] = config.gpsAccuracyMarginPreset
         prefs[KEY_SAVE_ORIGINAL_IMAGE] = config.saveOriginalImage
+        prefs[KEY_SAVE_ORIGINAL_AND_STAMPED] = config.saveOriginalImage
         prefs[KEY_TIMESTAMP_MARGIN_MODE] = config.timestampMarginMode
         prefs[KEY_SHOW_INDEX_NUMBER] = config.showIndexNumber
         if (config.customFontPath != null) {
@@ -1296,6 +1288,7 @@ class PreferencesManager(context: Context) {
         prefs[KEY_FRONT_MIRROR] = settings.frontCameraMirror
         prefs[KEY_JPEG_QUALITY] = settings.jpegQuality
         prefs[KEY_SAVE_ORIGINAL_AND_STAMPED] = settings.saveOriginalAndStamped
+        prefs[KEY_SAVE_ORIGINAL_IMAGE] = settings.saveOriginalAndStamped
         prefs[KEY_PRESERVE_EXIF] = settings.preserveExif
         prefs[KEY_VIDEO_QUALITY] = settings.videoQuality.name
         prefs[KEY_VIDEO_FPS] = settings.videoFps

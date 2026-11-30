@@ -140,9 +140,7 @@ class StableReleaseAuditRegressionTest {
             fileName = "test_10km.kml",
             markers = markers,
             alignments = listOf(alignment),
-            bounds = GeoBounds(baseLat, baseLat + 10_000.0 * degPerMetre, baseLng, baseLng),
-            startChainage = Chainage(100_000L),
-            endChainage = Chainage(110_000L)
+            bounds = GeoBounds(baseLat, baseLat + 10_000.0 * degPerMetre, baseLng, baseLng)
         )
 
         val queryPt = GeoPoint(baseLat + 5450.0 * degPerMetre, baseLng)
@@ -153,7 +151,7 @@ class StableReleaseAuditRegressionTest {
             fixTimeMs = System.currentTimeMillis()
         )
         assertEquals(ChainageSource.KMZ, match.source)
-        assertTrue(kotlin.math.abs(match.chainage!!.metres - 105_450L) <= 3L)
+        assertTrue(kotlin.math.abs(match.chainage.metres - 105_450L) <= 3L)
 
         val cached = ChainageMatcher.getOrCreateCachedGeometry(alignment, markers)
         val interp = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, 5450.0)

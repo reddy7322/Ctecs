@@ -2,14 +2,12 @@ package com.example.settings
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -41,19 +39,16 @@ data class SettingSaveEntry(
  * - Prevents race conditions and overlapping confirmations across rapidly changed settings.
  * - Emits SAVING -> SAVED (auto-hides after ~1.3s) ONLY after real storage persistence succeeds.
  * - On storage failure, retains the user's latest write action in memory and exposes safe retry.
- * - Flushes any pending debounced writes onto [persistenceScope] when cleared so app close never drops saves.
  */
 class SettingsAutoSaveCoordinator(
     private val scope: CoroutineScope,
-    private val savedVisibleDurationMs: Long = DEFAULT_SAVED_VISIBLE_MS,
-    private val persistenceScope: CoroutineScope = scope
+    private val savedVisibleDurationMs: Long = DEFAULT_SAVED_VISIBLE_MS
 ) {
     private val revisionCounter = AtomicLong(0L)
     private val lastCommittedSignatures = ConcurrentHashMap<String, Int>()
     private val pendingJobs = ConcurrentHashMap<String, Job>()
     private val hideJobs = ConcurrentHashMap<String, Job>()
     private val pendingRetries = ConcurrentHashMap<String, PendingWriteRequest>()
-    private val pendingDebouncedRequests = ConcurrentHashMap<String, PendingWriteRequest>()
 
     private val _entries = MutableStateFlow<Map<String, SettingSaveEntry>>(emptyMap())
     val entries: StateFlow<Map<String, SettingSaveEntry>> = _entries.asStateFlow()
@@ -74,7 +69,6 @@ class SettingsAutoSaveCoordinator(
         val settingKey: String,
         val sectionKey: String,
         val valueSignature: Int,
-        val revision: Long = 0L,
         val writeBlock: suspend () -> Unit
     )
 
@@ -127,23 +121,15 @@ class SettingsAutoSaveCoordinator(
 
         val currentEntry = _entries.value[displayKey] ?: _entries.value[settingKey]
         val previousCommitted = lastCommittedSignatures[settingKey]
-        val hasInFlightOrPending = pendingJobs[settingKey]?.isActive == true ||
-            pendingDebouncedRequests.containsKey(settingKey)
-        if (!hasInFlightOrPending &&
-            previousCommitted != null &&
-            previousCommitted == valueSignature &&
-            currentEntry?.phase != SettingSavePhase.FAILED
-        ) {
+        if (previousCommitted != null && previousCommitted == valueSignature && currentEntry?.phase != SettingSavePhase.FAILED) {
             return
         }
 
-        val rev = revisionCounter.incrementAndGet()
         val request = PendingWriteRequest(
             canonicalKey = settingKey,
             settingKey = displayKey,
             sectionKey = effectiveSectionKey,
             valueSignature = valueSignature,
-            revision = rev,
             writeBlock = writeBlock
         )
         pendingRetries[displayKey] = request
@@ -153,61 +139,19 @@ class SettingsAutoSaveCoordinator(
 
         // Cancel any superseded debounced write or pending auto-hide timer for this canonical setting
         pendingJobs.remove(settingKey)?.cancel()
-        pendingDebouncedRequests.remove(settingKey)
         hideJobs.remove(displayKey)?.cancel()
         if (displayKey != settingKey) {
             hideJobs.remove(settingKey)?.cancel()
         }
 
-        if (effectiveDebounceMs > 0L) {
-            pendingDebouncedRequests[settingKey] = request
-            val job = scope.launch {
+        val rev = revisionCounter.incrementAndGet()
+        val job = scope.launch {
+            if (effectiveDebounceMs > 0L) {
                 delay(effectiveDebounceMs)
-                pendingDebouncedRequests.remove(settingKey, request)
-                if (persistenceScope === scope) {
-                    executeWrite(request, rev)
-                } else {
-                    val persistJob = persistenceScope.launch {
-                        withContext(NonCancellable) {
-                            executeWrite(request, rev)
-                        }
-                    }
-                    pendingJobs[settingKey] = persistJob
-                }
             }
-            pendingJobs[settingKey] = job
-        } else {
-            val targetScope = persistenceScope
-            val job = targetScope.launch {
-                if (targetScope !== scope) {
-                    withContext(NonCancellable) {
-                        executeWrite(request, rev)
-                    }
-                } else {
-                    executeWrite(request, rev)
-                }
-            }
-            pendingJobs[settingKey] = job
+            executeWrite(request, rev)
         }
-    }
-
-    /**
-     * Immediately flushes any pending debounced writes onto [persistenceScope] so closing the app
-     * or clearing a ViewModel never drops unsaved preference edits.
-     */
-    fun flushPendingWrites() {
-        val snapshot = pendingDebouncedRequests.entries.toList()
-        for ((key, request) in snapshot) {
-            if (pendingDebouncedRequests.remove(key, request)) {
-                pendingJobs.remove(key)?.cancel()
-                val job = persistenceScope.launch {
-                    withContext(NonCancellable) {
-                        executeWrite(request, request.revision)
-                    }
-                }
-                pendingJobs[key] = job
-            }
-        }
+        pendingJobs[settingKey] = job
     }
 
     /**
@@ -216,22 +160,14 @@ class SettingsAutoSaveCoordinator(
     fun retrySave(settingKey: String) {
         val request = pendingRetries[settingKey] ?: return
         pendingJobs.remove(request.canonicalKey)?.cancel()
-        pendingDebouncedRequests.remove(request.canonicalKey)
         hideJobs.remove(request.settingKey)?.cancel()
         if (request.settingKey != request.canonicalKey) {
             hideJobs.remove(request.canonicalKey)?.cancel()
         }
 
         val rev = revisionCounter.incrementAndGet()
-        val updatedRequest = request.copy(revision = rev)
-        val job = persistenceScope.launch {
-            if (persistenceScope !== scope) {
-                withContext(NonCancellable) {
-                    executeWrite(updatedRequest, rev)
-                }
-            } else {
-                executeWrite(updatedRequest, rev)
-            }
+        val job = scope.launch {
+            executeWrite(request, rev)
         }
         pendingJobs[request.canonicalKey] = job
     }
@@ -241,25 +177,6 @@ class SettingsAutoSaveCoordinator(
      */
     fun seedPersistedSignature(settingKey: String, valueSignature: Int) {
         lastCommittedSignatures.putIfAbsent(settingKey, valueSignature)
-    }
-
-    /**
-     * Updates the committed signature when preferences are mutated outside [saveSetting]
-     * (e.g., project switching, direct DataStore restore, or quick toggles), preventing stale
-     * signature comparisons from skipping future edits.
-     */
-    fun updateCommittedSignature(settingKey: String, valueSignature: Int) {
-        lastCommittedSignatures[settingKey] = valueSignature
-    }
-
-    fun clearAllPendingAndSignatures() {
-        pendingDebouncedRequests.clear()
-        pendingRetries.clear()
-        pendingJobs.values.forEach { it.cancel() }
-        pendingJobs.clear()
-        hideJobs.values.forEach { it.cancel() }
-        hideJobs.clear()
-        lastCommittedSignatures.clear()
     }
 
     fun getEntry(settingKey: String): SettingSaveEntry? = _entries.value[settingKey]
