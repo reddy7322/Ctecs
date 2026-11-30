@@ -33,6 +33,7 @@ jobs:
   deploy-supabase:
     name: Validate, Migrate & Deploy Supabase Backend
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository
@@ -171,12 +172,7 @@ jobs:
           set -euo pipefail
           PROJECT_REF="${{ steps.validate_config.outputs.project_ref }}"
           SECRETS_HELP=$(supabase secrets set --help 2>&1 || true)
-          SECRETS_ARGS=()
-          if echo "$SECRETS_HELP" | grep -q -- '--remote'; then
-            SECRETS_ARGS+=(--remote="$PROJECT_REF")
-          else
-            SECRETS_ARGS+=(--project-ref "$PROJECT_REF")
-          fi
+          SECRETS_ARGS=(--project-ref "$PROJECT_REF")
           if echo "$SECRETS_HELP" | grep -q -- '--yes'; then
             SECRETS_ARGS+=(--yes)
           fi
@@ -218,21 +214,47 @@ jobs:
         run: |
           set -euo pipefail
           BASE_URL="${SUPABASE_URL%/}"
+          FUNCTIONS=(ctecs-telemetry ctecs-admin ctecs-chat)
+          if [ -d "supabase/functions/ctecs-sharing-code" ]; then
+            FUNCTIONS+=(ctecs-sharing-code)
+          fi
 
-          for FN in ctecs-telemetry ctecs-admin ctecs-chat; do
-            HTTP_CODE=$(curl -sS -o /tmp/${FN}_health.json -w "%{http_code}" \
-              -X POST "${BASE_URL}/functions/v1/${FN}" \
-              -H "Content-Type: application/json" \
-              -H "apikey: ${SUPABASE_PUBLISHABLE_KEY}" \
-              -d '{"action":"health"}')
+          for FN in "${FUNCTIONS[@]}"; do
+            HTTP_CODE="000"
+            for ATTEMPT in 1 2 3; do
+              HTTP_CODE=$(curl -sS --max-time 20 -o "/tmp/${FN}_health.json" -w "%{http_code}" \
+                -X POST "${BASE_URL}/functions/v1/${FN}" \
+                -H "Content-Type: application/json" \
+                -H "apikey: ${SUPABASE_PUBLISHABLE_KEY}" \
+                -H "Authorization: Bearer ${SUPABASE_PUBLISHABLE_KEY}" \
+                -d '{"action":"health"}' || echo "000")
+              if [ "$HTTP_CODE" -eq 200 ]; then
+                break
+              fi
+              sleep 2
+            done
 
             if [ "$HTTP_CODE" -ne 200 ]; then
               echo "::error::Health check failed for ${FN} (HTTP ${HTTP_CODE})"
-              cat /tmp/${FN}_health.json
+              cat "/tmp/${FN}_health.json" || true
               exit 1
             fi
             echo "Verified ${FN} health check: HTTP ${HTTP_CODE}"
           done
+
+          # Smoke-check that ctecs-admin recognizes chat_overview (must return 401 unauthorized, not 400 unknown action or 500)
+          ADMIN_CHAT_CODE=$(curl -sS --max-time 20 -o /tmp/admin_chat_smoke.json -w "%{http_code}" \
+            -X POST "${BASE_URL}/functions/v1/ctecs-admin" \
+            -H "Content-Type: application/json" \
+            -H "apikey: ${SUPABASE_PUBLISHABLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_PUBLISHABLE_KEY}" \
+            -d '{"action":"chat_overview"}')
+          if [ "$ADMIN_CHAT_CODE" -ne 401 ]; then
+            echo "::error::ctecs-admin chat_overview smoke check failed (expected HTTP 401, got ${ADMIN_CHAT_CODE})"
+            cat /tmp/admin_chat_smoke.json || true
+            exit 1
+          fi
+          echo "Verified ctecs-admin chat_overview route protection: HTTP ${ADMIN_CHAT_CODE}"
 
       - name: Report Deployment Failure
         if: failure()

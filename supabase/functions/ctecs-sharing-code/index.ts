@@ -2,7 +2,7 @@
 // Rate-limited validation for PMC Project Codes & Register Sharing Codes.
 // Deploy via: supabase functions deploy ctecs-sharing-code
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 20;

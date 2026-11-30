@@ -126,17 +126,17 @@ fun AdminDashboardScreen(
     onAdminClearEligibleChats: (String) -> Unit = {},
     onAdminResolveChatReport: (String, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
-    BackHandler {
-        if (uiState.isSelectionMode) {
-            onClearDeviceSelection()
-        } else {
-            onClose()
-        }
-    }
-
     val p = rememberAdminPalette()
     var showChangePasscodeDialog by remember { mutableStateOf(false) }
     var isChatMode by remember(initialChatMode) { mutableStateOf(initialChatMode) }
+
+    BackHandler {
+        when {
+            isChatMode && adminChatUiState.selectedConversation != null -> onCloseAdminChatConversation()
+            uiState.isSelectionMode -> onClearDeviceSelection()
+            else -> onClose()
+        }
+    }
 
     LaunchedEffect(isChatMode, adminChatUiState.activeTab, adminChatUiState.selectedConversation?.id) {
         if (isChatMode) {
@@ -207,7 +207,7 @@ fun AdminDashboardScreen(
                         onClick = {
                             if (isChatMode) onRefreshAdminChat() else onRefresh()
                         },
-                        enabled = !uiState.isLoading && !uiState.isRefreshing,
+                        enabled = if (isChatMode) !adminChatUiState.isLoading else (!uiState.isLoading && !uiState.isRefreshing),
                         modifier = Modifier.testTag("admin_refresh_button")
                     ) {
                         if (uiState.isRefreshing || (isChatMode && adminChatUiState.isLoading)) {

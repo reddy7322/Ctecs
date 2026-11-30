@@ -15,12 +15,41 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: responseHeaders });
 }
 
+const MAX_RATE_LIMIT_ENTRIES = 10_000;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const MAX_REQUESTS_PER_MINUTE = 120;
+const telemetryRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkTelemetryRateLimit(clientKey: string): boolean {
+  const now = Date.now();
+  if (telemetryRateMap.size > MAX_RATE_LIMIT_ENTRIES / 2) {
+    for (const [k, v] of telemetryRateMap) {
+      if (now >= v.resetAt) telemetryRateMap.delete(k);
+    }
+    while (telemetryRateMap.size >= MAX_RATE_LIMIT_ENTRIES) {
+      const oldest = telemetryRateMap.keys().next().value;
+      if (oldest === undefined) break;
+      telemetryRateMap.delete(oldest);
+    }
+  }
+  const entry = telemetryRateMap.get(clientKey);
+  if (!entry || now >= entry.resetAt) {
+    telemetryRateMap.set(clientKey, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= MAX_REQUESTS_PER_MINUTE) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
 function getServiceClient() {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const serviceKey =
-    Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ??
-    Deno.env.get("SUPABASE_SECRET_KEY") ??
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ??
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
+    Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ||
+    Deno.env.get("SUPABASE_SECRET_KEY") ||
     "";
   if (!supabaseUrl || !serviceKey) {
     throw new Error("Missing SUPABASE_URL or CTECS_SUPABASE_SECRET_KEY in function runtime.");
@@ -207,7 +236,62 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: true, service: "ctecs-telemetry" }, 200);
     }
 
+    const clientIp =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    if (!checkTelemetryRateLimit(clientIp)) {
+      return jsonResponse({ ok: false, error: "Rate limit exceeded." }, 429);
+    }
+
     const supabase = getServiceClient();
+
+    if (action === "publish_release_channel") {
+      const authHeader = req.headers.get("authorization") ?? "";
+      const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+        ? authHeader.slice(7).trim()
+        : "";
+      const allowedKeys = [
+        Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ?? "",
+        Deno.env.get("SUPABASE_SECRET_KEY") ?? "",
+        Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
+      ].filter((k) => k.length > 0);
+
+      if (!bearerToken || !allowedKeys.includes(bearerToken)) {
+        return jsonResponse({ ok: false, error: "Unauthorized." }, 401);
+      }
+
+      const channel =
+        String(body.channel ?? "stable").toLowerCase() === "beta" ? "beta" : "stable";
+      const versionName = String(body.version_name ?? "").trim();
+      const versionCode = Number(body.version_code ?? 0) || 0;
+      const tagName = String(body.tag_name ?? `v${versionName}`).trim();
+      const releaseUrl = body.release_url ? String(body.release_url) : null;
+
+      if (!versionName) {
+        return jsonResponse({ ok: false, error: "version_name is required." }, 400);
+      }
+
+      const nowIso = new Date().toISOString();
+      await supabase
+        .from("release_channels")
+        .update({ is_latest: false, updated_at: nowIso })
+        .eq("channel", channel);
+
+      await supabase.from("release_channels").upsert(
+        {
+          channel,
+          version_name: versionName,
+          version_code: versionCode,
+          tag_name: tagName,
+          release_url: releaseUrl,
+          is_latest: true,
+          published_at: nowIso,
+          updated_at: nowIso,
+        },
+        { onConflict: "channel,version_name" },
+      );
+
+      return jsonResponse({ ok: true, channel, version_name: versionName });
+    }
 
     if (isTestingOrEmulatorPayload(body)) {
       return jsonResponse({
@@ -291,7 +375,11 @@ Deno.serve(async (req: Request) => {
         devObj.android_sdk_int ?? body.android_sdk_int ?? 34,
       ) || 34;
 
-      await supabase.rpc("purge_expired_device_locations").catch(() => null);
+      try {
+        await supabase.rpc("purge_expired_device_locations");
+      } catch {
+        // Ignore housekeeping error
+      }
 
       const { data: latestChannelRelease } = await supabase
         .from("release_channels")
@@ -491,23 +579,26 @@ Deno.serve(async (req: Request) => {
           ? body.event_id
           : null;
 
-      await supabase
-        .from("installation_activity")
-        .upsert(
-          {
-            ...(eventId ? { event_id: eventId } : {}),
-            installation_id: installationId,
-            event_type: resolvedEventType,
-            app_version: appVersion,
-            release_channel: releaseChannel,
-            installation_source: installationSource,
-            previous_app_version:
-              resolvedEventType === "upgrade" ? existingInstall?.app_version ?? null : null,
-            occurred_at: nowIso,
-          },
-          eventId ? { onConflict: "event_id" } : undefined,
-        )
-        .catch(() => null);
+      try {
+        await supabase
+          .from("installation_activity")
+          .upsert(
+            {
+              ...(eventId ? { event_id: eventId } : {}),
+              installation_id: installationId,
+              event_type: resolvedEventType,
+              app_version: appVersion,
+              release_channel: releaseChannel,
+              installation_source: installationSource,
+              previous_app_version:
+                resolvedEventType === "upgrade" ? existingInstall?.app_version ?? null : null,
+              occurred_at: nowIso,
+            },
+            eventId ? { onConflict: "event_id" } : undefined,
+          );
+      } catch {
+        // Ignore non-fatal activity log error
+      }
 
       // Optional permission-based foreground location sync
       let locationUpdated = false;

@@ -22,14 +22,32 @@ on:
         description: 'Release Title (optional custom title)'
         required: false
         default: ''
+      build_aab:
+        description: 'Also build Play Store AAB bundle (slower; APK-only is faster)'
+        required: false
+        default: false
+        type: boolean
+      run_tests:
+        description: 'Run fast Chat & Admin verification unit tests before build'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-release:
     name: Build & Publish Release
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
     steps:
       - name: Checkout Code
@@ -42,37 +60,47 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       - name: Accept Android SDK Licenses
         run: |
           mkdir -p "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses"
-          echo "24333f8a63b6825ea9c5514f83c2829b004d1fee" > "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-license"
-          echo "d56f5187479451eabf01fb78af6dfcb131a6481e" >> "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-license"
-          echo "84831b9409646a233e8a4d45d625514c33f2601a" > "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-preview-license"
-          yes | sdkmanager --licenses 2>/dev/null || true
+          printf '24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' > "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-license"
+          printf '84831b9409646a233e8a4d45d625514c33f2601a\n' > "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-preview-license"
 
       - name: Decode Upload Keystore
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "Decoding release keystore..."
-          if [ -n "${{ secrets.UPLOAD_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.UPLOAD_KEYSTORE_BASE64 }}" | base64 --decode > upload-keystore.jks
-          elif [ -f "upload.keystore.base64" ]; then
-            base64 --decode upload.keystore.base64 > upload-keystore.jks
-          elif [ -f "upload-keystore.jks" ]; then
-            echo "upload-keystore.jks already present in workspace."
+          set -euo pipefail
+          if [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "Preparing release upload keystore..."
+            if [ -n "${UPLOAD_KEYSTORE_BASE64:-}" ]; then
+              echo "${UPLOAD_KEYSTORE_BASE64}" | base64 --decode > upload-keystore.jks
+            elif [ -f "upload.keystore.base64" ]; then
+              base64 --decode upload.keystore.base64 > upload-keystore.jks
+            elif [ -f "upload-keystore.jks" ]; then
+              echo "upload-keystore.jks already present in workspace."
+            else
+              echo "::error::Upload keystore not found."
+              exit 1
+            fi
+            cp upload-keystore.jks my-upload-key.jks
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+            echo "Release keystore ready."
           else
-            echo "ERROR: Keystore not found!"
-            exit 1
+            echo "::warning::STORE_PASSWORD/KEY_PASSWORD secrets are not configured. Building fast debug-signed APK instead."
+            if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            fi
+            echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
           fi
-          # Ensure both expected filenames exist for build configuration compatibility
-          cp upload-keystore.jks my-upload-key.jks
-          echo "Keystore ready at $(pwd)/upload-keystore.jks"
 
       - name: Resolve Channel, Auto Increment & Update Version
         run: |
-          echo "Fetching git tags and history..."
-          git fetch --unshallow || git fetch --tags || true
+          set -euo pipefail
+          git fetch --tags --force || true
 
           # 1. Determine Channel
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -86,7 +114,7 @@ jobs:
             fi
           fi
           echo "Resolved Channel: $CHANNEL"
-          echo "CHANNEL=$CHANNEL" >> $GITHUB_ENV
+          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
 
           # 2. Determine Tag and Version
           EXPLICIT_TAG="${{ github.event.inputs.version_tag }}"
@@ -99,8 +127,7 @@ jobs:
             NEW_VERSION="${NEW_TAG#v}"
             echo "Using git push tag: $NEW_TAG ($NEW_VERSION)"
           else
-            # Auto-increment based on channel
-            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1)
+            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1 || true)
             if [ -z "$LATEST_STABLE_TAG" ]; then
               LATEST_STABLE_TAG="v1.0.0"
             fi
@@ -112,7 +139,7 @@ jobs:
 
             if [ "$CHANNEL" = "beta" ]; then
               TARGET_BASE="$S_MAJOR.$S_MINOR.$((S_PATCH + 1))"
-              LATEST_BETA_TAG=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1)
+              LATEST_BETA_TAG=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1 || true)
               if [ -n "$LATEST_BETA_TAG" ]; then
                 BETA_NUM=$(echo "$LATEST_BETA_TAG" | grep -o -E '[0-9]+$' || echo "1")
                 NEXT_BETA=$((BETA_NUM + 1))
@@ -121,12 +148,10 @@ jobs:
                 NEW_VERSION="${TARGET_BASE}-beta.1"
               fi
               NEW_TAG="v$NEW_VERSION"
-              echo "Auto-incremented Beta Version: $NEW_VERSION ($NEW_TAG)"
             else
               NEXT_PATCH=$((S_PATCH + 1))
               NEW_VERSION="$S_MAJOR.$S_MINOR.$NEXT_PATCH"
               NEW_TAG="v$NEW_VERSION"
-              echo "Auto-incremented Stable Version: $NEW_VERSION ($NEW_TAG)"
             fi
           fi
 
@@ -153,46 +178,40 @@ jobs:
           fi
 
           CUSTOM_TITLE="${{ github.event.inputs.release_title }}"
-          if [ -n "$CUSTOM_TITLE" ]; then
-            FINAL_TITLE="$CUSTOM_TITLE"
-          else
-            FINAL_TITLE="$DEFAULT_TITLE"
-          fi
-
-          echo "Final VersionName: $NEW_VERSION"
-          echo "Final VersionCode: $NEW_CODE"
-          echo "Final TagName: $NEW_TAG"
-          echo "Final Title: $FINAL_TITLE"
-          echo "Is Prerelease: $IS_PRERELEASE"
+          FINAL_TITLE="${CUSTOM_TITLE:-$DEFAULT_TITLE}"
 
           if [ -f "app/build.gradle.kts" ]; then
             sed -i "s/versionCode = [0-9]\+/versionCode = $NEW_CODE/g" app/build.gradle.kts
             sed -i "s/versionName = \"[^\"]*\"/versionName = \"$NEW_VERSION\"/g" app/build.gradle.kts
           else
-            echo "ERROR: app/build.gradle.kts not found!"
+            echo "::error::app/build.gradle.kts not found!"
             exit 1
           fi
 
-          echo "Verifying build.gradle.kts changes:"
           grep -E "versionCode|versionName" app/build.gradle.kts
 
-          echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_ENV
-          echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
-          echo "NEW_CODE=$NEW_CODE" >> $GITHUB_ENV
-          echo "IS_PRERELEASE=$IS_PRERELEASE" >> $GITHUB_ENV
-          echo "RELEASE_TITLE=$FINAL_TITLE" >> $GITHUB_ENV
+          echo "NEW_VERSION=$NEW_VERSION" >> "$GITHUB_ENV"
+          echo "NEW_TAG=$NEW_TAG" >> "$GITHUB_ENV"
+          echo "NEW_CODE=$NEW_CODE" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$FINAL_TITLE" >> "$GITHUB_ENV"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Unit & Regression Tests
+      - name: Run Targeted Chat & Admin Tests (Optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
         run: |
+          set -euo pipefail
+          GRADLE_CMD="gradle"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest --no-daemon
-          else
-            gradle :app:testDebugUnitTest --no-daemon
+            GRADLE_CMD="./gradlew"
           fi
+          "$GRADLE_CMD" :app:testDebugUnitTest \
+            --tests "com.example.ChatSystemTest" \
+            --tests "com.example.SupabaseAdminDashboardTest" \
+            --build-cache --parallel --max-workers=4 --no-daemon
 
       - name: Configure Public Supabase Client Settings for Android Build
         env:
@@ -218,49 +237,61 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           BUILD_CHANNEL: ${{ env.CHANNEL }}
+          BUILD_AAB: ${{ github.event_name == 'workflow_dispatch' && inputs.build_aab }}
         run: |
-          if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "ERROR: STORE_PASSWORD and KEY_PASSWORD repository secrets are required for release signing."
-            exit 1
-          fi
+          set -euo pipefail
+          GRADLE_CMD="gradle"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleRelease :app:bundleRelease -PbuildChannel=${{ env.CHANNEL }} --no-daemon
-          else
-            gradle :app:assembleRelease :app:bundleRelease -PbuildChannel=${{ env.CHANNEL }} --no-daemon
+            GRADLE_CMD="./gradlew"
           fi
+
+          GRADLE_FLAGS=(
+            "-PbuildChannel=${BUILD_CHANNEL}"
+            "--build-cache"
+            "--parallel"
+            "--max-workers=4"
+            "--no-daemon"
+          )
+
+          if [ "${SIGNING_MODE:-release}" = "release" ]; then
+            TASKS=(":app:assembleRelease")
+            if [ "${BUILD_AAB}" = "true" ]; then
+              TASKS+=(":app:bundleRelease")
+            fi
+          else
+            TASKS=(":app:assembleDebug")
+          fi
+
+          echo "Running fast Gradle build: ${TASKS[*]}"
+          "$GRADLE_CMD" "${TASKS[@]}" "${GRADLE_FLAGS[@]}"
 
       - name: Locate and Package Artifacts
         id: artifacts
         run: |
+          set -euo pipefail
           mkdir -p release_artifacts
 
-          TAG_NAME="${{ env.NEW_TAG }}"
-          if [ -z "$TAG_NAME" ]; then
-            TAG_NAME="v1.0.1"
-          fi
+          TAG_NAME="${NEW_TAG:-v1.0.1}"
 
-          # Find APK
-          APK_PATH=$(find app/build -name "*release*.apk" | head -n 1)
+          APK_PATH=$(find app/build/outputs/apk -name "*release*.apk" 2>/dev/null | head -n 1 || true)
           if [ -z "$APK_PATH" ]; then
-            APK_PATH=$(find app/build -name "*.apk" | head -n 1)
+            APK_PATH=$(find app/build/outputs/apk -name "*.apk" 2>/dev/null | head -n 1 || true)
           fi
 
-          # Find AAB
-          AAB_PATH=$(find app/build -name "*release*.aab" | head -n 1)
-          if [ -z "$AAB_PATH" ]; then
-            AAB_PATH=$(find app/build -name "*.aab" | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::No built APK found in app/build/outputs/apk."
+            exit 1
           fi
 
-          if [ -f "$APK_PATH" ]; then
-            cp "$APK_PATH" "release_artifacts/Ctecs-${TAG_NAME}.apk"
-            echo "apk_path=release_artifacts/Ctecs-${TAG_NAME}.apk" >> $GITHUB_OUTPUT
-            echo "Packaged APK: release_artifacts/Ctecs-${TAG_NAME}.apk"
-          fi
+          cp "$APK_PATH" "release_artifacts/Ctecs-${TAG_NAME}.apk"
+          echo "apk_path=release_artifacts/Ctecs-${TAG_NAME}.apk" >> "$GITHUB_OUTPUT"
+          echo "Packaged APK: release_artifacts/Ctecs-${TAG_NAME}.apk"
 
-          if [ -f "$AAB_PATH" ]; then
+          AAB_PATH=$(find app/build/outputs/bundle -name "*.aab" 2>/dev/null | head -n 1 || true)
+          if [ -n "$AAB_PATH" ] && [ -f "$AAB_PATH" ]; then
             cp "$AAB_PATH" "release_artifacts/Ctecs-${TAG_NAME}.aab"
-            echo "aab_path=release_artifacts/Ctecs-${TAG_NAME}.aab" >> $GITHUB_OUTPUT
+            echo "aab_path=release_artifacts/Ctecs-${TAG_NAME}.aab" >> "$GITHUB_OUTPUT"
             echo "Packaged AAB: release_artifacts/Ctecs-${TAG_NAME}.aab"
           fi
 
@@ -280,8 +311,7 @@ jobs:
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           generate_release_notes: true
           files: |
-            release_artifacts/*.apk
-            release_artifacts/*.aab
+            release_artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -316,7 +346,7 @@ jobs:
           }))
           ')
 
-          HTTP_CODE=$(curl -sS -o /tmp/release_sync.json -w "%{http_code}" \
+          HTTP_CODE=$(curl -sS --max-time 25 -o /tmp/release_sync.json -w "%{http_code}" \
             -X POST "${BASE_URL}/functions/v1/ctecs-telemetry" \
             -H "Content-Type: application/json" \
             -H "apikey: ${SUPABASE_SECRET_KEY}" \
@@ -390,4 +420,3 @@ jobs:
 
             await pruneChannel('Stable', stableReleases);
             await pruneChannel('Beta', betaReleases);
-

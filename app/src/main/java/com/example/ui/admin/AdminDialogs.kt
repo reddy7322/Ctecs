@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -298,6 +299,34 @@ fun AdminPasscodeDialog(
                         fontSize = 12.sp,
                         modifier = Modifier.testTag("admin_passcode_error")
                     )
+
+                    if (errorMessage.contains("locked", ignoreCase = true) ||
+                        errorMessage.contains("Too many", ignoreCase = true)
+                    ) {
+                        Surface(
+                            color = p.cardElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_lockout_help_card")
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "Forgot or need to unlock passcode?",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp,
+                                    color = p.accent
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Wait 15 minutes, or unlock instantly via your Supabase SQL Editor: SELECT public.admin_unlock_account(); or reset with SELECT public.admin_reset_passcode('NewPasscode');",
+                                    fontSize = 10.5.sp,
+                                    color = p.textMuted
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(
