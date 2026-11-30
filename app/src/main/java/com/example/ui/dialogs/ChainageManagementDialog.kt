@@ -373,6 +373,7 @@ fun KmzCalibrationDialogContent(
         when {
             liveEval != null -> liveEval.status
             activeCalibration != null && !isPrimaryCalibrationActive -> KmzCalibrationCoverageStatus.MANUALLY_INACTIVE
+            activeCalibration != null && currentGpsPoint == null -> KmzCalibrationCoverageStatus.GPS_UNAVAILABLE
             activeCalibration != null -> KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE
             else -> KmzCalibrationCoverageStatus.NOT_CALIBRATED
         }
@@ -872,11 +873,8 @@ fun KmzCalibrationDialogContent(
 
                         if (activeCalibration != null) {
                             val distText = liveEval?.distanceFromAnchorMetres?.let { d ->
-                                val remText = liveEval.remainingCoverageMetres?.let { rem ->
-                                    " • ${rem.roundToLong()} m remaining"
-                                }.orEmpty()
-                                "${d.roundToLong()} m from Ref ${activeCalibration.manualReferenceChainage.format()}$remText"
-                            } ?: "Ref ${activeCalibration.manualReferenceChainage.format()} (Orig ${activeCalibration.originalKmzChainage.format()}) • ${activeCalibration.formattedCoverageRange}"
+                                "${d.roundToLong()} m from Ref ${activeCalibration.manualReferenceChainage.format()}"
+                            } ?: "Ref ${activeCalibration.manualReferenceChainage.format()} (Orig ${activeCalibration.originalKmzChainage.format()})"
                             Text(
                                 text = distText,
                                 style = MaterialTheme.typography.bodySmall,
@@ -889,18 +887,6 @@ fun KmzCalibrationDialogContent(
                             style = MaterialTheme.typography.labelSmall,
                             color = dialogColors.textSecondaryColor
                         )
-
-                        if (liveEval?.isApproachingCoverageBoundary == true) {
-                            val remMetres = liveEval.remainingCoverageMetres?.roundToLong() ?: 0L
-                            val nextRange = liveEval.suggestedNextCoverageRangeText.orEmpty()
-                            Text(
-                                text = "Approaching coverage boundary ($remMetres m remaining) — add next verified reference to extend coverage ($nextRange)",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.accent,
-                                modifier = Modifier.testTag("calibration_boundary_extension_hint")
-                            )
-                        }
                     }
                 }
 
@@ -976,8 +962,7 @@ fun SmartCalibrationSuggestionCard(
 ) {
     val c = CtecsTheme.colors
     val badgeColor = when (suggestion.status) {
-        KmzCalibrationSuggestionStatus.ELIGIBLE_SUGGEST_CALIBRATION,
-        KmzCalibrationSuggestionStatus.APPROACHING_COVERAGE_BOUNDARY -> c.success
+        KmzCalibrationSuggestionStatus.ELIGIBLE_SUGGEST_CALIBRATION -> c.success
         KmzCalibrationSuggestionStatus.WAIT_POOR_GPS_ACCURACY,
         KmzCalibrationSuggestionStatus.RECHECK_EXCESSIVE_LATERAL_OFFSET,
         KmzCalibrationSuggestionStatus.WAIT_STABILIZING_SAMPLES,
@@ -1047,18 +1032,6 @@ fun SmartCalibrationSuggestionCard(
                 color = c.textSecondary,
                 modifier = Modifier.testTag("smart_calibration_suggestion_telemetry")
             )
-
-            if (suggestion.remainingCoverageMetres != null) {
-                val remRounded = suggestion.remainingCoverageMetres.roundToLong()
-                val nextRangeLabel = suggestion.suggestedNextCoverageRangeText?.let { " • Next coverage: $it" }.orEmpty()
-                Text(
-                    text = "Remaining calibration coverage: $remRounded m$nextRangeLabel",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = if (suggestion.isApproachingBoundary) c.accent else c.textSecondary,
-                    modifier = Modifier.testTag("smart_calibration_suggestion_remaining_range")
-                )
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1139,7 +1112,7 @@ fun PrimaryCalibrationActiveControlCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Calibration",
+                        text = "Primary Calibration",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = c.textPrimary
@@ -1162,10 +1135,10 @@ fun PrimaryCalibrationActiveControlCard(
                     }
                 }
                 val summary = when {
-                    !hasSavedCalibration -> "Save a verified reference to enable ±2 km correction"
+                    !hasSavedCalibration -> "Save a primary reference to enable ±2 km correction"
                     isPrimaryCalibrationActive && primaryCalibration != null ->
                         "Applying Ref ${primaryCalibration.manualReferenceChainage.format()} (${primaryCalibration.formattedOffset}, ±2 km)"
-                    isPrimaryCalibrationActive -> "Applying saved calibration within ±2 km"
+                    isPrimaryCalibrationActive -> "Applying saved primary calibration within ±2 km"
                     else -> "Using original KMZ/KML chainage • Saved points preserved"
                 }
                 Text(
@@ -1247,7 +1220,11 @@ fun SmartCalibrationChainageListSection(
                 )
             }
         } else {
+            val designatedPrimaryId = primaryCalibrationId
+                ?: calibrations.firstOrNull { it.isPrimary }?.id
+                ?: activeCalibrationId
             calibrations.forEach { cal ->
+                val isPrimaryRef = cal.id == designatedPrimaryId || (designatedPrimaryId == null && cal.isPrimary)
                 val recordStatus = remember(
                     cal,
                     activeRoute,
@@ -1319,6 +1296,22 @@ fun SmartCalibrationChainageListSection(
                                         color = c.textPrimary,
                                         modifier = Modifier.testTag("calibration_item_manual_ref_${cal.id}")
                                     )
+                                    if (isPrimaryRef) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = c.accent.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "PRIMARY",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = c.accent,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    .testTag("calibration_item_primary_badge_${cal.id}")
+                                            )
+                                        }
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
                                         color = c.accent.copy(alpha = 0.15f)
@@ -1349,7 +1342,7 @@ fun SmartCalibrationChainageListSection(
                                         )
                                     }
                                 }
-                                if (isConflict && onSetPrimaryClick != null && calibrations.size > 1) {
+                                if ((isConflict || !isPrimaryRef) && onSetPrimaryClick != null && calibrations.size > 1) {
                                     TextButton(
                                         onClick = { onSetPrimaryClick(cal.id) },
                                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
@@ -1358,10 +1351,10 @@ fun SmartCalibrationChainageListSection(
                                             .testTag("calibration_item_set_primary_${cal.id}")
                                     ) {
                                         Text(
-                                            text = "Resolve • Use This Reference",
+                                            text = if (isConflict) "Resolve • Set Primary" else "Set as Primary",
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = c.warning
+                                            color = if (isConflict) c.warning else c.accent
                                         )
                                     }
                                 }

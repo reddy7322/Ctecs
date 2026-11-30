@@ -45,7 +45,6 @@ object KmzCalibrationEngine {
     const val SAME_STRETCH_CONFLICT_PROXIMITY_METRES = 500.0
     const val EQUIDISTANT_CONFLICT_TOLERANCE_METRES = 100.0
     const val CONFLICT_OFFSET_DIFFERENCE_TOLERANCE_METRES = 2L
-    const val BOUNDARY_APPROACH_THRESHOLD_METRES = 500.0
 
     private val STRICT_PLUS_REGEX = Regex(
         """^\s*(?:CH|CHAINAGE|KM|STA|STATION)?[:\s.\-]*(\d{1,5})\s*\+\s*(\d{1,3}(?:\.\d{1,2})?)\s*(?:m)?\s*$""",
@@ -652,11 +651,32 @@ object KmzCalibrationEngine {
      *   - Two records with divergent offsets whose distances from [currentDistanceAlongMetres] are nearly
      *     equidistant (`<= 100 m` apart) conflict rather than guessing across a boundary tie.
      */
-    private fun detectRawConflicts(
+    fun findConflictingCoveringCalibrations(
         coveringCandidates: List<KmzManualCalibration>,
-        currentDistanceAlongMetres: Double?
+        currentDistanceAlongMetres: Double? = null,
+        primaryCalibrationId: String? = null
     ): List<KmzManualCalibration> {
         if (coveringCandidates.size <= 1) return emptyList()
+
+        // Explicit single user/system designated primary within this covering set resolves the overlap cleanly
+        if (!primaryCalibrationId.isNullOrBlank() &&
+            coveringCandidates.any { it.id == primaryCalibrationId }
+        ) {
+            return emptyList()
+        }
+
+        val explicitPrimaries = coveringCandidates.filter { it.isPrimary }
+        if (explicitPrimaries.size > 1) {
+            val baseOffset = explicitPrimaries.first().offsetMetres
+            if (explicitPrimaries.any { abs(it.offsetMetres - baseOffset) > CONFLICT_OFFSET_DIFFERENCE_TOLERANCE_METRES }) {
+                return explicitPrimaries
+            }
+        }
+        if (explicitPrimaries.size == 1) {
+            return emptyList()
+        }
+
+        // No primary in this covering zone: detect conflicting same-stretch pairs or equidistant boundary ties
         val conflictIds = linkedSetOf<String>()
         for (i in coveringCandidates.indices) {
             for (j in i + 1 until coveringCandidates.size) {
@@ -691,30 +711,8 @@ object KmzCalibrationEngine {
                 return listOf(closest) + tiedConflicts
             }
         }
+
         return emptyList()
-    }
-
-    fun findConflictingCoveringCalibrations(
-        coveringCandidates: List<KmzManualCalibration>,
-        currentDistanceAlongMetres: Double? = null,
-        primaryCalibrationId: String? = null
-    ): List<KmzManualCalibration> {
-        val rawConflicts = detectRawConflicts(coveringCandidates, currentDistanceAlongMetres)
-        if (rawConflicts.isEmpty()) return emptyList()
-
-        // Explicit user conflict resolution selection within the conflicting set resolves the overlap cleanly
-        if (!primaryCalibrationId.isNullOrBlank() &&
-            rawConflicts.any { it.id == primaryCalibrationId }
-        ) {
-            return emptyList()
-        }
-
-        val explicitResolved = rawConflicts.filter { it.isPrimary }
-        if (explicitResolved.size == 1) {
-            return emptyList()
-        }
-
-        return rawConflicts
     }
 
     data class CalibrationSelectionResult(
@@ -768,7 +766,8 @@ object KmzCalibrationEngine {
         }
 
         if (!isCalibrationActive) {
-            val inactiveRep = candidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
+            val inactiveRep = resolveDesignatedPrimary(candidates, primaryCalibrationId)
+                ?: candidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
             return CalibrationSelectionResult(inactiveRep, KmzCalibrationCoverageStatus.MANUALLY_INACTIVE)
         }
 
@@ -782,33 +781,29 @@ object KmzCalibrationEngine {
         }
 
         if (validCandidates.isEmpty()) {
-            val mismatchRep = candidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
+            val mismatchRep = resolveDesignatedPrimary(candidates, primaryCalibrationId)
+                ?: candidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
             return CalibrationSelectionResult(mismatchRep, KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH)
         }
 
         if (currentDistanceAlongMetres != null && currentDistanceAlongMetres.isFinite()) {
             val withinCoverage = validCandidates.filter { it.isWithinCoverage(currentDistanceAlongMetres) }
             if (withinCoverage.isNotEmpty()) {
-                val rawConflicts = detectRawConflicts(withinCoverage, currentDistanceAlongMetres)
-                if (rawConflicts.isNotEmpty()) {
-                    val resolvedConflict = if (!primaryCalibrationId.isNullOrBlank()) {
-                        rawConflicts.firstOrNull { it.id == primaryCalibrationId }
-                    } else {
-                        rawConflicts.filter { it.isPrimary }.singleOrNull()
-                    }
-                    if (resolvedConflict != null) {
-                        return CalibrationSelectionResult(resolvedConflict, null)
-                    }
+                val conflicts = findConflictingCoveringCalibrations(
+                    coveringCandidates = withinCoverage,
+                    currentDistanceAlongMetres = currentDistanceAlongMetres,
+                    primaryCalibrationId = primaryCalibrationId
+                )
+                if (conflicts.isNotEmpty()) {
                     return CalibrationSelectionResult(
-                        calibration = rawConflicts.first(),
+                        calibration = conflicts.first(),
                         statusOverride = KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION,
-                        conflictingCalibrations = rawConflicts
+                        conflictingCalibrations = conflicts
                     )
                 }
 
-                // Unified Calibration selection: choose the valid calibration covering this location
-                // whose reference anchor is closest along the alignment, breaking ties by most recent timestamp.
-                val chosen = withinCoverage.minWithOrNull(
+                val designatedInZone = resolveDesignatedPrimary(withinCoverage, primaryCalibrationId)
+                val chosen = designatedInZone ?: withinCoverage.minWithOrNull(
                     compareBy<KmzManualCalibration> { abs(currentDistanceAlongMetres - it.anchorDistanceAlongMetres) }
                         .thenByDescending { it.updatedAtMs }
                         .thenBy { it.id }
@@ -816,17 +811,19 @@ object KmzCalibrationEngine {
                 return CalibrationSelectionResult(chosen, null)
             }
 
-            // No valid calibration covers this location -> pick nearest reference so evaluateAndApply
+            // No valid calibration covers this location -> pick nearest/primary so evaluateAndApply
             // reports OUTSIDE_2KM_RANGE cleanly and falls back to original KMZ/KML.
-            val outsideRep = validCandidates.minWithOrNull(
-                compareBy<KmzManualCalibration> { abs(currentDistanceAlongMetres - it.anchorDistanceAlongMetres) }
-                    .thenByDescending { it.updatedAtMs }
-                    .thenBy { it.id }
-            )
+            val outsideRep = resolveDesignatedPrimary(validCandidates, primaryCalibrationId)
+                ?: validCandidates.minWithOrNull(
+                    compareBy<KmzManualCalibration> { abs(currentDistanceAlongMetres - it.anchorDistanceAlongMetres) }
+                        .thenByDescending { it.updatedAtMs }
+                        .thenBy { it.id }
+                )
             return CalibrationSelectionResult(outsideRep, null)
         }
 
-        val selectedNoGps = validCandidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
+        val selectedNoGps = resolveDesignatedPrimary(validCandidates, primaryCalibrationId)
+            ?: validCandidates.maxWithOrNull(compareBy<KmzManualCalibration> { it.updatedAtMs }.thenBy { it.id })
         return CalibrationSelectionResult(selectedNoGps, null)
     }
 
@@ -957,7 +954,7 @@ object KmzCalibrationEngine {
                     abs(distanceAlongAlignmentMetres - calibration.anchorDistanceAlongMetres)
                 } else null,
                 calibration = calibration,
-                statusMessage = "Calibration conflict ($conflictLabels) — validate or select active reference",
+                statusMessage = "Calibration conflict ($conflictLabels) — validate or set primary",
                 outputChainageMillimetres = rawChainageMillimetres,
                 rawKmzChainageMillimetres = rawChainageMillimetres,
                 conflictingCalibrationIds = conflictIds
@@ -985,29 +982,6 @@ object KmzCalibrationEngine {
             val correctedMillimetres = rawChainageMillimetres + calibration.offsetMillimetres
             val correctedMetres = rawChainage.metres + calibration.offsetMetres
             val corrected = Chainage(correctedMetres)
-            val remainingMetres = (calibration.coverageRadiusMetres - distFromAnchor).coerceAtLeast(0.0)
-            val directionSign = if (distanceAlongAlignmentMetres >= calibration.anchorDistanceAlongMetres) 1.0 else -1.0
-            val boundaryProbeDist = calibration.anchorDistanceAlongMetres +
-                directionSign * (calibration.coverageRadiusMetres + 100.0)
-            val hasNextCoveringCalibration = calibrations.values.any { other ->
-                other.id != calibration.id &&
-                    other.isEnabled &&
-                    other.isValidated &&
-                    other.routeId == routeData.id &&
-                    other.isWithinCoverage(boundaryProbeDist)
-            }
-            val approachingBoundary = remainingMetres <= BOUNDARY_APPROACH_THRESHOLD_METRES && !hasNextCoveringCalibration
-            val radiusLong = calibration.coverageRadiusMetres.roundToLong()
-            val nextRangeText = if (approachingBoundary) {
-                val nextStart = Chainage((correctedMetres - radiusLong).coerceAtLeast(0L)).format()
-                val nextEnd = Chainage(correctedMetres + radiusLong).format()
-                "$nextStart ↔ $nextEnd"
-            } else null
-            val statusMsg = if (approachingBoundary) {
-                "Calibrated ${calibration.formattedOffset} (${distFromAnchor.roundToLong()} m / 2,000 m • ${remainingMetres.roundToLong()} m remaining)"
-            } else {
-                "Calibrated ${calibration.formattedOffset} (${distFromAnchor.roundToLong()} m / 2,000 m)"
-            }
             KmzCalibrationApplicationResult(
                 status = KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE,
                 outputChainage = corrected,
@@ -1015,13 +989,9 @@ object KmzCalibrationEngine {
                 appliedOffsetMetres = calibration.offsetMetres,
                 distanceFromAnchorMetres = distFromAnchor,
                 calibration = calibration,
-                statusMessage = statusMsg,
+                statusMessage = "Calibrated ${calibration.formattedOffset} (${distFromAnchor.roundToLong()} m / 2,000 m)",
                 outputChainageMillimetres = correctedMillimetres,
-                rawKmzChainageMillimetres = rawChainageMillimetres,
-                remainingCoverageMetres = remainingMetres,
-                isApproachingCoverageBoundary = approachingBoundary,
-                suggestedNextReferenceChainage = if (approachingBoundary) corrected else null,
-                suggestedNextCoverageRangeText = nextRangeText
+                rawKmzChainageMillimetres = rawChainageMillimetres
             )
         } else {
             KmzCalibrationApplicationResult(
@@ -1033,8 +1003,7 @@ object KmzCalibrationEngine {
                 calibration = calibration,
                 statusMessage = "Outside 2 km calibration range (${distFromAnchor.roundToLong()} m) — using original KMZ",
                 outputChainageMillimetres = rawChainageMillimetres,
-                rawKmzChainageMillimetres = rawChainageMillimetres,
-                remainingCoverageMetres = 0.0
+                rawKmzChainageMillimetres = rawChainageMillimetres
             )
         }
     }
@@ -1312,50 +1281,14 @@ object KmzCalibrationEngine {
 
         // Condition 6: Check if a conflicting reference already exists nearby on the same alignment
         val existingOnAlign = listCalibrationsForRoute(calibrations, routeData.id, alignId)
-            .filter { it.isEnabled && it.isValidated }
+            .filter { it.isEnabled }
         val currentFingerprint = computeAlignmentFingerprint(routeData, targetAlign)
-        val validExistingOnAlign = existingOnAlign.filter { cal ->
-            cal.alignmentFingerprint.isBlank() || cal.alignmentFingerprint == currentFingerprint
-        }
-
-        // Check active covering calibration and remaining distance to its ±2,000 m boundary
-        val coveringCal = if (matchResult.distanceAlongAlignmentMetres.isFinite()) {
-            validExistingOnAlign
-                .filter { it.isWithinCoverage(matchResult.distanceAlongAlignmentMetres) }
-                .minWithOrNull(
-                    compareBy<KmzManualCalibration> {
-                        abs(matchResult.distanceAlongAlignmentMetres - it.anchorDistanceAlongMetres)
-                    }.thenByDescending { it.updatedAtMs }
+        val hasNearbyConflict = existingOnAlign.any { cal ->
+            val fingerprintValid = cal.alignmentFingerprint.isBlank() || cal.alignmentFingerprint == currentFingerprint
+            fingerprintValid && (
+                abs(matchResult.distanceAlongAlignmentMetres - cal.anchorDistanceAlongMetres) <= CONFLICTING_REFERENCE_PROXIMITY_METRES ||
+                    abs(rawChainage.metres - cal.originalKmzMetres) <= CONFLICTING_REFERENCE_PROXIMITY_METRES.roundToLong()
                 )
-        } else null
-
-        val remainingCoverageMetres = coveringCal?.let { cal ->
-            (cal.coverageRadiusMetres - abs(matchResult.distanceAlongAlignmentMetres - cal.anchorDistanceAlongMetres))
-                .coerceAtLeast(0.0)
-        }
-        val hasNextCoveringCalibration = coveringCal?.let { cal ->
-            val directionSign = if (matchResult.distanceAlongAlignmentMetres >= cal.anchorDistanceAlongMetres) 1.0 else -1.0
-            val boundaryProbeDist = cal.anchorDistanceAlongMetres + directionSign * (cal.coverageRadiusMetres + 100.0)
-            validExistingOnAlign.any { other ->
-                other.id != cal.id && other.isWithinCoverage(boundaryProbeDist)
-            }
-        } ?: false
-        val isApproachingBoundary = coveringCal != null &&
-            remainingCoverageMetres != null &&
-            remainingCoverageMetres <= BOUNDARY_APPROACH_THRESHOLD_METRES &&
-            !hasNextCoveringCalibration
-
-        val suggestedNextCoverageRangeText = if (coveringCal != null) {
-            val projectedRefMetres = rawChainage.metres + coveringCal.offsetMetres
-            val radiusLong = coveringCal.coverageRadiusMetres.roundToLong()
-            val nextStart = Chainage((projectedRefMetres - radiusLong).coerceAtLeast(0L)).format()
-            val nextEnd = Chainage(projectedRefMetres + radiusLong).format()
-            "$nextStart ↔ $nextEnd"
-        } else null
-
-        val hasNearbyConflict = validExistingOnAlign.any { cal ->
-            abs(matchResult.distanceAlongAlignmentMetres - cal.anchorDistanceAlongMetres) <= CONFLICTING_REFERENCE_PROXIMITY_METRES ||
-                abs(rawChainage.metres - cal.originalKmzMetres) <= CONFLICTING_REFERENCE_PROXIMITY_METRES.roundToLong()
         }
         if (hasNearbyConflict) {
             return KmzCalibrationSuggestion(
@@ -1368,12 +1301,7 @@ object KmzCalibrationEngine {
                 stableSampleCount = stableSampleCount,
                 requiredStableSamples = requiredStableSamples,
                 telemetryLine = telemetryLine,
-                guidanceMessage = "A verified calibration reference already exists nearby on this alignment.",
-                remainingCoverageMetres = remainingCoverageMetres,
-                activeCalibrationReferenceChainage = coveringCal?.manualReferenceChainage,
-                activeCoverageRangeText = coveringCal?.formattedCoverageRange,
-                suggestedNextCoverageRangeText = suggestedNextCoverageRangeText,
-                isApproachingBoundary = false
+                guidanceMessage = "A verified calibration reference already exists nearby on this alignment."
             )
         }
 
@@ -1389,33 +1317,7 @@ object KmzCalibrationEngine {
                 stableSampleCount = stableSampleCount,
                 requiredStableSamples = requiredStableSamples,
                 telemetryLine = telemetryLine,
-                guidanceMessage = "Confirming stable GPS position ($stableSampleCount/$requiredStableSamples reliable samples).",
-                remainingCoverageMetres = remainingCoverageMetres,
-                activeCalibrationReferenceChainage = coveringCal?.manualReferenceChainage,
-                activeCoverageRangeText = coveringCal?.formattedCoverageRange,
-                suggestedNextCoverageRangeText = suggestedNextCoverageRangeText,
-                isApproachingBoundary = isApproachingBoundary
-            )
-        }
-
-        if (isApproachingBoundary && coveringCal != null && remainingCoverageMetres != null) {
-            val remRounded = remainingCoverageMetres.roundToLong()
-            return KmzCalibrationSuggestion(
-                status = KmzCalibrationSuggestionStatus.APPROACHING_COVERAGE_BOUNDARY,
-                originalKmzChainage = rawChainage,
-                gpsAccuracyMetres = gpsAccuracyMetres,
-                parallelOffset = parallelOffset,
-                matchedAlignmentId = alignId,
-                matchedAlignmentName = alignName,
-                stableSampleCount = stableSampleCount,
-                requiredStableSamples = requiredStableSamples,
-                telemetryLine = telemetryLine,
-                guidanceMessage = "Approaching end of ${coveringCal.manualReferenceChainage.format()} coverage (${remRounded} m remaining). Add next verified reference to extend coverage (${suggestedNextCoverageRangeText.orEmpty()}).",
-                remainingCoverageMetres = remainingCoverageMetres,
-                activeCalibrationReferenceChainage = coveringCal.manualReferenceChainage,
-                activeCoverageRangeText = coveringCal.formattedCoverageRange,
-                suggestedNextCoverageRangeText = suggestedNextCoverageRangeText,
-                isApproachingBoundary = true
+                guidanceMessage = "Confirming stable GPS position ($stableSampleCount/$requiredStableSamples reliable samples)."
             )
         }
 
@@ -1429,12 +1331,7 @@ object KmzCalibrationEngine {
             stableSampleCount = stableSampleCount,
             requiredStableSamples = requiredStableSamples,
             telemetryLine = telemetryLine,
-            guidanceMessage = "Suggest entering a verified KM stone or known site chainage.",
-            remainingCoverageMetres = remainingCoverageMetres,
-            activeCalibrationReferenceChainage = coveringCal?.manualReferenceChainage,
-            activeCoverageRangeText = coveringCal?.formattedCoverageRange,
-            suggestedNextCoverageRangeText = suggestedNextCoverageRangeText,
-            isApproachingBoundary = false
+            guidanceMessage = "Suggest entering a verified KM stone or known site chainage."
         )
     }
 

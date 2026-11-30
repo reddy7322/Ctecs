@@ -1785,21 +1785,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         route: RouteData?,
         calibrations: Map<String, KmzManualCalibration>
     ): ChainageMatchResult {
-        // Tier 4 fallback if no GPS fix — retain active calibrated chainage during temporary GPS loss
+        // Tier 4 fallback if no GPS fix
         if (loc.point == null) {
-            val prevMatch = lastCalculatedMatchResult
-            if (route != null &&
-                _isPrimaryKmzCalibrationActive.value &&
-                prevMatch != null &&
-                prevMatch.source == ChainageSource.CUSTOM_CORRECTION &&
-                prevMatch.chainage != null
-            ) {
-                return prevMatch.copy(
-                    isUncertain = true,
-                    gpsAccuracy = if (loc.accuracy > 0f) loc.accuracy else prevMatch.gpsAccuracy,
-                    timestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis()
-                )
-            }
             val baseNoGps = ChainageMatchResult.noRoute(loc.accuracy).copy(
                 source = ChainageSource.GPS,
                 timestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis()
@@ -3157,15 +3144,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             existingAtSameAnchor?.key?.let { remove(it) }
             remove(KmzCalibrationEngine.storageKey(calibration.routeId, calibration.alignmentId))
-            // Only replace conflict resolution flag on same local stretch (<= 500 m);
-            // preserve all adjacent/extended and disjoint calibration zones intact.
+            // Yield older overlapping primaries ONLY on the same route, alignment & overlapping coverage zone;
+            // disjoint coverage zones and separate alignments keep their existing verified primary records intact.
             entries.forEach { (k, existing) ->
                 val exAlign = existing.alignmentId.ifBlank { existing.routeId }
-                val sameLocalStretch = kotlin.math.abs(existing.anchorDistanceAlongMetres - calibration.anchorDistanceAlongMetres) <=
-                    KmzCalibrationEngine.SAME_STRETCH_CONFLICT_PROXIMITY_METRES
+                val overlapsZone = kotlin.math.abs(existing.anchorDistanceAlongMetres - calibration.anchorDistanceAlongMetres) <=
+                    (existing.coverageRadiusMetres + calibration.coverageRadiusMetres)
                 if (existing.routeId == calibration.routeId &&
                     exAlign == resolvedAlignId &&
-                    sameLocalStretch &&
+                    overlapsZone &&
                     existing.isPrimary
                 ) {
                     put(k, existing.copy(isPrimary = false))
@@ -3175,8 +3162,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.toMap()
 
         _primaryKmzCalibrationId.value = calibration.id
-        // Automatically activate calibration whenever a valid calibration is applied
-        _isPrimaryKmzCalibrationActive.value = true
+        // Initialize active state to true when saving the first calibration on a route;
+        // never override an existing manual Active/Inactive toggle once calibrations exist for this route.
+        if (hadNoSavedCalibrationsForRoute) {
+            _isPrimaryKmzCalibrationActive.value = true
+        }
 
         _kmzCalibrationsMap.value = updatedMap
         syncActiveProjectCalibrations(
@@ -3265,7 +3255,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (showFeedback) {
             val statusMsg = if (active) {
-                "Chainage Calibration Active"
+                "Primary Chainage Calibration Active"
             } else {
                 "Chainage Calibration Inactive — using original KMZ/KML"
             }
@@ -3307,17 +3297,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         _primaryKmzCalibrationId.value = target.id
-        _isPrimaryKmzCalibrationActive.value = true
         _kmzCalibrationsMap.value = updatedMap
         syncActiveProjectCalibrations(
             calibrations = updatedMap,
-            primaryActive = true,
+            primaryActive = _isPrimaryKmzCalibrationActive.value,
             primaryId = target.id,
             updatePrimaryId = true
         )
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
-            preferencesManager.updatePrimaryKmzCalibrationActive(true)
             preferencesManager.updatePrimaryKmzCalibrationId(target.id)
         }
 
@@ -3338,7 +3326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
         com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
-        showToast("Calibration set to ${target.manualReferenceChainage.format()}", ToastType.SUCCESS)
+        showToast("Primary calibration set to ${target.manualReferenceChainage.format()}", ToastType.SUCCESS)
     }
 
     fun resolveConflictingKmzCalibration(keepCalibrationId: String) {
@@ -3453,11 +3441,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remove(existingEntry.key)
             entries.forEach { (k, existing) ->
                 val exAlign = existing.alignmentId.ifBlank { existing.routeId }
-                val sameLocalStretch = kotlin.math.abs(existing.anchorDistanceAlongMetres - edited.anchorDistanceAlongMetres) <=
-                    KmzCalibrationEngine.SAME_STRETCH_CONFLICT_PROXIMITY_METRES
+                val overlapsZone = kotlin.math.abs(existing.anchorDistanceAlongMetres - edited.anchorDistanceAlongMetres) <=
+                    (existing.coverageRadiusMetres + edited.coverageRadiusMetres)
                 if (existing.routeId == edited.routeId &&
                     exAlign == editedAlign &&
-                    sameLocalStretch &&
+                    overlapsZone &&
                     existing.isPrimary
                 ) {
                     put(k, existing.copy(isPrimary = false))
@@ -3466,18 +3454,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             put(newKey, edited)
         }.toMap()
         _primaryKmzCalibrationId.value = edited.id
-        _isPrimaryKmzCalibrationActive.value = true
         _kmzCalibrationsMap.value = updatedMap
         syncActiveProjectCalibrations(
             calibrations = updatedMap,
-            primaryActive = true,
             primaryId = edited.id,
             updatePrimaryId = true
         )
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
-            preferencesManager.updatePrimaryKmzCalibrationActive(true)
             preferencesManager.updatePrimaryKmzCalibrationId(edited.id)
         }
 
@@ -5880,7 +5865,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun initializeCentralizedProjects() {
-        preferencesManager.runNonDestructiveVersionUpgradeIfNeeded()
         smartHighwayRepository.purgeLegacyAutoSeededProject()
         val existingRoutes = db.routeDao().getAllRoutes().first()
         val highwayProjects = db.highwayProjectDao().getAllProjects().first()
@@ -6888,19 +6872,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val res = supabaseAdminClient.fetchDashboardSnapshot(
                     dateFilter = state.dateFilter,
                     channelFilter = state.channelFilter,
-                    searchQuery = state.searchQuery,
-                    sourceFilter = state.sourceFilter
+                    searchQuery = state.searchQuery
                 )
             ) {
                 is com.example.admin.AdminResult.Success -> {
-                    val activeIds = res.data.installations.map { it.installationId }.toSet()
                     _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
                         isLoading = false,
                         isRefreshing = false,
                         errorMessage = null,
-                        snapshot = res.data,
-                        selectedInstallationIds = _adminDashboardUiState.value.selectedInstallationIds
-                            .intersect(activeIds)
+                        snapshot = res.data
                     )
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
@@ -6934,202 +6914,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAdminDashboard(isPullRefresh = true)
     }
 
-    fun setAdminSourceFilter(filter: com.example.admin.AdminSourceFilter) {
-        if (_adminDashboardUiState.value.sourceFilter == filter) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(sourceFilter = filter)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
     fun setAdminSearchQuery(query: String) {
         _adminDashboardUiState.value = _adminDashboardUiState.value.copy(searchQuery = query)
         refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun toggleAdminDeviceSelection(installationId: String) {
-        val current = _adminDashboardUiState.value.selectedInstallationIds
-        val next = if (current.contains(installationId)) {
-            current - installationId
-        } else {
-            current + installationId
-        }
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedInstallationIds = next,
-            deleteStatusMessage = null
-        )
-    }
-
-    fun selectAllVisibleAdminDevices() {
-        val allVisibleIds = _adminDashboardUiState.value.snapshot.installations
-            .map { it.installationId }
-            .toSet()
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedInstallationIds = allVisibleIds,
-            deleteStatusMessage = null
-        )
-    }
-
-    fun clearAdminDeviceSelection() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedInstallationIds = emptySet(),
-            showBulkDeleteConfirm = false
-        )
-    }
-
-    fun requestDeleteAdminDevice(record: com.example.admin.AdminInstallationRecord) {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            devicePendingDeletion = record,
-            deleteStatusMessage = null,
-            errorMessage = null
-        )
-    }
-
-    fun dismissDeleteAdminDeviceConfirmation() {
-        if (_adminDashboardUiState.value.isDeletingDevices) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            devicePendingDeletion = null
-        )
-    }
-
-    fun confirmDeleteAdminDevice(installationId: String) {
-        val targetId = installationId.trim()
-        if (targetId.isEmpty() || _adminDashboardUiState.value.isDeletingDevices) return
-
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isDeletingDevices = true,
-                errorMessage = null,
-                deleteStatusMessage = null
-            )
-            when (val res = supabaseAdminClient.deleteDevice(targetId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    applyLocalDeviceDeletion(setOf(targetId))
-                    refreshAdminDashboard(isPullRefresh = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isDeletingDevices = false,
-                        devicePendingDeletion = null,
-                        selectedDeviceDetail = null,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isDeletingDevices = false,
-                        devicePendingDeletion = null,
-                        errorMessage = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun requestBulkDeleteAdminDevices() {
-        if (_adminDashboardUiState.value.selectedInstallationIds.isEmpty()) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            showBulkDeleteConfirm = true,
-            deleteStatusMessage = null,
-            errorMessage = null
-        )
-    }
-
-    fun dismissBulkDeleteAdminDevicesConfirmation() {
-        if (_adminDashboardUiState.value.isDeletingDevices) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            showBulkDeleteConfirm = false
-        )
-    }
-
-    fun confirmBulkDeleteAdminDevices() {
-        val idsToDelete = _adminDashboardUiState.value.selectedInstallationIds
-        if (idsToDelete.isEmpty() || _adminDashboardUiState.value.isDeletingDevices) return
-
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isDeletingDevices = true,
-                errorMessage = null,
-                deleteStatusMessage = null
-            )
-            when (val res = supabaseAdminClient.deleteDevicesBulk(idsToDelete)) {
-                is com.example.admin.AdminResult.Success -> {
-                    applyLocalDeviceDeletion(idsToDelete)
-                    refreshAdminDashboard(isPullRefresh = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isDeletingDevices = false,
-                        showBulkDeleteConfirm = false,
-                        selectedDeviceDetail = null,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isDeletingDevices = false,
-                        showBulkDeleteConfirm = false,
-                        errorMessage = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun clearAdminDeleteStatusMessage() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            deleteStatusMessage = null
-        )
-    }
-
-    private fun applyLocalDeviceDeletion(deletedIds: Set<String>) {
-        val currentState = _adminDashboardUiState.value
-        val currentSnap = currentState.snapshot
-        val removedRecords = currentSnap.installations.filter { deletedIds.contains(it.installationId) }
-        val remainingInstallations = currentSnap.installations.filterNot { deletedIds.contains(it.installationId) }
-
-        val removedStable = removedRecords.count { !it.releaseChannel.equals("beta", ignoreCase = true) }
-        val removedBeta = removedRecords.count { it.releaseChannel.equals("beta", ignoreCase = true) }
-        val removedWithLoc = removedRecords.count { it.hasLocation }
-        val removedTotal = removedRecords.size.coerceAtLeast(deletedIds.size)
-
-        val oldStats = currentSnap.stats
-        val updatedStats = oldStats.copy(
-            totalInstallations = (oldStats.totalInstallations - removedTotal).coerceAtLeast(0),
-            activeDevices = (oldStats.activeDevices - removedTotal).coerceAtLeast(0),
-            stableInstallations = (oldStats.stableInstallations - removedStable).coerceAtLeast(0),
-            betaInstallations = (oldStats.betaInstallations - removedBeta).coerceAtLeast(0),
-            recentlyActiveDevices = (oldStats.recentlyActiveDevices - removedTotal).coerceAtLeast(0),
-            devicesWithAvailableLocation = (oldStats.devicesWithAvailableLocation - removedWithLoc).coerceAtLeast(0)
-        )
-
-        val updatedStableTracking = currentSnap.stableTracking.copy(
-            totalInstallations = (currentSnap.stableTracking.totalInstallations - removedStable).coerceAtLeast(0),
-            activeDevices = (currentSnap.stableTracking.activeDevices - removedStable).coerceAtLeast(0)
-        )
-        val updatedBetaTracking = currentSnap.betaTracking.copy(
-            totalInstallations = (currentSnap.betaTracking.totalInstallations - removedBeta).coerceAtLeast(0),
-            activeDevices = (currentSnap.betaTracking.activeDevices - removedBeta).coerceAtLeast(0)
-        )
-
-        val nextDetail = currentState.selectedDeviceDetail?.takeUnless {
-            deletedIds.contains(it.installationId)
-        }
-
-        val countLabel = if (deletedIds.size == 1) "1 device deleted." else "${deletedIds.size} devices deleted."
-
-        _adminDashboardUiState.value = currentState.copy(
-            isDeletingDevices = false,
-            devicePendingDeletion = null,
-            showBulkDeleteConfirm = false,
-            selectedDeviceDetail = nextDetail,
-            selectedInstallationIds = currentState.selectedInstallationIds - deletedIds,
-            deleteStatusMessage = countLabel,
-            snapshot = currentSnap.copy(
-                stats = updatedStats,
-                stableTracking = updatedStableTracking,
-                betaTracking = updatedBetaTracking,
-                installations = remainingInstallations
-            )
-        )
     }
 
     fun openAdminDeviceDetail(record: com.example.admin.AdminInstallationRecord) {
