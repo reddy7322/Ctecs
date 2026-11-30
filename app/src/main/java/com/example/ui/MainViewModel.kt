@@ -6888,15 +6888,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val res = supabaseAdminClient.fetchDashboardSnapshot(
                     dateFilter = state.dateFilter,
                     channelFilter = state.channelFilter,
-                    searchQuery = state.searchQuery
+                    searchQuery = state.searchQuery,
+                    sourceFilter = state.sourceFilter
                 )
             ) {
                 is com.example.admin.AdminResult.Success -> {
+                    val activeIds = res.data.installations.map { it.installationId }.toSet()
                     _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
                         isLoading = false,
                         isRefreshing = false,
                         errorMessage = null,
-                        snapshot = res.data
+                        snapshot = res.data,
+                        selectedInstallationIds = _adminDashboardUiState.value.selectedInstallationIds
+                            .intersect(activeIds)
                     )
                 }
                 is com.example.admin.AdminResult.Unauthorized -> {
@@ -6930,9 +6934,202 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshAdminDashboard(isPullRefresh = true)
     }
 
+    fun setAdminSourceFilter(filter: com.example.admin.AdminSourceFilter) {
+        if (_adminDashboardUiState.value.sourceFilter == filter) return
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(sourceFilter = filter)
+        refreshAdminDashboard(isPullRefresh = true)
+    }
+
     fun setAdminSearchQuery(query: String) {
         _adminDashboardUiState.value = _adminDashboardUiState.value.copy(searchQuery = query)
         refreshAdminDashboard(isPullRefresh = true)
+    }
+
+    fun toggleAdminDeviceSelection(installationId: String) {
+        val current = _adminDashboardUiState.value.selectedInstallationIds
+        val next = if (current.contains(installationId)) {
+            current - installationId
+        } else {
+            current + installationId
+        }
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            selectedInstallationIds = next,
+            deleteStatusMessage = null
+        )
+    }
+
+    fun selectAllVisibleAdminDevices() {
+        val allVisibleIds = _adminDashboardUiState.value.snapshot.installations
+            .map { it.installationId }
+            .toSet()
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            selectedInstallationIds = allVisibleIds,
+            deleteStatusMessage = null
+        )
+    }
+
+    fun clearAdminDeviceSelection() {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            selectedInstallationIds = emptySet(),
+            showBulkDeleteConfirm = false
+        )
+    }
+
+    fun requestDeleteAdminDevice(record: com.example.admin.AdminInstallationRecord) {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            devicePendingDeletion = record,
+            deleteStatusMessage = null,
+            errorMessage = null
+        )
+    }
+
+    fun dismissDeleteAdminDeviceConfirmation() {
+        if (_adminDashboardUiState.value.isDeletingDevices) return
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            devicePendingDeletion = null
+        )
+    }
+
+    fun confirmDeleteAdminDevice(installationId: String) {
+        val targetId = installationId.trim()
+        if (targetId.isEmpty() || _adminDashboardUiState.value.isDeletingDevices) return
+
+        viewModelScope.launch {
+            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                isDeletingDevices = true,
+                errorMessage = null,
+                deleteStatusMessage = null
+            )
+            when (val res = supabaseAdminClient.deleteDevice(targetId)) {
+                is com.example.admin.AdminResult.Success -> {
+                    applyLocalDeviceDeletion(setOf(targetId))
+                    refreshAdminDashboard(isPullRefresh = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isDeletingDevices = false,
+                        devicePendingDeletion = null,
+                        selectedDeviceDetail = null,
+                        sessionNotice = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isDeletingDevices = false,
+                        devicePendingDeletion = null,
+                        errorMessage = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestBulkDeleteAdminDevices() {
+        if (_adminDashboardUiState.value.selectedInstallationIds.isEmpty()) return
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            showBulkDeleteConfirm = true,
+            deleteStatusMessage = null,
+            errorMessage = null
+        )
+    }
+
+    fun dismissBulkDeleteAdminDevicesConfirmation() {
+        if (_adminDashboardUiState.value.isDeletingDevices) return
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            showBulkDeleteConfirm = false
+        )
+    }
+
+    fun confirmBulkDeleteAdminDevices() {
+        val idsToDelete = _adminDashboardUiState.value.selectedInstallationIds
+        if (idsToDelete.isEmpty() || _adminDashboardUiState.value.isDeletingDevices) return
+
+        viewModelScope.launch {
+            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                isDeletingDevices = true,
+                errorMessage = null,
+                deleteStatusMessage = null
+            )
+            when (val res = supabaseAdminClient.deleteDevicesBulk(idsToDelete)) {
+                is com.example.admin.AdminResult.Success -> {
+                    applyLocalDeviceDeletion(idsToDelete)
+                    refreshAdminDashboard(isPullRefresh = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isDeletingDevices = false,
+                        showBulkDeleteConfirm = false,
+                        selectedDeviceDetail = null,
+                        sessionNotice = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isDeletingDevices = false,
+                        showBulkDeleteConfirm = false,
+                        errorMessage = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAdminDeleteStatusMessage() {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            deleteStatusMessage = null
+        )
+    }
+
+    private fun applyLocalDeviceDeletion(deletedIds: Set<String>) {
+        val currentState = _adminDashboardUiState.value
+        val currentSnap = currentState.snapshot
+        val removedRecords = currentSnap.installations.filter { deletedIds.contains(it.installationId) }
+        val remainingInstallations = currentSnap.installations.filterNot { deletedIds.contains(it.installationId) }
+
+        val removedStable = removedRecords.count { !it.releaseChannel.equals("beta", ignoreCase = true) }
+        val removedBeta = removedRecords.count { it.releaseChannel.equals("beta", ignoreCase = true) }
+        val removedWithLoc = removedRecords.count { it.hasLocation }
+        val removedTotal = removedRecords.size.coerceAtLeast(deletedIds.size)
+
+        val oldStats = currentSnap.stats
+        val updatedStats = oldStats.copy(
+            totalInstallations = (oldStats.totalInstallations - removedTotal).coerceAtLeast(0),
+            activeDevices = (oldStats.activeDevices - removedTotal).coerceAtLeast(0),
+            stableInstallations = (oldStats.stableInstallations - removedStable).coerceAtLeast(0),
+            betaInstallations = (oldStats.betaInstallations - removedBeta).coerceAtLeast(0),
+            recentlyActiveDevices = (oldStats.recentlyActiveDevices - removedTotal).coerceAtLeast(0),
+            devicesWithAvailableLocation = (oldStats.devicesWithAvailableLocation - removedWithLoc).coerceAtLeast(0)
+        )
+
+        val updatedStableTracking = currentSnap.stableTracking.copy(
+            totalInstallations = (currentSnap.stableTracking.totalInstallations - removedStable).coerceAtLeast(0),
+            activeDevices = (currentSnap.stableTracking.activeDevices - removedStable).coerceAtLeast(0)
+        )
+        val updatedBetaTracking = currentSnap.betaTracking.copy(
+            totalInstallations = (currentSnap.betaTracking.totalInstallations - removedBeta).coerceAtLeast(0),
+            activeDevices = (currentSnap.betaTracking.activeDevices - removedBeta).coerceAtLeast(0)
+        )
+
+        val nextDetail = currentState.selectedDeviceDetail?.takeUnless {
+            deletedIds.contains(it.installationId)
+        }
+
+        val countLabel = if (deletedIds.size == 1) "1 device deleted." else "${deletedIds.size} devices deleted."
+
+        _adminDashboardUiState.value = currentState.copy(
+            isDeletingDevices = false,
+            devicePendingDeletion = null,
+            showBulkDeleteConfirm = false,
+            selectedDeviceDetail = nextDetail,
+            selectedInstallationIds = currentState.selectedInstallationIds - deletedIds,
+            deleteStatusMessage = countLabel,
+            snapshot = currentSnap.copy(
+                stats = updatedStats,
+                stableTracking = updatedStableTracking,
+                betaTracking = updatedBetaTracking,
+                installations = remainingInstallations
+            )
+        )
     }
 
     fun openAdminDeviceDetail(record: com.example.admin.AdminInstallationRecord) {

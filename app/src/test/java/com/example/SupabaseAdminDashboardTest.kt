@@ -104,7 +104,8 @@ class SupabaseAdminDashboardTest {
                 appVersionProvider = { currentVersion },
                 appVersionCodeProvider = { 10 },
                 channelProvider = { currentChannel },
-                clockProvider = { currentTimeMs }
+                clockProvider = { currentTimeMs },
+                deviceEnvironmentProvider = { com.example.admin.DeviceEnvironmentInfo.physicalDevice() }
             )
 
             val installId1 = manager.getOrCreateInstallationId()
@@ -157,7 +158,8 @@ class SupabaseAdminDashboardTest {
                 context = appContext,
                 transport = transport,
                 endpointUrlProvider = { "https://ytrolykqyjqwjwtifxmi.supabase.co/functions/v1/ctecs-telemetry" },
-                publishableKeyProvider = { "sb_publishable_test_key" }
+                publishableKeyProvider = { "sb_publishable_test_key" },
+                deviceEnvironmentProvider = { com.example.admin.DeviceEnvironmentInfo.physicalDevice() }
             )
 
             val sample = ForegroundLocationSample(

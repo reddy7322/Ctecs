@@ -517,7 +517,8 @@ fun AdminDeviceDetailDialog(
     isLoading: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
-    onDeleteDeviceLocation: (String) -> Unit
+    onDeleteDeviceLocation: (String) -> Unit,
+    onRequestDeleteDevice: (AdminInstallationRecord) -> Unit = {}
 ) {
     val p = rememberAdminPalette()
     val channelColor = if (record.releaseChannel.equals("beta", ignoreCase = true)) {
@@ -536,7 +537,7 @@ fun AdminDeviceDetailDialog(
             border = BorderStroke(1.dp, p.border),
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 620.dp)
+                .heightIn(max = 640.dp)
                 .testTag("admin_device_detail_dialog")
         ) {
             Column(
@@ -622,6 +623,12 @@ fun AdminDeviceDetailDialog(
                 HorizontalDivider(color = p.border)
 
                 DetailKeyValue("Installation ID", record.installationId, p, monospace = true)
+                DetailKeyValue("Installation Source", record.installationSource, p)
+                if (!record.previousInstallationSource.isNullOrBlank() &&
+                    record.previousInstallationSource != record.installationSource
+                ) {
+                    DetailKeyValue("Previous Source", record.previousInstallationSource, p)
+                }
                 DetailKeyValue(
                     "App Version",
                     "v${record.appVersion} (Build ${record.appVersionCode})",
@@ -630,12 +637,72 @@ fun AdminDeviceDetailDialog(
                 DetailKeyValue("Release Channel", record.releaseChannel.replaceFirstChar { it.uppercase() }, p)
                 DetailKeyValue("Update Status", formatUpdateStatusLabel(record.updateStatus), p)
                 if (!record.previousAppVersion.isNullOrBlank()) {
-                    DetailKeyValue("Previous Version", "v${record.previousAppVersion}", p)
+                    val prevCodeSuffix = record.previousAppVersionCode?.let { " (Build $it)" } ?: ""
+                    DetailKeyValue("Previous Version", "v${record.previousAppVersion}$prevCodeSuffix", p)
+                }
+                if (record.updateCount > 0) {
+                    DetailKeyValue("Total Updates", record.updateCount.toString(), p)
                 }
                 DetailKeyValue("Installed", formatAdminTimestamp(record.installedAtIso), p)
                 DetailKeyValue("Last Active", formatAdminTimestamp(record.lastActiveAtIso), p)
                 if (!record.lastUpdatedAtIso.isNullOrBlank()) {
                     DetailKeyValue("Last Upgraded", formatAdminTimestamp(record.lastUpdatedAtIso), p)
+                }
+
+                if (record.updateHistory.isNotEmpty()) {
+                    HorizontalDivider(color = p.border)
+                    Text(
+                        text = "Update History (${record.updateHistory.size})",
+                        color = p.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    record.updateHistory.take(8).forEach { entry ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = p.cardElevated,
+                            border = BorderStroke(1.dp, p.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "v${entry.previousVersion} → v${entry.newVersion}",
+                                        color = p.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = entry.releaseChannel.uppercase(Locale.US),
+                                        color = p.accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Source: ${entry.installationSource}",
+                                        color = p.textSecondary,
+                                        fontSize = 10.5.sp
+                                    )
+                                    Text(
+                                        text = formatAdminTimestamp(entry.updatedAtIso),
+                                        color = p.textMuted,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = p.border)
@@ -755,6 +822,233 @@ fun AdminDeviceDetailDialog(
                                 text = formatAdminTimestamp(ev.occurredAtIso),
                                 color = p.textMuted,
                                 fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = p.border)
+
+                OutlinedButton(
+                    onClick = { onRequestDeleteDevice(record) },
+                    border = BorderStroke(1.dp, p.error.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 46.dp)
+                        .testTag("admin_detail_delete_device_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete installation device",
+                        tint = p.error,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Delete Device Installation",
+                        color = p.error,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminDeleteDeviceConfirmDialog(
+    record: AdminInstallationRecord,
+    isDeleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmDelete: (String) -> Unit
+) {
+    val p = rememberAdminPalette()
+
+    Dialog(onDismissRequest = { if (!isDeleting) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = p.card,
+            border = BorderStroke(1.dp, p.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_delete_device_confirm_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Confirm Delete Device",
+                        tint = p.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Delete Device Installation?",
+                        color = p.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Text(
+                    text = "This will permanently remove this device installation record and update dashboard statistics immediately. The deleted installation ID will not automatically reappear.",
+                    color = p.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.cardElevated,
+                    border = BorderStroke(1.dp, p.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        DetailKeyValue("Device", "${record.deviceManufacturer} ${record.deviceModel}", p)
+                        DetailKeyValue("Version", "v${record.appVersion} (${record.releaseChannel.uppercase(Locale.US)})", p)
+                        DetailKeyValue("Source", record.installationSource, p)
+                        DetailKeyValue("Installation ID", record.installationId, p, monospace = true)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isDeleting,
+                        modifier = Modifier.testTag("admin_delete_device_cancel_button")
+                    ) {
+                        Text("Cancel", color = p.textSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onConfirmDelete(record.installationId) },
+                        enabled = !isDeleting,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = p.error,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("admin_delete_device_confirm_button")
+                    ) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Deleting...", fontSize = 12.5.sp)
+                        } else {
+                            Text("Delete Permanently", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminBulkDeleteConfirmDialog(
+    selectedCount: Int,
+    isDeleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmBulkDelete: () -> Unit
+) {
+    val p = rememberAdminPalette()
+
+    Dialog(onDismissRequest = { if (!isDeleting) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = p.card,
+            border = BorderStroke(1.dp, p.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_bulk_delete_confirm_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Confirm Bulk Delete",
+                        tint = p.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Delete $selectedCount Selected ${if (selectedCount == 1) "Device" else "Devices"}?",
+                        color = p.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Text(
+                    text = "Are you sure you want to permanently delete the $selectedCount selected device installation records? Unselected devices will not be affected, and deleted installation IDs will not reappear via background sync.",
+                    color = p.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isDeleting,
+                        modifier = Modifier.testTag("admin_bulk_delete_cancel_button")
+                    ) {
+                        Text("Cancel", color = p.textSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirmBulkDelete,
+                        enabled = !isDeleting,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = p.error,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("admin_bulk_delete_confirm_button")
+                    ) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Deleting...", fontSize = 12.5.sp)
+                        } else {
+                            Text(
+                                text = "Delete $selectedCount ${if (selectedCount == 1) "Device" else "Devices"}",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
