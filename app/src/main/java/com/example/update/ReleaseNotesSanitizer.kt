@@ -23,6 +23,9 @@ object ReleaseNotesSanitizer {
     private val BARE_GITHUB_REGEX = Regex(
         pattern = """(?i)\b(?:www\.)?(?:api\.)?github\.com/[^\s)\]>]+|\braw\.githubusercontent\.com/[^\s)\]>]+"""
     )
+    private val BARE_PROVIDER_REGEX = Regex(
+        pattern = """(?i)\bsupabase(?:\.co)?\b"""
+    )
     private val TRAILING_PR_ATTRIBUTION_REGEX = Regex(
         pattern = """(?i)\s+by\s+@[\w\-]+\s*(?:in\s*)?$"""
     )
@@ -64,6 +67,7 @@ object ReleaseNotesSanitizer {
             // Strip all raw URLs and bare github.com references
             line = RAW_URL_REGEX.replace(line, "")
             line = BARE_GITHUB_REGEX.replace(line, "")
+            line = BARE_PROVIDER_REGEX.replace(line, "cloud")
 
             // Clean up dangling GitHub PR attributions like "by @user in " or empty "()"
             line = EMPTY_PARENS_REGEX.replace(line, "")

@@ -83,6 +83,9 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_DESCRIPTION.name,
                 PreferencesManager.KEY_INSPECTOR.name,
                 PreferencesManager.KEY_SEPARATOR.name,
+                PreferencesManager.KEY_PROJECT_ID.name,
+                PreferencesManager.KEY_NATURE_OF_WORK.name,
+                PreferencesManager.KEY_LANE_CONFIGURATION.name,
                 PreferencesManager.KEY_DEFINED_PROJECTS.name,
                 PreferencesManager.KEY_ACTIVE_ROUTE_ID.name,
                 PreferencesManager.KEY_SELECTED_ALIGNMENT_ID.name,
@@ -94,6 +97,10 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_SHOW_COORDINATES.name,
                 PreferencesManager.KEY_SHOW_CHAINAGE.name,
                 PreferencesManager.KEY_SHOW_PROJECT_INFO.name,
+                PreferencesManager.KEY_SHOW_TIMESTAMP_PROJECT_ID.name,
+                PreferencesManager.KEY_SHOW_TIMESTAMP_WORK_TYPE.name,
+                PreferencesManager.KEY_SHOW_TIMESTAMP_STRETCH_NAME.name,
+                PreferencesManager.KEY_SHOW_TIMESTAMP_NATURE_OF_WORK.name,
                 PreferencesManager.KEY_SHOW_COMPASS.name,
                 PreferencesManager.KEY_SHOW_ALTITUDE.name,
                 PreferencesManager.KEY_SHOW_ACCURACY.name,
@@ -237,6 +244,8 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_GALLERY_GROUP_OPTION.name,
                 // Chainage & Calibration
                 PreferencesManager.KEY_KMZ_MANUAL_CALIBRATIONS_JSON.name,
+                PreferencesManager.KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE.name,
+                PreferencesManager.KEY_PRIMARY_KMZ_CALIBRATION_ID.name,
                 PreferencesManager.KEY_MANUAL_CHAINAGE_OVERRIDE.name,
                 PreferencesManager.KEY_MANUAL_CHAINAGE_CUSTOM_TEXT.name,
                 PreferencesManager.KEY_SAVED_CUSTOM_CHAINAGES.name,
@@ -341,6 +350,10 @@ class SettingsBackupManager(
         PreferencesManager.KEY_SHOW_COORDINATES.name,
         PreferencesManager.KEY_SHOW_CHAINAGE.name,
         PreferencesManager.KEY_SHOW_PROJECT_INFO.name,
+        PreferencesManager.KEY_SHOW_TIMESTAMP_PROJECT_ID.name,
+        PreferencesManager.KEY_SHOW_TIMESTAMP_WORK_TYPE.name,
+        PreferencesManager.KEY_SHOW_TIMESTAMP_STRETCH_NAME.name,
+        PreferencesManager.KEY_SHOW_TIMESTAMP_NATURE_OF_WORK.name,
         PreferencesManager.KEY_SHOW_COMPASS.name,
         PreferencesManager.KEY_SHOW_ALTITUDE.name,
         PreferencesManager.KEY_SHOW_ACCURACY.name,
@@ -404,11 +417,16 @@ class SettingsBackupManager(
         PreferencesManager.KEY_DESCRIPTION.name,
         PreferencesManager.KEY_INSPECTOR.name,
         PreferencesManager.KEY_SEPARATOR.name,
+        PreferencesManager.KEY_PROJECT_ID.name,
+        PreferencesManager.KEY_NATURE_OF_WORK.name,
+        PreferencesManager.KEY_LANE_CONFIGURATION.name,
         PreferencesManager.KEY_DEFINED_PROJECTS.name,
         PreferencesManager.KEY_ACTIVE_ROUTE_ID.name,
         PreferencesManager.KEY_SELECTED_ALIGNMENT_ID.name -> BackupCategory.HIGHWAY_CUSTOMISATION
 
         PreferencesManager.KEY_KMZ_MANUAL_CALIBRATIONS_JSON.name,
+        PreferencesManager.KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE.name,
+        PreferencesManager.KEY_PRIMARY_KMZ_CALIBRATION_ID.name,
         PreferencesManager.KEY_MANUAL_CHAINAGE_OVERRIDE.name,
         PreferencesManager.KEY_MANUAL_CHAINAGE_CUSTOM_TEXT.name,
         PreferencesManager.KEY_SAVED_CUSTOM_CHAINAGES.name -> BackupCategory.CHAINAGE_CALIBRATION
@@ -492,6 +510,9 @@ class SettingsBackupManager(
         putEntry(PreferencesManager.KEY_DESCRIPTION.name, PrefValueType.STRING, project.customDescription)
         putEntry(PreferencesManager.KEY_INSPECTOR.name, PrefValueType.STRING, project.inspectorName)
         putEntry(PreferencesManager.KEY_SEPARATOR.name, PrefValueType.STRING, project.separator)
+        putEntry(PreferencesManager.KEY_PROJECT_ID.name, PrefValueType.STRING, project.projectId)
+        putEntry(PreferencesManager.KEY_NATURE_OF_WORK.name, PrefValueType.STRING, project.natureOfWork)
+        putEntry(PreferencesManager.KEY_LANE_CONFIGURATION.name, PrefValueType.STRING, project.laneConfiguration)
         putEntry(PreferencesManager.KEY_DEFINED_PROJECTS.name, PrefValueType.STRING, serializeDefinedProjects(definedProjects))
         if (!activeRouteId.isNullOrBlank()) {
             putEntry(PreferencesManager.KEY_ACTIVE_ROUTE_ID.name, PrefValueType.STRING, activeRouteId)
@@ -506,6 +527,10 @@ class SettingsBackupManager(
         putEntry(PreferencesManager.KEY_SHOW_CHAINAGE.name, PrefValueType.BOOLEAN, overlay.showChainage)
         putEntry(PreferencesManager.KEY_SHOW_MAP_INSET.name, PrefValueType.BOOLEAN, overlay.showMapInset)
         putEntry(PreferencesManager.KEY_SHOW_PROJECT_INFO.name, PrefValueType.BOOLEAN, overlay.showProjectInfo)
+        putEntry(PreferencesManager.KEY_SHOW_TIMESTAMP_PROJECT_ID.name, PrefValueType.BOOLEAN, overlay.showTimestampProjectId)
+        putEntry(PreferencesManager.KEY_SHOW_TIMESTAMP_WORK_TYPE.name, PrefValueType.BOOLEAN, overlay.showTimestampWorkType)
+        putEntry(PreferencesManager.KEY_SHOW_TIMESTAMP_STRETCH_NAME.name, PrefValueType.BOOLEAN, overlay.showTimestampStretchName)
+        putEntry(PreferencesManager.KEY_SHOW_TIMESTAMP_NATURE_OF_WORK.name, PrefValueType.BOOLEAN, overlay.showTimestampNatureOfWork)
         putEntry(PreferencesManager.KEY_SHOW_COMPASS.name, PrefValueType.BOOLEAN, overlay.showCompass)
         putEntry(PreferencesManager.KEY_SHOW_ALTITUDE.name, PrefValueType.BOOLEAN, overlay.showAltitude)
         putEntry(PreferencesManager.KEY_SHOW_ACCURACY.name, PrefValueType.BOOLEAN, overlay.showAccuracy)

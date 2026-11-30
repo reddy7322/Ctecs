@@ -27,6 +27,7 @@ import com.example.model.KmVibrationIntensity
 import com.example.model.KmVibrationPattern
 import com.example.model.LogoPosition
 import com.example.model.LogoShape
+import com.example.model.ManagedProject
 import com.example.model.MiniMapOrientationMode
 import com.example.model.MiniMapSizePreset
 import com.example.model.MiniMapStyle
@@ -36,6 +37,8 @@ import com.example.model.KmzManualCalibration
 import com.example.model.OverlayConfig
 import com.example.model.OverlayTemplate
 import com.example.model.PreviewRatio
+import com.example.model.ProjectCameraConfig
+import com.example.model.ProjectGpsDirectionConfig
 import com.example.model.ProjectProfile
 import com.example.model.RoadSide
 import com.example.model.ScreensaverDisplayMode
@@ -75,6 +78,8 @@ class GlobalSettingsPersistenceTest {
         application = ApplicationProvider.getApplicationContext()
         context = application
         preferencesManager = PreferencesManager(context)
+        java.io.File(context.filesDir, "ctecs_centralized_projects_v1.json").delete()
+        java.io.File(context.filesDir, "ctecs_centralized_projects_v1.json.bak").delete()
         runBlocking {
             preferencesManager.resetAllSettings()
             delay(50)
@@ -89,12 +94,20 @@ class GlobalSettingsPersistenceTest {
             preferencesManager.resetAllSettings()
             delay(50)
         }
+        java.io.File(context.filesDir, "ctecs_centralized_projects_v1.json").delete()
+        java.io.File(context.filesDir, "ctecs_centralized_projects_v1.json.bak").delete()
         PreferencesManager.clearMemoryCacheForProcessRestart()
     }
 
     private suspend fun awaitPersistenceDrain() {
         PreferencesManager.awaitPendingWrites()
         delay(40)
+    }
+
+    private fun invokeOnCleared(vm: MainViewModel) {
+        val method = MainViewModel::class.java.getDeclaredMethod("onCleared")
+        method.isAccessible = true
+        method.invoke(vm)
     }
 
     @Test
@@ -601,5 +614,194 @@ class GlobalSettingsPersistenceTest {
         assertEquals("standard", vmAfterReset.surveyMapType.value)
         assertEquals(92, vmAfterReset.cameraSettings.value.jpegQuality)
         assertEquals(30, vmAfterReset.cameraSettings.value.videoFps)
+    }
+
+    @Test
+    fun cameraTimestampMetadataAndSettingsSurviveActiveProjectStartupReopenAndToggleOff() = runBlocking {
+        val vm1 = MainViewModel(application)
+        vm1.initializeCentralizedProjects()
+
+        vm1.createManagedProjectSync(
+            ManagedProject(
+                id = "PRJ-PERSIST-01",
+                projectCode = "PRJ-PERSIST-01",
+                name = "NH-44 Nagpur-Hyderabad",
+                location = "Pkg-II Adilabad",
+                workType = "MM – Major Maintenance",
+                natureOfWork = "PMC",
+                laneConfiguration = "6 Lane",
+                startChainage = "100+000",
+                endChainage = "155+500",
+                gpsDirectionConfig = ProjectGpsDirectionConfig(
+                    gpsAccuracyThresholdMeters = 15f,
+                    routeMatchingRadiusMeters = 100.0
+                ),
+                cameraConfig = ProjectCameraConfig(
+                    showProjectInfo = true,
+                    showChainage = true,
+                    showTimestampProjectId = true,
+                    showTimestampWorkType = true,
+                    showTimestampStretchName = false,
+                    showTimestampNatureOfWork = false,
+                    defaultRoadSide = "RHS",
+                    defaultLane = "I/L",
+                    defaultWorkType = "MM",
+                    defaultActivity = "DBM"
+                )
+            ),
+            activateImmediately = true
+        )
+
+        // Toggle Camera Timestamp Metadata ON + change settings & profile fields + rapid silent calls
+        vm1.updateActiveProjectTimestampMetadataVisibility(
+            showProjectId = true,
+            showWorkType = true,
+            showStretchName = true,
+            showNatureOfWork = true
+        )
+        val o1 = vm1.overlayConfig.value.copy(
+            fontSizeSp = 30f,
+            textColorHex = "#38BDF8",
+            showWeatherInfo = true,
+            saveOriginalImage = true
+        )
+        vm1.saveOverlayConfigSilent(o1)
+        val c1 = vm1.cameraSettings.value.copy(
+            gpsAccuracyThresholdMeters = 9f,
+            routeMatchingRadiusMeters = 135.0,
+            saveOriginalAndStamped = true,
+            jpegQuality = 88
+        )
+        vm1.saveCameraSettingsSilent(c1)
+        vm1.updateLane("Service Road")
+        vm1.updateActivity("BC")
+        vm1.updateSubActivity("Tack Coat")
+        vm1.updateWorkType("RM – Routine Maintenance")
+        vm1.updateCustomDescription("Joint Inspection")
+        vm1.updateSide(RoadSide.LHS)
+        vm1.setCameraMode(CameraMode.HIGHWAY)
+
+        invokeOnCleared(vm1)
+        awaitPersistenceDrain()
+
+        // Cold process restart #1 with full initializeCentralizedProjects() startup sync
+        PreferencesManager.clearMemoryCacheForProcessRestart()
+        CtecsNavigationTelemetryHub.ensureInitialized(context, forceReload = true)
+        val vm2 = MainViewModel(application)
+        vm2.initializeCentralizedProjects()
+
+        assertTrue(vm2.overlayConfig.value.showProjectInfo)
+        assertTrue(vm2.overlayConfig.value.showChainage)
+        assertTrue(vm2.overlayConfig.value.showTimestampProjectId)
+        assertTrue(vm2.overlayConfig.value.showTimestampWorkType)
+        assertTrue(vm2.overlayConfig.value.showTimestampStretchName)
+        assertTrue(vm2.overlayConfig.value.showTimestampNatureOfWork)
+        assertEquals(30f, vm2.overlayConfig.value.fontSizeSp, 0.001f)
+        assertEquals("#38BDF8", vm2.overlayConfig.value.textColorHex)
+        assertTrue(vm2.overlayConfig.value.showWeatherInfo)
+        assertTrue(vm2.overlayConfig.value.saveOriginalImage)
+
+        assertEquals(9f, vm2.cameraSettings.value.gpsAccuracyThresholdMeters, 0.01f)
+        assertEquals(135.0, vm2.cameraSettings.value.routeMatchingRadiusMeters, 0.01)
+        assertTrue(vm2.cameraSettings.value.saveOriginalAndStamped)
+        assertEquals(88, vm2.cameraSettings.value.jpegQuality)
+        assertEquals(CameraMode.HIGHWAY, vm2.cameraSettings.value.cameraMode)
+
+        assertEquals("Service Road", vm2.projectProfile.value.lane)
+        assertEquals("BC", vm2.projectProfile.value.activity)
+        assertEquals("Tack Coat", vm2.projectProfile.value.subActivity)
+        assertEquals("RM – Routine Maintenance", vm2.projectProfile.value.workType)
+        assertEquals("Joint Inspection", vm2.projectProfile.value.customDescription)
+        assertEquals(RoadSide.LHS, vm2.projectProfile.value.roadSide)
+
+        // Toggle Camera Timestamp Metadata OFF + CameraMode.LOCATION, then close & reopen again
+        vm2.updateActiveProjectTimestampMetadataVisibility(
+            showProjectId = false,
+            showWorkType = false,
+            showStretchName = false,
+            showNatureOfWork = false
+        )
+        vm2.saveOverlayConfigSilent(
+            vm2.overlayConfig.value.copy(
+                showProjectInfo = false,
+                showChainage = false
+            )
+        )
+        vm2.saveCameraSettingsSilent(vm2.cameraSettings.value.copy(cameraMode = CameraMode.LOCATION))
+        invokeOnCleared(vm2)
+        awaitPersistenceDrain()
+
+        PreferencesManager.clearMemoryCacheForProcessRestart()
+        CtecsNavigationTelemetryHub.ensureInitialized(context, forceReload = true)
+        val vm3 = MainViewModel(application)
+        vm3.initializeCentralizedProjects()
+
+        assertFalse(vm3.overlayConfig.value.showProjectInfo)
+        assertFalse(vm3.overlayConfig.value.showChainage)
+        assertFalse(vm3.overlayConfig.value.showTimestampProjectId)
+        assertFalse(vm3.overlayConfig.value.showTimestampWorkType)
+        assertFalse(vm3.overlayConfig.value.showTimestampStretchName)
+        assertFalse(vm3.overlayConfig.value.showTimestampNatureOfWork)
+        assertEquals(CameraMode.LOCATION, vm3.cameraSettings.value.cameraMode)
+    }
+
+    @Test
+    fun debouncedEditsFlushOnViewModelClearedAndSurviveImmediateAppClose() = runBlocking {
+        val vm1 = MainViewModel(application)
+        val editedProfile = ProjectProfile(
+            projectId = "PRJ-FLUSH-9",
+            highwayId = "NH-27 Express",
+            packageSection = "Kota-Baran",
+            startChainage = "50+000",
+            endChainage = "88+000",
+            workType = "NC – New Construction",
+            natureOfWork = "IE",
+            laneConfiguration = "4 Lane",
+            roadSide = RoadSide.RHS,
+            lane = "O/L",
+            activity = "WMM",
+            subActivity = "Layer 2",
+            customDescription = "Immediate Close Flush Check",
+            inspectorName = "A. Verma"
+        )
+        // Call debounced silent update and IMMEDIATELY close ViewModel before 220ms debounce elapses
+        vm1.saveProjectProfileSilent(editedProfile)
+        vm1.updateCustomDescription("Flushed Before Exit")
+        invokeOnCleared(vm1)
+        awaitPersistenceDrain()
+
+        PreferencesManager.clearMemoryCacheForProcessRestart()
+        val vm2 = MainViewModel(application)
+        assertEquals("PRJ-FLUSH-9", vm2.projectProfile.value.projectId)
+        assertEquals("NH-27 Express", vm2.projectProfile.value.highwayId)
+        assertEquals("IE", vm2.projectProfile.value.natureOfWork)
+        assertEquals("4 Lane", vm2.projectProfile.value.laneConfiguration)
+        assertEquals("Flushed Before Exit", vm2.projectProfile.value.customDescription)
+    }
+
+    @Test
+    fun backToBackProfileUpdatesAndRapidRevertTogglesPersistFinalState() = runBlocking {
+        val vm1 = MainViewModel(application)
+        // Initial non-default state
+        vm1.saveOverlayConfigSilent(vm1.overlayConfig.value.copy(showTimestampStretchName = false))
+        awaitPersistenceDrain()
+
+        // Rapid back-to-back mutations sharing "project_profile" key + rapid false -> true -> false toggle
+        vm1.updateActivity("DBM")
+        vm1.updateSubActivity("Layer 1")
+        vm1.updateActivity("None")
+        vm1.updateSubActivity("")
+        vm1.updateLane("Shoulder")
+
+        vm1.saveOverlayConfigSilent(vm1.overlayConfig.value.copy(showTimestampStretchName = true))
+        vm1.saveOverlayConfigSilent(vm1.overlayConfig.value.copy(showTimestampStretchName = false))
+        awaitPersistenceDrain()
+
+        PreferencesManager.clearMemoryCacheForProcessRestart()
+        val vm2 = MainViewModel(application)
+        assertEquals("None", vm2.projectProfile.value.activity)
+        assertEquals("", vm2.projectProfile.value.subActivity)
+        assertEquals("Shoulder", vm2.projectProfile.value.lane)
+        assertFalse(vm2.overlayConfig.value.showTimestampStretchName)
     }
 }

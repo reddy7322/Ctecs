@@ -53,7 +53,7 @@ object KmlUrlImporter {
     private const val HEADER_INSPECT_BYTES = 4096
 
     val defaultClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.example.network.CtecsHttpClient.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

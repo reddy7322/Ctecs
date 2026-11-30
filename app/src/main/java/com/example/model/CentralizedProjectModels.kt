@@ -549,7 +549,7 @@ enum class ProjectDashboardSection(val id: String, val number: Int, val title: S
     CHAINAGE_CALIBRATION("calibration", 4, "Chainage Correction & Calibration", "2 km manual references, list & live track"),
     ROUTES("routes", 5, "Routes", "Project routes, map, start/end points & history"),
     GPS_DIRECTION("gps_direction", 6, "GPS & Direction", "LHS/RHS detection, convention & matching radius"),
-    CAMERA_CONFIG("camera", 7, "Camera Project Configuration", "Stamp project info, side, lane & work tags"),
+    CAMERA_CONFIG("camera", 7, "Camera Project Configuration", "Project stamp & chainage visibility on photos/videos"),
     SURVEY_DPR("survey_dpr", 8, "Survey & DPR", "Survey sessions, DPR reports & sign-off defaults"),
     PROGRESS_RECORDS("records", 9, "Site Progress & Records", "Activities, QC records, photos & history"),
     DOCUMENTS_LINKS("links", 10, "Project Documents & Links", "Drawings, DPR, QC & contract resource links"),
