@@ -3152,7 +3152,7 @@ fun SettingsScreen(
             // 14. ALWAYS-VISIBLE APP INFORMATION
             // (NO dropdown, NO expand/collapse, permanently visible)
             // ====================================================
-            if (matchesSearch("permissions app information version build update restore default developer madhureddyainala", searchQuery)) {
+            if (matchesSearch("permissions app information version build update restore default developer madhureddyainala share ctecs link official download friends colleagues", searchQuery)) {
                 AlwaysVisibleAppInfoSection(
                     isCheckingUpdate = isCheckingUpdate,
                     availableUpdate = availableUpdate,
@@ -3320,6 +3320,19 @@ fun SettingsScreen(
                 onDeleteDeviceLocation = { viewModel.deleteAdminDeviceLocation(it) },
                 onChangePasscode = { current, next -> viewModel.changeAdminPasscode(current, next) },
                 onClearPasscodeStatus = { viewModel.clearAdminPasscodeStatus() },
+                onSourceFilterSelected = { viewModel.setAdminSourceFilter(it) },
+                onToggleDeviceSelection = { viewModel.toggleAdminDeviceSelection(it) },
+                onSelectAllDevices = { viewModel.selectAllVisibleAdminDevices() },
+                onClearDeviceSelection = { viewModel.clearAdminDeviceSelection() },
+                onRequestDeleteDevice = { viewModel.requestDeleteAdminDevice(it) },
+                onDismissDeleteDeviceConfirm = { viewModel.dismissDeleteAdminDeviceConfirmation() },
+                onConfirmDeleteDevice = { viewModel.confirmDeleteAdminDevice(it) },
+                onRequestBulkDeleteDevices = { viewModel.requestBulkDeleteAdminDevices() },
+                onDismissBulkDeleteConfirm = { viewModel.dismissBulkDeleteAdminDevicesConfirmation() },
+                onConfirmBulkDeleteDevices = { viewModel.confirmBulkDeleteAdminDevices() },
+                onRequestClearAllStats = { viewModel.requestClearAllAdminStats() },
+                onDismissClearAllStatsConfirm = { viewModel.dismissClearAllAdminStatsConfirmation() },
+                onConfirmClearAllStats = { viewModel.confirmClearAllAdminStats() },
                 initialChatMode = openAdminInChatMode,
                 adminChatUiState = adminChatUiState,
                 onRefreshAdminChat = { viewModel.refreshAdminChat() },

@@ -459,6 +459,15 @@ class AppUpdateManager(private val context: Context) {
     fun installApk(apkFile: File) {
         if (!apkFile.exists()) return
 
+        // Record persistent marker so InstallationTelemetryManager attributes the
+        // resulting app upgrade to "CTECS Built-in Updater" on first launch after update.
+        runCatching {
+            com.example.admin.InstallationTelemetryManager.markBuiltInUpdaterInstallInitiated(
+                context = context,
+                targetVersionName = apkFile.nameWithoutExtension
+            )
+        }
+
         // On Android 8.0+ check package install permission
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (!context.packageManager.canRequestPackageInstalls()) {
