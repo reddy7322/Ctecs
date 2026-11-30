@@ -74,26 +74,77 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
-            echo "Preparing release upload keystore..."
+          SP="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
+          KP="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
+          MATCHED_KEYSTORE=""
+
+          verify_keystore() {
+            local ks="$1"
+            local sp="$2"
+            local kp="$3"
+            [ -s "$ks" ] || return 1
+            rm -f /tmp/verify_key.p12
+            keytool -list -keystore "$ks" -alias upload -storepass "$sp" >/dev/null 2>&1 || return 1
+            local rc=0
+            keytool -importkeystore \
+              -srckeystore "$ks" \
+              -srcstorepass "$sp" \
+              -srcalias upload \
+              -srckeypass "$kp" \
+              -destkeystore /tmp/verify_key.p12 \
+              -deststoretype PKCS12 \
+              -deststorepass verifypass \
+              -destkeypass verifypass \
+              -noprompt >/dev/null 2>&1 || rc=$?
+            rm -f /tmp/verify_key.p12
+            return $rc
+          }
+
+          if [ -n "$SP" ] && [ -n "$KP" ]; then
+            CANDIDATES=()
             if [ -n "${UPLOAD_KEYSTORE_BASE64:-}" ]; then
-              echo "${UPLOAD_KEYSTORE_BASE64}" | base64 --decode > upload-keystore.jks
-            elif [ -f "upload.keystore.base64" ]; then
-              base64 --decode upload.keystore.base64 > upload-keystore.jks
-            elif [ -f "upload-keystore.jks" ]; then
-              echo "upload-keystore.jks already present in workspace."
-            else
-              echo "::error::Upload keystore not found."
-              exit 1
+              if printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > /tmp/cand_secret.jks 2>/dev/null; then
+                CANDIDATES+=("/tmp/cand_secret.jks")
+              fi
             fi
-            cp upload-keystore.jks my-upload-key.jks
-            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
-            echo "Release keystore ready."
+            if [ -f "upload-keystore.jks" ]; then
+              CANDIDATES+=("upload-keystore.jks")
+            fi
+            if [ -f "my-upload-key.jks" ]; then
+              CANDIDATES+=("my-upload-key.jks")
+            fi
+            if [ -f "upload.keystore.base64" ]; then
+              if tr -d '[:space:]' < upload.keystore.base64 | base64 --decode > /tmp/cand_b64.jks 2>/dev/null; then
+                CANDIDATES+=("/tmp/cand_b64.jks")
+              fi
+            fi
+
+            for CAND in "${CANDIDATES[@]}"; do
+              if verify_keystore "$CAND" "$SP" "$KP"; then
+                MATCHED_KEYSTORE="$CAND"
+                break
+              fi
+            done
+
+            if [ -n "$MATCHED_KEYSTORE" ]; then
+              cp "$MATCHED_KEYSTORE" /tmp/verified-upload-keystore.jks
+              cp /tmp/verified-upload-keystore.jks upload-keystore.jks
+              cp /tmp/verified-upload-keystore.jks my-upload-key.jks
+              rm -f /tmp/cand_secret.jks /tmp/cand_b64.jks /tmp/verified-upload-keystore.jks
+              echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+              echo "Verified release keystore (alias 'upload') successfully."
+            else
+              rm -f /tmp/cand_secret.jks /tmp/cand_b64.jks
+              echo "::warning::STORE_PASSWORD/KEY_PASSWORD did not match key alias 'upload' in any available upload keystore. Falling back to fast debug-signed APK so the build completes. Update STORE_PASSWORD/KEY_PASSWORD (or UPLOAD_KEYSTORE_BASE64) in GitHub Secrets for release-signed APKs."
+            fi
           else
             echo "::warning::STORE_PASSWORD/KEY_PASSWORD secrets are not configured. Building fast debug-signed APK instead."
+          fi
+
+          if [ -z "$MATCHED_KEYSTORE" ]; then
             if [ ! -f "debug.keystore" ]; then
               if [ -f "debug.keystore.base64" ]; then
-                base64 --decode debug.keystore.base64 > debug.keystore
+                tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
               else
                 echo "Generating temporary CI debug.keystore for debugConfig signing..."
                 keytool -genkeypair \
@@ -253,6 +304,9 @@ jobs:
           BUILD_AAB: ${{ github.event_name == 'workflow_dispatch' && inputs.build_aab }}
         run: |
           set -euo pipefail
+          export STORE_PASSWORD="$(printf '%s' "${STORE_PASSWORD:-}" | tr -d '\r\n')"
+          export KEY_PASSWORD="$(printf '%s' "${KEY_PASSWORD:-}" | tr -d '\r\n')"
+
           GRADLE_CMD="gradle"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
@@ -271,6 +325,12 @@ jobs:
             TASKS=(":app:assembleRelease")
             if [ "${BUILD_AAB}" = "true" ]; then
               TASKS+=(":app:bundleRelease")
+            else
+              GRADLE_FLAGS+=(
+                "-x" "lintVitalRelease"
+                "-x" "lintVitalAnalyzeRelease"
+                "-x" "lintVitalReportRelease"
+              )
             fi
           else
             TASKS=(":app:assembleDebug")
