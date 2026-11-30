@@ -229,6 +229,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { status: 200 });
   }
+  if (req.method === "GET") {
+    return jsonResponse({ ok: true, service: "ctecs-admin" }, 200);
+  }
   if (req.method !== "POST") {
     return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
   }
@@ -236,6 +239,10 @@ Deno.serve(async (req: Request) => {
   try {
     const body = (await req.json()) as Record<string, unknown>;
     const action = String(body.action ?? "").trim();
+    if (action === "health") {
+      return jsonResponse({ ok: true, service: "ctecs-admin" }, 200);
+    }
+
     const supabase = getServiceClient();
 
     await ensureDefaultAdminAccount(supabase);
