@@ -12,7 +12,6 @@ enum class KmzCalibrationCoverageStatus(val shortLabel: String, val detailLabel:
     MANUALLY_INACTIVE("Inactive", "Primary calibration paused — using original KMZ/KML chainage"),
     OUTSIDE_2KM_RANGE("Outside 2 km range", "Beyond ±2,000 m from reference — using original KMZ/KML chainage"),
     ALIGNMENT_MISMATCH("Alignment changed", "Active KMZ/KML alignment changed — recalibrate or reset"),
-    CONFLICT_REQUIRES_VALIDATION("Conflicting calibrations", "Multiple conflicting calibrations overlap here — validate or set primary"),
     GPS_UNAVAILABLE("GPS unavailable", "Waiting for valid GPS location on alignment")
 }
 
@@ -124,7 +123,6 @@ enum class KmzCalibrationRecordStatus(val label: String) {
     ACTIVE("Active"),
     INACTIVE("Inactive"),
     OUTSIDE_COVERAGE("Outside Coverage"),
-    CONFLICT("Conflict"),
     INVALID("Invalid")
 }
 
@@ -214,10 +212,7 @@ data class KmzManualCalibration(
     val createdAtMs: Long = updatedAtMs,
     val isEnabled: Boolean = true,
     val isPrimary: Boolean = false,
-    val editHistory: List<KmzCalibrationEditHistoryEntry> = emptyList(),
-    val projectId: String = "",
-    val alignmentDirection: String = "",
-    val isValidated: Boolean = true
+    val editHistory: List<KmzCalibrationEditHistoryEntry> = emptyList()
 ) {
     val offsetMetres: Long
         get() = manualReferenceMetres - originalKmzMetres
@@ -278,9 +273,6 @@ data class KmzManualCalibration(
         put("centerlineOffsetZone", centerlineOffsetZone.name)
         put("isEnabled", isEnabled)
         put("isPrimary", isPrimary)
-        if (projectId.isNotBlank()) put("projectId", projectId)
-        if (alignmentDirection.isNotBlank()) put("alignmentDirection", alignmentDirection)
-        put("isValidated", isValidated)
         if (editHistory.isNotEmpty()) {
             val arr = JSONArray()
             editHistory.forEach { arr.put(it.toJson()) }
@@ -361,10 +353,6 @@ data class KmzManualCalibration(
                 }
             }
 
-            val projectId = obj.optString("projectId", "").trim()
-            val alignmentDirection = obj.optString("alignmentDirection", "").trim()
-            val isValidated = obj.optBoolean("isValidated", true)
-
             return KmzManualCalibration(
                 id = rawId,
                 routeId = routeId,
@@ -385,10 +373,7 @@ data class KmzManualCalibration(
                 centerlineOffsetZone = resolvedZone,
                 isEnabled = isEnabled,
                 isPrimary = isPrimary,
-                editHistory = historyList,
-                projectId = projectId,
-                alignmentDirection = alignmentDirection,
-                isValidated = isValidated
+                editHistory = historyList
             )
         }
     }
@@ -403,8 +388,7 @@ data class KmzCalibrationApplicationResult(
     val calibration: KmzManualCalibration?,
     val statusMessage: String,
     val outputChainageMillimetres: Long = outputChainage.totalMillimetres,
-    val rawKmzChainageMillimetres: Long = rawKmzChainage.totalMillimetres,
-    val conflictingCalibrationIds: List<String> = emptyList()
+    val rawKmzChainageMillimetres: Long = rawKmzChainage.totalMillimetres
 ) {
     val isCalibratedOutputActive: Boolean
         get() = status == KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE

@@ -351,6 +351,15 @@ class KmStoneMonitoringForegroundService : Service() {
                     } else {
                         CtecsNavigationTelemetryHub.updateTelemetry(directionState = recoveredDir)
                     }
+                    if (recoveredDir.directionChangedFrom != null && !recoveredDir.isManualOverride) {
+                        KmStoneVoiceAnnouncementManager.announceDirectionChange(
+                            context = applicationContext,
+                            directionState = recoveredDir,
+                            settings = CtecsNavigationTelemetryHub.kmStoneAlertSettings.value,
+                            voiceDirectionEnabled = dirPrefs.voiceDirectionAnnouncementsEnabled,
+                            isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
+                        )
+                    }
                     calibratedRecovered.copy(
                         detectedSide = recoveredDir.confirmedSide ?: "Unknown",
                         smartDirectionState = recoveredDir
@@ -372,7 +381,9 @@ class KmStoneMonitoringForegroundService : Service() {
                 if (events.isNotEmpty()) {
                     val isRec = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                     events.forEach { evt ->
-                        CtecsNavigationTelemetryHub.recordKmStoneAlertEvent(evt)
+                        if (evt.kind != KmStoneAlertKind.VOICE_DISTANCE) {
+                            CtecsNavigationTelemetryHub.recordKmStoneAlertEvent(evt)
+                        }
                         KmStoneAlertFeedbackManager.dispatchAlert(
                             context = applicationContext,
                             event = evt,

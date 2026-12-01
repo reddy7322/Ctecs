@@ -818,13 +818,10 @@ fun SmartNotesScreen(
     }
 
     fun resetEntryForm() {
-        val liveFormatted = liveMatchResult.chainage
-            ?.takeIf { activeRoute != null && liveMatchResult.confidence != MatchConfidence.NO_MATCH }
-            ?.format()
         isEditingActivity = false
         editingActivityId = null
-        fromChainage = liveFormatted ?: "198+500"
-        toChainage = liveFormatted ?: "198+880"
+        fromChainage = "198+500"
+        toChainage = "198+880"
         selectedActivity = "BC"
         customActivityText = ""
         activityWidthM = "7.0"
@@ -1890,40 +1887,18 @@ fun SmartNotesScreen(
                         Text("MAIN ACTIVITY DETAILS", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ctecsColors.accent, letterSpacing = 0.5.sp)
 
                         // 1. From Chainage
-                        val reliableLiveChainage = liveMatchResult.chainage
-                            ?.takeIf { activeRoute != null && liveMatchResult.confidence != MatchConfidence.NO_MATCH }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = fromChainage,
-                                onValueChange = { fromChainage = it },
-                                label = { Text("From Chainage") },
-                                placeholder = { Text("e.g. 198000 or 198+000") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ctecsBorderlessInputColors(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
-                                keyboardActions = KeyboardActions(onNext = { fromChainage = formatHighwayChainageInput(fromChainage) }),
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (reliableLiveChainage != null) {
-                                TextButton(
-                                    onClick = { fromChainage = reliableLiveChainage.format() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text(
-                                        text = "Use Live:\n${reliableLiveChainage.format()}",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = ctecsColors.accent
-                                    )
-                                }
-                            }
-                        }
+                        OutlinedTextField(
+                            value = fromChainage,
+                            onValueChange = { fromChainage = it },
+                            label = { Text("From Chainage") },
+                            placeholder = { Text("e.g. 198000 or 198+000") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ctecsBorderlessInputColors(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { fromChainage = formatHighwayChainageInput(fromChainage) }),
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         // 2. To Chainage
                         OutlinedTextField(

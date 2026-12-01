@@ -1,5 +1,8 @@
 package com.example.ui.dialogs
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -58,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,14 +71,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -93,8 +91,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.Chainage
 import com.example.model.ChainageMatchResult
+import com.example.model.ChainageVoiceAssistantSettings
 import com.example.model.GeoPoint
 import com.example.model.KmzManualCalibration
 import com.example.model.RoadSide
@@ -102,6 +102,10 @@ import com.example.model.RouteData
 import com.example.navigation.ActiveChainageNavigationTarget
 import com.example.navigation.ChainageDestinationCalculation
 import com.example.navigation.ChainageNavigationResolver
+import com.example.navigation.ChainageVoiceAssistantCallbacks
+import com.example.navigation.ChainageVoiceAssistantManager
+import com.example.navigation.ChainageVoiceAssistantStage
+import com.example.navigation.ChainageVoiceCommandParser
 import com.example.navigation.ExternalNavApp
 import com.example.navigation.ExternalNavigationLauncher
 import com.example.ui.theme.CtecsTheme
@@ -192,14 +196,16 @@ fun NavigateToChainageQuickButton(
 }
 
 /**
- * Premium minimalist, borderless Material 3 popup for CTECS Navigate to Chainage.
+ * Premium minimalist, borderless Material 3 popup for CTECS Navigate to Chainage with
+ * intelligent Chainage Voice Search and Smart Voice Assistant confirmation workflow.
  *
  * Design & Functional Guarantees:
  * - Borderless translucent surface with soft fading margins (no bulky cards or heavy shadows).
  * - Responsive Portrait (vertical) & Landscape (two-column) layouts with IME keyboard protection.
- * - Large, live-sanitized chainage input (`196+494`, `198+000`, `201+500`).
+ * - Large, live-sanitized chainage input (`196+494`, `198+000`, `201+500`) + animated Mic button.
  * - Reuses existing [ChainageNavigationResolver] and [ExternalNavigationLauncher] without duplicating
  *   GPS, chainage, or alignment engines.
+ * - Never starts navigation from ambiguous or unconfirmed voice recognition.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -213,16 +219,14 @@ fun NavigateToChainageDialog(
     nextKmStoneSuggestion: String?,
     activeTarget: ActiveChainageNavigationTarget?,
     preferredExternalAppId: String?,
+    voiceAssistantSettings: ChainageVoiceAssistantSettings = ChainageVoiceAssistantSettings(),
     onSavePreferredExternalAppId: (String?) -> Unit,
     onStartInAppTarget: (ActiveChainageNavigationTarget) -> Unit,
     onClearActiveTarget: () -> Unit,
     onFeedbackMessage: (String) -> Unit,
     isDark: Boolean,
     onDismiss: () -> Unit,
-    calibrations: List<KmzManualCalibration> = emptyList(),
-    isCalibrationActive: Boolean = true,
-    primaryCalibrationId: String? = null,
-    activeProjectId: String? = null
+    externalVoiceManagerForTest: ChainageVoiceAssistantManager? = null
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -282,10 +286,6 @@ fun NavigateToChainageDialog(
         activeRoute?.id,
         activeRoute?.selectedAlignmentId,
         activeCalibration,
-        calibrations,
-        isCalibrationActive,
-        primaryCalibrationId,
-        activeProjectId,
         projectRoadSide,
         detectedSideLabel
     ) {
@@ -298,11 +298,7 @@ fun NavigateToChainageDialog(
                 activeRoute = activeRoute,
                 activeCalibration = activeCalibration,
                 projectRoadSide = projectRoadSide,
-                detectedSideOverride = detectedSideLabel,
-                calibrations = calibrations,
-                isCalibrationActive = isCalibrationActive,
-                primaryCalibrationId = primaryCalibrationId,
-                activeProjectId = activeProjectId
+                detectedSideOverride = detectedSideLabel
             )
         }
     }
@@ -310,13 +306,10 @@ fun NavigateToChainageDialog(
     val latestMatch by rememberUpdatedState(matchResult)
     val latestRoute by rememberUpdatedState(activeRoute)
     val latestCalibration by rememberUpdatedState(activeCalibration)
-    val latestCalibrations by rememberUpdatedState(calibrations)
-    val latestCalActive by rememberUpdatedState(isCalibrationActive)
-    val latestPrimaryCalId by rememberUpdatedState(primaryCalibrationId)
-    val latestProjectId by rememberUpdatedState(activeProjectId)
     val latestRoadSide by rememberUpdatedState(projectRoadSide)
     val latestDetectedSide by rememberUpdatedState(detectedSideLabel)
     val latestCalc by rememberUpdatedState(calculation)
+    val latestVoiceSettings by rememberUpdatedState(voiceAssistantSettings)
     val latestSelectedApp by rememberUpdatedState(selectedAppOption)
 
     fun evaluateForInput(raw: String): ChainageDestinationCalculation {
@@ -326,11 +319,7 @@ fun NavigateToChainageDialog(
             activeRoute = latestRoute,
             activeCalibration = latestCalibration,
             projectRoadSide = latestRoadSide,
-            detectedSideOverride = latestDetectedSide,
-            calibrations = latestCalibrations,
-            isCalibrationActive = latestCalActive,
-            primaryCalibrationId = latestPrimaryCalId,
-            activeProjectId = latestProjectId
+            detectedSideOverride = latestDetectedSide
         )
     }
 
@@ -346,6 +335,8 @@ fun NavigateToChainageDialog(
         keyboardController?.hide()
         return evaluateForInput(formatted)
     }
+
+    var voiceManagerRef: ChainageVoiceAssistantManager? = null
 
     fun executeNavigationWithApp(app: ExternalNavApp, isStartMode: Boolean) {
         val calc = latestCalc ?: return
@@ -363,6 +354,7 @@ fun NavigateToChainageDialog(
                     initialDistanceMetres = calc.chainageDifferenceMetres
                 )
             )
+            voiceManagerRef?.markNavigationStarted(destCh.format())
         }
 
         val launchResult = ExternalNavigationLauncher.launchExternalNavigation(
@@ -403,6 +395,108 @@ fun NavigateToChainageDialog(
         }
     }
 
+    // Dedicated single-instance Voice Assistant Manager scoped strictly to this popup's lifecycle
+    val voiceAssistantManager = remember(context, externalVoiceManagerForTest) {
+        externalVoiceManagerForTest ?: ChainageVoiceAssistantManager(
+            context = context,
+            callbacks = object : ChainageVoiceAssistantCallbacks {
+                override fun onDestinationRecognized(
+                    chainage: Chainage,
+                    rawTranscript: String
+                ): ChainageDestinationCalculation {
+                    return triggerCalculate(chainage.format())
+                }
+
+                override fun onRequestRepeatDestination(): ChainageDestinationCalculation? {
+                    return latestCalc
+                }
+
+                override fun onRequestClearDestination() {
+                    chainageInput = ""
+                    submittedQuery = ""
+                    hasCalculated = false
+                    statusBannerMessage = null
+                    pendingChooserActionIsStart = null
+                }
+
+                override fun onRequestStartNavigation() {
+                    invokePrimaryNavAction(isStartMode = true)
+                }
+
+                override fun onRequestCancelPopup() {
+                    onDismiss()
+                }
+            }
+        )
+    }
+    voiceManagerRef = voiceAssistantManager
+
+    LaunchedEffect(voiceAssistantSettings) {
+        voiceAssistantManager.updateSettings(voiceAssistantSettings)
+    }
+
+    val assistantState by voiceAssistantManager.state.collectAsStateWithLifecycle()
+
+    // Track whether user tapped Mic for initial search vs. confirmation reply
+    var pendingPermissionForConfirmation by remember { mutableStateOf(false) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceAssistantManager.startListening(
+                settings = latestVoiceSettings,
+                forConfirmation = pendingPermissionForConfirmation
+            )
+        } else {
+            voiceAssistantManager.onPermissionDenied()
+        }
+    }
+
+    fun requestOrStartVoiceListening(forConfirmation: Boolean) {
+        if (!latestVoiceSettings.effectiveVoiceSearchActive()) {
+            onFeedbackMessage("Voice Search is disabled in Settings → Navigation → Chainage Voice Assistant")
+            return
+        }
+        if (assistantState.stage == ChainageVoiceAssistantStage.LISTENING) {
+            voiceAssistantManager.stopListening()
+            return
+        }
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        if (voiceAssistantManager.hasRecordAudioPermission()) {
+            voiceAssistantManager.startListening(
+                settings = latestVoiceSettings,
+                forConfirmation = forConfirmation
+            )
+        } else {
+            pendingPermissionForConfirmation = forConfirmation
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // Optional automatic listening on popup open (OFF by default per Settings)
+    LaunchedEffect(Unit) {
+        if (voiceAssistantSettings.autoListenOnPopupOpen &&
+            voiceAssistantSettings.effectiveVoiceSearchActive() &&
+            voiceAssistantManager.hasRecordAudioPermission() &&
+            voiceAssistantManager.isSpeechServiceAvailable()
+        ) {
+            voiceAssistantManager.startListening(voiceAssistantSettings, forConfirmation = false)
+        }
+    }
+
+    // Guarantee microphone & TTS resources stop cleanly whenever popup closes
+    DisposableEffect(voiceAssistantManager) {
+        onDispose {
+            if (externalVoiceManagerForTest == null) {
+                voiceAssistantManager.release()
+            } else {
+                voiceAssistantManager.stopListening()
+            }
+        }
+    }
+
     // AMOLED Deep Black Dark Mode & Professional Light Mode borderless palette
     val c = CtecsTheme.colors
     val baseGlass = if (isDark) c.surface else c.elevatedSurface
@@ -439,8 +533,8 @@ fun NavigateToChainageDialog(
 
     val buttonsEnabled = calculation?.canStartNavigation == true
 
-    // Reusable Left Pane (Destination Input + Quick Presets)
-    val destinationInputContent: @Composable () -> Unit = {
+    // Reusable Left Pane (Destination Input + Voice Search + Quick Presets + Voice Status/Confirmation)
+    val destinationInputAndVoiceContent: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Active target subtle pill
             if (activeTarget != null) {
@@ -489,7 +583,7 @@ fun NavigateToChainageDialog(
                 }
             }
 
-            // Large, borderless Destination Chainage Input
+            // Large, borderless Destination Chainage Input + Animated Voice Microphone Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -527,7 +621,7 @@ fun NavigateToChainageDialog(
                             BasicTextField(
                                 value = chainageInput,
                                 onValueChange = { next ->
-                                    val sanitized = ChainageNavigationResolver.sanitizeTypingInput(next)
+                                    val sanitized = ChainageVoiceCommandParser.sanitizeTypingInput(next)
                                     chainageInput = sanitized
                                     statusBannerMessage = null
                                     if (sanitized.isEmpty()) {
@@ -589,6 +683,7 @@ fun NavigateToChainageDialog(
                                     hasCalculated = false
                                     statusBannerMessage = null
                                     pendingChooserActionIsStart = null
+                                    voiceAssistantManager.resetToIdle()
                                 },
                                 modifier = Modifier
                                     .size(30.dp)
@@ -604,7 +699,56 @@ fun NavigateToChainageDialog(
                         }
                     }
                 }
+
+                // Prominent Animated Voice Search Microphone Button
+                VoiceSearchMicButton(
+                    assistantState = assistantState,
+                    voiceSearchEnabled = voiceAssistantSettings.effectiveVoiceSearchActive(),
+                    accentBlue = accentBlue,
+                    accentEmerald = accentEmerald,
+                    errorColor = errorColor,
+                    warningColor = warningColor,
+                    onClick = { requestOrStartVoiceListening(forConfirmation = false) }
+                )
             }
+
+            // Voice Assistant Status, Transcript, Ambiguity & Confirmation Strip
+            VoiceAssistantStatusPanel(
+                assistantState = assistantState,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                accentBlue = accentBlue,
+                accentEmerald = accentEmerald,
+                errorColor = errorColor,
+                warningColor = warningColor,
+                canStartNavigation = buttonsEnabled,
+                onSelectAmbiguousCandidate = { chosen ->
+                    voiceAssistantManager.selectDisambiguatedCandidate(chosen, voiceAssistantSettings)
+                },
+                onConfirmAndStart = {
+                    invokePrimaryNavAction(isStartMode = true)
+                },
+                onSpeakConfirmationReply = {
+                    requestOrStartVoiceListening(forConfirmation = true)
+                },
+                onRepeatDestination = {
+                    voiceAssistantManager.handleRecognitionHypotheses(
+                        hypotheses = listOf("repeat destination"),
+                        forConfirmation = true
+                    )
+                },
+                onChangeDestination = {
+                    voiceAssistantManager.handleRecognitionHypotheses(
+                        hypotheses = listOf("change destination"),
+                        forConfirmation = true
+                    )
+                    requestOrStartVoiceListening(forConfirmation = false)
+                },
+                onRequestMicPermissionAgain = {
+                    pendingPermissionForConfirmation = false
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            )
 
             // Compact Search / Validate + Quick Chainage Suggestions
             Row(
@@ -1072,7 +1216,10 @@ fun NavigateToChainageDialog(
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(
-                onClick = { onDismiss() },
+                onClick = {
+                    voiceAssistantManager.stopListening()
+                    onDismiss()
+                },
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier
@@ -1152,7 +1299,10 @@ fun NavigateToChainageDialog(
     }
 
     Dialog(
-        onDismissRequest = { onDismiss() },
+        onDismissRequest = {
+            voiceAssistantManager.stopListening()
+            onDismiss()
+        },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -1233,7 +1383,7 @@ fun NavigateToChainageDialog(
                                         text = if (activeRoute != null) {
                                             activeRoute.name
                                         } else {
-                                            "Type destination (KM+MMM)"
+                                            "Type or speak destination (KM+MMM)"
                                         },
                                         color = secondaryText,
                                         fontSize = 11.sp,
@@ -1244,7 +1394,10 @@ fun NavigateToChainageDialog(
                             }
 
                             IconButton(
-                                onClick = { onDismiss() },
+                                onClick = {
+                                    voiceAssistantManager.stopListening()
+                                    onDismiss()
+                                },
                                 modifier = Modifier
                                     .size(34.dp)
                                     .testTag("navigate_chainage_close_btn")
@@ -1274,7 +1427,7 @@ fun NavigateToChainageDialog(
                                         .verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    destinationInputContent()
+                                    destinationInputAndVoiceContent()
                                 }
                                 Column(
                                     modifier = Modifier
@@ -1294,7 +1447,7 @@ fun NavigateToChainageDialog(
                                     .testTag("navigate_chainage_portrait_layout"),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                destinationInputContent()
+                                destinationInputAndVoiceContent()
                                 navigationDetailsContent()
                             }
                         }
@@ -1307,167 +1460,3 @@ fun NavigateToChainageDialog(
         }
     }
 }
-
-@Composable
-private fun BorderlessChainageRouteMiniPreview(
-    routeData: RouteData,
-    currentPoint: GeoPoint?,
-    destinationPoint: GeoPoint,
-    currentLabel: String,
-    destinationLabel: String,
-    isDark: Boolean,
-    accentBlue: Color,
-    accentEmerald: Color
-) {
-    val routePoints = remember(routeData.id, routeData.selectedAlignmentId) {
-        val raw = routeData.activeAlignment?.points?.takeIf { it.size >= 2 }
-            ?: routeData.alignments.firstOrNull { it.points.size >= 2 }?.points
-            ?: routeData.markers.map { it.point }
-        if (raw.size <= 160) {
-            raw
-        } else {
-            val step = (raw.size / 160).coerceAtLeast(1)
-            raw.filterIndexed { idx, _ -> idx % step == 0 || idx == raw.lastIndex }
-        }
-    }
-
-    val allPoints = remember(routePoints, currentPoint, destinationPoint) {
-        buildList {
-            addAll(routePoints)
-            if (currentPoint != null) add(currentPoint)
-            add(destinationPoint)
-        }
-    }
-
-    val surfaceBg = if (isDark) {
-        Color.White.copy(alpha = 0.04f)
-    } else {
-        Color.Black.copy(alpha = 0.035f)
-    }
-    val lineTrackColor = if (isDark) {
-        Color.White.copy(alpha = 0.24f)
-    } else {
-        Color.Black.copy(alpha = 0.20f)
-    }
-    val secondaryText = CtecsTheme.colors.textSecondary
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(surfaceBg)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-            .testTag("navigate_chainage_route_mini_preview"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-        ) {
-            if (allPoints.isEmpty()) return@Canvas
-            val minLat = allPoints.minOf { it.latitude }
-            val maxLat = allPoints.maxOf { it.latitude }
-            val minLon = allPoints.minOf { it.longitude }
-            val maxLon = allPoints.maxOf { it.longitude }
-            val midLatRad = Math.toRadians((minLat + maxLat) * 0.5)
-            val cosLat = kotlin.math.cos(midLatRad).coerceAtLeast(0.2)
-
-            val pad = 12f
-            val availW = (size.width - pad * 2f).coerceAtLeast(1f)
-            val availH = (size.height - pad * 2f).coerceAtLeast(1f)
-            val spanX = ((maxLon - minLon) * cosLat).coerceAtLeast(1e-5)
-            val spanY = (maxLat - minLat).coerceAtLeast(1e-5)
-            val scale = kotlin.math.min(availW / spanX.toFloat(), availH / spanY.toFloat())
-            val drawnW = spanX.toFloat() * scale
-            val drawnH = spanY.toFloat() * scale
-            val originX = (size.width - drawnW) * 0.5f
-            val originY = (size.height - drawnH) * 0.5f
-
-            fun toOffset(pt: GeoPoint): Offset {
-                val x = originX + ((pt.longitude - minLon) * cosLat).toFloat() * scale
-                val y = originY + drawnH - ((pt.latitude - minLat).toFloat() * scale)
-                return Offset(x, y)
-            }
-
-            if (routePoints.size >= 2) {
-                val path = Path().apply {
-                    val first = toOffset(routePoints.first())
-                    moveTo(first.x, first.y)
-                    for (i in 1 until routePoints.size) {
-                        val p = toOffset(routePoints[i])
-                        lineTo(p.x, p.y)
-                    }
-                }
-                drawPath(
-                    path = path,
-                    color = lineTrackColor,
-                    style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
-
-            val destOffset = toOffset(destinationPoint)
-            if (currentPoint != null) {
-                val curOffset = toOffset(currentPoint)
-                drawLine(
-                    color = accentBlue.copy(alpha = 0.55f),
-                    start = curOffset,
-                    end = destOffset,
-                    strokeWidth = 3f,
-                    cap = StrokeCap.Round
-                )
-                drawCircle(color = accentBlue.copy(alpha = 0.25f), radius = 10f, center = curOffset)
-                drawCircle(color = accentBlue, radius = 5.5f, center = curOffset)
-            }
-            drawCircle(color = accentEmerald.copy(alpha = 0.25f), radius = 11f, center = destOffset)
-            drawCircle(color = accentEmerald, radius = 6f, center = destOffset)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(accentBlue)
-                )
-                Text(
-                    text = "Now $currentLabel",
-                    color = secondaryText,
-                    fontSize = 9.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(accentEmerald)
-                )
-                Text(
-                    text = "Target $destinationLabel",
-                    color = accentEmerald,
-                    fontSize = 9.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-

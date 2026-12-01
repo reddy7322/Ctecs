@@ -99,6 +99,7 @@ data class SmartDirectionPreferences(
     val controlMode: DirectionControlMode = DirectionControlMode.AUTO,
     val manualOverrideSide: String? = null,
     val alignmentConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT,
+    val voiceDirectionAnnouncementsEnabled: Boolean = true,
     val manualSelectedAtMs: Long = 0L
 ) {
     val normalizedManualSide: String?
@@ -137,6 +138,7 @@ data class SmartDirectionPreferences(
             put("internalDirectionMode", internalDirectionMode)
             put("manualOverrideSide", normalizedManualSide ?: "")
             put("alignmentConvention", alignmentConvention.id)
+            put("voiceDirectionAnnouncementsEnabled", voiceDirectionAnnouncementsEnabled)
             put("manualSelectedAtMs", if (controlMode == DirectionControlMode.MANUAL_OVERRIDE) manualSelectedAtMs else 0L)
         }.toString()
     }
@@ -178,6 +180,7 @@ data class SmartDirectionPreferences(
                     alignmentConvention = AlignmentDirectionConvention.fromId(
                         obj.optString("alignmentConvention", AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT.id)
                     ),
+                    voiceDirectionAnnouncementsEnabled = obj.optBoolean("voiceDirectionAnnouncementsEnabled", true),
                     manualSelectedAtMs = if (effectiveMode == DirectionControlMode.MANUAL_OVERRIDE) selectedAt else 0L
                 )
             } catch (_: Exception) {

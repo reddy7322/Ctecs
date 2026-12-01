@@ -90,7 +90,6 @@ enum class AppTab(val label: String) {
     HIGHWAY_TOOLS("Tools"),
     SMART_NOTES("Notes"),
     WEATHER("Weather"),
-    CHAT("Chat"),
     SETTINGS("Settings")
 }
 
@@ -845,6 +844,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _chainageVoiceAssistantSettings = MutableStateFlow(
+        preferencesManager.getInitialChainageVoiceAssistantSettings()
+    )
+    val chainageVoiceAssistantSettings: StateFlow<com.example.model.ChainageVoiceAssistantSettings> =
+        _chainageVoiceAssistantSettings.asStateFlow()
+
+    fun updateChainageVoiceAssistantSettings(
+        transform: (com.example.model.ChainageVoiceAssistantSettings) -> com.example.model.ChainageVoiceAssistantSettings
+    ) {
+        val updated = transform(_chainageVoiceAssistantSettings.value)
+        _chainageVoiceAssistantSettings.value = updated
+        settingsAutoSaveCoordinator.saveSetting(
+            settingKey = "chainage_voice_assistant",
+            sectionKey = "chainage_voice_assistant",
+            valueSignature = updated.hashCode()
+        ) {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateChainageVoiceAssistantSettings(updated)
+            }
+        }
+    }
+
+    fun resetChainageVoiceAssistantSettings() {
+        val defaults = com.example.model.ChainageVoiceAssistantSettings.defaultSettings()
+        _chainageVoiceAssistantSettings.value = defaults
+        preferencesManager.launchSafeEdit {
+            preferencesManager.updateChainageVoiceAssistantSettings(defaults)
+        }
+        showToast("Chainage Voice Assistant settings reset to default", ToastType.SUCCESS)
+    }
+
     val surveyShow200mLabels: StateFlow<Boolean> = preferencesManager.surveyShow200mLabelsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -1569,8 +1599,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             matchedAlignmentName = match.matchedAlignmentName,
             currentDistanceAlongMetres = currentDist,
             isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value,
-            activeProjectId = activeManagedProject.value?.id
+            primaryCalibrationId = _primaryKmzCalibrationId.value
         ).first
     }
 
@@ -1678,8 +1707,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeData = route,
             calibrations = calibrations,
             isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value,
-            activeProjectId = activeManagedProject.value?.id
+            primaryCalibrationId = _primaryKmzCalibrationId.value
         )
     }
 
@@ -1861,7 +1889,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Runs the single shared [com.example.navigation.SmartDirectionManager], publishes the result
      * to [CtecsNavigationTelemetryHub], updates in-memory profile & active survey road side ONLY
-     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override).
+     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override),
+     * and announces confirmed AUTO direction changes via TTS.
      */
     private fun evaluateAndPublishSmartDirection(
         loc: LocationState,
@@ -1903,6 +1932,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        // Announce ONLY genuinely confirmed LHS <-> RHS direction transitions in explicit AUTO mode
+        if (dirState.directionChangedFrom != null && !isManualLocked) {
+            com.example.navigation.KmStoneVoiceAnnouncementManager.announceDirectionChange(
+                context = getApplication(),
+                directionState = dirState,
+                settings = _kmStoneAlertSettings.value,
+                voiceDirectionEnabled = prefs.voiceDirectionAnnouncementsEnabled,
+                isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
+            )
+        }
+
         return dirState
     }
 
@@ -2272,7 +2313,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (events.isNotEmpty()) {
                         events.forEach { evt ->
-                            _lastKmStoneAlertEvent.value = evt
+                            if (evt.kind != com.example.navigation.KmStoneAlertKind.VOICE_DISTANCE) {
+                                _lastKmStoneAlertEvent.value = evt
+                            }
                             com.example.navigation.KmStoneAlertFeedbackManager.dispatchAlert(
                                 context = getApplication(),
                                 event = evt,
@@ -2520,6 +2563,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", _navigationNotificationSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", _widgetSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", _kmStoneAlertSettings.value.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("chainage_voice_assistant", _chainageVoiceAssistantSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", offlineMapAutoPreload.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_wifi_only", offlineMapWifiOnly.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("map_theme", mapThemePreference.value.lowercase().hashCode())
@@ -3005,8 +3049,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 KmzCalibrationEngine.SAME_ANCHOR_MERGE_PROXIMITY_METRES
         }
 
-        val activeProjectId = activeManagedProject.value?.id.orEmpty()
         val hadNoSavedCalibrationsForRoute = _kmzCalibrationsMap.value.values.none { it.routeId == effectiveRoute.id }
+        val existingPrimaryOnRoute = _kmzCalibrationsMap.value.values.firstOrNull {
+            it.routeId == effectiveRoute.id && (it.id == _primaryKmzCalibrationId.value || it.isPrimary)
+        }
+        val shouldBePrimary = hadNoSavedCalibrationsForRoute ||
+            existingPrimaryOnRoute == null ||
+            existingAtSameAnchor?.value?.id == existingPrimaryOnRoute.id
 
         val calibration = if (existingAtSameAnchor != null) {
             KmzCalibrationEngine.editCalibration(
@@ -3017,9 +3066,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 newOriginalKmzMetres = resolvedOriginalKmzMetres,
                 newGpsPoint = effectiveGpsPt ?: resolvedPos.point,
                 newGpsAccuracyMetres = effectiveGpsAccuracy,
-                newSignedLateralOffsetMetres = effectiveSignedLateral,
-                projectId = activeProjectId
-            ).copy(isPrimary = true)
+                newSignedLateralOffsetMetres = effectiveSignedLateral
+            ).copy(isPrimary = shouldBePrimary || existingAtSameAnchor.value.isPrimary)
         } else {
             KmzCalibrationEngine.createCalibration(
                 routeData = effectiveRoute,
@@ -3031,10 +3079,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 gpsAccuracyMetres = effectiveGpsAccuracy,
                 signedLateralOffsetMetres = effectiveSignedLateral,
                 centerlineOffsetZone = effectiveOffsetZone,
-                isPrimary = true,
-                projectId = activeProjectId,
-                alignmentDirection = targetAlignment?.direction.orEmpty(),
-                isValidated = true
+                isPrimary = shouldBePrimary
             )
         }
 
@@ -3042,27 +3087,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             existingAtSameAnchor?.key?.let { remove(it) }
             remove(KmzCalibrationEngine.storageKey(calibration.routeId, calibration.alignmentId))
-            // Yield older overlapping primaries ONLY on the same route, alignment & overlapping coverage zone;
-            // disjoint coverage zones and separate alignments keep their existing verified primary records intact.
-            entries.forEach { (k, existing) ->
-                val exAlign = existing.alignmentId.ifBlank { existing.routeId }
-                val overlapsZone = kotlin.math.abs(existing.anchorDistanceAlongMetres - calibration.anchorDistanceAlongMetres) <=
-                    (existing.coverageRadiusMetres + calibration.coverageRadiusMetres)
-                if (existing.routeId == calibration.routeId &&
-                    exAlign == resolvedAlignId &&
-                    overlapsZone &&
-                    existing.isPrimary
-                ) {
-                    put(k, existing.copy(isPrimary = false))
+            if (calibration.isPrimary) {
+                entries.forEach { (k, existing) ->
+                    if (existing.routeId == calibration.routeId && existing.isPrimary) {
+                        put(k, existing.copy(isPrimary = false))
+                    }
                 }
             }
             put(recordKey, calibration)
         }.toMap()
 
-        _primaryKmzCalibrationId.value = calibration.id
-        // Initialize active state to true when saving the first calibration on a route;
-        // never override an existing manual Active/Inactive toggle once calibrations exist for this route.
-        if (hadNoSavedCalibrationsForRoute) {
+        if (calibration.isPrimary) {
+            _primaryKmzCalibrationId.value = calibration.id
+        }
+        // Only initialize active state to true when saving the very first calibration on a route;
+        // never override an existing manual Active/Inactive selection.
+        if (hadNoSavedCalibrationsForRoute && _kmzCalibrationsMap.value.isEmpty()) {
             _isPrimaryKmzCalibrationActive.value = true
         }
 
@@ -3106,7 +3146,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         val stateTag = if (_isPrimaryKmzCalibrationActive.value) "" else " (Saved — Calibration Inactive)"
         val msg = "Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} within ±2 km)$stateTag"
@@ -3149,7 +3188,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, _kmzCalibrationsMap.value, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         if (showFeedback) {
             val statusMsg = if (active) {
@@ -3175,23 +3213,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Explicitly designates a saved calibration reference as the authoritative Primary calibration
-     * for its alignment & coverage zone (yielding any overlapping primary while preserving disjoint zones),
-     * and resolves any active overlap conflict cleanly.
+     * Explicitly designates a saved calibration reference as the authoritative Primary calibration.
      */
     fun setPrimaryKmzCalibration(calibrationId: String) {
         val currentMap = _kmzCalibrationsMap.value
         val target = currentMap.values.firstOrNull { it.id == calibrationId } ?: return
-        val targetAlign = target.alignmentId.ifBlank { target.routeId }
         val updatedMap = currentMap.mapValues { (_, cal) ->
-            val calAlign = cal.alignmentId.ifBlank { cal.routeId }
-            val sameAlign = cal.routeId == target.routeId && calAlign == targetAlign
-            val overlapsTarget = kotlin.math.abs(cal.anchorDistanceAlongMetres - target.anchorDistanceAlongMetres) <=
-                (cal.coverageRadiusMetres + target.coverageRadiusMetres)
-            when {
-                cal.id == target.id -> cal.copy(isPrimary = true)
-                sameAlign && overlapsTarget && cal.isPrimary -> cal.copy(isPrimary = false)
-                else -> cal
+            if (cal.routeId == target.routeId) {
+                cal.copy(isPrimary = cal.id == target.id)
+            } else {
+                cal
             }
         }
         _primaryKmzCalibrationId.value = target.id
@@ -3223,12 +3254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         showToast("Primary calibration set to ${target.manualReferenceChainage.format()}", ToastType.SUCCESS)
-    }
-
-    fun resolveConflictingKmzCalibration(keepCalibrationId: String) {
-        setPrimaryKmzCalibration(keepCalibrationId)
     }
 
     /**
@@ -3329,39 +3355,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             newManualReferenceMetres = parsedManualRef.metres,
             newOriginalKmzMetres = parsedNewOriginal,
             newGpsPoint = newGpsPointOverride,
-            newGpsAccuracyMetres = newGpsAccuracyOverride,
-            projectId = activeManagedProject.value?.id
-        ).copy(isPrimary = true)
+            newGpsAccuracyMetres = newGpsAccuracyOverride
+        )
 
-        val editedAlign = edited.alignmentId.ifBlank { edited.routeId }
         val newKey = KmzCalibrationEngine.recordStorageKey(edited)
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             remove(existingEntry.key)
-            entries.forEach { (k, existing) ->
-                val exAlign = existing.alignmentId.ifBlank { existing.routeId }
-                val overlapsZone = kotlin.math.abs(existing.anchorDistanceAlongMetres - edited.anchorDistanceAlongMetres) <=
-                    (existing.coverageRadiusMetres + edited.coverageRadiusMetres)
-                if (existing.routeId == edited.routeId &&
-                    exAlign == editedAlign &&
-                    overlapsZone &&
-                    existing.isPrimary
-                ) {
-                    put(k, existing.copy(isPrimary = false))
-                }
-            }
             put(newKey, edited)
         }.toMap()
-        _primaryKmzCalibrationId.value = edited.id
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(
-            calibrations = updatedMap,
-            primaryId = edited.id,
-            updatePrimaryId = true
-        )
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
-            preferencesManager.updatePrimaryKmzCalibrationId(edited.id)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -3384,7 +3390,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         val msg = "Updated reference ${edited.manualReferenceChainage.format()} (${edited.formattedOffset})"
         showToast(msg, ToastType.SUCCESS)
@@ -3454,11 +3459,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _autoMatchStateFlow.value = refreshedMatch
             syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
             CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         } else {
             syncKmzCalibrationDerivedState(null, updatedMap)
-            CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         }
 
         val msg = "Deleted calibration reference ${deletedRef.manualReferenceChainage.format()}"
@@ -3530,7 +3532,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         showToast("Reset to original KMZ/KML chainage", ToastType.INFO)
     }
@@ -3647,6 +3648,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "alignment_direction_convention",
+            sectionKey = "chainage",
+            valueSignature = updatedPrefs.hashCode()
+        ) {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
+            }
+        }
+    }
+
+    fun setVoiceDirectionAnnouncementsEnabled(enabled: Boolean) {
+        val updatedPrefs = _smartDirectionPreferences.value.copy(voiceDirectionAnnouncementsEnabled = enabled)
+        _smartDirectionPreferences.value = updatedPrefs
+        CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
+        settingsAutoSaveCoordinator.saveSetting(
+            settingKey = "voice_direction_announcements",
             sectionKey = "chainage",
             valueSignature = updatedPrefs.hashCode()
         ) {
@@ -5467,7 +5483,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeMatchingRadiusMeters = liveCam.routeMatchingRadiusMeters,
                 directionControlMode = liveDir.controlMode,
                 manualSide = liveDir.normalizedManualSide ?: current.gpsDirectionConfig.manualSide,
-                alignmentDirectionConvention = liveDir.alignmentConvention
+                alignmentDirectionConvention = liveDir.alignmentConvention,
+                voiceDirectionAnnouncementsEnabled = liveDir.voiceDirectionAnnouncementsEnabled
             ),
             cameraConfig = current.cameraConfig.copy(
                 showProjectInfo = liveOverlay.showProjectInfo,
@@ -5576,7 +5593,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nextDirPrefs = _smartDirectionPreferences.value.copy(
             controlMode = gpsCfg.directionControlMode,
             manualOverrideSide = gpsCfg.manualSide,
-            alignmentConvention = gpsCfg.alignmentDirectionConvention
+            alignmentConvention = gpsCfg.alignmentDirectionConvention,
+            voiceDirectionAnnouncementsEnabled = gpsCfg.voiceDirectionAnnouncementsEnabled
         )
         _smartDirectionPreferences.value = nextDirPrefs
         val nextOverlayConfig = _overlayConfig.value.copy(
@@ -5611,7 +5629,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(activeRoute, project.calibrations, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
     }
 
     /**
@@ -6260,1367 +6277,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastProjectImportReport.value = null
     }
 
-    // =========================================================================
-    // SUPABASE INSTALLATION TELEMETRY, TRANSPARENT LOCATION & ADMIN DASHBOARD
-    // =========================================================================
-    private val installationTelemetryManager =
-        com.example.admin.InstallationTelemetryManager(application)
-    private val supabaseAdminClient = com.example.admin.SupabaseAdminClient()
-
-    val telemetrySyncStatus: StateFlow<com.example.admin.TelemetrySyncStatus> =
-        installationTelemetryManager.syncStatus
-    val locationTrackingPrivacyState: StateFlow<com.example.admin.LocationTrackingPrivacyState> =
-        installationTelemetryManager.locationPrivacyState
-    val adminSession: StateFlow<com.example.admin.AdminSession?> =
-        supabaseAdminClient.session
-
-    private val _adminDashboardUiState =
-        MutableStateFlow(com.example.admin.AdminDashboardUiState())
-    val adminDashboardUiState: StateFlow<com.example.admin.AdminDashboardUiState> =
-        _adminDashboardUiState.asStateFlow()
-
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            installationTelemetryManager.syncInstallation()
-        }
-    }
-
-    fun syncInstallationTelemetry(force: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val privacy = installationTelemetryManager.locationPrivacyState.value
-            val fgSample = if (privacy.isOptedIn && installationTelemetryManager.hasLocationPermission()) {
-                val pt = locationState.value.point ?: lastValidLocation.value
-                if (pt != null && pt.latitude.isFinite() && pt.longitude.isFinite() &&
-                    !(pt.latitude == 0.0 && pt.longitude == 0.0)
-                ) {
-                    com.example.admin.ForegroundLocationSample(
-                        latitude = pt.latitude,
-                        longitude = pt.longitude,
-                        accuracyMeters = locationState.value.accuracy.takeIf { it > 0f },
-                        approximateLocation = currentLocationName.value.takeIf { it.isNotBlank() }
-                    )
-                } else null
-            } else null
-
-            installationTelemetryManager.syncInstallation(
-                force = force,
-                optionalForegroundLocation = fgSample
-            )
-        }
-    }
-
-    fun refreshTelemetryLocationPermissionState() {
-        installationTelemetryManager.refreshPermissionState()
-    }
-
-    fun setTelemetryLocationOptIn(enabled: Boolean) {
-        installationTelemetryManager.setLocationOptIn(enabled)
-        if (enabled && installationTelemetryManager.hasLocationPermission()) {
-            syncInstallationTelemetry(force = true)
-        }
-    }
-
-    fun onTelemetryLocationPermissionResult(granted: Boolean) {
-        installationTelemetryManager.refreshPermissionState()
-        if (granted) {
-            installationTelemetryManager.setLocationOptIn(true)
-            syncInstallationTelemetry(force = true)
-        } else {
-            installationTelemetryManager.setLocationOptIn(false)
-        }
-    }
-
-    fun setTelemetryLocationRetentionDays(days: Int) {
-        installationTelemetryManager.updateRetentionDays(days)
-        if (installationTelemetryManager.locationPrivacyState.value.isOptedIn &&
-            installationTelemetryManager.hasLocationPermission()
-        ) {
-            syncInstallationTelemetry(force = true)
-        }
-    }
-
-    fun deleteTelemetryStoredLocation() {
-        viewModelScope.launch(Dispatchers.IO) {
-            installationTelemetryManager.deleteStoredLocation()
-        }
-    }
-
-    fun clearAdminAuthError() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            authError = null,
-            sessionNotice = null
-        )
-    }
-
-    fun loginAdmin(passcode: String, onAuthenticated: () -> Unit = {}) {
-        if (_adminDashboardUiState.value.isAuthenticating) return
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isAuthenticating = true,
-                authError = null,
-                sessionNotice = null
-            )
-            when (val res = supabaseAdminClient.login(passcode)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isAuthenticating = false,
-                        authError = null,
-                        errorMessage = null
-                    )
-                    onAuthenticated()
-                    refreshAdminDashboard(isPullRefresh = false)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isAuthenticating = false,
-                        authError = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isAuthenticating = false,
-                        authError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun refreshAdminDashboard(isPullRefresh: Boolean = false) {
-        if (supabaseAdminClient.currentActiveSession() == null) {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isLoading = false,
-                isRefreshing = false,
-                sessionNotice = "Session expired. Please sign in again."
-            )
-            return
-        }
-        val state = _adminDashboardUiState.value
-        viewModelScope.launch {
-            _adminDashboardUiState.value = state.copy(
-                isLoading = !isPullRefresh && state.snapshot.syncedAtIso == null,
-                isRefreshing = isPullRefresh || state.snapshot.syncedAtIso != null,
-                errorMessage = null
-            )
-            when (
-                val res = supabaseAdminClient.fetchDashboardSnapshot(
-                    dateFilter = state.dateFilter,
-                    channelFilter = state.channelFilter,
-                    searchQuery = state.searchQuery
-                )
-            ) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = null,
-                        snapshot = res.data
-                    )
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        selectedDeviceDetail = null,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun setAdminDateFilter(filter: com.example.admin.AdminDateFilter) {
-        if (_adminDashboardUiState.value.dateFilter == filter) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(dateFilter = filter)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun setAdminChannelFilter(filter: com.example.admin.AdminChannelFilter) {
-        if (_adminDashboardUiState.value.channelFilter == filter) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(channelFilter = filter)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun setAdminSearchQuery(query: String) {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(searchQuery = query)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun openAdminDeviceDetail(record: com.example.admin.AdminInstallationRecord) {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedDeviceDetail = record,
-            isLoadingDeviceDetail = true,
-            deviceDetailError = null
-        )
-        viewModelScope.launch {
-            when (val res = supabaseAdminClient.fetchDeviceDetail(record.installationId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = res.data,
-                        isLoadingDeviceDetail = false,
-                        deviceDetailError = null
-                    )
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = null,
-                        isLoadingDeviceDetail = false,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoadingDeviceDetail = false,
-                        deviceDetailError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun dismissAdminDeviceDetail() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedDeviceDetail = null,
-            isLoadingDeviceDetail = false,
-            deviceDetailError = null
-        )
-    }
-
-    fun deleteAdminDeviceLocation(installationId: String) {
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isLoadingDeviceDetail = true,
-                deviceDetailError = null
-            )
-            when (val res = supabaseAdminClient.deleteDeviceLocation(installationId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    val updatedDetail = _adminDashboardUiState.value.selectedDeviceDetail?.let {
-                        if (it.installationId == installationId) {
-                            it.copy(hasLocation = false, location = null)
-                        } else it
-                    }
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = updatedDetail,
-                        isLoadingDeviceDetail = false
-                    )
-                    refreshAdminDashboard(isPullRefresh = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = null,
-                        isLoadingDeviceDetail = false,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoadingDeviceDetail = false,
-                        deviceDetailError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun changeAdminPasscode(currentPasscode: String, newPasscode: String) {
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isChangingPasscode = true,
-                passcodeChangeError = null,
-                passcodeChangeSuccess = null
-            )
-            when (val res = supabaseAdminClient.changePasscode(currentPasscode, newPasscode)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isChangingPasscode = false,
-                        passcodeChangeError = null,
-                        passcodeChangeSuccess = "Administrator passcode updated successfully."
-                    )
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isChangingPasscode = false,
-                        passcodeChangeError = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isChangingPasscode = false,
-                        passcodeChangeError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun clearAdminPasscodeStatus() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            passcodeChangeError = null,
-            passcodeChangeSuccess = null
-        )
-    }
-
-    fun logoutAdmin() {
-        viewModelScope.launch {
-            supabaseAdminClient.logout()
-            _adminDashboardUiState.value = com.example.admin.AdminDashboardUiState()
-            _adminChatUiState.value = com.example.chat.AdminChatUiState()
-        }
-    }
-
-    // =========================================================================
-    // CTECS BUILT-IN PUBLIC & PRIVATE CHAT SYSTEM + ADMIN CHAT MANAGEMENT
-    // =========================================================================
-    private val chatRepository = com.example.chat.ChatRepository(
-        context = application,
-        installationIdProvider = { installationTelemetryManager.getOrCreateInstallationId() }
-    )
-    private val chatNotificationManager = com.example.chat.ChatNotificationManager(application)
-
-    private val _userChatUiState = MutableStateFlow(
-        com.example.chat.UserChatUiState(
-            installationId = chatRepository.getInstallationId(),
-            displayName = chatRepository.getSavedDisplayName(),
-            hasEnteredChat = chatRepository.hasEnteredChat(),
-            pendingOfflineCount = chatRepository.getPendingOfflineCount(),
-            notificationsEnabled = chatNotificationManager.isEnabled(),
-            publicMessages = chatRepository.getCachedPublicMessages(),
-            privateMessages = chatRepository.getCachedPrivateMessages()
-        )
-    )
-    val userChatUiState: StateFlow<com.example.chat.UserChatUiState> = _userChatUiState.asStateFlow()
-
-    private val _adminChatUiState = MutableStateFlow(com.example.chat.AdminChatUiState())
-    val adminChatUiState: StateFlow<com.example.chat.AdminChatUiState> = _adminChatUiState.asStateFlow()
-
-    private val _pendingOpenAdminChat = MutableStateFlow(false)
-    val pendingOpenAdminChat: StateFlow<Boolean> = _pendingOpenAdminChat.asStateFlow()
-
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            pollChatUnreadAndNotify()
-        }
-    }
-
-    fun consumePendingOpenAdminChat() {
-        _pendingOpenAdminChat.value = false
-    }
-
-    fun openChatFromNotification(sectionKey: String) {
-        when (sectionKey) {
-            com.example.chat.ChatNotificationManager.SECTION_ADMIN_CHAT -> {
-                _pendingOpenAdminChat.value = true
-                setTab(AppTab.SETTINGS)
-            }
-            com.example.chat.ChatNotificationManager.SECTION_PRIVATE -> {
-                _userChatUiState.update {
-                    it.copy(
-                        activeNavTab = com.example.chat.ChatNavTab.PRIVATE,
-                        activeSection = com.example.chat.ChatSection.PRIVATE
-                    )
-                }
-                setTab(AppTab.CHAT)
-                refreshCurrentChat(silent = false)
-            }
-            else -> {
-                _userChatUiState.update {
-                    it.copy(
-                        activeNavTab = com.example.chat.ChatNavTab.PUBLIC,
-                        activeSection = com.example.chat.ChatSection.PUBLIC
-                    )
-                }
-                setTab(AppTab.CHAT)
-                refreshCurrentChat(silent = false)
-            }
-        }
-    }
-
-    fun enterChat(displayName: String) {
-        val trimmed = displayName.trim()
-        if (trimmed.length < 2) {
-            _userChatUiState.update { it.copy(errorMessage = "Enter at least 2 characters.") }
-            return
-        }
-        if (com.example.chat.ChatNameValidator.isReservedAdminDisplayName(trimmed)) {
-            _userChatUiState.update { it.copy(errorMessage = "Reserved for Admin.") }
-            return
-        }
-        viewModelScope.launch {
-            _userChatUiState.update { it.copy(isLoading = true, errorMessage = null, statusNotice = null) }
-            when (val res = chatRepository.enterChatWithDisplayName(trimmed)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _userChatUiState.update {
-                        it.copy(
-                            displayName = chatRepository.getSavedDisplayName(),
-                            hasEnteredChat = true,
-                            isLoading = false,
-                            errorMessage = null,
-                            unreadPrivateCount = res.data
-                        )
-                    }
-                    refreshCurrentChat(silent = false)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update {
-                        it.copy(
-                            displayName = chatRepository.getSavedDisplayName(),
-                            hasEnteredChat = chatRepository.hasEnteredChat(),
-                            isLoading = false,
-                            errorMessage = res.message
-                        )
-                    }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    if (res.message.contains("reserved", ignoreCase = true)) {
-                        _userChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                    } else {
-                        chatRepository.saveDisplayNameLocally(trimmed)
-                        _userChatUiState.update {
-                            it.copy(
-                                displayName = chatRepository.getSavedDisplayName(),
-                                hasEnteredChat = true,
-                                isLoading = false,
-                                statusNotice = null
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun setChatNavTab(tab: com.example.chat.ChatNavTab) {
-        val nextSection = if (tab == com.example.chat.ChatNavTab.PRIVATE) {
-            com.example.chat.ChatSection.PRIVATE
-        } else {
-            com.example.chat.ChatSection.PUBLIC
-        }
-        _userChatUiState.update {
-            it.copy(
-                activeNavTab = tab,
-                activeSection = nextSection,
-                replyingTo = null,
-                editingMessage = null,
-                errorMessage = null
-            )
-        }
-        if (supabaseAdminClient.currentActiveSession() != null) {
-            val adminTab = if (tab == com.example.chat.ChatNavTab.PUBLIC) {
-                com.example.chat.AdminChatTab.PUBLIC
-            } else {
-                com.example.chat.AdminChatTab.PRIVATE
-            }
-            _adminChatUiState.update {
-                it.copy(
-                    activeTab = adminTab,
-                    selectedConversation = null,
-                    replyingTo = null,
-                    editingMessage = null,
-                    errorMessage = null
-                )
-            }
-            refreshAdminChatUnified(silent = false)
-        } else {
-            refreshCurrentChat(silent = false)
-        }
-    }
-
-    fun setChatSearchQuery(query: String) {
-        _userChatUiState.update { it.copy(searchQuery = query) }
-        _adminChatUiState.update { it.copy(searchQuery = query) }
-        if (supabaseAdminClient.currentActiveSession() != null) {
-            refreshAdminChatUnified(silent = true)
-        }
-    }
-
-    fun setChatSection(section: com.example.chat.ChatSection) {
-        setChatNavTab(
-            if (section == com.example.chat.ChatSection.PRIVATE) com.example.chat.ChatNavTab.PRIVATE
-            else com.example.chat.ChatNavTab.PUBLIC
-        )
-    }
-
-    fun refreshCurrentChat(silent: Boolean = false) {
-        if (!_userChatUiState.value.hasEnteredChat) return
-        val navTab = _userChatUiState.value.activeNavTab
-        viewModelScope.launch {
-            if (!silent) {
-                _userChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
-            }
-            if (navTab == com.example.chat.ChatNavTab.PRIVATE) {
-                when (val res = chatRepository.fetchPrivateConversation(markRead = true)) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _userChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = null,
-                                privateConversation = res.data.conversation,
-                                privateMessages = res.data.messages,
-                                privateTypingUsers = res.data.typingUsers,
-                                unreadPrivateCount = 0,
-                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
-                            )
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _userChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _userChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                privateMessages = chatRepository.getCachedPrivateMessages(),
-                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
-                            )
-                        }
-                    }
-                }
-            } else {
-                when (val res = chatRepository.fetchPublicMessages()) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _userChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = null,
-                                publicMessages = res.data.messages,
-                                publicTypingUsers = res.data.typingUsers,
-                                onlineUsersCount = res.data.onlineUsersCount,
-                                unreadPrivateCount = res.data.unreadPrivateCount,
-                                privateConversation = res.data.privateConversation ?: it.privateConversation,
-                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
-                            )
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _userChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _userChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                publicMessages = chatRepository.getCachedPublicMessages(),
-                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun sendChatMessage(content: String) {
-        val state = _userChatUiState.value
-        val clean = content.trim()
-        val att = state.pendingAttachment
-        if (clean.isEmpty() && att == null) return
-        val replyTo = state.replyingTo
-        val section = state.activeSection
-
-        viewModelScope.launch {
-            _userChatUiState.update {
-                it.copy(
-                    isSending = true,
-                    errorMessage = null,
-                    replyingTo = null,
-                    pendingAttachment = null
-                )
-            }
-            when (val res = chatRepository.sendMessage(section, clean, replyTo, att)) {
-                is com.example.admin.AdminResult.Success -> {
-                    val sent = res.data
-                    _userChatUiState.update { cur ->
-                        val nextPublic = if (section == com.example.chat.ChatSection.PUBLIC) {
-                            cur.publicMessages + sent
-                        } else cur.publicMessages
-                        val nextPrivate = if (section == com.example.chat.ChatSection.PRIVATE) {
-                            cur.privateMessages + sent
-                        } else cur.privateMessages
-                        cur.copy(
-                            isSending = false,
-                            publicMessages = nextPublic,
-                            privateMessages = nextPrivate,
-                            pendingOfflineCount = chatRepository.getPendingOfflineCount(),
-                            statusNotice = if (sent.isPendingOffline) {
-                                "Queued offline — will send automatically when back online."
-                            } else null
-                        )
-                    }
-                    if (!sent.isPendingOffline) {
-                        refreshCurrentChat(silent = true)
-                    }
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun setChatReplyTo(message: com.example.chat.ChatMessage?) {
-        _userChatUiState.update { it.copy(replyingTo = message, editingMessage = null) }
-    }
-
-    fun startEditChatMessage(message: com.example.chat.ChatMessage) {
-        _userChatUiState.update { it.copy(editingMessage = message, replyingTo = null) }
-    }
-
-    fun cancelChatReplyOrEdit() {
-        _userChatUiState.update { it.copy(replyingTo = null, editingMessage = null) }
-    }
-
-    fun submitEditChatMessage(newContent: String) {
-        val editing = _userChatUiState.value.editingMessage ?: return
-        val section = _userChatUiState.value.activeSection
-        val clean = newContent.trim()
-        if (clean.isEmpty()) return
-
-        viewModelScope.launch {
-            _userChatUiState.update { it.copy(isSending = true, editingMessage = null, errorMessage = null) }
-            when (val res = chatRepository.editOwnMessage(section, editing.id, clean)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _userChatUiState.update { it.copy(isSending = false) }
-                    refreshCurrentChat(silent = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun deleteOwnChatMessage(message: com.example.chat.ChatMessage) {
-        val section = _userChatUiState.value.activeSection
-        viewModelScope.launch {
-            when (val res = chatRepository.deleteOwnMessage(section, message.id)) {
-                is com.example.admin.AdminResult.Success -> {
-                    showToast("Message deleted")
-                    refreshCurrentChat(silent = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun deleteOwnPrivateConversation() {
-        viewModelScope.launch {
-            when (val res = chatRepository.deleteOwnPrivateConversation()) {
-                is com.example.admin.AdminResult.Success -> {
-                    _userChatUiState.update {
-                        it.copy(
-                            privateConversation = null,
-                            privateMessages = emptyList(),
-                            unreadPrivateCount = 0
-                        )
-                    }
-                    showToast("Conversation deleted")
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun reportChatMessage(message: com.example.chat.ChatMessage, reason: String) {
-        val section = _userChatUiState.value.activeSection
-        viewModelScope.launch {
-            when (val res = chatRepository.reportMessage(section, message.id, reason)) {
-                is com.example.admin.AdminResult.Success -> {
-                    showToast("Message reported")
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun setChatPendingAttachment(attachment: com.example.chat.PendingChatAttachment?) {
-        _userChatUiState.update { it.copy(pendingAttachment = attachment) }
-    }
-
-    fun toggleChatNotifications(enabled: Boolean) {
-        chatNotificationManager.setEnabled(enabled)
-        _userChatUiState.update { it.copy(notificationsEnabled = enabled) }
-    }
-
-    fun sendChatTyping(isTyping: Boolean, isAdminMode: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (isAdminMode) {
-                val token = supabaseAdminClient.currentActiveSession()?.sessionToken ?: return@launch
-                val selectedConv = _adminChatUiState.value.selectedConversation
-                val scope = if (selectedConv != null) "private" else "public"
-                chatRepository.adminSetTyping(token, scope, selectedConv?.id, isTyping)
-            } else {
-                val section = _userChatUiState.value.activeSection
-                chatRepository.sendTypingStatus(section, isTyping)
-            }
-        }
-    }
-
-    fun togglePinOwnPrivateMessage(message: com.example.chat.ChatMessage) {
-        viewModelScope.launch {
-            when (val res = chatRepository.togglePinOwnPrivateMessage(message.id, !message.isPinned)) {
-                is com.example.admin.AdminResult.Success -> {
-                    showToast(if (!message.isPinned) "Pinned" else "Unpinned")
-                    refreshCurrentChat(silent = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _userChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun forwardChatMessageToPublic(message: com.example.chat.ChatMessage, isAdminMode: Boolean) {
-        viewModelScope.launch {
-            if (isAdminMode) {
-                val token = activeAdminTokenOrNotify() ?: return@launch
-                when (
-                    val res = chatRepository.adminSendPublicAnnouncement(
-                        adminToken = token,
-                        content = message.content,
-                        isAnnouncement = false,
-                        isPinned = false,
-                        forwardedFromSender = message.senderName
-                    )
-                ) {
-                    is com.example.admin.AdminResult.Success -> {
-                        showToast("Forwarded to Public")
-                        refreshAdminChatUnified(silent = true)
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                }
-            } else {
-                when (
-                    val res = chatRepository.sendMessage(
-                        scope = com.example.chat.ChatSection.PUBLIC,
-                        content = message.content,
-                        forwardedFromSender = message.senderName
-                    )
-                ) {
-                    is com.example.admin.AdminResult.Success -> {
-                        showToast("Forwarded to Public")
-                        refreshCurrentChat(silent = true)
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _userChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _userChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                }
-            }
-        }
-    }
-
-    fun forwardChatMessageToPrivate(
-        message: com.example.chat.ChatMessage,
-        targetConversationId: String?,
-        isAdminMode: Boolean
-    ) {
-        viewModelScope.launch {
-            if (isAdminMode && !targetConversationId.isNullOrBlank()) {
-                val token = activeAdminTokenOrNotify() ?: return@launch
-                when (
-                    val res = chatRepository.adminReplyPrivate(
-                        adminToken = token,
-                        conversationId = targetConversationId,
-                        content = message.content,
-                        forwardedFromSender = message.senderName
-                    )
-                ) {
-                    is com.example.admin.AdminResult.Success -> {
-                        showToast("Forwarded")
-                        refreshAdminChatUnified(silent = true)
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                }
-            } else {
-                when (
-                    val res = chatRepository.sendMessage(
-                        scope = com.example.chat.ChatSection.PRIVATE,
-                        content = message.content,
-                        forwardedFromSender = message.senderName
-                    )
-                ) {
-                    is com.example.admin.AdminResult.Success -> {
-                        showToast("Forwarded to Admin")
-                        refreshCurrentChat(silent = true)
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _userChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _userChatUiState.update { it.copy(errorMessage = res.message) }
-                    }
-                }
-            }
-        }
-    }
-
-    fun pollChatUnreadAndNotify() {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (chatRepository.hasEnteredChat()) {
-                val res = chatRepository.pollUnread()
-                if (res is com.example.admin.AdminResult.Success) {
-                    val data = res.data
-                    _userChatUiState.update {
-                        it.copy(
-                            unreadPrivateCount = data.unreadPrivateCount,
-                            onlineUsersCount = data.onlineUsersCount
-                        )
-                    }
-                    if (data.unreadPrivateCount > 0 && !data.latestAdminReplyId.isNullOrBlank()) {
-                        chatNotificationManager.notifyPrivateAdminReply(
-                            messageId = data.latestAdminReplyId,
-                            messagePreview = data.latestAdminReplyContent ?: "New private reply from Admin",
-                            unreadCount = data.unreadPrivateCount
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // --- Admin Chat Management ViewModel Actions ---
-
-    private fun activeAdminTokenOrNotify(): String? {
-        val token = supabaseAdminClient.currentActiveSession()?.sessionToken
-        if (token.isNullOrBlank()) {
-            _adminChatUiState.update {
-                it.copy(isLoading = false, isSubmitting = false, errorMessage = "Admin session expired.")
-            }
-            return null
-        }
-        return token
-    }
-
-    fun refreshAdminChatUnified(silent: Boolean = false) {
-        val token = activeAdminTokenOrNotify() ?: return
-        val cur = _adminChatUiState.value
-        val navTab = _userChatUiState.value.activeNavTab
-        viewModelScope.launch {
-            if (!silent) {
-                _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
-            }
-            val overviewRes = chatRepository.adminFetchOverview(token)
-            if (overviewRes is com.example.admin.AdminResult.Success) {
-                val ov = overviewRes.data
-                _adminChatUiState.update { it.copy(overview = ov) }
-                if (ov.unreadPrivateMessages > 0) {
-                    chatNotificationManager.notifyAdminNewChatActivity(
-                        dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
-                        title = "CTECS Chat: ${ov.unreadPrivateMessages} unread",
-                        body = "Open Chat to respond."
-                    )
-                }
-            }
-
-            val selected = _adminChatUiState.value.selectedConversation
-            if (selected != null) {
-                when (val msgRes = chatRepository.adminFetchPrivateMessages(token, selected.id)) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _adminChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                selectedConversation = msgRes.data.conversation ?: selected,
-                                selectedConversationMessages = msgRes.data.messages,
-                                selectedConversationTypingUsers = msgRes.data.typingUsers
-                            )
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
-                    }
-                }
-                return@launch
-            }
-
-            if (navTab == com.example.chat.ChatNavTab.CHATS || navTab == com.example.chat.ChatNavTab.PUBLIC) {
-                when (val pubRes = chatRepository.adminFetchPublicFeed(token, cur.searchQuery)) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _adminChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                publicMessages = pubRes.data.messages,
-                                publicTypingUsers = pubRes.data.typingUsers
-                            )
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = pubRes.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = pubRes.message) }
-                    }
-                }
-            }
-
-            if (navTab == com.example.chat.ChatNavTab.CHATS || navTab == com.example.chat.ChatNavTab.PRIVATE) {
-                when (val convRes = chatRepository.adminFetchPrivateConversations(token, cur.filter, cur.searchQuery)) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _adminChatUiState.update {
-                            it.copy(isLoading = false, privateConversations = convRes.data)
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = convRes.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = convRes.message) }
-                    }
-                }
-            }
-        }
-    }
-
-    fun refreshAdminReports() {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminFetchReports(token)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update { it.copy(reports = res.data) }
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun setAdminChatReplyTo(message: com.example.chat.ChatMessage?) {
-        _adminChatUiState.update { it.copy(replyingTo = message, editingMessage = null) }
-    }
-
-    fun startAdminEditChatMessage(message: com.example.chat.ChatMessage) {
-        _adminChatUiState.update { it.copy(editingMessage = message, replyingTo = null) }
-    }
-
-    fun cancelAdminReplyOrEdit() {
-        _adminChatUiState.update { it.copy(replyingTo = null, editingMessage = null) }
-    }
-
-    fun setAdminPendingAttachment(attachment: com.example.chat.PendingChatAttachment?) {
-        _adminChatUiState.update { it.copy(pendingAttachment = attachment) }
-    }
-
-    fun adminSubmitEditChatMessage(newContent: String) {
-        val editing = _adminChatUiState.value.editingMessage ?: return
-        _adminChatUiState.update { it.copy(editingMessage = null) }
-        adminEditChatMessage(editing.scope, editing.id, newContent)
-    }
-
-    fun refreshAdminChat() {
-        val token = activeAdminTokenOrNotify() ?: return
-        val cur = _adminChatUiState.value
-        viewModelScope.launch {
-            _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val overviewRes = chatRepository.adminFetchOverview(token)
-            if (overviewRes is com.example.admin.AdminResult.Success) {
-                val ov = overviewRes.data
-                _adminChatUiState.update { it.copy(overview = ov) }
-                if (ov.unreadPrivateMessages > 0) {
-                    chatNotificationManager.notifyAdminNewChatActivity(
-                        dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
-                        title = "CTECS Chat: ${ov.unreadPrivateMessages} unread private message(s)",
-                        body = "Open Chat to respond."
-                    )
-                }
-            }
-
-            val selected = _adminChatUiState.value.selectedConversation
-            if (selected != null) {
-                when (val msgRes = chatRepository.adminFetchPrivateMessages(token, selected.id)) {
-                    is com.example.admin.AdminResult.Success -> {
-                        _adminChatUiState.update {
-                            it.copy(
-                                isLoading = false,
-                                selectedConversation = msgRes.data.conversation ?: selected,
-                                selectedConversationMessages = msgRes.data.messages,
-                                selectedConversationTypingUsers = msgRes.data.typingUsers
-                            )
-                        }
-                    }
-                    is com.example.admin.AdminResult.Unauthorized -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
-                    }
-                    is com.example.admin.AdminResult.Failure -> {
-                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
-                    }
-                }
-                return@launch
-            }
-
-            when (cur.activeTab) {
-                com.example.chat.AdminChatTab.PRIVATE -> {
-                    when (val res = chatRepository.adminFetchPrivateConversations(token, cur.filter, cur.searchQuery)) {
-                        is com.example.admin.AdminResult.Success -> {
-                            _adminChatUiState.update {
-                                it.copy(isLoading = false, privateConversations = res.data)
-                            }
-                        }
-                        is com.example.admin.AdminResult.Unauthorized -> {
-                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                        }
-                        is com.example.admin.AdminResult.Failure -> {
-                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                        }
-                    }
-                }
-                com.example.chat.AdminChatTab.PUBLIC -> {
-                    when (val res = chatRepository.adminFetchPublicFeed(token, cur.searchQuery)) {
-                        is com.example.admin.AdminResult.Success -> {
-                            _adminChatUiState.update {
-                                it.copy(
-                                    isLoading = false,
-                                    publicMessages = res.data.messages,
-                                    publicTypingUsers = res.data.typingUsers
-                                )
-                            }
-                        }
-                        is com.example.admin.AdminResult.Unauthorized -> {
-                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                        }
-                        is com.example.admin.AdminResult.Failure -> {
-                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                        }
-                    }
-                }
-                com.example.chat.AdminChatTab.REPORTS -> {
-                    when (val res = chatRepository.adminFetchReports(token)) {
-                        is com.example.admin.AdminResult.Success -> {
-                            _adminChatUiState.update {
-                                it.copy(isLoading = false, reports = res.data)
-                            }
-                        }
-                        is com.example.admin.AdminResult.Unauthorized -> {
-                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                        }
-                        is com.example.admin.AdminResult.Failure -> {
-                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun setAdminChatTab(tab: com.example.chat.AdminChatTab) {
-        _adminChatUiState.update {
-            it.copy(activeTab = tab, selectedConversation = null, statusNotice = null, errorMessage = null)
-        }
-        refreshAdminChat()
-    }
-
-    fun setAdminChatFilter(filter: com.example.chat.AdminChatFilter) {
-        _adminChatUiState.update { it.copy(filter = filter) }
-        refreshAdminChatUnified(silent = false)
-    }
-
-    fun setAdminChatSearch(query: String) {
-        _adminChatUiState.update { it.copy(searchQuery = query) }
-        refreshAdminChat()
-    }
-
-    fun openAdminPrivateConversation(conv: com.example.chat.ChatPrivateConversation) {
-        _adminChatUiState.update {
-            it.copy(
-                selectedConversation = conv,
-                selectedConversationMessages = emptyList(),
-                selectedConversationTypingUsers = emptyList(),
-                replyingTo = null,
-                editingMessage = null,
-                pendingAttachment = null,
-                statusNotice = null,
-                errorMessage = null
-            )
-        }
-        refreshAdminChatUnified(silent = false)
-    }
-
-    fun closeAdminPrivateConversation() {
-        _adminChatUiState.update {
-            it.copy(
-                selectedConversation = null,
-                selectedConversationMessages = emptyList(),
-                selectedConversationTypingUsers = emptyList(),
-                replyingTo = null,
-                editingMessage = null,
-                pendingAttachment = null
-            )
-        }
-        refreshAdminChatUnified(silent = false)
-    }
-
-    fun adminSendPrivateReply(content: String) {
-        val token = activeAdminTokenOrNotify() ?: return
-        val cur = _adminChatUiState.value
-        val convId = cur.selectedConversation?.id ?: return
-        val replyToId = cur.replyingTo?.id
-        val att = cur.pendingAttachment
-        if (content.trim().isEmpty() && att == null) return
-        viewModelScope.launch {
-            _adminChatUiState.update {
-                it.copy(isSubmitting = true, errorMessage = null, replyingTo = null, pendingAttachment = null)
-            }
-            when (
-                val res = chatRepository.adminReplyPrivate(
-                    adminToken = token,
-                    conversationId = convId,
-                    content = content,
-                    replyToId = replyToId,
-                    attachment = att
-                )
-            ) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update { it.copy(isSubmitting = false) }
-                    refreshAdminChatUnified(silent = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminSendPublicAnnouncement(content: String, isAnnouncement: Boolean, isPinned: Boolean) {
-        val token = activeAdminTokenOrNotify() ?: return
-        val cur = _adminChatUiState.value
-        val replyToId = cur.replyingTo?.id
-        val att = cur.pendingAttachment
-        if (content.trim().isEmpty() && att == null) return
-        viewModelScope.launch {
-            _adminChatUiState.update {
-                it.copy(
-                    isSubmitting = true,
-                    errorMessage = null,
-                    statusNotice = null,
-                    replyingTo = null,
-                    pendingAttachment = null
-                )
-            }
-            when (
-                val res = chatRepository.adminSendPublicAnnouncement(
-                    adminToken = token,
-                    content = content,
-                    isAnnouncement = isAnnouncement,
-                    isPinned = isPinned,
-                    replyToId = replyToId,
-                    attachment = att
-                )
-            ) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update {
-                        it.copy(isSubmitting = false, statusNotice = "Posted")
-                    }
-                    refreshAdminChatUnified(silent = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminEditChatMessage(scope: String, messageId: String, newContent: String) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminEditMessage(token, scope, messageId, newContent)) {
-                is com.example.admin.AdminResult.Success -> {
-                    refreshAdminChatUnified(silent = true)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminDeleteChatMessage(scope: String, messageId: String) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminDeleteMessage(token, scope, messageId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update { it.copy(statusNotice = "Deleted") }
-                    refreshAdminChatUnified(silent = true)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminTogglePinChatMessage(scope: String, messageId: String, isPinned: Boolean) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminTogglePinMessage(token, scope, messageId, isPinned)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update {
-                        it.copy(statusNotice = if (isPinned) "Pinned" else "Unpinned")
-                    }
-                    refreshAdminChatUnified(silent = true)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminUpdatePrivateConversation(conversationId: String, isPinned: Boolean?, status: String?) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminUpdateConversation(token, conversationId, isPinned, status)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update { cur ->
-                        val updatedSelected = if (cur.selectedConversation?.id == conversationId) {
-                            res.data
-                        } else cur.selectedConversation
-                        cur.copy(selectedConversation = updatedSelected)
-                    }
-                    refreshAdminChatUnified(silent = true)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminDeletePrivateConversation(conversationId: String) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminDeleteConversation(token, conversationId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update {
-                        it.copy(
-                            selectedConversation = if (it.selectedConversation?.id == conversationId) null else it.selectedConversation,
-                            selectedConversationMessages = if (it.selectedConversation?.id == conversationId) emptyList() else it.selectedConversationMessages,
-                            statusNotice = "Deleted"
-                        )
-                    }
-                    refreshAdminChatUnified(silent = true)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminClearEligibleChats(scope: String) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminClearEligibleChats(token, scope)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update { it.copy(statusNotice = "Cleared") }
-                    refreshAdminChatUnified(silent = true)
-                    refreshAdminChat()
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
-    fun adminResolveChatReport(reportId: String, status: String, deleteMessage: Boolean, muteSender: Boolean) {
-        val token = activeAdminTokenOrNotify() ?: return
-        viewModelScope.launch {
-            when (val res = chatRepository.adminResolveReport(token, reportId, status, deleteMessage, muteSender)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminChatUiState.update { it.copy(statusNotice = "Updated") }
-                    refreshAdminReports()
-                    refreshAdminChatUnified(silent = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
-                }
-            }
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
-        supabaseAdminClient.clearSessionLocally()
         stopLocationIfIdle()
         calibrationMatchingScope.cancel()
     }

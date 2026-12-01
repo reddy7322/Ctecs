@@ -146,31 +146,6 @@ ALTER TABLE public.site_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.daily_reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_notifications ENABLE ROW LEVEL SECURITY;
 
--- Make policy creation 100% idempotent across retries or partial migrations
-DO $$
-DECLARE
-    pol RECORD;
-BEGIN
-    FOR pol IN
-        SELECT schemaname, tablename, policyname
-        FROM pg_policies
-        WHERE schemaname = 'public'
-          AND tablename IN (
-              'profiles', 'projects', 'project_members', 'contractors',
-              'project_invitations', 'registration_requests', 'highway_activities',
-              'activity_measurement_templates', 'site_registers', 'site_register_revisions',
-              'site_register_entries', 'site_measurements', 'site_segments',
-              'glass_grid_entries', 'tackcoat_tests', 'tackcoat_test_measurements',
-              'quality_test_reports', 'site_observations', 'site_rectifications',
-              'site_attachments', 'site_signatures', 'site_sharing_codes',
-              'site_edit_requests', 'site_edit_permissions', 'site_approvals',
-              'site_audit_logs', 'daily_reports', 'user_notifications'
-          )
-    LOOP
-        EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', pol.policyname, pol.schemaname, pol.tablename);
-    END LOOP;
-END $$;
-
 -- 1. profiles policies
 CREATE POLICY profiles_select ON public.profiles FOR SELECT
     USING (

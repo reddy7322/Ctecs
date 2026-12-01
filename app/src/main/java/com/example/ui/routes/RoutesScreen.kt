@@ -92,8 +92,6 @@ fun RoutesScreen(
     val matchResult by viewModel.liveMatchResult.collectAsStateWithLifecycle()
     val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
     val routeCalibrations by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
-    val isPrimaryCalibrationActive by viewModel.isPrimaryKmzCalibrationActive.collectAsStateWithLifecycle()
-    val primaryCalibrationId by viewModel.primaryKmzCalibrationId.collectAsStateWithLifecycle()
     val calibrationSuggestion by viewModel.calibrationSuggestionState.collectAsStateWithLifecycle()
     val mapHeadingState by viewModel.mapHeadingState.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImportingRoute.collectAsStateWithLifecycle()
@@ -204,10 +202,6 @@ fun RoutesScreen(
                                 currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres
                                     .takeIf { matchResult.confidence != com.example.model.MatchConfidence.NO_MATCH },
                                 activeCalibrationId = activeCalibration?.id,
-                                isCalibrationActive = isPrimaryCalibrationActive,
-                                primaryCalibrationId = primaryCalibrationId,
-                                conflictingCalibrationIds = matchResult.calibrationConflictIds.toSet(),
-                                onSetPrimaryClick = { calId -> viewModel.setPrimaryKmzCalibration(calId) },
                                 onEditClick = { cal -> recordBeingEdited = cal },
                                 onDeleteClick = { cal -> recordBeingDeleted = cal }
                             )

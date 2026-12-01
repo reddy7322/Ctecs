@@ -121,7 +121,8 @@ data class ProjectGpsDirectionConfig(
     val routeMatchingRadiusMeters: Double = 100.0,
     val directionControlMode: DirectionControlMode = DirectionControlMode.AUTO,
     val manualSide: String = "RHS",
-    val alignmentDirectionConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT
+    val alignmentDirectionConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT,
+    val voiceDirectionAnnouncementsEnabled: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("gpsAccuracyThresholdMeters", gpsAccuracyThresholdMeters.toDouble())
@@ -129,6 +130,7 @@ data class ProjectGpsDirectionConfig(
         put("directionControlMode", directionControlMode.name)
         put("manualSide", manualSide)
         put("alignmentDirectionConvention", alignmentDirectionConvention.name)
+        put("voiceDirectionAnnouncementsEnabled", voiceDirectionAnnouncementsEnabled)
     }
 
     companion object {
@@ -147,7 +149,8 @@ data class ProjectGpsDirectionConfig(
                 routeMatchingRadiusMeters = obj.optDouble("routeMatchingRadiusMeters", 100.0).coerceIn(20.0, 300.0),
                 directionControlMode = mode,
                 manualSide = obj.optString("manualSide", "RHS").ifBlank { "RHS" },
-                alignmentDirectionConvention = conv
+                alignmentDirectionConvention = conv,
+                voiceDirectionAnnouncementsEnabled = obj.optBoolean("voiceDirectionAnnouncementsEnabled", false)
             )
         }
     }

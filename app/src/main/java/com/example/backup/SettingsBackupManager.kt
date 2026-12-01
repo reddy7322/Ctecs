@@ -64,8 +64,7 @@ class SettingsBackupManager(
             "route_chainage_corrections_json",
             "route_chainage_corrections_enabled",
             "chainage_audit_log_json",
-            "permanent_calibration_profiles_json",
-            "chainage_voice_assistant_settings_json"
+            "permanent_calibration_profiles_json"
         )
 
         private val KNOWN_SUPPORTED_KEYS: Set<String> by lazy {
@@ -245,6 +244,7 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name,
                 PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name,
                 PreferencesManager.KEY_KM_STONE_ALERT_JSON.name,
+                PreferencesManager.KEY_CHAINAGE_VOICE_ASSISTANT_JSON.name,
                 PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name,
                 PreferencesManager.KEY_PREFERRED_EXTERNAL_NAV_APP_ID.name,
                 PreferencesManager.KEY_SURVEY_SHOW_200M_LABELS.name,
@@ -441,6 +441,7 @@ class SettingsBackupManager(
         PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name,
         PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name,
         PreferencesManager.KEY_KM_STONE_ALERT_JSON.name,
+        PreferencesManager.KEY_CHAINAGE_VOICE_ASSISTANT_JSON.name,
         PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name,
         PreferencesManager.KEY_PREFERRED_EXTERNAL_NAV_APP_ID.name,
         PreferencesManager.KEY_WEATHER_INTELLIGENCE_SETTINGS_JSON.name -> BackupCategory.GENERAL
@@ -650,12 +651,14 @@ class SettingsBackupManager(
         val navNotifSettings = preferencesManager.navigationNotificationSettingsFlow.first()
         val widgetSettings = preferencesManager.widgetSettingsFlow.first()
         val kmStoneAlertSettings = preferencesManager.kmStoneAlertSettingsFlow.first()
+        val voiceAssistantSettings = preferencesManager.chainageVoiceAssistantSettingsFlow.first()
         val smartDirectionPrefs = preferencesManager.smartDirectionPreferencesFlow.first()
         val weatherIntelSettings = preferencesManager.weatherIntelligenceSettingsFlow.first()
         putEntry(PreferencesManager.KEY_HOME_SCREENSAVER_JSON.name, PrefValueType.STRING, screensaverSettings.toJsonString())
         putEntry(PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name, PrefValueType.STRING, navNotifSettings.toJsonString())
         putEntry(PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name, PrefValueType.STRING, widgetSettings.toJsonString())
         putEntry(PreferencesManager.KEY_KM_STONE_ALERT_JSON.name, PrefValueType.STRING, kmStoneAlertSettings.toJsonString())
+        putEntry(PreferencesManager.KEY_CHAINAGE_VOICE_ASSISTANT_JSON.name, PrefValueType.STRING, voiceAssistantSettings.toJsonString())
         putEntry(PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name, PrefValueType.STRING, smartDirectionPrefs.toJsonString())
         putEntry(PreferencesManager.KEY_WEATHER_INTELLIGENCE_SETTINGS_JSON.name, PrefValueType.STRING, weatherIntelSettings.toJsonString())
         preferencesManager.getInitialPreferredExternalNavAppId()?.let {
