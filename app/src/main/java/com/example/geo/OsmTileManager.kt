@@ -100,7 +100,7 @@ object OsmTileManager {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val fetchSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+    private val okHttpClient: OkHttpClient = com.example.network.CtecsHttpClient.newBuilder()
         .dispatcher(
             Dispatcher().apply {
                 maxRequests = 12

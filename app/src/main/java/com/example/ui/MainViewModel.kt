@@ -306,7 +306,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showWhatsNewDialog: StateFlow<Boolean> = _showWhatsNewDialog.asStateFlow()
 
     private val _whatsNewFeatures = MutableStateFlow<List<com.example.update.WhatsNewFeature>>(
-        com.example.update.WhatsNewManager.DEFAULT_FEATURES
+        com.example.update.WhatsNewManager.getLatestFeaturesForChannel(
+            com.example.update.AppReleaseChannel.current()
+        )
     )
     val whatsNewFeatures: StateFlow<List<com.example.update.WhatsNewFeature>> = _whatsNewFeatures.asStateFlow()
 

@@ -242,6 +242,8 @@ class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         com.example.geo.OsmTileManager.trimMemory(level)
+        com.example.geo.ChainageMatcher.trimGeometryCache(level)
+        com.example.network.CtecsHttpClient.trimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             com.example.overlay.MiniMapRenderer.clearCache()
             com.example.overlay.LogoProvider.clearCache()
@@ -256,6 +258,9 @@ class MainActivity : ComponentActivity() {
     override fun onLowMemory() {
         super.onLowMemory()
         com.example.geo.OsmTileManager.clearMemoryCache()
+        com.example.geo.ChainageMatcher.clearGeometryCache()
+        com.example.geo.KmzCalibrationEngine.clearFingerprintCache()
+        com.example.network.CtecsHttpClient.evictIdleConnections()
         com.example.overlay.MiniMapRenderer.clearCache()
         com.example.overlay.LogoProvider.clearCache()
         com.example.ui.photos.VideoThumbnailCache.clear()

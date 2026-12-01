@@ -18,6 +18,7 @@ import com.example.model.RouteAlignment
 import com.example.model.RouteData
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -104,6 +105,13 @@ object KmzCalibrationEngine {
         return routeData.activeAlignment ?: routeData.alignments.firstOrNull()
     }
 
+    private const val MAX_FINGERPRINT_CACHE_ENTRIES = 32
+    private val alignmentFingerprintCache = ConcurrentHashMap<String, String>()
+
+    fun clearFingerprintCache() {
+        alignmentFingerprintCache.clear()
+    }
+
     /**
      * Computes a stable SHA-256 fingerprint for an alignment's geometry and markers so
      * switching or modifying KMZ/KML files never silently applies an incompatible offset.
@@ -112,6 +120,24 @@ object KmzCalibrationEngine {
         routeData: RouteData,
         alignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
     ): String {
+        val firstRawM = routeData.markers.firstOrNull()
+        val lastRawM = routeData.markers.lastOrNull()
+        val firstPt = alignment?.points?.firstOrNull()
+        val lastPt = alignment?.points?.lastOrNull()
+        val memoKey = buildString {
+            append(routeData.fileName.trim()).append('|')
+            append(alignment?.id.orEmpty()).append('|')
+            append(alignment?.name.orEmpty()).append('|')
+            append(alignment?.direction.orEmpty()).append('|')
+            append(alignment?.points?.size ?: 0).append('|')
+            append(firstPt?.latitude).append(',').append(firstPt?.longitude).append('|')
+            append(lastPt?.latitude).append(',').append(lastPt?.longitude).append('|')
+            append(routeData.markers.size).append('|')
+            append(firstRawM?.chainage?.metres).append('@').append(firstRawM?.point?.latitude).append(',').append(firstRawM?.point?.longitude).append('|')
+            append(lastRawM?.chainage?.metres).append('@').append(lastRawM?.point?.latitude).append(',').append(lastRawM?.point?.longitude)
+        }
+        alignmentFingerprintCache[memoKey]?.let { return it }
+
         val sb = StringBuilder()
         sb.append(routeData.fileName.trim()).append('|')
         if (alignment != null) {
@@ -144,7 +170,12 @@ object KmzCalibrationEngine {
         }
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(sb.toString().toByteArray(Charsets.UTF_8))
-        return digest.take(12).joinToString("") { "%02x".format(it) }
+        val fingerprint = digest.take(12).joinToString("") { "%02x".format(it) }
+        if (alignmentFingerprintCache.size >= MAX_FINGERPRINT_CACHE_ENTRIES) {
+            alignmentFingerprintCache.keys.firstOrNull()?.let { alignmentFingerprintCache.remove(it) }
+        }
+        alignmentFingerprintCache[memoKey] = fingerprint
+        return fingerprint
     }
 
     fun parseManualReferenceChainage(rawInput: String?): Pair<Chainage?, String?> {
@@ -1489,15 +1520,26 @@ object KmzCalibrationEngine {
         if (distAlongM >= last.distanceAlongAlignmentM) {
             return (last.chainageMetres + sign * (distAlongM - last.distanceAlongAlignmentM)).roundToLong()
         }
-        for (i in 0 until mapped.size - 1) {
-            val mA = mapped[i]
-            val mB = mapped[i + 1]
-            if (distAlongM in mA.distanceAlongAlignmentM..mB.distanceAlongAlignmentM) {
-                val span = mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM
-                val frac = if (span > 0.01) ((distAlongM - mA.distanceAlongAlignmentM) / span).coerceIn(0.0, 1.0) else 0.0
-                return (mA.chainageMetres + frac * (mB.chainageMetres - mA.chainageMetres)).roundToLong()
+        var low = 0
+        var high = mapped.size - 2
+        var bracketIdx = 0
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val mA = mapped[mid]
+            val mB = mapped[mid + 1]
+            when {
+                distAlongM < mA.distanceAlongAlignmentM -> high = mid - 1
+                distAlongM > mB.distanceAlongAlignmentM -> low = mid + 1
+                else -> {
+                    bracketIdx = mid
+                    break
+                }
             }
         }
-        return last.chainageMetres
+        val mA = mapped[bracketIdx]
+        val mB = mapped[bracketIdx + 1]
+        val span = mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM
+        val frac = if (span > 0.01) ((distAlongM - mA.distanceAlongAlignmentM) / span).coerceIn(0.0, 1.0) else 0.0
+        return (mA.chainageMetres + frac * (mB.chainageMetres - mA.chainageMetres)).roundToLong()
     }
 }

@@ -3164,7 +3164,8 @@ fun SettingsScreen(
                     onOpenLocationPrivacy = {
                         viewModel.refreshTelemetryLocationPermissionState()
                         showLocationPrivacyDialog = true
-                    }
+                    },
+                    onOpenWhatsNew = { viewModel.openWhatsNew() }
                 )
             }
 

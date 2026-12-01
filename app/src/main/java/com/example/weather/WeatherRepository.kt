@@ -58,7 +58,7 @@ interface WeatherForecastFetcher : WeatherRemoteFetcher {
  * Fetches current weather, full hourly forecast, and 7-day daily forecast in one unified call.
  */
 class OpenMeteoWeatherFetcher(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = com.example.network.CtecsHttpClient.newBuilder()
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
