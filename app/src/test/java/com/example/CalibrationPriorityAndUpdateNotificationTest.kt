@@ -334,13 +334,13 @@ class CalibrationPriorityAndUpdateNotificationTest {
 
         composeRule.onNodeWithTag("home_chainage_card_calibration_toggle", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertContentDescriptionContains("Active", substring = true)
+            .assertContentDescriptionContains("Active")
             .performClick()
 
         composeRule.waitForIdle()
         assertFalse(calActive)
         composeRule.onNodeWithTag("home_chainage_card_calibration_toggle", useUnmergedTree = true)
-            .assertContentDescriptionContains("Inactive", substring = true)
+            .assertContentDescriptionContains("Inactive")
     }
 
     @Test
