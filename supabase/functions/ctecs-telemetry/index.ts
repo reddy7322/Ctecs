@@ -85,7 +85,6 @@ function safeIsoDate(value: unknown, fallbackIso: string): string {
 function getServiceClient() {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const serviceKey =
-    Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SECRET_KEY") ||
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ||
     "";
@@ -143,10 +142,7 @@ Deno.serve(async (req: Request) => {
     const bearer = authHeader.startsWith("Bearer ")
       ? authHeader.slice("Bearer ".length).trim()
       : "";
-    const configuredSecret =
-      Deno.env.get("CTECS_SUPABASE_SECRET_KEY") ??
-      Deno.env.get("SUPABASE_SECRET_KEY") ??
-      "";
+    const configuredSecret = Deno.env.get("SUPABASE_SECRET_KEY") ?? "";
     const configuredServiceRole =
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 

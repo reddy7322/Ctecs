@@ -108,11 +108,7 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${SUPABASE_DB_PASSWORD:-}" ]; then
-            supabase db push --remote --include-all --yes --password "$SUPABASE_DB_PASSWORD"
-          else
-            supabase db push --remote --include-all --yes
-          fi
+          supabase db push --include-all
 
       - name: Configure Supabase Edge Function Secrets
         env:
@@ -122,15 +118,13 @@ jobs:
         run: |
           set -euo pipefail
           PROJECT_REF="${{ steps.validate_config.outputs.project_ref }}"
-          # Supabase reserves the SUPABASE_* prefix for built-in runtime vars, so store
-          # the project secret under CTECS_SUPABASE_SECRET_KEY for Edge Functions.
           if [ -n "${CTECS_ADMIN_INITIAL_PASSCODE:-}" ]; then
             supabase secrets set --project-ref "$PROJECT_REF" \
-              "CTECS_SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY}" \
+              "SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY}" \
               "CTECS_ADMIN_INITIAL_PASSCODE=${CTECS_ADMIN_INITIAL_PASSCODE}" >/dev/null
           else
             supabase secrets set --project-ref "$PROJECT_REF" \
-              "CTECS_SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY}" >/dev/null
+              "SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY}" >/dev/null
           fi
           echo "Supabase backend secrets synchronized."
 
@@ -143,7 +137,6 @@ jobs:
           PROJECT_REF="${{ steps.validate_config.outputs.project_ref }}"
           supabase functions deploy ctecs-telemetry --project-ref "$PROJECT_REF" --no-verify-jwt
           supabase functions deploy ctecs-admin --project-ref "$PROJECT_REF" --no-verify-jwt
-          supabase functions deploy ctecs-chat --project-ref "$PROJECT_REF" --no-verify-jwt
           if [ -d "supabase/functions/ctecs-sharing-code" ]; then
             supabase functions deploy ctecs-sharing-code --project-ref "$PROJECT_REF"
           fi
@@ -156,7 +149,7 @@ jobs:
           set -euo pipefail
           BASE_URL="${SUPABASE_URL%/}"
 
-          for FN in ctecs-telemetry ctecs-admin ctecs-chat; do
+          for FN in ctecs-telemetry ctecs-admin; do
             HTTP_CODE=$(curl -sS -o /tmp/${FN}_health.json -w "%{http_code}" \
               -X POST "${BASE_URL}/functions/v1/${FN}" \
               -H "Content-Type: application/json" \
