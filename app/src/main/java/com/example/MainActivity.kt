@@ -208,6 +208,12 @@ class MainActivity : ComponentActivity() {
     }
 
     fun handleWidgetLaunchIntent(intent: Intent?) {
+        val chatSection = intent?.getStringExtra(com.example.chat.ChatNotificationManager.EXTRA_CHAT_OPEN_SECTION)
+        if (!chatSection.isNullOrBlank()) {
+            viewModel.openChatFromNotification(chatSection)
+            intent.removeExtra(com.example.chat.ChatNotificationManager.EXTRA_CHAT_OPEN_SECTION)
+            return
+        }
         val updateAction = intent?.getStringExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_ACTION)
         if (updateAction == com.example.update.UpdateNotificationManager.ACTION_UPDATE_NOW) {
             val tag = intent.getStringExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_TAG)
