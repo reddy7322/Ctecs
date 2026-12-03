@@ -224,7 +224,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val locationTracker = CtecsNavigationTelemetryHub.getOrCreateLocationTracker(application)
     val compassTracker = com.example.sensor.CompassAndOrientationTracker(application)
     val appUpdateManager = com.example.update.AppUpdateManager(application)
-    val updateNotificationManager = com.example.update.UpdateNotificationManager(application)
     val whatsNewManager = com.example.update.WhatsNewManager(application)
 
     val allProjects = smartHighwayRepository.allProjects.stateIn(
@@ -1492,13 +1491,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _kmzCalibrationsMap = MutableStateFlow(preferencesManager.getInitialKmzCalibrations())
     val kmzCalibrationsMap: StateFlow<Map<String, KmzManualCalibration>> = _kmzCalibrationsMap.asStateFlow()
 
-    // Authoritative manual Active/Inactive control & primary reference ID for the active project
-    private val _isPrimaryKmzCalibrationActive = MutableStateFlow(preferencesManager.getInitialPrimaryKmzCalibrationActive())
-    val isPrimaryKmzCalibrationActive: StateFlow<Boolean> = _isPrimaryKmzCalibrationActive.asStateFlow()
-
-    private val _primaryKmzCalibrationId = MutableStateFlow<String?>(preferencesManager.getInitialPrimaryKmzCalibrationId())
-    val primaryKmzCalibrationId: StateFlow<String?> = _primaryKmzCalibrationId.asStateFlow()
-
     private val initialLastReliableChainageSnapshot = preferencesManager.getInitialLastReliableChainageSnapshot()
     @Volatile
     private var lastPersistedReliableChainageMetres: Long? = initialLastReliableChainageSnapshot?.chainageMetres
@@ -1597,9 +1589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeData = effRoute,
             matchedAlignmentId = match.matchedAlignmentId,
             matchedAlignmentName = match.matchedAlignmentName,
-            currentDistanceAlongMetres = currentDist,
-            isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value
+            currentDistanceAlongMetres = currentDist
         ).first
     }
 
@@ -1607,8 +1597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         route: RouteData? = activeRouteData.value,
         calibrations: Map<String, KmzManualCalibration> = _kmzCalibrationsMap.value
     ): List<KmzManualCalibration> {
-        val primaryId = _primaryKmzCalibrationId.value
-        val base = if (route == null) {
+        return if (route == null) {
             calibrations.values
                 .distinctBy { it.id }
                 .sortedByDescending { it.updatedAtMs }
@@ -1618,10 +1607,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeId = route.id
             )
         }
-        return base.sortedWith(
-            compareByDescending<KmzManualCalibration> { it.id == primaryId || it.isPrimary }
-                .thenByDescending { it.updatedAtMs }
-        )
     }
 
     private val _activeKmzCalibration = MutableStateFlow<KmzManualCalibration?>(
@@ -1634,34 +1619,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val routeKmzCalibrationsList: StateFlow<List<KmzManualCalibration>> = _routeKmzCalibrationsList.asStateFlow()
 
-    private val _hasSavedKmzCalibration = MutableStateFlow(
-        _kmzCalibrationsMap.value.isNotEmpty()
-    )
-    val hasSavedKmzCalibration: StateFlow<Boolean> = _hasSavedKmzCalibration.asStateFlow()
-
-    private val _isPrimaryCalibrationEffectiveActive = MutableStateFlow(
-        _isPrimaryKmzCalibrationActive.value && _kmzCalibrationsMap.value.isNotEmpty()
-    )
-    val isPrimaryCalibrationEffectiveActive: StateFlow<Boolean> = _isPrimaryCalibrationEffectiveActive.asStateFlow()
-
     private fun syncKmzCalibrationDerivedState(
         route: RouteData? = activeRouteData.value,
         calibrations: Map<String, KmzManualCalibration> = _kmzCalibrationsMap.value,
         match: ChainageMatchResult = _autoMatchStateFlow.value
     ) {
-        val activeCal = resolveActiveKmzCalibrationSnapshot(route, calibrations, match)
-        val routeList = resolveRouteKmzCalibrationsListSnapshot(route, calibrations)
-        val hasSaved = routeList.isNotEmpty() || activeCal != null || calibrations.isNotEmpty()
-        _activeKmzCalibration.value = activeCal
-        _routeKmzCalibrationsList.value = routeList
-        _hasSavedKmzCalibration.value = hasSaved
-        _isPrimaryCalibrationEffectiveActive.value = hasSaved && _isPrimaryKmzCalibrationActive.value
-        CtecsNavigationTelemetryHub.updateTelemetry(
-            kmzCalibrations = calibrations,
-            isPrimaryKmzCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryKmzCalibrationId = _primaryKmzCalibrationId.value,
-            updatePrimaryCalibrationId = true
-        )
+        _activeKmzCalibration.value = resolveActiveKmzCalibrationSnapshot(route, calibrations, match)
+        _routeKmzCalibrationsList.value = resolveRouteKmzCalibrationsListSnapshot(route, calibrations)
+        CtecsNavigationTelemetryHub.updateTelemetry(kmzCalibrations = calibrations)
     }
 
     val calibrationSuggestionState: StateFlow<com.example.model.KmzCalibrationSuggestion> = combine(
@@ -1705,9 +1670,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return KmzCalibrationEngine.applyCalibrationToMatchResult(
             kmzMatch = normalizedMatch,
             routeData = route,
-            calibrations = calibrations,
-            isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value
+            calibrations = calibrations
         )
     }
 
@@ -1966,9 +1929,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 locationState,
                 effectiveRouteFlow,
                 _kmzCalibrationsMap,
-                _smartDirectionPreferences,
-                _isPrimaryKmzCalibrationActive
-            ) { loc, route, calibrations, _, _ ->
+                _smartDirectionPreferences
+            ) { loc, route, calibrations, _ ->
                 val res = computeAutoMatchForState(loc, route, calibrations)
                 syncKmzCalibrationDerivedState(route, calibrations, res)
                 res
@@ -2627,9 +2589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val info = result.getOrNull()
                 if (info != null && info.isUpdateAvailable) {
                     _availableUpdate.value = info
-                    // Post Android device notification (automatically deduplicated per release tag)
-                    updateNotificationManager.notifyUpdateAvailable(info)
-                    // Also parse dynamic what's new from sanitized release notes
+                    // Also parse dynamic what's new from release notes
                     val dynamicFeatures = whatsNewManager.parseReleaseNotesToFeatures(info.releaseNotes)
                     _whatsNewFeatures.value = dynamicFeatures
                 } else if (isManual) {
@@ -2645,22 +2605,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun handleUpdateNotificationAction(tagName: String? = null) {
-        updateNotificationManager.cancelNotification()
-        val existing = _availableUpdate.value
-        if (existing != null && existing.isUpdateAvailable &&
-            (tagName.isNullOrBlank() || existing.tagName.equals(tagName, ignoreCase = true))
-        ) {
-            downloadAndInstallUpdate()
-        } else {
-            checkForAppUpdate(isManual = true)
-        }
-    }
-
     fun downloadAndInstallUpdate() {
         val info = _availableUpdate.value ?: return
         val url = info.apkDownloadUrl ?: return
-        updateNotificationManager.cancelNotification()
 
         viewModelScope.launch {
             _isDownloadingUpdate.value = true
@@ -2687,12 +2634,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdateDialog() {
-        _availableUpdate.value?.let { info ->
-            if (info.tagName.isNotBlank()) {
-                updateNotificationManager.markTagDismissed(info.tagName)
-            }
-        }
-        updateNotificationManager.cancelNotification()
         _availableUpdate.value = null
     }
 
@@ -3049,14 +2990,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 KmzCalibrationEngine.SAME_ANCHOR_MERGE_PROXIMITY_METRES
         }
 
-        val hadNoSavedCalibrationsForRoute = _kmzCalibrationsMap.value.values.none { it.routeId == effectiveRoute.id }
-        val existingPrimaryOnRoute = _kmzCalibrationsMap.value.values.firstOrNull {
-            it.routeId == effectiveRoute.id && (it.id == _primaryKmzCalibrationId.value || it.isPrimary)
-        }
-        val shouldBePrimary = hadNoSavedCalibrationsForRoute ||
-            existingPrimaryOnRoute == null ||
-            existingAtSameAnchor?.value?.id == existingPrimaryOnRoute.id
-
         val calibration = if (existingAtSameAnchor != null) {
             KmzCalibrationEngine.editCalibration(
                 existing = existingAtSameAnchor.value,
@@ -3067,7 +3000,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 newGpsPoint = effectiveGpsPt ?: resolvedPos.point,
                 newGpsAccuracyMetres = effectiveGpsAccuracy,
                 newSignedLateralOffsetMetres = effectiveSignedLateral
-            ).copy(isPrimary = shouldBePrimary || existingAtSameAnchor.value.isPrimary)
+            )
         } else {
             KmzCalibrationEngine.createCalibration(
                 routeData = effectiveRoute,
@@ -3078,8 +3011,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 anchorPoint = effectiveGpsPt ?: resolvedPos.point,
                 gpsAccuracyMetres = effectiveGpsAccuracy,
                 signedLateralOffsetMetres = effectiveSignedLateral,
-                centerlineOffsetZone = effectiveOffsetZone,
-                isPrimary = shouldBePrimary
+                centerlineOffsetZone = effectiveOffsetZone
             )
         }
 
@@ -3087,37 +3019,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             existingAtSameAnchor?.key?.let { remove(it) }
             remove(KmzCalibrationEngine.storageKey(calibration.routeId, calibration.alignmentId))
-            if (calibration.isPrimary) {
-                entries.forEach { (k, existing) ->
-                    if (existing.routeId == calibration.routeId && existing.isPrimary) {
-                        put(k, existing.copy(isPrimary = false))
-                    }
-                }
-            }
             put(recordKey, calibration)
         }.toMap()
-
-        if (calibration.isPrimary) {
-            _primaryKmzCalibrationId.value = calibration.id
-        }
-        // Only initialize active state to true when saving the very first calibration on a route;
-        // never override an existing manual Active/Inactive selection.
-        if (hadNoSavedCalibrationsForRoute && _kmzCalibrationsMap.value.isEmpty()) {
-            _isPrimaryKmzCalibrationActive.value = true
-        }
-
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(
-            calibrations = updatedMap,
-            primaryActive = _isPrimaryKmzCalibrationActive.value,
-            primaryId = _primaryKmzCalibrationId.value,
-            updatePrimaryId = true
-        )
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
-            preferencesManager.updatePrimaryKmzCalibrationActive(_isPrimaryKmzCalibrationActive.value)
-            preferencesManager.updatePrimaryKmzCalibrationId(_primaryKmzCalibrationId.value)
         }
 
         // Reset only auto smoothing buffer so the calibrated offset applies immediately without touching manual LHS/RHS lock
@@ -3147,129 +3055,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
 
-        val stateTag = if (_isPrimaryKmzCalibrationActive.value) "" else " (Saved — Calibration Inactive)"
-        val msg = "Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} within ±2 km)$stateTag"
+        val msg = "Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} within ±2 km)"
         showToast(msg, ToastType.SUCCESS)
         onResult?.invoke(true, msg)
-    }
-
-    /**
-     * Manually activates or deactivates the primary Chainage Correction Calibration for the active project.
-     * Preserves all saved calibration reference points, offsets, validation results, and edit history.
-     * Reactivating restores the saved primary calibration immediately without recalibration.
-     */
-    fun setPrimaryKmzCalibrationActive(active: Boolean, showFeedback: Boolean = true) {
-        if (_isPrimaryKmzCalibrationActive.value == active) {
-            syncKmzCalibrationDerivedState()
-            return
-        }
-        _isPrimaryKmzCalibrationActive.value = active
-        syncActiveProjectCalibrations(
-            calibrations = _kmzCalibrationsMap.value,
-            primaryActive = active
-        )
-        preferencesManager.launchSafeEdit {
-            preferencesManager.updatePrimaryKmzCalibrationActive(active)
-        }
-
-        progressionTracker.resetAutoChainageFilterOnly()
-        ChainageMatcher.resetJumpValidationState()
-        lastCalculatedMatchResult = null
-
-        val baseRoute = activeRouteData.value
-        val effectiveRoute = baseRoute?.let { r ->
-            selectedAlignmentId.value?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
-        }
-        val refreshedMatch = computeAutoMatchForState(
-            loc = locationTracker.locationState.value,
-            route = effectiveRoute,
-            calibrations = _kmzCalibrationsMap.value
-        )
-        _autoMatchStateFlow.value = refreshedMatch
-        syncKmzCalibrationDerivedState(effectiveRoute, _kmzCalibrationsMap.value, refreshedMatch)
-        CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-
-        if (showFeedback) {
-            val statusMsg = if (active) {
-                "Primary Chainage Calibration Active"
-            } else {
-                "Chainage Calibration Inactive — using original KMZ/KML"
-            }
-            showToast(statusMsg, if (active) ToastType.SUCCESS else ToastType.INFO)
-        }
-    }
-
-    /**
-     * One-tap toggle used by the Home Page Chainage Card bottom-right switch.
-     * Reflects actual saved calibration state and never fakes an active state when no calibration exists.
-     */
-    fun togglePrimaryKmzCalibrationActive() {
-        val hasSaved = _kmzCalibrationsMap.value.isNotEmpty() || _activeKmzCalibration.value != null
-        if (!hasSaved) {
-            showToast("No saved calibration reference yet", ToastType.INFO)
-            return
-        }
-        setPrimaryKmzCalibrationActive(!_isPrimaryKmzCalibrationActive.value, showFeedback = true)
-    }
-
-    /**
-     * Explicitly designates a saved calibration reference as the authoritative Primary calibration.
-     */
-    fun setPrimaryKmzCalibration(calibrationId: String) {
-        val currentMap = _kmzCalibrationsMap.value
-        val target = currentMap.values.firstOrNull { it.id == calibrationId } ?: return
-        val updatedMap = currentMap.mapValues { (_, cal) ->
-            if (cal.routeId == target.routeId) {
-                cal.copy(isPrimary = cal.id == target.id)
-            } else {
-                cal
-            }
-        }
-        _primaryKmzCalibrationId.value = target.id
-        _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(
-            calibrations = updatedMap,
-            primaryActive = _isPrimaryKmzCalibrationActive.value,
-            primaryId = target.id,
-            updatePrimaryId = true
-        )
-        preferencesManager.launchSafeEdit {
-            preferencesManager.saveAllKmzCalibrations(updatedMap)
-            preferencesManager.updatePrimaryKmzCalibrationId(target.id)
-        }
-
-        progressionTracker.resetAutoChainageFilterOnly()
-        ChainageMatcher.resetJumpValidationState()
-        lastCalculatedMatchResult = null
-
-        val baseRoute = activeRouteData.value
-        val effectiveRoute = baseRoute?.let { r ->
-            selectedAlignmentId.value?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
-        }
-        val refreshedMatch = computeAutoMatchForState(
-            loc = locationTracker.locationState.value,
-            route = effectiveRoute,
-            calibrations = updatedMap
-        )
-        _autoMatchStateFlow.value = refreshedMatch
-        syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
-        CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-        showToast("Primary calibration set to ${target.manualReferenceChainage.format()}", ToastType.SUCCESS)
-    }
-
-    /**
-     * Updates the primary calibration Active/Inactive flag for any specific Project ID.
-     * If [projectId] is the active project, immediately synchronizes the centralized calibration engine.
-     */
-    fun setProjectPrimaryCalibrationActive(projectId: String, active: Boolean) {
-        if (activeManagedProject.value?.id == projectId) {
-            setPrimaryKmzCalibrationActive(active, showFeedback = true)
-        } else {
-            centralizedProjectRepository.updateCalibrationState(
-                projectId = projectId,
-                primaryCalibrationActive = active
-            )
-        }
     }
 
     /**
@@ -3419,22 +3207,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         matchingEntries.forEach { currentMap.remove(it.key) }
 
         val updatedMap = currentMap.toMap()
-        if (_primaryKmzCalibrationId.value == deletedRef.id || deletedRef.isPrimary) {
-            val replacementPrimary = updatedMap.values
-                .filter { it.routeId == deletedRef.routeId && it.isEnabled }
-                .maxByOrNull { it.updatedAtMs }
-            _primaryKmzCalibrationId.value = replacementPrimary?.id
-        }
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(
-            calibrations = updatedMap,
-            primaryId = _primaryKmzCalibrationId.value,
-            updatePrimaryId = true
-        )
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.removeKmzCalibrationById(calibrationId)
-            preferencesManager.updatePrimaryKmzCalibrationId(_primaryKmzCalibrationId.value)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -3492,23 +3269,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             keysToRemove.forEach { currentMap.remove(it) }
         }
         val updatedMap = currentMap.toMap()
-        if (_primaryKmzCalibrationId.value != null &&
-            updatedMap.values.none { it.id == _primaryKmzCalibrationId.value }
-        ) {
-            _primaryKmzCalibrationId.value = updatedMap.values
-                .firstOrNull { it.routeId == baseRoute.id && it.isPrimary }?.id
-                ?: updatedMap.values.filter { it.routeId == baseRoute.id }.maxByOrNull { it.updatedAtMs }?.id
-        }
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(
-            calibrations = updatedMap,
-            primaryId = _primaryKmzCalibrationId.value,
-            updatePrimaryId = true
-        )
+        syncActiveProjectCalibrations(updatedMap)
 
         preferencesManager.launchSafeEdit {
             preferencesManager.removeKmzCalibration(baseRoute.id, alignmentIdOverride)
-            preferencesManager.updatePrimaryKmzCalibrationId(_primaryKmzCalibrationId.value)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -5451,20 +5216,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .sortedWith(compareByDescending<RouteEntity> { it.id == project.primaryRouteId }.thenByDescending { it.importedAt })
     }
 
-    private fun syncActiveProjectCalibrations(
-        calibrations: Map<String, KmzManualCalibration>,
-        primaryActive: Boolean? = null,
-        primaryId: String? = null,
-        updatePrimaryId: Boolean = false
-    ) {
+    private fun syncActiveProjectCalibrations(calibrations: Map<String, KmzManualCalibration>) {
         val active = activeManagedProject.value ?: return
-        centralizedProjectRepository.updateCalibrationState(
-            projectId = active.id,
-            calibrations = calibrations,
-            primaryCalibrationActive = primaryActive,
-            primaryCalibrationId = primaryId,
-            updatePrimaryId = updatePrimaryId
-        )
+        centralizedProjectRepository.updateCalibrations(active.id, calibrations)
     }
 
     private fun captureLiveStateIntoActiveProject() {
@@ -5476,8 +5230,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = current.copy(
             selectedAlignmentId = selectedAlignmentId.value,
             calibrations = _kmzCalibrationsMap.value,
-            primaryCalibrationActive = _isPrimaryKmzCalibrationActive.value,
-            primaryCalibrationId = _primaryKmzCalibrationId.value,
             gpsDirectionConfig = current.gpsDirectionConfig.copy(
                 gpsAccuracyThresholdMeters = liveCam.gpsAccuracyThresholdMeters,
                 routeMatchingRadiusMeters = liveCam.routeMatchingRadiusMeters,
@@ -5574,18 +5326,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeRepository.clearActiveRoute()
         }
 
-        // 3. Project-isolated manual KMZ calibrations & primary Active/Inactive state (zero cross-project bleed!)
-        val resolvedProjectPrimaryId = project.primaryCalibrationId
-            ?.takeIf { id -> project.calibrations.values.any { it.id == id } }
-            ?: project.calibrations.values.firstOrNull { it.isPrimary }?.id
-            ?: project.calibrations.values.maxByOrNull { it.updatedAtMs }?.id
-        _isPrimaryKmzCalibrationActive.value = project.primaryCalibrationActive
-        _primaryKmzCalibrationId.value = resolvedProjectPrimaryId
+        // 3. Project-isolated manual KMZ calibrations (zero cross-project bleed!)
         _kmzCalibrationsMap.value = project.calibrations
         preferencesManager.executeSafeEdit {
             preferencesManager.saveAllKmzCalibrations(project.calibrations)
-            preferencesManager.updatePrimaryKmzCalibrationActive(project.primaryCalibrationActive)
-            preferencesManager.updatePrimaryKmzCalibrationId(resolvedProjectPrimaryId)
         }
 
         // 4. Project-specific GPS & Direction configuration
@@ -6277,323 +6021,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastProjectImportReport.value = null
     }
 
-    // =========================================================================
-    // SUPABASE INSTALLATION TELEMETRY, TRANSPARENT LOCATION & ADMIN DASHBOARD
-    // =========================================================================
-    private val installationTelemetryManager =
-        com.example.admin.InstallationTelemetryManager(application)
-    private val supabaseAdminClient = com.example.admin.SupabaseAdminClient()
-
-    val telemetrySyncStatus: StateFlow<com.example.admin.TelemetrySyncStatus> =
-        installationTelemetryManager.syncStatus
-    val locationTrackingPrivacyState: StateFlow<com.example.admin.LocationTrackingPrivacyState> =
-        installationTelemetryManager.locationPrivacyState
-    val adminSession: StateFlow<com.example.admin.AdminSession?> =
-        supabaseAdminClient.session
-
-    private val _adminDashboardUiState =
-        MutableStateFlow(com.example.admin.AdminDashboardUiState())
-    val adminDashboardUiState: StateFlow<com.example.admin.AdminDashboardUiState> =
-        _adminDashboardUiState.asStateFlow()
-
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            installationTelemetryManager.syncInstallation()
-        }
-    }
-
-    fun syncInstallationTelemetry(force: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val privacy = installationTelemetryManager.locationPrivacyState.value
-            val fgSample = if (privacy.isOptedIn && installationTelemetryManager.hasLocationPermission()) {
-                val pt = locationState.value.point ?: lastValidLocation.value
-                if (pt != null && pt.latitude.isFinite() && pt.longitude.isFinite() &&
-                    !(pt.latitude == 0.0 && pt.longitude == 0.0)
-                ) {
-                    com.example.admin.ForegroundLocationSample(
-                        latitude = pt.latitude,
-                        longitude = pt.longitude,
-                        accuracyMeters = locationState.value.accuracy.takeIf { it > 0f },
-                        approximateLocation = currentLocationName.value.takeIf { it.isNotBlank() }
-                    )
-                } else null
-            } else null
-
-            installationTelemetryManager.syncInstallation(
-                force = force,
-                optionalForegroundLocation = fgSample
-            )
-        }
-    }
-
-    fun refreshTelemetryLocationPermissionState() {
-        installationTelemetryManager.refreshPermissionState()
-    }
-
-    fun setTelemetryLocationOptIn(enabled: Boolean) {
-        installationTelemetryManager.setLocationOptIn(enabled)
-        if (enabled && installationTelemetryManager.hasLocationPermission()) {
-            syncInstallationTelemetry(force = true)
-        }
-    }
-
-    fun onTelemetryLocationPermissionResult(granted: Boolean) {
-        installationTelemetryManager.refreshPermissionState()
-        if (granted) {
-            installationTelemetryManager.setLocationOptIn(true)
-            syncInstallationTelemetry(force = true)
-        } else {
-            installationTelemetryManager.setLocationOptIn(false)
-        }
-    }
-
-    fun setTelemetryLocationRetentionDays(days: Int) {
-        installationTelemetryManager.updateRetentionDays(days)
-        if (installationTelemetryManager.locationPrivacyState.value.isOptedIn &&
-            installationTelemetryManager.hasLocationPermission()
-        ) {
-            syncInstallationTelemetry(force = true)
-        }
-    }
-
-    fun deleteTelemetryStoredLocation() {
-        viewModelScope.launch(Dispatchers.IO) {
-            installationTelemetryManager.deleteStoredLocation()
-        }
-    }
-
-    fun clearAdminAuthError() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            authError = null,
-            sessionNotice = null
-        )
-    }
-
-    fun loginAdmin(passcode: String, onAuthenticated: () -> Unit = {}) {
-        if (_adminDashboardUiState.value.isAuthenticating) return
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isAuthenticating = true,
-                authError = null,
-                sessionNotice = null
-            )
-            when (val res = supabaseAdminClient.login(passcode)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isAuthenticating = false,
-                        authError = null,
-                        errorMessage = null
-                    )
-                    onAuthenticated()
-                    refreshAdminDashboard(isPullRefresh = false)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isAuthenticating = false,
-                        authError = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isAuthenticating = false,
-                        authError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun refreshAdminDashboard(isPullRefresh: Boolean = false) {
-        if (supabaseAdminClient.currentActiveSession() == null) {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isLoading = false,
-                isRefreshing = false,
-                sessionNotice = "Session expired. Please sign in again."
-            )
-            return
-        }
-        val state = _adminDashboardUiState.value
-        viewModelScope.launch {
-            _adminDashboardUiState.value = state.copy(
-                isLoading = !isPullRefresh && state.snapshot.syncedAtIso == null,
-                isRefreshing = isPullRefresh || state.snapshot.syncedAtIso != null,
-                errorMessage = null
-            )
-            when (
-                val res = supabaseAdminClient.fetchDashboardSnapshot(
-                    dateFilter = state.dateFilter,
-                    channelFilter = state.channelFilter,
-                    searchQuery = state.searchQuery
-                )
-            ) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = null,
-                        snapshot = res.data
-                    )
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        selectedDeviceDetail = null,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun setAdminDateFilter(filter: com.example.admin.AdminDateFilter) {
-        if (_adminDashboardUiState.value.dateFilter == filter) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(dateFilter = filter)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun setAdminChannelFilter(filter: com.example.admin.AdminChannelFilter) {
-        if (_adminDashboardUiState.value.channelFilter == filter) return
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(channelFilter = filter)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun setAdminSearchQuery(query: String) {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(searchQuery = query)
-        refreshAdminDashboard(isPullRefresh = true)
-    }
-
-    fun openAdminDeviceDetail(record: com.example.admin.AdminInstallationRecord) {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedDeviceDetail = record,
-            isLoadingDeviceDetail = true,
-            deviceDetailError = null
-        )
-        viewModelScope.launch {
-            when (val res = supabaseAdminClient.fetchDeviceDetail(record.installationId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = res.data,
-                        isLoadingDeviceDetail = false,
-                        deviceDetailError = null
-                    )
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = null,
-                        isLoadingDeviceDetail = false,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoadingDeviceDetail = false,
-                        deviceDetailError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun dismissAdminDeviceDetail() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            selectedDeviceDetail = null,
-            isLoadingDeviceDetail = false,
-            deviceDetailError = null
-        )
-    }
-
-    fun deleteAdminDeviceLocation(installationId: String) {
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isLoadingDeviceDetail = true,
-                deviceDetailError = null
-            )
-            when (val res = supabaseAdminClient.deleteDeviceLocation(installationId)) {
-                is com.example.admin.AdminResult.Success -> {
-                    val updatedDetail = _adminDashboardUiState.value.selectedDeviceDetail?.let {
-                        if (it.installationId == installationId) {
-                            it.copy(hasLocation = false, location = null)
-                        } else it
-                    }
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = updatedDetail,
-                        isLoadingDeviceDetail = false
-                    )
-                    refreshAdminDashboard(isPullRefresh = true)
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        selectedDeviceDetail = null,
-                        isLoadingDeviceDetail = false,
-                        sessionNotice = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isLoadingDeviceDetail = false,
-                        deviceDetailError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun changeAdminPasscode(currentPasscode: String, newPasscode: String) {
-        viewModelScope.launch {
-            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                isChangingPasscode = true,
-                passcodeChangeError = null,
-                passcodeChangeSuccess = null
-            )
-            when (val res = supabaseAdminClient.changePasscode(currentPasscode, newPasscode)) {
-                is com.example.admin.AdminResult.Success -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isChangingPasscode = false,
-                        passcodeChangeError = null,
-                        passcodeChangeSuccess = "Administrator passcode updated successfully."
-                    )
-                }
-                is com.example.admin.AdminResult.Unauthorized -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isChangingPasscode = false,
-                        passcodeChangeError = res.message
-                    )
-                }
-                is com.example.admin.AdminResult.Failure -> {
-                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-                        isChangingPasscode = false,
-                        passcodeChangeError = res.message
-                    )
-                }
-            }
-        }
-    }
-
-    fun clearAdminPasscodeStatus() {
-        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
-            passcodeChangeError = null,
-            passcodeChangeSuccess = null
-        )
-    }
-
-    fun logoutAdmin() {
-        viewModelScope.launch {
-            supabaseAdminClient.logout()
-            _adminDashboardUiState.value = com.example.admin.AdminDashboardUiState()
-        }
-    }
-
     override fun onCleared() {
         super.onCleared()
-        supabaseAdminClient.clearSessionLocally()
         stopLocationIfIdle()
         calibrationMatchingScope.cancel()
     }

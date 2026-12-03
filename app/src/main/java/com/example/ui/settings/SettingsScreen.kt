@@ -74,10 +74,7 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Widgets
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -220,21 +217,6 @@ fun SettingsScreen(
     var paddingTargetMode by remember { mutableStateOf("photo") }
     var previewMediaMode by remember { mutableStateOf("photo") }
     var showTimestampPreviewPopup by remember { mutableStateOf(false) }
-
-    // Hidden Admin Dashboard & Transparent Location Privacy states
-    val adminSession by viewModel.adminSession.collectAsStateWithLifecycle()
-    val adminDashboardUiState by viewModel.adminDashboardUiState.collectAsStateWithLifecycle()
-    val locationPrivacyState by viewModel.locationTrackingPrivacyState.collectAsStateWithLifecycle()
-    var showAdminPasscodeDialog by remember { mutableStateOf(false) }
-    var showAdminDashboard by remember { mutableStateOf(false) }
-    var showLocationPrivacyDialog by remember { mutableStateOf(false) }
-
-    LaunchedEffect(adminSession) {
-        if (showAdminDashboard && (adminSession == null || adminSession?.isExpired() == true)) {
-            showAdminDashboard = false
-            showAdminPasscodeDialog = true
-        }
-    }
 
     val c = CtecsTheme.colors
     val isDark = c.isDark
@@ -454,27 +436,6 @@ fun SettingsScreen(
                             imageVector = Icons.Default.Restore,
                             contentDescription = "Restore Defaults",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    // Tiny, discreet, icon-only Admin Access button at top-right corner of Settings
-                    IconButton(
-                        onClick = {
-                            val active = adminSession
-                            if (active != null && !active.isExpired()) {
-                                showAdminDashboard = true
-                                viewModel.refreshAdminDashboard(isPullRefresh = true)
-                            } else {
-                                viewModel.clearAdminAuthError()
-                                showAdminPasscodeDialog = true
-                            }
-                        },
-                        modifier = Modifier.testTag("settings_hidden_admin_access_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AdminPanelSettings,
-                            contentDescription = "Administrator Access",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp)
                         )
                     }
                 },
@@ -3182,11 +3143,7 @@ fun SettingsScreen(
                     updateDownloadProgress = updateDownloadProgress,
                     onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
                     onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                    onRequestResetDefaults = { showRestoreDialog = true },
-                    onOpenLocationPrivacy = {
-                        viewModel.refreshTelemetryLocationPermissionState()
-                        showLocationPrivacyDialog = true
-                    }
+                    onRequestResetDefaults = { showRestoreDialog = true }
                 )
             }
 
@@ -3280,65 +3237,6 @@ fun SettingsScreen(
             },
             onDismiss = { showTimestampPreviewPopup = false }
         )
-    }
-
-    if (showLocationPrivacyDialog) {
-        com.example.ui.admin.LocationTrackingPrivacyDialog(
-            state = locationPrivacyState,
-            onDismiss = { showLocationPrivacyDialog = false },
-            onSetOptIn = { enabled -> viewModel.setTelemetryLocationOptIn(enabled) },
-            onPermissionResult = { granted -> viewModel.onTelemetryLocationPermissionResult(granted) },
-            onRetentionDaysChanged = { days -> viewModel.setTelemetryLocationRetentionDays(days) },
-            onDeleteStoredLocation = { viewModel.deleteTelemetryStoredLocation() }
-        )
-    }
-
-    if (showAdminPasscodeDialog) {
-        com.example.ui.admin.AdminPasscodeDialog(
-            isLoading = adminDashboardUiState.isAuthenticating,
-            errorMessage = adminDashboardUiState.authError,
-            sessionNotice = adminDashboardUiState.sessionNotice,
-            onDismiss = {
-                showAdminPasscodeDialog = false
-                viewModel.clearAdminAuthError()
-            },
-            onSubmitPasscode = { enteredPasscode ->
-                viewModel.loginAdmin(enteredPasscode) {
-                    showAdminPasscodeDialog = false
-                    showAdminDashboard = true
-                }
-            }
-        )
-    }
-
-    val activeAdminSession = adminSession
-    if (showAdminDashboard && activeAdminSession != null && !activeAdminSession.isExpired()) {
-        Dialog(
-            onDismissRequest = { showAdminDashboard = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            com.example.ui.admin.AdminDashboardScreen(
-                session = activeAdminSession,
-                uiState = adminDashboardUiState,
-                onClose = { showAdminDashboard = false },
-                onRefresh = { viewModel.refreshAdminDashboard(isPullRefresh = true) },
-                onLogout = {
-                    showAdminDashboard = false
-                    viewModel.logoutAdmin()
-                },
-                onDateFilterSelected = { viewModel.setAdminDateFilter(it) },
-                onChannelFilterSelected = { viewModel.setAdminChannelFilter(it) },
-                onSearchQueryChanged = { viewModel.setAdminSearchQuery(it) },
-                onSelectDevice = { viewModel.openAdminDeviceDetail(it) },
-                onDismissDeviceDetail = { viewModel.dismissAdminDeviceDetail() },
-                onDeleteDeviceLocation = { viewModel.deleteAdminDeviceLocation(it) },
-                onChangePasscode = { current, next -> viewModel.changeAdminPasscode(current, next) },
-                onClearPasscodeStatus = { viewModel.clearAdminPasscodeStatus() }
-            )
-        }
     }
 }
 

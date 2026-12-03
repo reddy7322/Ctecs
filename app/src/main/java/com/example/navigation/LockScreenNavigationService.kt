@@ -257,9 +257,7 @@ class LockScreenNavigationService : Service() {
                     val calibratedRecovered = com.example.geo.KmzCalibrationEngine.applyCalibrationToMatchResult(
                         kmzMatch = rawRecovered,
                         routeData = route,
-                        calibrations = CtecsNavigationTelemetryHub.kmzCalibrations.value,
-                        isCalibrationActive = CtecsNavigationTelemetryHub.isPrimaryKmzCalibrationActive.value,
-                        primaryCalibrationId = CtecsNavigationTelemetryHub.primaryKmzCalibrationId.value
+                        calibrations = CtecsNavigationTelemetryHub.kmzCalibrations.value
                     )
                     val dirPrefs = CtecsNavigationTelemetryHub.directionPreferences.value
                     val recoveredDir = CtecsNavigationTelemetryHub.sharedDirectionManager.evaluate(

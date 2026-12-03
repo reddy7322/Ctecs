@@ -264,8 +264,7 @@ class AppUpdateManager(private val context: Context) {
                 val tagName = targetReleaseJson.optString("tag_name", "")
                 val cleanRemoteVersion = tagName.removePrefix("v").trim()
                 val releaseName = targetReleaseJson.optString("name", "Ctecs $tagName")
-                val rawReleaseNotes = targetReleaseJson.optString("body", "")
-                val releaseNotes = ReleaseNotesSanitizer.sanitize(rawReleaseNotes)
+                val releaseNotes = targetReleaseJson.optString("body", "No release notes provided.")
                 val publishedAt = targetReleaseJson.optString("published_at", "")
                 val htmlUrl = targetReleaseJson.optString("html_url", REPO_URL)
 
@@ -347,8 +346,7 @@ class AppUpdateManager(private val context: Context) {
                 val tagName = json.optString("tag_name", "")
                 val cleanRemoteVersion = tagName.removePrefix("v").trim()
                 val releaseName = json.optString("name", "Ctecs $tagName")
-                val rawReleaseNotes = json.optString("body", "")
-                val releaseNotes = ReleaseNotesSanitizer.sanitize(rawReleaseNotes)
+                val releaseNotes = json.optString("body", "No release notes provided.")
                 val publishedAt = json.optString("published_at", "")
                 val htmlUrl = json.optString("html_url", REPO_URL)
 
