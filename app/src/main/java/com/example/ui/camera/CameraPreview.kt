@@ -41,6 +41,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -72,6 +73,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,10 +104,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.camera.CameraBrightnessEngine
 import com.example.camera.CaptureExposureController
 import com.example.model.CaptureSnapshot
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
@@ -174,6 +178,7 @@ fun CameraPreview(
     onCaptureExposureTelemetry: ((Float, Float, Boolean) -> Unit)? = null,
     onTouchToCapture: (() -> Unit)? = null,
     onDoubleTapSwitchCamera: (() -> Unit)? = null,
+    onDoubleTapPreview: (() -> Unit)? = null,
     onZoomCapabilitiesChanged: ((com.example.camera.CameraLensZoomCapabilities) -> Unit)? = null,
     onPreviewViewportChanged: ((com.example.camera.FramingPreviewRect) -> Unit)? = null,
     onDeviceCapabilitiesChanged: ((com.example.camera.DeviceCameraProfile) -> Unit)? = null,
@@ -181,12 +186,14 @@ fun CameraPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val gestureScope = rememberCoroutineScope()
     val latestSnapshotProvider by rememberUpdatedState(currentSnapshotProvider)
     val latestOnAutoBrightnessChanged by rememberUpdatedState(onAutoBrightnessChanged)
     val latestOnManualBrightnessChanged by rememberUpdatedState(onManualBrightnessChanged)
     val latestOnCaptureExposureTelemetry by rememberUpdatedState(onCaptureExposureTelemetry)
     val latestOnTouchToCapture by rememberUpdatedState(onTouchToCapture)
     val latestOnDoubleTapSwitchCamera by rememberUpdatedState(onDoubleTapSwitchCamera)
+    val latestOnDoubleTapPreview by rememberUpdatedState(onDoubleTapPreview)
     val latestOnZoomCapabilitiesChanged by rememberUpdatedState(onZoomCapabilitiesChanged)
     val latestOnPreviewViewportChanged by rememberUpdatedState(onPreviewViewportChanged)
     val latestOnDeviceCapabilitiesChanged by rememberUpdatedState(onDeviceCapabilitiesChanged)
@@ -205,9 +212,18 @@ fun CameraPreview(
     var liveHardwareMaxZoom by remember { mutableFloatStateOf(10.0f) }
     var zoomCapabilities by remember { mutableStateOf(com.example.camera.CameraLensZoomCapabilities()) }
     var cameraBindEpoch by remember { mutableIntStateOf(0) }
-    var lastTapTimeMs by remember { mutableStateOf(0L) }
+    var lastTapTimeMs by remember { mutableStateOf(-1L) }
+    var lastTapPosition by remember { mutableStateOf(Offset.Unspecified) }
+    var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
     val latestZoomCapabilities by rememberUpdatedState(zoomCapabilities)
     val latestMaxZoomRatio by rememberUpdatedState(maxZoomRatio)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingSingleTapJob?.cancel()
+            pendingSingleTapJob = null
+        }
+    }
 
     DisposableEffect(controller, lifecycleOwner) {
         val observer = androidx.lifecycle.Observer<androidx.camera.core.ZoomState> { state ->
@@ -1110,17 +1126,21 @@ fun CameraPreview(
                     )
                 }
 
-                // 2. Gesture Detector Layer for Pinch-to-Zoom, Touch-to-Focus & Existing Right-Side Brightness Drag
+                // 2. Gesture Detector Layer for Pinch-to-Zoom, Touch-to-Focus, Double-Tap Reveal & Existing Right-Side Brightness Drag
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .testTag("camera_preview_gesture_layer")
                         .pointerInput(isLandscape, minZoomRatio, maxZoomRatio, totalWidth, totalHeight) {
                             val touchSlop = viewConfiguration.touchSlop * 0.65f
                             val dragSpanPx = (totalHeight * 0.65f).coerceAtLeast(180f)
+                            val doubleTapSlopPx = 100.dp.toPx()
+                            val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(240L, 340L)
 
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val startPos = down.position
+                                val downTimeMs = down.uptimeMillis
                                 val inRightZone = startPos.x in rightZoneStart..rightZoneEnd
 
                                 var isDraggingDisplayBrightness = false
@@ -1138,6 +1158,10 @@ fun CameraPreview(
                                         // Two-finger pinch to zoom!
                                         isPinchActive = true
                                         hasMovedPastSlop = true
+                                        pendingSingleTapJob?.cancel()
+                                        pendingSingleTapJob = null
+                                        lastTapTimeMs = -1L
+                                        lastTapPosition = Offset.Unspecified
 
                                         if (isDraggingDisplayBrightness) {
                                             isDraggingDisplayBrightness = false
@@ -1178,6 +1202,10 @@ fun CameraPreview(
                                                 isDraggingDisplayBrightness = true
                                                 isDraggingBrightness = true
                                                 showBrightnessIndicator = true
+                                                pendingSingleTapJob?.cancel()
+                                                pendingSingleTapJob = null
+                                                lastTapTimeMs = -1L
+                                                lastTapPosition = Offset.Unspecified
                                                 change.consume()
                                                 updateContinuousCaptureExposure(totalDistY, dragSpanPx)
                                                 lastY = currentPos.y
@@ -1192,29 +1220,60 @@ fun CameraPreview(
                                     if (pressedPointers.isEmpty()) {
                                         // All fingers lifted
                                         if (!isDraggingDisplayBrightness && !hasMovedPastSlop && !isPinchActive) {
-                                            val nowTap = android.os.SystemClock.elapsedRealtime()
-                                            val isDoubleTap = (nowTap - lastTapTimeMs) in 50L..340L
-                                            lastTapTimeMs = nowTap
+                                            val isWithinTime = lastTapTimeMs >= 0L &&
+                                                (downTimeMs - lastTapTimeMs) in 1L..doubleTapTimeoutMs
+                                            val isWithinDistance = lastTapPosition == Offset.Unspecified ||
+                                                (startPos - lastTapPosition).getDistance() <= doubleTapSlopPx
+                                            val isDoubleTap = isWithinTime && isWithinDistance
 
-                                            if (!latestTouchToCapture &&
-                                                latestEasyToggleCameras &&
-                                                !latestIsVideoRecording &&
-                                                isDoubleTap &&
-                                                latestOnDoubleTapSwitchCamera != null
-                                            ) {
-                                                lastTapTimeMs = 0L
-                                                latestOnDoubleTapSwitchCamera?.invoke()
+                                            if (latestOnDoubleTapPreview != null) {
+                                                if (isDoubleTap) {
+                                                    pendingSingleTapJob?.cancel()
+                                                    pendingSingleTapJob = null
+                                                    lastTapTimeMs = -1L
+                                                    lastTapPosition = Offset.Unspecified
+                                                    latestOnDoubleTapPreview?.invoke()
+                                                } else {
+                                                    lastTapTimeMs = downTimeMs
+                                                    lastTapPosition = startPos
+                                                    pendingSingleTapJob?.cancel()
+                                                    pendingSingleTapJob = gestureScope.launch {
+                                                        delay(doubleTapTimeoutMs)
+                                                        triggerTouchToFocus(startPos, constraints.maxWidth, constraints.maxHeight)
+                                                        if (!latestIsVideoMode && latestTouchToCapture) {
+                                                            latestOnTouchToCapture?.invoke()
+                                                        }
+                                                    }
+                                                }
                                             } else {
-                                                // Tap detected! Focus at exact touched position
-                                                triggerTouchToFocus(startPos, constraints.maxWidth, constraints.maxHeight)
-                                                if (!latestIsVideoMode && latestTouchToCapture) {
-                                                    latestOnTouchToCapture?.invoke()
+                                                lastTapTimeMs = downTimeMs
+                                                lastTapPosition = startPos
+                                                if (!latestTouchToCapture &&
+                                                    latestEasyToggleCameras &&
+                                                    !latestIsVideoRecording &&
+                                                    isDoubleTap &&
+                                                    latestOnDoubleTapSwitchCamera != null
+                                                ) {
+                                                    lastTapTimeMs = -1L
+                                                    lastTapPosition = Offset.Unspecified
+                                                    latestOnDoubleTapSwitchCamera?.invoke()
+                                                } else {
+                                                    // Tap detected! Focus at exact touched position
+                                                    triggerTouchToFocus(startPos, constraints.maxWidth, constraints.maxHeight)
+                                                    if (!latestIsVideoMode && latestTouchToCapture) {
+                                                        latestOnTouchToCapture?.invoke()
+                                                    }
                                                 }
                                             }
                                         } else if (isDraggingDisplayBrightness) {
                                             isDraggingBrightness = false
                                             persistCurrentCaptureExposure()
                                             brightnessDismissKey++
+                                        } else {
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = null
+                                            lastTapTimeMs = -1L
+                                            lastTapPosition = Offset.Unspecified
                                         }
                                         break
                                     }
@@ -1303,7 +1362,15 @@ fun CameraPreview(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(PrimaryBackground),
+                    .background(PrimaryBackground)
+                    .testTag("camera_preview_gesture_layer")
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                latestOnDoubleTapPreview?.invoke()
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Column(

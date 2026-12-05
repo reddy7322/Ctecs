@@ -17,11 +17,18 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas as ComposeCanvas
@@ -31,6 +38,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -142,6 +151,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.ui.Alignment
@@ -157,6 +167,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.text.KeyboardActions
@@ -409,6 +426,27 @@ private fun CameraApertureIcon(modifier: Modifier = Modifier, tint: Color = Colo
     }
 }
 
+internal const val CAMERA_CONTROLS_AUTO_HIDE_TIMEOUT_MS = 10_000L
+
+/**
+ * Passively observes any pointer touch or drag on expanded camera controls during
+ * [PointerEventPass.Initial] without consuming the event, ensuring every tap, slider drag,
+ * or scroll interaction cleanly restarts the 10-second inactivity auto-hide timer.
+ */
+private fun Modifier.resetControlsTimerOnInteraction(onInteract: () -> Unit): Modifier =
+    this.pointerInput(onInteract) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            onInteract()
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.any { it.pressed }) {
+                    onInteract()
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun CameraScreen(
@@ -417,7 +455,9 @@ fun CameraScreen(
     onNavigateToPhotos: () -> Unit,
     onNavigateToRoutes: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialControlsVisible: Boolean = false,
+    controlsAutoHideTimeoutMs: Long = CAMERA_CONTROLS_AUTO_HIDE_TIMEOUT_MS
 ) {
     com.example.util.KeepScreenOn(enabled = true, requesterId = "CameraScreen")
 
@@ -595,8 +635,6 @@ fun CameraScreen(
     val smartCalibrationSummary by viewModel.smartCalibrationNavSummary.collectAsStateWithLifecycle()
     val routeCalibrationsList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
     val smartRefreshStatus by viewModel.smartRefreshStatus.collectAsStateWithLifecycle()
-    val savedCalibrationAutoReuseNotice by viewModel.savedCalibrationAutoReuseNotice.collectAsStateWithLifecycle()
-    val pendingImportedCalibrationReviews by viewModel.pendingImportedCalibrationReviews.collectAsStateWithLifecycle()
     val activeKmzCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
 
     var showQuickCalSwitchDialog by remember { mutableStateOf(false) }
@@ -680,6 +718,43 @@ fun CameraScreen(
     var showLaneMenu by remember { mutableStateOf(false) }
     var isHdrEnabled by remember { mutableStateOf(true) }
 
+    // Minimal UI & Smart Auto-Hide Controls state (preserved across Portrait <-> Landscape rotation)
+    var areCameraControlsVisible by rememberSaveable { mutableStateOf(initialControlsVisible) }
+    var controlsInteractionToken by remember { mutableIntStateOf(0) }
+
+    val isAnyOverlayModalOpen = showQuickSettingsPopup ||
+        showManualDialog ||
+        showQuickCalSwitchDialog ||
+        showFullCalManagerDialog ||
+        showSimDialog ||
+        showActivityMenu ||
+        showManualActivityDialog ||
+        showCustomCommentDialog ||
+        showLaneMenu
+
+    fun revealCameraControls() {
+        areCameraControlsVisible = true
+        controlsInteractionToken++
+    }
+
+    fun recordControlsInteraction() {
+        if (areCameraControlsVisible) {
+            controlsInteractionToken++
+        }
+    }
+
+    LaunchedEffect(
+        areCameraControlsVisible,
+        controlsInteractionToken,
+        isAnyOverlayModalOpen,
+        controlsAutoHideTimeoutMs
+    ) {
+        if (areCameraControlsVisible && !isAnyOverlayModalOpen) {
+            delay(controlsAutoHideTimeoutMs.coerceAtLeast(100L))
+            areCameraControlsVisible = false
+        }
+    }
+
     // Countdown Timer State
     var countdownRemaining by remember { mutableIntStateOf(0) }
     var isCountingDown by remember { mutableStateOf(false) }
@@ -696,6 +771,11 @@ fun CameraScreen(
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var showQuickCaptureFlash by remember { mutableStateOf(false) }
     var lastShutterTapMs by remember { mutableStateOf(0L) }
+    val shutterScale by animateFloatAsState(
+        targetValue = if (isCapturing || showQuickCaptureFlash) 0.90f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+        label = "camera_shutter_scale"
+    )
 
     LaunchedEffect(showQuickCaptureFlash) {
         if (showQuickCaptureFlash) {
@@ -853,6 +933,28 @@ fun CameraScreen(
             .fillMaxSize()
             .background(PrimaryBackground)
             .onSizeChanged { rootContainerSize = it }
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.Menu, Key.Info -> {
+                            revealCameraControls()
+                            true
+                        }
+                        Key.DirectionUp,
+                        Key.DirectionDown,
+                        Key.DirectionLeft,
+                        Key.DirectionRight,
+                        Key.DirectionCenter,
+                        Key.Enter -> {
+                            recordControlsInteraction()
+                            false
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
     ) {
         // 1. CameraX Preview
         CameraPreview(
@@ -900,6 +1002,7 @@ fun CameraScreen(
                     viewModel.toggleCameraFacing()
                 }
             },
+            onDoubleTapPreview = { revealCameraControls() },
             onZoomCapabilitiesChanged = { caps -> zoomCapabilities = caps },
             onPreviewViewportChanged = { rect -> previewViewportRect = rect },
             onDeviceCapabilitiesChanged = { profile -> deviceCameraProfile = profile },
@@ -966,8 +1069,7 @@ fun CameraScreen(
             )
         }
 
-        // 4. Live Custom Logo Overlay on Viewfinder (Portrait standalone positions only;
-        //    Landscape renders a single clean logo anchored inside the camera frame above its timestamp)
+        // 4. Live Custom Logo Overlay on Viewfinder (Portrait standalone positions only; revealed with expanded controls)
         if (!isLandscape && overlayConfig.showLogo && overlayConfig.logoPosition != LogoPosition.ABOVE_TEXT) {
             val alignment = when (overlayConfig.logoPosition) {
                 LogoPosition.TOP_RIGHT -> Alignment.TopEnd
@@ -982,12 +1084,16 @@ fun CameraScreen(
             val padStart = if (overlayConfig.logoPosition == LogoPosition.TOP_LEFT || overlayConfig.logoPosition == LogoPosition.BOTTOM_LEFT) overlayConfig.logoMarginXDp.dp else 0.dp
             val padEnd = if (overlayConfig.logoPosition == LogoPosition.TOP_RIGHT || overlayConfig.logoPosition == LogoPosition.BOTTOM_RIGHT) overlayConfig.logoMarginXDp.dp else 0.dp
 
-            LiveLogoOverlay(
-                config = overlayConfig,
+            AnimatedVisibility(
+                visible = areCameraControlsVisible,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(200)),
                 modifier = Modifier
                     .align(alignment)
                     .padding(start = padStart, end = padEnd, top = padTop, bottom = padBottom)
-            )
+            ) {
+                LiveLogoOverlay(config = overlayConfig)
+            }
         }
 
         // Compute exact FIT_CENTER viewport insets so Landscape overlays stay 100% inside the live camera frame
@@ -1010,8 +1116,13 @@ fun CameraScreen(
             }
         }
 
-        // 4b. Configurable Dynamic Mini Map Overlay Preview (Photo & Video independent settings)
-        if (showMiniMapOverlay) {
+        // 4b. Configurable Dynamic Mini Map Overlay Preview (hidden in Minimal Mode, revealed on double-tap)
+        AnimatedVisibility(
+            visible = showMiniMapOverlay && areCameraControlsVisible,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(200)),
+            modifier = Modifier.fillMaxSize()
+        ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1049,41 +1160,33 @@ fun CameraScreen(
                     )
                 }
 
-                Column(
-                    modifier = Modifier.offset(x = offsetX, y = offsetY),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                Box(
+                    modifier = Modifier
+                        .offset(x = offsetX, y = offsetY)
+                        .size(width = mapW, height = mapH)
+                        .resetControlsTimerOnInteraction { recordControlsInteraction() }
+                        .clickable {
+                            recordControlsInteraction()
+                            showQuickCalSwitchDialog = true
+                        }
+                        .testTag(if (isLandscape) "landscape_minimap_preview" else "portrait_minimap_preview")
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = mapW, height = mapH)
-                            .clickable { showQuickCalSwitchDialog = true }
-                            .testTag(if (isLandscape) "landscape_minimap_preview" else "portrait_minimap_preview")
-                    ) {
-                        MiniMapPreview(
-                            location = effectiveMiniMapLocation,
-                            bearing = mapHeadingState.headingDegrees ?: locationState.bearing,
-                            routeData = activeRoute,
-                            highwayTag = projectProfile.highwayId,
-                            miniMapConfig = activeMiniMapConfig,
-                            chainageLabel = reliableMiniMapChainage,
-                            sideLabel = reliableMiniMapSide,
-                            isGpsRetained = isMiniMapGpsRetained,
-                            mapHeadingState = mapHeadingState,
-                            viewDistancePreference = miniMapViewDistance,
-                            speedMps = locationState.speed,
-                            calibrations = routeCalibrationsList,
-                            smartCalibrationSummary = smartCalibrationSummary,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    if (smartCalibrationSummary.isSmartCalibrationActive) {
-                        com.example.ui.calibration.SmartMiniMapCalibrationHud(
-                            summary = smartCalibrationSummary,
-                            currentChainageLabel = reliableMiniMapChainage.ifBlank { matchResult.displayChainage },
-                            isDarkSurface = true,
-                            onClick = { showQuickCalSwitchDialog = true }
-                        )
-                    }
+                    MiniMapPreview(
+                        location = effectiveMiniMapLocation,
+                        bearing = mapHeadingState.headingDegrees ?: locationState.bearing,
+                        routeData = activeRoute,
+                        highwayTag = projectProfile.highwayId,
+                        miniMapConfig = activeMiniMapConfig,
+                        chainageLabel = reliableMiniMapChainage,
+                        sideLabel = reliableMiniMapSide,
+                        isGpsRetained = isMiniMapGpsRetained,
+                        mapHeadingState = mapHeadingState,
+                        viewDistancePreference = miniMapViewDistance,
+                        speedMps = locationState.speed,
+                        calibrations = routeCalibrationsList,
+                        smartCalibrationSummary = smartCalibrationSummary,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -1120,15 +1223,74 @@ fun CameraScreen(
             val hudPillBg = Color(0x99080B12)
             val hudPillActiveBg = Color(0xCC171E2B)
 
+            // Always-visible Landscape Recording Indicator (remains visible in both minimal & expanded modes)
+            if (isRecording) {
+                val infiniteTransition = rememberInfiniteTransition(label = "pulse_rec_landscape")
+                val recAlpha by infiniteTransition.animateFloat(
+                    initialValue = 0.3f,
+                    targetValue = 1.0f,
+                    animationSpec = infiniteRepeatable(tween(500), repeatMode = RepeatMode.Reverse),
+                    label = "recording_pulse_landscape"
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = AccentRed.copy(alpha = 0.28f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(top = 10.dp)
+                        .testTag("landscape_recording_indicator")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(AccentRed)
+                                .alpha(recAlpha)
+                        )
+                        val mins = recordingDurationSec / 60
+                        val secs = recordingDurationSec % 60
+                        Text(
+                            text = String.format(Locale.US, "REC %02d:%02d", mins, secs),
+                            color = PrimaryText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isRecordingPaused) {
+                            Text(
+                                text = "[PAUSED]",
+                                color = HighlightYellow,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
             // 1. TOP BAR: Collapsible Smart Minimalist Glass Toolbar (Left) & Status Checkmark (Right)
-            Row(
+            AnimatedVisibility(
+                visible = areCameraControlsVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
+            ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .background(Color.Transparent)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .resetControlsTimerOnInteraction { recordControlsInteraction() },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1325,44 +1487,7 @@ fun CameraScreen(
                     }
                 }
 
-                // Center if recording: Flat Borderless Recording Pill
-                if (isRecording) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "pulse_rec")
-                    val recAlpha by infiniteTransition.animateFloat(
-                        initialValue = 0.3f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(tween(500), repeatMode = RepeatMode.Reverse),
-                        label = "recording_pulse"
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = AccentRed.copy(alpha = 0.25f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(AccentRed)
-                                    .alpha(recAlpha)
-                            )
-                            val mins = recordingDurationSec / 60
-                            val secs = recordingDurationSec % 60
-                            Text(
-                                text = String.format(Locale.US, "REC %02d:%02d", mins, secs),
-                                color = PrimaryText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
+                Spacer(modifier = Modifier.weight(1f))
 
                 // Right: Alignment Status Checkmark Button
                 Box(
@@ -1384,16 +1509,23 @@ fun CameraScreen(
                     )
                 }
             }
+            }
 
-            // 2. LEFT CORNER: HIGHWAY FUNCTIONS — ALWAYS VISIBLE & RESPONSIVE IN LANDSCAPE
+            // 2. LEFT CORNER: HIGHWAY FUNCTIONS — REVEALED ON DOUBLE-TAP & AUTO-HIDDEN AFTER 10s
+            AnimatedVisibility(
+                visible = areCameraControlsVisible,
+                enter = fadeIn(tween(220)) + slideInHorizontally(tween(220)) { -it / 3 },
+                exit = fadeOut(tween(200)) + slideOutHorizontally(tween(200)) { -it / 3 },
+                modifier = Modifier.align(Alignment.TopStart)
+            ) {
             BoxWithConstraints(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
                     .background(Color.Transparent)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(top = 52.dp, start = 14.dp, bottom = 12.dp)
+                    .resetControlsTimerOnInteraction { recordControlsInteraction() }
             ) {
                 val isUltraShortHeight = maxHeight < 180.dp
                 val isCompactHeight = maxHeight < 380.dp
@@ -1733,16 +1865,23 @@ fun CameraScreen(
                     }
                 }
             }
+            }
 
             // 3. EXPOSURE COMPENSATION SLIDER (Minimalist Full Transparent Glass)
-            if (showExposureSlider) {
+            AnimatedVisibility(
+                visible = areCameraControlsVisible && showExposureSlider,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+            ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = hudPillBg,
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 56.dp)
                         .width(320.dp)
+                        .resetControlsTimerOnInteraction { recordControlsInteraction() }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1777,71 +1916,89 @@ fun CameraScreen(
                 }
             }
 
-            // 3b. ON-SCREEN ZOOM CONTROLS (LANDSCAPE — positioned cleanly above center, clear of bottom timestamp & minimap)
-            CameraZoomControlBar(
-                currentZoomRatio = currentZoomRatio,
-                minZoomRatio = minZoomRatio,
-                maxZoomRatio = maxZoomRatio,
-                onZoomChanged = { newZoom -> viewModel.setZoomRatio(newZoom) },
-                onResetZoom = { viewModel.setZoomRatio(1.0f) },
-                isLandscape = true,
-                zoomCapabilities = zoomCapabilities,
+            // 3b. ON-SCREEN ZOOM CONTROLS (LANDSCAPE — hidden in minimal mode, revealed on double-tap)
+            AnimatedVisibility(
+                visible = areCameraControlsVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(top = if (showExposureSlider) 104.dp else 56.dp)
-            )
+            ) {
+                CameraZoomControlBar(
+                    currentZoomRatio = currentZoomRatio,
+                    minZoomRatio = minZoomRatio,
+                    maxZoomRatio = maxZoomRatio,
+                    onZoomChanged = { newZoom -> viewModel.setZoomRatio(newZoom) },
+                    onResetZoom = { viewModel.setZoomRatio(1.0f) },
+                    isLandscape = true,
+                    zoomCapabilities = zoomCapabilities,
+                    modifier = Modifier.resetControlsTimerOnInteraction { recordControlsInteraction() }
+                )
+            }
 
-            // 4. BOTTOM-RIGHT TIMESTAMP & WATERMARK OVERLAY (anchored inside live FIT_CENTER camera frame)
-            Column(
-                horizontalAlignment = Alignment.End,
+            // 4. BOTTOM-RIGHT TIMESTAMP & WATERMARK OVERLAY (hidden in minimal mode, revealed on double-tap)
+            AnimatedVisibility(
+                visible = areCameraControlsVisible,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(200)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .background(Color.Transparent)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(
                         end = maxOf(94.dp, vpEndDp + 10.dp),
                         bottom = maxOf(12.dp, vpBottomDp + 10.dp)
                     )
             ) {
-                // Custom Logo (if enabled)
-                if (overlayConfig.showLogo) {
-                    LiveLogoOverlay(
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.background(Color.Transparent)
+                ) {
+                    // Custom Logo (if enabled)
+                    if (overlayConfig.showLogo) {
+                        LiveLogoOverlay(
+                            config = overlayConfig,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+
+                    val liveLines = com.example.overlay.OverlayTextGenerator.generateLines(
                         config = overlayConfig,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        project = projectProfile,
+                        location = locationState.point,
+                        accuracy = locationState.accuracy,
+                        compassHeading = compassState.displayHeading,
+                        speedMps = locationState.speed,
+                        bearing = locationState.bearing,
+                        chainageStr = matchResult.displayChainage,
+                        cameraMode = cameraSettings.cameraMode,
+                        coordinateFormat = cameraSettings.coordinateFormat,
+                        is24HourFormat = cameraSettings.is24HourFormat,
+                        timestamp = currentTimeMillis,
+                        locationName = currentLocationName.ifBlank { overlayConfig.lastDetectedLocationName },
+                        authoritativeSideOverride = authoritativePreviewSide,
+                        useAuthoritativeSide = true,
+                        weatherObservation = latestWeatherObservation
+                    )
+
+                    LiveViewfinderWatermarkBlock(
+                        liveLines = liveLines,
+                        overlayConfig = overlayConfig,
+                        isLandscape = true
                     )
                 }
-
-                val liveLines = com.example.overlay.OverlayTextGenerator.generateLines(
-                    config = overlayConfig,
-                    project = projectProfile,
-                    location = locationState.point,
-                    accuracy = locationState.accuracy,
-                    compassHeading = compassState.displayHeading,
-                    speedMps = locationState.speed,
-                    bearing = locationState.bearing,
-                    chainageStr = matchResult.displayChainage,
-                    cameraMode = cameraSettings.cameraMode,
-                    coordinateFormat = cameraSettings.coordinateFormat,
-                    is24HourFormat = cameraSettings.is24HourFormat,
-                    timestamp = currentTimeMillis,
-                    locationName = currentLocationName.ifBlank { overlayConfig.lastDetectedLocationName },
-                    authoritativeSideOverride = authoritativePreviewSide,
-                    useAuthoritativeSide = true,
-                    weatherObservation = latestWeatherObservation
-                )
-
-                LiveViewfinderWatermarkBlock(
-                    liveLines = liveLines,
-                    overlayConfig = overlayConfig,
-                    isLandscape = true
-                )
             }
 
-            // 5. RIGHT CORNER: FLAT BORDERLESS CAPTURE & RECORDING DOCK
+            // 5. RIGHT CORNER: ADAPTIVE CAPTURE & RECORDING DOCK (Minimal: Shutter + Record only; Expanded: full dock)
+            val landscapeDockBg by animateColorAsState(
+                targetValue = if (areCameraControlsVisible) Color(0x88000000) else Color.Transparent,
+                animationSpec = tween(220),
+                label = "landscape_dock_bg"
+            )
             Surface(
                 shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
-                color = Color(0x88000000),
+                color = landscapeDockBg,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
@@ -1854,63 +2011,85 @@ fun CameraScreen(
                         .background(Color.Transparent)
                         .padding(vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = if (areCameraControlsVisible) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.spacedBy(20.dp, Alignment.CenterVertically)
+                    }
                 ) {
-                    // 1. Gallery Recent Photo Shortcut
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(hudPillBg)
-                            .clickable { onNavigateToPhotos() }
-                            .testTag("landscape_gallery_button"),
-                        contentAlignment = Alignment.Center
+                    // 1. Gallery Recent Photo Shortcut (hidden in minimal mode)
+                    AnimatedVisibility(
+                        visible = areCameraControlsVisible,
+                        enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
+                        exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f)
                     ) {
-                        if (lastPhoto?.filePath != null && File(lastPhoto!!.filePath).exists()) {
-                            AsyncImage(
-                                model = File(lastPhoto!!.filePath),
-                                contentDescription = "Recent Photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(hudPillBg)
+                                .resetControlsTimerOnInteraction { recordControlsInteraction() }
+                                .clickable { onNavigateToPhotos() }
+                                .testTag("landscape_gallery_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (lastPhoto?.filePath != null && File(lastPhoto!!.filePath).exists()) {
+                                AsyncImage(
+                                    model = File(lastPhoto!!.filePath),
+                                    contentDescription = "Recent Photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoLibrary,
+                                    contentDescription = "Gallery",
+                                    tint = PrimaryText,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // 2. Camera Flip Button (hidden in minimal mode)
+                    AnimatedVisibility(
+                        visible = areCameraControlsVisible,
+                        enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
+                        exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                recordControlsInteraction()
+                                if (!isRecording && !isVideoPreparing) {
+                                    viewModel.toggleCameraFacing()
+                                }
+                            },
+                            enabled = !isRecording && !isVideoPreparing,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(hudPillBg)
+                                .testTag("landscape_camera_flip_button")
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.PhotoLibrary,
-                                contentDescription = "Gallery",
-                                tint = PrimaryText,
+                                imageVector = Icons.Default.FlipCameraAndroid,
+                                contentDescription = "Flip Camera",
+                                tint = if (isRecording || isVideoPreparing) PrimaryText.copy(alpha = 0.4f) else PrimaryText,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
-                    // 2. Camera Flip Button
-                    IconButton(
-                        onClick = {
-                            if (!isRecording && !isVideoPreparing) {
-                                viewModel.toggleCameraFacing()
-                            }
-                        },
-                        enabled = !isRecording && !isVideoPreparing,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(hudPillBg)
-                            .testTag("landscape_camera_flip_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FlipCameraAndroid,
-                            contentDescription = "Flip Camera",
-                            tint = if (isRecording || isVideoPreparing) PrimaryText.copy(alpha = 0.4f) else PrimaryText,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    // 3. Main Shutter Button
+                    // 3. Main Shutter Button (ALWAYS VISIBLE)
                     if (isRecording) {
                         // Quick Photo Capture while Video Recording
                         Box(
                             modifier = Modifier
                                 .size(52.dp)
+                                .graphicsLayer {
+                                    scaleX = shutterScale
+                                    scaleY = shutterScale
+                                }
                                 .clip(CircleShape)
                                 .background(hudPillActiveBg)
                                 .clickable(enabled = !isCapturing) {
@@ -1966,6 +2145,10 @@ fun CameraScreen(
                         Box(
                             modifier = Modifier
                                 .size(66.dp)
+                                .graphicsLayer {
+                                    scaleX = shutterScale
+                                    scaleY = shutterScale
+                                }
                                 .clip(CircleShape)
                                 .background(Color.Transparent)
                                 .border(2.dp, Color.White.copy(alpha = 0.9f), CircleShape)
@@ -1994,7 +2177,7 @@ fun CameraScreen(
                         }
                     }
 
-                    // 4. Video Recording Button (Minimalist Transparent Glass Circle)
+                    // 4. Video Recording Button (ALWAYS VISIBLE)
                     if (isRecording) {
                         Box(
                             modifier = Modifier
@@ -2037,7 +2220,7 @@ fun CameraScreen(
                         }
                     }
 
-                    // 5. Bottom Action: Pause/Resume if recording, else Exposure Tune Button
+                    // 5. Bottom Action: Pause/Resume ALWAYS visible when recording; Exposure Tune hidden in minimal mode
                     if (isRecording) {
                         IconButton(
                             onClick = {
@@ -2065,33 +2248,99 @@ fun CameraScreen(
                             )
                         }
                     } else {
-                        IconButton(
-                            onClick = { showExposureSlider = !showExposureSlider },
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(if (showExposureSlider) hudPillActiveBg else hudPillBg)
-                                .testTag("landscape_tune_button")
+                        AnimatedVisibility(
+                            visible = areCameraControlsVisible,
+                            enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
+                            exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = "Exposure / Settings",
-                                tint = if (showExposureSlider) HighlightYellow else PrimaryText,
-                                modifier = Modifier.size(19.dp)
-                            )
+                            IconButton(
+                                onClick = {
+                                    recordControlsInteraction()
+                                    showExposureSlider = !showExposureSlider
+                                },
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(if (showExposureSlider) hudPillActiveBg else hudPillBg)
+                                    .testTag("landscape_tune_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Exposure / Settings",
+                                    tint = if (showExposureSlider) HighlightYellow else PrimaryText,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         } else {
-            // 6. Modern Glassmorphism Top Bar & HUD (PORTRAIT)
-            Column(
+            // Always-visible Portrait Recording Indicator (visible in both minimal & expanded modes)
+            if (isRecording && !areCameraControlsVisible) {
+                val infiniteTransition = rememberInfiniteTransition(label = "pulse_portrait_min")
+                val alpha by infiniteTransition.animateFloat(
+                    initialValue = 0.3f,
+                    targetValue = 1.0f,
+                    animationSpec = infiniteRepeatable(tween(500), repeatMode = RepeatMode.Reverse),
+                    label = "recording_pulse_portrait_min"
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AccentRed.copy(alpha = 0.28f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = 12.dp)
+                        .testTag("portrait_recording_indicator")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(AccentRed.copy(alpha = alpha))
+                        )
+                        val mins = recordingDurationSec / 60
+                        val secs = recordingDurationSec % 60
+                        Text(
+                            text = String.format(Locale.US, "REC %02d:%02d", mins, secs),
+                            color = PrimaryText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isRecordingPaused) {
+                            Text(
+                                text = "[PAUSED]",
+                                color = HighlightYellow,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 6. Modern Glassmorphism Top Bar & HUD (PORTRAIT — hidden in minimal mode, revealed on double-tap)
+            AnimatedVisibility(
+                visible = areCameraControlsVisible,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .background(Color.Transparent)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(top = 8.dp, bottom = 4.dp)
+                    .resetControlsTimerOnInteraction { recordControlsInteraction() }
             ) {
                 // Top Controls Toolbar: 3 Tiny Floating Glass Pills (8dp margin, 20dp icons, 4dp blur, 10% opacity)
                 Row(
@@ -2464,7 +2713,8 @@ fun CameraScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = AccentRed.copy(alpha = 0.25f)
+                            color = AccentRed.copy(alpha = 0.25f),
+                            modifier = Modifier.testTag("portrait_recording_indicator")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -2678,17 +2928,30 @@ fun CameraScreen(
                     }
                 }
             }
+            }
 
-            // 7. Sleek Tiny-Size Bottom Half Controls Container (PORTRAIT)
+            // 7. Sleek Bottom Controls Container (PORTRAIT — Minimal: Shutter + Record only; Expanded: full controls)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 4.dp),
+                    .padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Always-visible Responsive Highway Functions Bar (Side, Lane, Activity, Chainage, Custom Comments)
+                // Secondary Bottom Controls: Highway Functions, Zoom Bar, PHOTO/VIDEO Switcher (hidden in minimal mode)
+                AnimatedVisibility(
+                    visible = areCameraControlsVisible,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 }
+                ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .resetControlsTimerOnInteraction { recordControlsInteraction() },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                // Responsive Highway Functions Bar (Side, Lane, Activity, Chainage, Custom Comments)
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3026,13 +3289,19 @@ fun CameraScreen(
                         }
                     }
                 }
+                }
+                }
 
-                // Tiny Sleek Shutter Bar (Gallery Thumbnail, Center Shutter, GPS Location Preset)
+                // Capture Bar (Minimal: Photo Shutter + Video Record only; Expanded: Gallery + Shutter + Video Record + GPS)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = if (isRecording || areCameraControlsVisible) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.Center
+                    },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isRecording) {
@@ -3151,107 +3420,172 @@ fun CameraScreen(
                             }
                         }
                     } else {
-                        // Normal Shutter Bar
-                        // Recent Thumbnail / Gallery Button (20dp icon, 4dp blur, 10% opacity)
-                        FloatingGlassCard(
-                            shape = RoundedCornerShape(12.dp),
-                            backgroundColor = Color(0x1A101726),
-                            borderColor = Color(0x35FFFFFF),
-                            borderWidth = 0.6.dp,
-                            onClick = { onNavigateToPhotos() },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .graphicsLayer { rotationZ = -animatedRotation }
-                                .testTag("recent_thumbnail_button")
+                        // Normal Shutter Bar: Minimal shows Photo Shutter + Video Record; Expanded reveals Gallery & GPS
+                        AnimatedVisibility(
+                            visible = areCameraControlsVisible,
+                            enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
+                            exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f)
                         ) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                if (lastPhoto?.filePath != null && File(lastPhoto!!.filePath).exists()) {
-                                    AsyncImage(
-                                        model = File(lastPhoto!!.filePath),
-                                        contentDescription = "Recent Photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
+                            FloatingGlassCard(
+                                shape = RoundedCornerShape(12.dp),
+                                backgroundColor = Color(0x1A101726),
+                                borderColor = Color(0x35FFFFFF),
+                                borderWidth = 0.6.dp,
+                                onClick = {
+                                    recordControlsInteraction()
+                                    onNavigateToPhotos()
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .graphicsLayer { rotationZ = -animatedRotation }
+                                    .testTag("recent_thumbnail_button")
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    if (lastPhoto?.filePath != null && File(lastPhoto!!.filePath).exists()) {
+                                        AsyncImage(
+                                            model = File(lastPhoto!!.filePath),
+                                            contentDescription = "Recent Photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.PhotoLibrary,
+                                            contentDescription = "Gallery",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Essential Capture Cluster: Photo Shutter + Video Record (ALWAYS VISIBLE)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            // Photo Shutter Button (captures immediately in minimal mode; respects mode switcher when expanded)
+                            val showPhotoPrimary = !areCameraControlsVisible || captureMode == CaptureMode.PHOTO
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .graphicsLayer {
+                                        scaleX = shutterScale
+                                        scaleY = shutterScale
+                                    }
+                                    .clip(CircleShape)
+                                    .border(2.dp, Color.White, CircleShape)
+                                    .padding(4.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (showPhotoPrimary) {
+                                            if (isCapturing) AccentRed else Color.White
+                                        } else {
+                                            AccentRed
+                                        }
                                     )
+                                    .clickable(enabled = (!isCapturing && !isCountingDown) || !showPhotoPrimary) {
+                                        if (showPhotoPrimary) {
+                                            if (captureMode != CaptureMode.PHOTO) {
+                                                viewModel.setCaptureMode(CaptureMode.PHOTO)
+                                            }
+                                            triggerPhotoCapture()
+                                        } else {
+                                            toggleVideoRecording()
+                                        }
+                                    }
+                                    .testTag("shutter_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (showPhotoPrimary) {
+                                    if (isCapturing) {
+                                        CircularProgressIndicator(
+                                            color = PrimaryBackground,
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.5.dp
+                                        )
+                                    } else {
+                                        CameraApertureIcon(
+                                            tint = Color(0xFF101726),
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .graphicsLayer { rotationZ = -animatedRotation }
+                                        )
+                                    }
                                 } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(DeepRed)
+                                    )
+                                }
+                            }
+
+                            // Dedicated Video Record Button (ALWAYS accessible in both minimal & expanded modes)
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (captureMode == CaptureMode.VIDEO) {
+                                            AccentRed.copy(alpha = 0.28f)
+                                        } else {
+                                            Color(0x99080B12)
+                                        }
+                                    )
+                                    .border(
+                                        width = 1.4.dp,
+                                        color = if (captureMode == CaptureMode.VIDEO) AccentRed else Color.White.copy(alpha = 0.55f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable(enabled = !isVideoPreparing) {
+                                        if (captureMode != CaptureMode.VIDEO) {
+                                            viewModel.setCaptureMode(CaptureMode.VIDEO)
+                                        }
+                                        toggleVideoRecording()
+                                    }
+                                    .testTag("portrait_video_record_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(AccentRed)
+                                )
+                            }
+                        }
+
+                        // GPS Location Simulator / Target Preset Button (hidden in minimal mode)
+                        AnimatedVisibility(
+                            visible = areCameraControlsVisible,
+                            enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
+                            exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f)
+                        ) {
+                            FloatingGlassCard(
+                                shape = CircleShape,
+                                backgroundColor = Color(0x1A101726),
+                                borderColor = Color(0x35FFFFFF),
+                                borderWidth = 0.6.dp,
+                                onClick = {
+                                    recordControlsInteraction()
+                                    showSimDialog = true
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .graphicsLayer { rotationZ = -animatedRotation }
+                                    .testTag("gps_sim_button")
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Default.PhotoLibrary,
-                                        contentDescription = "Gallery",
-                                        tint = Color.White,
+                                        imageVector = Icons.Default.GpsFixed,
+                                        contentDescription = "Simulate Location",
+                                        tint = HighlightYellow,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                            }
-                        }
-
-                        // Triple-Ring Aperture Shutter Button (20dp icon inside 64dp button)
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, Color.White, CircleShape)
-                                .padding(4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (captureMode == CaptureMode.PHOTO) {
-                                        if (isCapturing) AccentRed else Color.White
-                                    } else {
-                                        AccentRed
-                                    }
-                                )
-                                .clickable(enabled = (!isCapturing && !isCountingDown) || captureMode == CaptureMode.VIDEO) {
-                                    if (captureMode == CaptureMode.PHOTO) {
-                                        triggerPhotoCapture()
-                                    } else {
-                                        toggleVideoRecording()
-                                    }
-                                }
-                                .testTag("shutter_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (captureMode == CaptureMode.PHOTO) {
-                                if (isCapturing) {
-                                    CircularProgressIndicator(
-                                        color = PrimaryBackground,
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.5.dp
-                                    )
-                                } else {
-                                    CameraApertureIcon(
-                                        tint = Color(0xFF101726),
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .graphicsLayer { rotationZ = -animatedRotation }
-                                    )
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(DeepRed)
-                                )
-                            }
-                        }
-
-                        // GPS Location Simulator / Target Preset Button (20dp icon, 4dp blur, 10% opacity)
-                        FloatingGlassCard(
-                            shape = CircleShape,
-                            backgroundColor = Color(0x1A101726),
-                            borderColor = Color(0x35FFFFFF),
-                            borderWidth = 0.6.dp,
-                            onClick = { showSimDialog = true },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .graphicsLayer { rotationZ = -animatedRotation }
-                                .testTag("gps_sim_button")
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.GpsFixed,
-                                    contentDescription = "Simulate Location",
-                                    tint = HighlightYellow,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
                         }
                     }
@@ -3270,18 +3604,6 @@ fun CameraScreen(
                     .padding(top = if (isLandscape) 98.dp else 86.dp)
             )
         }
-
-        // Saved KML/KMZ Calibration Auto-Reuse Banner
-        com.example.ui.calibration.SavedCalibrationAutoReuseBanner(
-            notice = savedCalibrationAutoReuseNotice,
-            pendingReviewCount = pendingImportedCalibrationReviews.size,
-            onOpenCalibrationManager = { showFullCalManagerDialog = true },
-            onDismiss = { viewModel.dismissSavedCalibrationNotice() },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = if (isLandscape) 56.dp else 108.dp, start = 12.dp, end = 12.dp)
-        )
 
         // Quick Calibration Switch Dialog (Camera Screen)
         if (showQuickCalSwitchDialog) {

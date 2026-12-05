@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -71,7 +73,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -569,6 +573,11 @@ fun KmzCalibrationDialogContent(
         }
     }
 
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
+    val maxDialogWidth = if (isLandscape) 620.dp else 480.dp
+    val maxDialogHeight = (configuration.screenHeightDp * 0.90f).dp.coerceIn(300.dp, 760.dp)
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -579,26 +588,22 @@ fun KmzCalibrationDialogContent(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 480.dp)
-                .padding(horizontal = 14.dp, vertical = 14.dp)
+                .widthIn(max = maxDialogWidth)
+                .heightIn(max = maxDialogHeight)
+                .padding(horizontal = 10.dp, vertical = 10.dp)
                 .imePadding(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = dialogColors.containerColor,
             border = BorderStroke(1.dp, dialogColors.borderColor),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 680.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp)
-            ) {
-                // Header
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // A. Compact Sticky Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -611,11 +616,12 @@ fun KmzCalibrationDialogContent(
                             imageVector = Icons.Default.Tune,
                             contentDescription = null,
                             tint = c.accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = "KMZ Chainage Calibration",
                             style = MaterialTheme.typography.titleMedium,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = dialogColors.titleColor,
                             maxLines = 1,
@@ -625,38 +631,45 @@ fun KmzCalibrationDialogContent(
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .size(40.dp)
                             .testTag("calibration_close_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close calibration dialog",
-                            tint = dialogColors.textSecondaryColor
+                            tint = dialogColors.textSecondaryColor,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                // Active KMZ/KML Alignment Summary
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = c.secondarySurface,
-                    border = BorderStroke(1.dp, c.subtleSeparator)
+                SmartFadeDivider()
+
+                // Scrollable Main Workflow Body
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    // B. KMZ File & Alignment
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.secondarySurface,
+                        border = BorderStroke(1.dp, c.subtleSeparator)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Route,
@@ -664,10 +677,10 @@ fun KmzCalibrationDialogContent(
                                     tint = c.accent,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = activeRoute?.name ?: "No KMZ/KML Loaded",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = dialogColors.titleColor,
                                         maxLines = 1,
@@ -681,468 +694,561 @@ fun KmzCalibrationDialogContent(
                                     }
                                     Text(
                                         text = subAlignText,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 11.sp,
+                                        color = dialogColors.textSecondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onImportKmzClick,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("calibration_import_kmz_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (activeRoute == null) "Import KMZ" else "Change KMZ",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            if (activeRoute != null && activeRoute.alignments.size > 1) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    activeRoute.alignments.forEach { align ->
+                                        val selected = align.id == effectiveAlignment?.id
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onSelectAlignment(align.id) },
+                                            leadingIcon = if (selected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            } else null,
+                                            label = {
+                                                Text(
+                                                    text = align.name.ifBlank { align.id },
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = c.accent.copy(alpha = 0.18f),
+                                                selectedLabelColor = c.accent,
+                                                selectedLeadingIconColor = c.accent
+                                            ),
+                                            modifier = Modifier.height(30.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isImportingRoute) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        text = routeImportStatus ?: "Loading KMZ/KML...",
+                                        fontSize = 11.sp,
                                         color = dialogColors.textSecondaryColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            TextButton(
-                                onClick = onImportKmzClick,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("calibration_import_kmz_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FolderOpen,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                            if (!routeImportError.isNullOrBlank()) {
                                 Text(
-                                    text = if (activeRoute == null) "Import KMZ" else "Change KMZ",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = routeImportError,
+                                    fontSize = 11.sp,
+                                    color = c.error
                                 )
                             }
                         }
+                    }
 
-                        if (activeRoute != null && activeRoute.alignments.size > 1) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    // Pending Imported KML/KMZ Calibrations Requiring Manual Verification
+                    if (pendingImportedReviews.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pending_imported_calibration_review_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                activeRoute.alignments.forEach { align ->
-                                    val selected = align.id == effectiveAlignment?.id
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = { onSelectAlignment(align.id) },
-                                        label = {
+                                Text(
+                                    text = "Imported Calibrations Need Verification (${pendingImportedReviews.size})",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SmartCalibrationColors.ReferenceOrange
+                                )
+                                pendingImportedReviews.forEach { (pendingCal, outcome) ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = align.name.ifBlank { align.id },
+                                                text = "${pendingCal.displayCode} · ${pendingCal.formattedBoundarySpan}",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
+                                                color = dialogColors.titleColor,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = c.accent.copy(alpha = 0.16f),
-                                            selectedLabelColor = c.accent
-                                        )
-                                    )
-                                }
-                            }
-                        }
-
-                        if (isImportingRoute) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    text = routeImportStatus ?: "Loading KMZ/KML...",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = dialogColors.textSecondaryColor
-                                )
-                            }
-                        }
-                        if (!routeImportError.isNullOrBlank()) {
-                            Text(
-                                text = routeImportError,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.error
-                            )
-                        }
-                    }
-                }
-
-                // Pending Imported KML/KMZ Calibrations Requiring Manual Verification
-                if (pendingImportedReviews.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("pending_imported_calibration_review_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Imported KML/KMZ Calibrations Need Verification (${pendingImportedReviews.size})",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = SmartCalibrationColors.ReferenceOrange
-                            )
-                            pendingImportedReviews.forEach { (pendingCal, outcome) ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${pendingCal.displayCode} | ${pendingCal.formattedBoundarySpan}",
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
-                                            color = dialogColors.titleColor
-                                        )
-                                        Text(
-                                            text = outcome.reason,
-                                            fontSize = 10.5.sp,
-                                            color = dialogColors.textSecondaryColor
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        TextButton(onClick = { onApprovePendingReview(pendingCal) }) {
-                                            Text("Verify", color = SmartCalibrationColors.ActiveGreen, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                            Text(
+                                                text = outcome.reason,
+                                                fontSize = 10.sp,
+                                                color = dialogColors.textSecondaryColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        TextButton(onClick = { onDismissPendingReview(pendingCal.id) }) {
-                                            Text("Ignore", color = dialogColors.textSecondaryColor, fontSize = 11.sp)
+                                        TextButton(
+                                            onClick = { onApprovePendingReview(pendingCal) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+                                        ) {
+                                            Text("Verify", color = SmartCalibrationColors.ActiveGreen, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                        }
+                                        TextButton(
+                                            onClick = { onDismissPendingReview(pendingCal.id) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+                                        ) {
+                                            Text("Ignore", color = dialogColors.textSecondaryColor, fontSize = 11.sp, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // Smart Calibration Suggestion Banner (GPS <= ±5 m & Lateral Offset <= 20 m)
-                SmartCalibrationSuggestionCard(
-                    suggestion = effectiveSuggestion,
-                    onQuickFillSuggestedReference = { suggestedChainageText ->
-                        if (manualRefInput.isBlank()) {
+                    // C. Smart Calibration Suggestion (Compact Strip)
+                    SmartCalibrationSuggestionCard(
+                        suggestion = effectiveSuggestion,
+                        onQuickFillSuggestedReference = { suggestedChainageText ->
                             manualRefInput = suggestedChainageText
                         }
-                    }
-                )
+                    )
 
-                // Current Original KMZ/KML Chainage + Signed Lateral Offset + GPS Capture Button
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = c.secondarySurface,
-                    border = BorderStroke(1.dp, c.subtleSeparator)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    // D. Original KMZ/KML Chainage
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.secondarySurface,
+                        border = BorderStroke(1.dp, c.subtleSeparator)
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text(
-                                    text = "Original KMZ/KML Chainage",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = dialogColors.textSecondaryColor
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = c.accent.copy(alpha = 0.14f)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = effectiveSuggestion.parallelOffset.formattedBadge,
-                                        fontSize = 10.sp,
+                                        text = "Original KMZ/KML Chainage",
+                                        fontSize = 11.sp,
+                                        color = dialogColors.textSecondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = c.accent.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = effectiveSuggestion.parallelOffset.formattedBadge,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.accent,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                                .testTag("calibration_lateral_offset_chip")
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = liveRawKmzChainage?.format() ?: "--+---",
+                                        fontSize = 20.sp,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
-                                        color = c.accent,
-                                        modifier = Modifier
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            .testTag("calibration_lateral_offset_chip")
+                                        color = dialogColors.titleColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.testTag("calibration_original_chainage_text")
+                                    )
+                                    val gpsLine = gpsSnapshotStatus ?: when {
+                                        currentGpsPoint == null -> "Waiting for GPS"
+                                        liveRawKmzChainage == null -> "GPS ±${currentGpsAccuracy.toInt()}m (off alignment)"
+                                        else -> "GPS ±${String.format(Locale.US, "%.1f", currentGpsAccuracy)}m · ${effectiveSuggestion.parallelOffset.formattedPositionLabel}"
+                                    }
+                                    Text(
+                                        text = gpsLine,
+                                        fontSize = 10.5.sp,
+                                        color = dialogColors.textSecondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
-                            Text(
-                                text = liveRawKmzChainage?.format() ?: "--+---",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = dialogColors.titleColor,
-                                modifier = Modifier.testTag("calibration_original_chainage_text")
-                            )
-                            val gpsLine = gpsSnapshotStatus ?: when {
-                                currentGpsPoint == null -> "Waiting for valid GPS location on alignment"
-                                liveRawKmzChainage == null -> "GPS ±${currentGpsAccuracy.toInt()}m (off alignment)"
-                                else -> "GPS ±${String.format(Locale.US, "%.1f", currentGpsAccuracy)}m • ${effectiveSuggestion.parallelOffset.formattedSummary}"
+                            IconButton(
+                                onClick = {
+                                    gpsSnapshotStatus = if (currentGpsPoint != null) {
+                                        "GPS refreshed (±${currentGpsAccuracy.toInt()}m)"
+                                    } else {
+                                        "Requesting live GPS..."
+                                    }
+                                    onCaptureGpsClick()
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("calibration_gps_capture_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MyLocation,
+                                    contentDescription = "Refresh GPS location for reference chainage",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
+                        }
+                    }
+
+                    // E. Verified Reference Chainage
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedTextField(
+                            value = manualRefInput,
+                            onValueChange = { manualRefInput = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("calibration_manual_reference_input"),
+                            label = { Text("Verified Reference Chainage", fontSize = 12.sp) },
+                            placeholder = { Text("e.g. 170+000") },
+                            singleLine = true,
+                            isError = parseError != null && manualRefInput.isNotBlank(),
+                            supportingText = if (parseError != null && manualRefInput.isNotBlank()) {
+                                { Text(parseError, color = c.error, fontSize = 11.sp) }
+                            } else {
+                                {
+                                    val previewStr = if (parsedManualRef != null && liveRawKmzChainage != null && previewOffsetMetres != null) {
+                                        val sign = if (previewOffsetMetres >= 0L) "+$previewOffsetMetres m" else "$previewOffsetMetres m"
+                                        val spanText = if (startChainageInput.isNotBlank() && endChainageInput.isNotBlank()) {
+                                            "$startChainageInput – $endChainageInput"
+                                        } else "±2.5 km"
+                                        "Corrected: ${previewCorrectedChainage?.format()} · Offset $sign · Range $spanText"
+                                    } else {
+                                        "Auto coverage: ±2.5 km (5 km total)"
+                                    }
+                                    Text(
+                                        text = previewStr,
+                                        fontSize = 11.sp,
+                                        color = dialogColors.textSecondaryColor,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("calibration_preview_corrected_chainage_text")
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (canApply) submitCalibration()
+                                }
+                            ),
+                            colors = ctecsBorderlessInputColors(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+
+                    // F. Calibration Actions (Primary + Compact Secondary Utility Strip)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { submitCalibration() },
+                            enabled = canApply,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = c.accent,
+                                contentColor = c.onAccent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 42.dp)
+                                .testTag("calibration_apply_button")
+                        ) {
                             Text(
-                                text = gpsLine,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 11.sp,
-                                color = dialogColors.textSecondaryColor,
+                                text = "Apply Calibration",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(
+
+                        OutlinedButton(
                             onClick = {
-                                gpsSnapshotStatus = if (currentGpsPoint != null) {
-                                    "Refreshed GPS location (±${currentGpsAccuracy.toInt()}m)"
-                                } else {
-                                    "Requesting live GPS location..."
-                                }
-                                onCaptureGpsClick()
+                                manualRefInput = ""
+                                startChainageInput = ""
+                                endChainageInput = ""
+                                manuallyEditedFields = emptySet()
+                                onResetCalibration(effectiveAlignment?.id)
                             },
+                            enabled = activeCalibration != null || effectiveCalibrationList.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            border = BorderStroke(1.dp, dialogColors.borderColor),
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .testTag("calibration_gps_capture_button")
+                                .defaultMinSize(minHeight = 42.dp)
+                                .testTag("calibration_reset_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.MyLocation,
-                                contentDescription = "Refresh GPS location for reference chainage",
-                                tint = c.accent
+                                imageVector = Icons.Default.RestartAlt,
+                                contentDescription = "Reset calibration",
+                                modifier = Modifier.size(15.dp)
                             )
-                        }
-                    }
-                }
-
-                // Manual Reference Chainage Input (Auto-Filled ±2.5 KM = 5 KM Coverage, Manually Editable)
-                OutlinedTextField(
-                    value = manualRefInput,
-                    onValueChange = { manualRefInput = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("calibration_manual_reference_input"),
-                    label = { Text("Verified Reference Chainage") },
-                    placeholder = { Text("e.g. 170+000") },
-                    singleLine = true,
-                    isError = parseError != null && manualRefInput.isNotBlank(),
-                    supportingText = if (parseError != null && manualRefInput.isNotBlank()) {
-                        { Text(parseError, color = c.error) }
-                    } else {
-                        {
-                            val previewStr = if (parsedManualRef != null && liveRawKmzChainage != null && previewOffsetMetres != null) {
-                                val sign = if (previewOffsetMetres >= 0L) "+$previewOffsetMetres m" else "$previewOffsetMetres m"
-                                val spanText = if (startChainageInput.isNotBlank() && endChainageInput.isNotBlank()) {
-                                    "$startChainageInput – $endChainageInput"
-                                } else "±2.5 km (5 km total)"
-                                "Preview Corrected: ${previewCorrectedChainage?.format()} (Offset $sign • $spanText)"
-                            } else {
-                                "Auto-generates ±2,500 m (2.5 km before & after = 5 km total coverage)"
-                            }
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = previewStr,
-                                color = dialogColors.textSecondaryColor,
-                                modifier = Modifier.testTag("calibration_preview_corrected_chainage_text")
+                                text = "Reset",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (canApply) submitCalibration()
+                    }
+
+                    // Compact Secondary Actions: Row 1 (Edit Fields + Force Refresh), Row 2 (Save KML/KMZ + Export)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { showAdvancedAutoFields = !showAdvancedAutoFields },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (showAdvancedAutoFields || isManuallyAdjusted) c.accent.copy(alpha = 0.6f) else dialogColors.borderColor
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("calibration_toggle_editable_fields_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (showAdvancedAutoFields) "Hide Fields" else "Edit Fields",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                    ),
-                    colors = ctecsBorderlessInputColors(),
-                    shape = RoundedCornerShape(14.dp)
-                )
 
-                // Compact Action Buttons: Apply Calibration + Reset
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { submitCalibration() },
-                        enabled = canApply,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.accent,
-                            contentColor = c.onAccent
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("calibration_apply_button")
-                    ) {
-                        Text(
-                            text = "Apply Calibration",
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        OutlinedButton(
+                            onClick = onForceRefreshAll,
+                            enabled = !smartRefreshStatus.isInProgress,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, dialogColors.borderColor),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("calibration_force_refresh_all_button")
+                        ) {
+                            if (smartRefreshStatus.isInProgress) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Force Refresh",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
 
-                    OutlinedButton(
-                        onClick = {
-                            manualRefInput = ""
-                            startChainageInput = ""
-                            endChainageInput = ""
-                            manuallyEditedFields = emptySet()
-                            onResetCalibration(effectiveAlignment?.id)
-                        },
-                        enabled = activeCalibration != null || effectiveCalibrationList.isNotEmpty(),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, dialogColors.borderColor),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("calibration_reset_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.RestartAlt,
-                            contentDescription = "Reset calibration",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Reset",
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                // Compact Status & Offset Card
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = statusColor.copy(alpha = 0.09f),
-                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.28f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("calibration_status_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    if (activeRoute != null && effectiveCalibrationList.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            OutlinedButton(
+                                onClick = onAppendAllToKmlKmz,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, dialogColors.borderColor),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag("calibration_save_kml_button")
+                            ) {
+                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Save KML/KMZ",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onExportCalibratedRouteClick,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, c.accent.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag("calibration_export_kml_button")
                             ) {
                                 Icon(
-                                    imageVector = when (coverageStatus) {
-                                        KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE -> Icons.Default.CheckCircle
-                                        KmzCalibrationCoverageStatus.NOT_CALIBRATED -> Icons.Default.Tune
-                                        else -> Icons.Default.Warning
-                                    },
-                                    contentDescription = null,
-                                    tint = statusColor,
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = Icons.Default.FileDownload,
+                                    contentDescription = "Export calibrated KML/KMZ file",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(15.dp)
                                 )
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = coverageStatus.shortLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = statusColor,
-                                    modifier = Modifier.testTag("calibration_coverage_status_text")
-                                )
-                            }
-
-                            val offsetLabel = when {
-                                previewOffsetMetres != null ->
-                                    if (previewOffsetMetres >= 0L) "+${previewOffsetMetres} m" else "${previewOffsetMetres} m"
-                                else -> "--"
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = statusColor.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = "Offset $offsetLabel",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = statusColor,
-                                    modifier = Modifier
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag("calibration_offset_text")
+                                    text = "Export",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.accent,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
-
-                        if (activeCalibration != null) {
-                            val distText = liveEval?.distanceFromAnchorMetres?.let { d ->
-                                "${d.roundToLong()} m from Ref ${activeCalibration.manualReferenceChainage.format()}"
-                            } ?: "Ref ${activeCalibration.manualReferenceChainage.format()} (Orig ${activeCalibration.originalKmzChainage.format()})"
-                            Text(
-                                text = distText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = dialogColors.titleColor
-                            )
-                        }
-
-                        Text(
-                            text = liveEval?.statusMessage ?: coverageStatus.detailLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = dialogColors.textSecondaryColor
-                        )
                     }
-                }
 
-                // Auto-Filled Editable Fields Card (Calibration ID, Start/End ±2.5 KM, Verified GPS, Project/Lane)
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = c.secondarySurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isManuallyAdjusted) SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.5f) else c.subtleSeparator
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    // Compact KML/KMZ Append Option & Collapsible Auto-Filled Editable Fields
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.secondarySurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isManuallyAdjusted) SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.5f) else c.subtleSeparator
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = "${calibrationCodeInput.ifBlank { nextAutoCode }} • Range ${startChainageInput.ifBlank { "--" }} – ${endChainageInput.ifBlank { "--" }}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp,
-                                    color = dialogColors.titleColor
+                                Checkbox(
+                                    checked = appendToKmlKmzChecked,
+                                    onCheckedChange = { appendToKmlKmzChecked = it },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("calibration_append_kml_checkbox")
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Append to Project KML/KMZ File",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = dialogColors.titleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${calibrationCodeInput.ifBlank { nextAutoCode }} · Range ${startChainageInput.ifBlank { "--" }} – ${endChainageInput.ifBlank { "--" }}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = dialogColors.textSecondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 if (isManuallyAdjusted) {
                                     Surface(
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = RoundedCornerShape(5.dp),
                                         color = SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.16f)
                                     ) {
                                         Text(
-                                            text = "Manually Adjusted",
+                                            text = "Edited",
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = SmartCalibrationColors.ReferenceOrange,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
                                                 .testTag("calibration_manually_adjusted_badge")
                                         )
                                     }
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isManuallyAdjusted) {
                                     TextButton(
                                         onClick = {
                                             manuallyEditedFields = emptySet()
@@ -1162,300 +1268,318 @@ fun KmzCalibrationDialogContent(
                                             }
                                         },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                        modifier = Modifier.testTag("calibration_reset_to_auto_button")
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 30.dp)
+                                            .testTag("calibration_reset_to_auto_button")
                                     ) {
-                                        Text("Reset to Auto", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                                        Text("Auto", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = c.accent, maxLines = 1, softWrap = false)
                                     }
                                 }
-                                TextButton(
-                                    onClick = { showAdvancedAutoFields = !showAdvancedAutoFields },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    modifier = Modifier.testTag("calibration_toggle_editable_fields_button")
-                                ) {
-                                    Text(
-                                        text = if (showAdvancedAutoFields) "Hide Fields" else "Edit Fields",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = c.accent
-                                    )
-                                }
                             }
-                        }
 
-                        AnimatedVisibility(visible = showAdvancedAutoFields) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            AnimatedVisibility(visible = showAdvancedAutoFields) {
+                                Column(
+                                    modifier = Modifier.padding(top = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = calibrationCodeInput,
+                                            onValueChange = {
+                                                calibrationCodeInput = it
+                                                manuallyEditedFields = manuallyEditedFields + "calibrationCode"
+                                            },
+                                            label = { Text("Calibration ID", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            colors = ctecsBorderlessInputColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(0.9f)
+                                                .testTag("calibration_code_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = laneFieldInput,
+                                            onValueChange = {
+                                                laneFieldInput = it
+                                                manuallyEditedFields = manuallyEditedFields + "laneOrDirection"
+                                            },
+                                            label = { Text("Lane / Direction", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            colors = ctecsBorderlessInputColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1.1f)
+                                                .testTag("calibration_lane_input")
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = startChainageInput,
+                                            onValueChange = {
+                                                startChainageInput = it
+                                                manuallyEditedFields = manuallyEditedFields + "startChainage"
+                                            },
+                                            label = { Text("Start (-2.5 KM)", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            isError = startChError != null || rangeOrderError != null,
+                                            colors = ctecsBorderlessInputColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("calibration_start_chainage_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = endChainageInput,
+                                            onValueChange = {
+                                                endChainageInput = it
+                                                manuallyEditedFields = manuallyEditedFields + "endChainage"
+                                            },
+                                            label = { Text("End (+2.5 KM)", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            isError = endChError != null || rangeOrderError != null,
+                                            colors = ctecsBorderlessInputColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("calibration_end_chainage_input")
+                                        )
+                                    }
+
+                                    if (rangeOrderError != null) {
+                                        Text(text = rangeOrderError, color = c.error, fontSize = 10.5.sp)
+                                    }
+
                                     OutlinedTextField(
-                                        value = calibrationCodeInput,
+                                        value = projectFieldInput,
                                         onValueChange = {
-                                            calibrationCodeInput = it
-                                            manuallyEditedFields = manuallyEditedFields + "calibrationCode"
+                                            projectFieldInput = it
+                                            manuallyEditedFields = manuallyEditedFields + "projectId"
                                         },
-                                        label = { Text("Calibration ID", fontSize = 11.sp) },
+                                        label = { Text("Project / Highway", fontSize = 11.sp) },
                                         singleLine = true,
                                         colors = ctecsBorderlessInputColors(),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(0.9f)
-                                            .testTag("calibration_code_input")
+                                            .fillMaxWidth()
+                                            .testTag("calibration_project_input")
                                     )
-                                    OutlinedTextField(
-                                        value = laneFieldInput,
-                                        onValueChange = {
-                                            laneFieldInput = it
-                                            manuallyEditedFields = manuallyEditedFields + "laneOrDirection"
-                                        },
-                                        label = { Text("Lane / Direction", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        colors = ctecsBorderlessInputColors(),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1.1f)
-                                            .testTag("calibration_lane_input")
-                                    )
-                                }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = startChainageInput,
-                                        onValueChange = {
-                                            startChainageInput = it
-                                            manuallyEditedFields = manuallyEditedFields + "startChainage"
-                                        },
-                                        label = { Text("Start (-2.5 KM)", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        isError = startChError != null || rangeOrderError != null,
-                                        colors = ctecsBorderlessInputColors(),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("calibration_start_chainage_input")
-                                    )
-                                    OutlinedTextField(
-                                        value = endChainageInput,
-                                        onValueChange = {
-                                            endChainageInput = it
-                                            manuallyEditedFields = manuallyEditedFields + "endChainage"
-                                        },
-                                        label = { Text("End (+2.5 KM)", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        isError = endChError != null || rangeOrderError != null,
-                                        colors = ctecsBorderlessInputColors(),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("calibration_end_chainage_input")
-                                    )
-                                }
-
-                                if (rangeOrderError != null) {
-                                    Text(text = rangeOrderError, color = c.error, fontSize = 11.sp)
-                                }
-
-                                OutlinedTextField(
-                                    value = projectFieldInput,
-                                    onValueChange = {
-                                        projectFieldInput = it
-                                        manuallyEditedFields = manuallyEditedFields + "projectId"
-                                    },
-                                    label = { Text("Project / Highway", fontSize = 11.sp) },
-                                    singleLine = true,
-                                    colors = ctecsBorderlessInputColors(),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("calibration_project_input")
-                                )
-
-                                Text(
-                                    text = if (hasVerifiedLiveGps) {
-                                        "Verified GPS Coordinates (±${String.format(Locale.US, "%.1f", currentGpsAccuracy)}m)"
-                                    } else {
-                                        "GPS Coordinates (Unverified / GPS Pending — enter manually if known)"
-                                    },
-                                    fontSize = 10.5.sp,
-                                    color = if (hasVerifiedLiveGps) SmartCalibrationColors.ActiveGreen else c.warning,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = gpsLatInput,
-                                        onValueChange = {
-                                            gpsLatInput = it
-                                            manuallyEditedFields = manuallyEditedFields + "gpsCoordinates"
-                                        },
-                                        label = { Text("Latitude", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        colors = ctecsBorderlessInputColors(),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("calibration_gps_lat_input")
-                                    )
-                                    OutlinedTextField(
-                                        value = gpsLngInput,
-                                        onValueChange = {
-                                            gpsLngInput = it
-                                            manuallyEditedFields = manuallyEditedFields + "gpsCoordinates"
-                                        },
-                                        label = { Text("Longitude", fontSize = 11.sp) },
-                                        singleLine = true,
-                                        colors = ctecsBorderlessInputColors(),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("calibration_gps_lng_input")
-                                    )
-                                }
-                            }
-                        }
-
-                        // Append to Project KML/KMZ toggle
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Checkbox(
-                                    checked = appendToKmlKmzChecked,
-                                    onCheckedChange = { appendToKmlKmzChecked = it },
-                                    modifier = Modifier.testTag("calibration_append_kml_checkbox")
-                                )
-                                Column {
                                     Text(
-                                        text = "Append to Project KML/KMZ File",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = dialogColors.titleColor
-                                    )
-                                    Text(
-                                        text = "Preserves original geometry & auto-reuses on future visits",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = if (hasVerifiedLiveGps) {
+                                            "Verified GPS Coordinates (±${String.format(Locale.US, "%.1f", currentGpsAccuracy)}m)"
+                                        } else {
+                                            "GPS Coordinates (Unverified — enter manually if known)"
+                                        },
                                         fontSize = 10.sp,
-                                        color = dialogColors.textSecondaryColor
+                                        color = if (hasVerifiedLiveGps) SmartCalibrationColors.ActiveGreen else c.warning,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = gpsLatInput,
+                                            onValueChange = {
+                                                gpsLatInput = it
+                                                manuallyEditedFields = manuallyEditedFields + "gpsCoordinates"
+                                            },
+                                            label = { Text("Latitude", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            colors = ctecsBorderlessInputColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("calibration_gps_lat_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = gpsLngInput,
+                                            onValueChange = {
+                                                gpsLngInput = it
+                                                manuallyEditedFields = manuallyEditedFields + "gpsCoordinates"
+                                            },
+                                            label = { Text("Longitude", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            colors = ctecsBorderlessInputColors(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("calibration_gps_lng_input")
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                // KML/KMZ Sync, Export & Force Refresh All Strip
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onForceRefreshAll,
-                        enabled = !smartRefreshStatus.isInProgress,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("calibration_force_refresh_all_button")
-                    ) {
-                        if (smartRefreshStatus.isInProgress) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                    if (smartRefreshStatus.stage != SmartRefreshStage.IDLE) {
+                        val stageColor = when (smartRefreshStatus.stage) {
+                            SmartRefreshStage.COMPLETED -> SmartCalibrationColors.ActiveGreen
+                            SmartRefreshStage.FAILED_RETAINED -> c.error
+                            else -> SmartCalibrationColors.SavedCyan
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Force Refresh", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-
-                    if (activeRoute != null && effectiveCalibrationList.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = onAppendAllToKmlKmz,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("calibration_save_kml_button")
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = stageColor.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Save KML/KMZ", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-
-                        IconButton(
-                            onClick = onExportCalibratedRouteClick,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("calibration_export_kml_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FileDownload,
-                                contentDescription = "Export calibrated KML/KMZ file",
-                                tint = c.accent
+                            Text(
+                                text = smartRefreshStatus.displayLabel,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = stageColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
-                }
 
-                if (smartRefreshStatus.stage != SmartRefreshStage.IDLE) {
-                    val stageColor = when (smartRefreshStatus.stage) {
-                        SmartRefreshStage.COMPLETED -> SmartCalibrationColors.ActiveGreen
-                        SmartRefreshStage.FAILED_RETAINED -> c.error
-                        else -> SmartCalibrationColors.SavedCyan
-                    }
+                    // G. Compact Calibration Status Panel (Zero Overlap)
+                    val resolvedActiveCal = liveEval?.calibration ?: activeCalibration
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = stageColor.copy(alpha = 0.12f),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(12.dp),
+                        color = statusColor.copy(alpha = 0.09f),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("calibration_status_card")
                     ) {
-                        Text(
-                            text = smartRefreshStatus.displayLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = stageColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = when (coverageStatus) {
+                                            KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE -> Icons.Default.CheckCircle
+                                            KmzCalibrationCoverageStatus.NOT_CALIBRATED -> Icons.Default.Tune
+                                            else -> Icons.Default.Warning
+                                        },
+                                        contentDescription = null,
+                                        tint = statusColor,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = coverageStatus.shortLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("calibration_coverage_status_text")
+                                    )
+                                }
+
+                                val offsetLabel = when {
+                                    previewOffsetMetres != null ->
+                                        if (previewOffsetMetres >= 0L) "+${previewOffsetMetres} m" else "${previewOffsetMetres} m"
+                                    else -> "--"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = statusColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "Offset $offsetLabel",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = statusColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            .testTag("calibration_offset_text")
+                                    )
+                                }
+                            }
+
+                            if (resolvedActiveCal != null) {
+                                val distFromRefM = liveEval?.distanceFromAnchorMetres
+                                val coverageRadiusM = resolvedActiveCal.coverageRadiusMetres.takeIf { it.isFinite() && it > 0.0 }
+                                    ?: KmzManualCalibration.DEFAULT_COVERAGE_RADIUS_METRES
+                                val remainingM = distFromRefM?.let { (coverageRadiusM - it).coerceAtLeast(0.0).roundToLong() }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${resolvedActiveCal.displayCode} · Ref ${resolvedActiveCal.manualReferenceChainage.format()}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = dialogColors.titleColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    if (distFromRefM != null && remainingM != null) {
+                                        Text(
+                                            text = "${distFromRefM.roundToLong()} m from ref · ${remainingM} m left",
+                                            fontSize = 11.sp,
+                                            color = dialogColors.textSecondaryColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("calibration_remaining_coverage_text")
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = liveEval?.statusMessage ?: coverageStatus.detailLabel,
+                                fontSize = 10.5.sp,
+                                color = dialogColors.textSecondaryColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+
+                    // H. Animated Centerline & Parallel Offset Map
+                    SmartAnimatedAlignmentTrack(
+                        activeRoute = activeRoute,
+                        effectiveAlignment = effectiveAlignment,
+                        matchResult = matchResult,
+                        currentGpsPoint = currentGpsPoint,
+                        currentGpsAccuracy = currentGpsAccuracy,
+                        speedMps = currentSpeedMps,
+                        calibrations = effectiveCalibrationList,
+                        activeCalibration = resolvedActiveCal
+                    )
+
+                    // 1. Smart Calibration Chainage List (Compact Cards, Smooth Scrolling)
+                    SmartCalibrationChainageListSection(
+                        calibrations = effectiveCalibrationList,
+                        activeRoute = activeRoute,
+                        activeAlignmentId = effectiveAlignment?.id,
+                        currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres
+                            .takeIf { matchResult.confidence != MatchConfidence.NO_MATCH },
+                        activeCalibrationId = resolvedActiveCal?.id,
+                        onEditClick = { cal -> calibrationToEdit = cal },
+                        onDeleteClick = { cal -> calibrationToDelete = cal },
+                        onToggleEnabled = onToggleCalibrationEnabled
+                    )
                 }
-
-                SmartFadeDivider()
-
-                // Smart Animated Alignment Tracking & Parallel Centerline Offset Canvas
-                SmartAnimatedAlignmentTrack(
-                    activeRoute = activeRoute,
-                    effectiveAlignment = effectiveAlignment,
-                    matchResult = matchResult,
-                    currentGpsPoint = currentGpsPoint,
-                    currentGpsAccuracy = currentGpsAccuracy,
-                    speedMps = currentSpeedMps,
-                    calibrations = effectiveCalibrationList,
-                    activeCalibration = liveEval?.calibration ?: activeCalibration
-                )
-
-                SmartFadeDivider()
-
-                // Smart Calibration Chainage List (Scrollable list with Edit, Delete, History, and Status)
-                SmartCalibrationChainageListSection(
-                    calibrations = effectiveCalibrationList,
-                    activeRoute = activeRoute,
-                    activeAlignmentId = effectiveAlignment?.id,
-                    currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres
-                        .takeIf { matchResult.confidence != MatchConfidence.NO_MATCH },
-                    activeCalibrationId = (liveEval?.calibration ?: activeCalibration)?.id,
-                    onEditClick = { cal -> calibrationToEdit = cal },
-                    onDeleteClick = { cal -> calibrationToDelete = cal },
-                    onToggleEnabled = onToggleCalibrationEnabled
-                )
             }
         }
     }
@@ -1512,9 +1636,10 @@ fun SmartCalibrationSuggestionCard(
         KmzCalibrationSuggestionStatus.CONFLICTING_REFERENCE_NEARBY -> c.accent
         KmzCalibrationSuggestionStatus.ALIGNMENT_OR_GPS_UNAVAILABLE -> c.textSecondary
     }
+    val canPrefill = suggestion.isEligible && suggestion.originalKmzChainage != null
 
     Surface(
-        shape = RoundedCornerShape(13.dp),
+        shape = RoundedCornerShape(12.dp),
         color = badgeColor.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.28f)),
         modifier = modifier
@@ -1522,28 +1647,28 @@ fun SmartCalibrationSuggestionCard(
             .testTag("smart_calibration_suggestion_card")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
                         tint = badgeColor,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = "Smart Calibration Suggestion",
-                        style = MaterialTheme.typography.labelMedium,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = c.textPrimary,
                         maxLines = 1,
@@ -1553,13 +1678,22 @@ fun SmartCalibrationSuggestionCard(
 
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = badgeColor.copy(alpha = 0.16f)
+                    color = badgeColor.copy(alpha = 0.16f),
+                    modifier = if (canPrefill) {
+                        Modifier.clickable {
+                            suggestion.originalKmzChainage?.let { onQuickFillSuggestedReference(it.format()) }
+                        }
+                    } else {
+                        Modifier
+                    }
                 ) {
                     Text(
                         text = suggestion.status.badgeLabel,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = badgeColor,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .padding(horizontal = 7.dp, vertical = 2.5.dp)
                             .testTag("smart_calibration_suggestion_badge")
@@ -1567,29 +1701,35 @@ fun SmartCalibrationSuggestionCard(
                 }
             }
 
-            Text(
-                text = suggestion.telemetryLine,
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                color = c.textSecondary,
-                modifier = Modifier.testTag("smart_calibration_suggestion_telemetry")
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = suggestion.guidanceMessage,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.textPrimary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("smart_calibration_suggestion_guidance")
-                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text(
+                        text = suggestion.telemetryLine,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("smart_calibration_suggestion_telemetry")
+                    )
+                    Text(
+                        text = suggestion.guidanceMessage,
+                        fontSize = 10.5.sp,
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("smart_calibration_suggestion_guidance")
+                    )
+                }
 
-                if (suggestion.isEligible && suggestion.originalKmzChainage != null) {
+                if (canPrefill && suggestion.originalKmzChainage != null) {
                     TextButton(
                         onClick = {
                             onQuickFillSuggestedReference(suggestion.originalKmzChainage.format())
@@ -1603,7 +1743,9 @@ fun SmartCalibrationSuggestionCard(
                             text = "Prefill ${suggestion.originalKmzChainage.format()}",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = c.success
+                            color = c.success,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1612,6 +1754,7 @@ fun SmartCalibrationSuggestionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SmartCalibrationChainageListSection(
     calibrations: List<KmzManualCalibration>,
@@ -1625,36 +1768,45 @@ fun SmartCalibrationChainageListSection(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    val sdf = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US) }
+    val sdf = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("smart_calibration_chainage_list_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
+        // List Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "Smart Calibration Chainage List (${calibrations.size})",
-                style = MaterialTheme.typography.titleSmall,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = c.textPrimary,
-                modifier = Modifier.testTag("smart_calibration_list_header")
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("smart_calibration_list_header")
             )
             Text(
-                text = "±2.5 km (5 km total)",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.textSecondary
+                text = "±2.5 km (5 km)",
+                fontSize = 11.sp,
+                color = c.textSecondary,
+                maxLines = 1,
+                softWrap = false
             )
         }
 
         if (calibrations.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = c.secondarySurface,
                 border = BorderStroke(1.dp, c.subtleSeparator),
                 modifier = Modifier
@@ -1663,9 +1815,9 @@ fun SmartCalibrationChainageListSection(
             ) {
                 Text(
                     text = "No manual reference chainages saved yet. Enter a verified site chainage above to calibrate within ±2.5 km (5 km total).",
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.5.sp,
                     color = c.textSecondary,
-                    modifier = Modifier.padding(12.dp)
+                    modifier = Modifier.padding(10.dp)
                 )
             }
         } else {
@@ -1686,12 +1838,13 @@ fun SmartCalibrationChainageListSection(
                     KmzCalibrationRecordStatus.INACTIVE -> c.textSecondary
                     KmzCalibrationRecordStatus.INVALID -> c.error
                 }
+                val totalKmLabel = String.format(Locale.US, "%.1f km", cal.totalCoverageMetres / 1000.0)
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = if (isHighlightedActive) c.success.copy(alpha = 0.08f) else c.secondarySurface,
                     border = BorderStroke(
-                        width = if (isHighlightedActive) 1.5.dp else 1.dp,
+                        width = if (isHighlightedActive) 1.4.dp else 1.dp,
                         color = if (isHighlightedActive) c.success.copy(alpha = 0.55f) else c.subtleSeparator
                     ),
                     modifier = Modifier
@@ -1699,162 +1852,193 @@ fun SmartCalibrationChainageListSection(
                         .testTag("calibration_list_item_${cal.id}")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        // Top Row: Verified Ref Chainage, Offset Badge, Status Badge, Edit & Delete Icons
+                        // Row 1: Prominent Calibration ID + Reference Chainage + Correction Offset
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "${cal.displayCode} • Ref ${cal.manualReferenceChainage.format()}",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        color = c.textPrimary,
-                                        modifier = Modifier.testTag("calibration_item_manual_ref_${cal.id}")
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = c.accent.copy(alpha = 0.15f)
-                                    ) {
-                                        Text(
-                                            text = cal.formattedOffset,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            color = c.accent,
-                                            modifier = Modifier
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                .testTag("calibration_item_offset_${cal.id}")
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = statusBadgeColor.copy(alpha = 0.16f)
-                                    ) {
-                                        Text(
-                                            text = recordStatus.label,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = statusBadgeColor,
-                                            modifier = Modifier
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                .testTag("calibration_item_status_${cal.id}")
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    if (cal.appendedToKmlKmz) {
-                                        Surface(
-                                            shape = RoundedCornerShape(5.dp),
-                                            color = SmartCalibrationColors.SavedCyan.copy(alpha = 0.16f)
-                                        ) {
-                                            Text(
-                                                text = "Saved in KML/KMZ",
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SmartCalibrationColors.SavedCyan,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
-                                            )
-                                        }
-                                    }
-                                    if (cal.isManuallyAdjusted) {
-                                        Surface(
-                                            shape = RoundedCornerShape(5.dp),
-                                            color = SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.16f)
-                                        ) {
-                                            Text(
-                                                text = "Manually Adjusted",
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SmartCalibrationColors.ReferenceOrange,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                            Text(
+                                text = "${cal.displayCode} · Ref ${cal.manualReferenceChainage.format()}",
+                                fontSize = 14.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("calibration_item_manual_ref_${cal.id}")
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = c.accent.copy(alpha = 0.16f)
+                            ) {
                                 Text(
-                                    text = "Original KMZ/KML: ${cal.originalKmzChainage.format()} • Alignment: ${cal.alignmentName.ifBlank { cal.routeFileName.ifBlank { cal.routeId } }}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.textSecondary,
+                                    text = cal.formattedOffset,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    color = c.accent,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("calibration_item_original_kmz_${cal.id}")
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .testTag("calibration_item_offset_${cal.id}")
                                 )
                             }
+                        }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Row 2: Horizontal Status Badges (NEVER vertically wrapped) + Aligned Edit / Delete Actions
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = statusBadgeColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.75.dp, statusBadgeColor.copy(alpha = 0.35f))
+                                ) {
+                                    Text(
+                                        text = recordStatus.label,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusBadgeColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            .testTag("calibration_item_status_${cal.id}")
+                                    )
+                                }
+                                if (cal.appendedToKmlKmz) {
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = SmartCalibrationColors.SavedCyan.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            text = "KML/KMZ",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SmartCalibrationColors.SavedCyan,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (cal.isManuallyAdjusted) {
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = SmartCalibrationColors.ReferenceOrange.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            text = "Edited",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SmartCalibrationColors.ReferenceOrange,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 IconButton(
                                     onClick = { onEditClick(cal) },
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(34.dp)
                                         .testTag("calibration_item_edit_button_${cal.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
                                         contentDescription = "Edit calibration reference ${cal.manualReferenceChainage.format()}",
                                         tint = c.accent,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = { onDeleteClick(cal) },
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(34.dp)
                                         .testTag("calibration_item_delete_button_${cal.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
                                         contentDescription = "Delete calibration reference ${cal.manualReferenceChainage.format()}",
                                         tint = c.error,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
                         }
 
-                        // Metadata Grid: GPS Accuracy, Signed Left/Right Centerline Offset, Coverage, Timestamp
+                        // Row 3: Original KMZ/KML Chainage & Alignment
+                        val alignmentLabel = cal.alignmentName.ifBlank { cal.routeFileName.ifBlank { cal.routeId } }
+                        Text(
+                            text = "Original KMZ/KML: ${cal.originalKmzChainage.format()} · $alignmentLabel",
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("calibration_item_original_kmz_${cal.id}")
+                        )
+
+                        // Row 4: GPS Accuracy, Centerline Offset & Saved Date/Time
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "GPS ${cal.formattedGpsAccuracy} • Centerline ${cal.formattedLateralOffset}",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "GPS ${cal.formattedGpsAccuracy} · Centerline ${cal.formattedLateralOffset}",
+                                fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = c.textPrimary,
-                                modifier = Modifier.testTag("calibration_item_gps_lateral_${cal.id}")
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("calibration_item_gps_lateral_${cal.id}")
                             )
                             Text(
                                 text = sdf.format(Date(cal.updatedAtMs)),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 color = c.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.testTag("calibration_item_datetime_${cal.id}")
                             )
                         }
 
+                        // Row 5: Clean Coverage Range & Enable/Disable Switch
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Range: ${cal.formattedBoundarySpan} (${cal.formattedCoverageRange})",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Range: ${cal.formattedBoundarySpan} ($totalKmLabel)",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
                                 color = c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("calibration_item_coverage_${cal.id}")
@@ -1862,7 +2046,11 @@ fun SmartCalibrationChainageListSection(
                             if (onToggleEnabled != null) {
                                 Switch(
                                     checked = cal.isEnabled,
-                                    onCheckedChange = { enabled -> onToggleEnabled(cal.id, enabled) }
+                                    onCheckedChange = { enabled -> onToggleEnabled(cal.id, enabled) },
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .scale(0.82f)
+                                        .testTag("calibration_item_enable_switch_${cal.id}")
                                 )
                             }
                         }
@@ -1879,13 +2067,14 @@ fun SmartCalibrationChainageListSection(
                                     imageVector = Icons.Default.History,
                                     contentDescription = null,
                                     tint = c.accentSecondary,
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = "History (${cal.editHistory.size}): Prev Ref ${latestHist.previousManualReferenceChainage.format()} (Orig ${latestHist.previousOriginalKmzChainage.format()}, Offset ${latestHist.formattedPreviousOffset})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.5.sp,
-                                    color = c.accentSecondary
+                                    text = "History (${cal.editHistory.size}): Prev ${latestHist.previousManualReferenceChainage.format()} (${latestHist.formattedPreviousOffset})",
+                                    fontSize = 10.sp,
+                                    color = c.accentSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

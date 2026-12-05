@@ -34,6 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
@@ -244,8 +246,22 @@ fun SmartAnimatedAlignmentTrack(
         }
     }
 
+    val orderedCalibrations = remember(alignmentCalibrations) {
+        alignmentCalibrations.sortedBy { it.manualReferenceMetres }
+    }
+    val focusedCalibration = inspectedCalibration ?: activeCalibration
+    val focusedIndex = remember(orderedCalibrations, focusedCalibration?.id) {
+        orderedCalibrations.indexOfFirst { it.id == focusedCalibration?.id }
+    }
+    val previousReferenceCal = if (focusedIndex > 0) orderedCalibrations[focusedIndex - 1] else null
+    val nextReferenceCal = if (focusedIndex in 0 until orderedCalibrations.lastIndex) {
+        orderedCalibrations[focusedIndex + 1]
+    } else if (focusedIndex == -1 && orderedCalibrations.isNotEmpty()) {
+        orderedCalibrations.first()
+    } else null
+
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         color = c.secondarySurface,
         border = BorderStroke(1.dp, c.subtleSeparator),
         modifier = modifier
@@ -255,48 +271,41 @@ fun SmartAnimatedAlignmentTrack(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Top Telemetry & Parallel Centerline Offset Bar
+            // Compact Top Telemetry & Parallel Centerline Offset Header (Zero Truncation)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Timeline,
-                        contentDescription = null,
-                        tint = c.accent,
-                        modifier = Modifier.size(16.dp)
+                Icon(
+                    imageVector = Icons.Default.Timeline,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Centerline & Parallel Offset Map",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Column {
-                        Text(
-                            text = "Animated Centerline & Parallel Offset",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = when {
-                                !hasValidAlignment -> "Load KMZ/KML alignment to view road track"
-                                !hasValidGpsOnAlignment -> "Offline geometry loaded • Waiting for on-route GPS"
-                                else -> "${effectiveAlignment?.name ?: activeRoute?.name.orEmpty()} • Tangent ${parallelOffset.localTangentBearingDegrees.roundToLong()}°"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.5.sp,
-                            color = c.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = when {
+                            !hasValidAlignment -> "Load KMZ/KML alignment to view road track"
+                            !hasValidGpsOnAlignment -> "Offline geometry loaded · Waiting for on-route GPS"
+                            else -> "${effectiveAlignment?.name ?: activeRoute?.name.orEmpty()} · Tangent ${parallelOffset.localTangentBearingDegrees.roundToLong()}°"
+                        },
+                        fontSize = 10.sp,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 // Parallel Centerline Offset Badge ("L 4.2 m", "R 6.5 m", "ON LINE", "OUTSIDE")
@@ -311,7 +320,7 @@ fun SmartAnimatedAlignmentTrack(
                     label = "parallel_offset_badge_color"
                 )
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     color = offsetBadgeColor.copy(alpha = 0.15f),
                     border = BorderStroke(1.dp, offsetBadgeColor.copy(alpha = 0.35f))
                 ) {
@@ -319,10 +328,12 @@ fun SmartAnimatedAlignmentTrack(
                         text = parallelOffset.formattedBadge,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         color = offsetBadgeColor,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
                             .testTag("parallel_centerline_offset_badge")
                     )
                 }
@@ -332,9 +343,9 @@ fun SmartAnimatedAlignmentTrack(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(172.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.background.copy(alpha = 0.85f))
+                    .height(156.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.background.copy(alpha = 0.88f))
                     .testTag("smart_animated_alignment_canvas_box")
             ) {
                 if (!hasValidAlignment || cachedGeometry == null) {
@@ -616,8 +627,8 @@ fun SmartAnimatedAlignmentTrack(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(c.surface.copy(alpha = 0.86f))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .background(c.surface.copy(alpha = 0.88f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -625,8 +636,10 @@ fun SmartAnimatedAlignmentTrack(
                             text = "CH ${matchResult.displayChainage}",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             color = c.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.testTag("alignment_track_chainage_text")
                         )
                         val dirText = when (effectiveTravelDir) {
@@ -636,9 +649,11 @@ fun SmartAnimatedAlignmentTrack(
                         }
                         Text(
                             text = dirText,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = c.accent,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.testTag("alignment_track_direction_text")
                         )
                         val gpsUncertaintyText = if (currentGpsPoint == null) {
@@ -650,8 +665,10 @@ fun SmartAnimatedAlignmentTrack(
                         }
                         Text(
                             text = gpsUncertaintyText,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             color = if (matchResult.isUncertain) c.warning else c.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.testTag("alignment_track_gps_uncertainty_text")
                         )
                     }
@@ -664,67 +681,127 @@ fun SmartAnimatedAlignmentTrack(
                     .fillMaxWidth()
                     .testTag("parallel_centerline_offset_detail_row"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = parallelOffset.formattedPositionLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.textSecondary,
-                    modifier = Modifier.testTag("parallel_centerline_position_label")
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("parallel_centerline_position_label")
                 )
                 Text(
-                    text = "Lateral offset: ${parallelOffset.formattedBadge}",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Lateral: ${parallelOffset.formattedBadge}",
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    color = c.textPrimary
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
-            // Selectable Reference Marker Chips for quick inspection
-            if (alignmentCalibrations.isNotEmpty()) {
+            // Previous / Next & Selectable Calibration Reference Strip
+            if (orderedCalibrations.isNotEmpty()) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    alignmentCalibrations.forEach { cal ->
-                        val isSelected = inspectedCalibration?.id == cal.id
-                        val isActive = activeCalibration?.id == cal.id
-                        val chipColor = if (isActive) c.success else c.accent
+                    if (orderedCalibrations.size > 1) {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSelected) chipColor.copy(alpha = 0.22f) else c.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected || isActive) chipColor else c.subtleSeparator
-                            ),
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface,
+                            border = BorderStroke(1.dp, c.subtleSeparator),
                             modifier = Modifier
-                                .clickable {
-                                    inspectedCalibration = if (isSelected) null else cal
+                                .size(28.dp)
+                                .clickable(enabled = previousReferenceCal != null) {
+                                    previousReferenceCal?.let { inspectedCalibration = it }
                                 }
-                                .testTag("alignment_track_marker_chip_${cal.id}")
+                                .testTag("alignment_track_prev_ref_button")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.Place,
-                                    contentDescription = null,
-                                    tint = chipColor,
-                                    modifier = Modifier.size(12.dp)
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Previous calibration reference",
+                                    tint = if (previousReferenceCal != null) c.textPrimary else c.textSecondary.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Text(
-                                    text = "${cal.displayCode} • ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
-                                    fontSize = 10.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = c.textPrimary
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        orderedCalibrations.forEach { cal ->
+                            val isSelected = inspectedCalibration?.id == cal.id
+                            val isActive = activeCalibration?.id == cal.id
+                            val chipColor = if (isActive) c.success else c.accent
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (isSelected) chipColor.copy(alpha = 0.22f) else c.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected || isActive) chipColor else c.subtleSeparator
+                                ),
+                                modifier = Modifier
+                                    .clickable {
+                                        inspectedCalibration = if (isSelected) null else cal
+                                    }
+                                    .testTag("alignment_track_marker_chip_${cal.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Place,
+                                        contentDescription = null,
+                                        tint = chipColor,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "${cal.displayCode} · ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (orderedCalibrations.size > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = c.surface,
+                            border = BorderStroke(1.dp, c.subtleSeparator),
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clickable(enabled = nextReferenceCal != null) {
+                                    nextReferenceCal?.let { inspectedCalibration = it }
+                                }
+                                .testTag("alignment_track_next_ref_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Next calibration reference",
+                                    tint = if (nextReferenceCal != null) c.textPrimary else c.textSecondary.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -735,9 +812,10 @@ fun SmartAnimatedAlignmentTrack(
             // Inspected Reference Marker Details Popup Card
             AnimatedVisibility(visible = inspectedCalibration != null) {
                 inspectedCalibration?.let { inspected ->
-                    val sdf = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US) }
+                    val sdf = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
+                    val inspectedSpanKm = String.format(Locale.US, "%.1f km", inspected.totalCoverageMetres / 1000.0)
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(9.dp),
                         color = c.surface,
                         border = BorderStroke(1.dp, c.accent.copy(alpha = 0.35f)),
                         modifier = Modifier
@@ -745,38 +823,46 @@ fun SmartAnimatedAlignmentTrack(
                             .testTag("inspected_calibration_marker_card")
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${inspected.displayCode} | Ref ${inspected.manualReferenceChainage.format()} • Offset ${inspected.formattedOffset}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = "${inspected.displayCode} · Ref ${inspected.manualReferenceChainage.format()} (${inspected.formattedOffset})",
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
-                                    color = c.accent
+                                    color = c.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Close marker inspection",
                                     tint = c.textSecondary,
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(15.dp)
                                         .clickable { inspectedCalibration = null }
                                 )
                             }
                             Text(
-                                text = "Range: ${inspected.formattedBoundarySpan} (${inspected.formattedCoverageRange}) • Orig KMZ: ${inspected.originalKmzChainage.format()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.textPrimary
+                                text = "Range: ${inspected.formattedBoundarySpan} ($inspectedSpanKm) · Orig: ${inspected.originalKmzChainage.format()}",
+                                fontSize = 10.5.sp,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "GPS ${inspected.formattedGpsAccuracy} • Lateral ${inspected.formattedLateralOffset} • ${sdf.format(Date(inspected.updatedAtMs))}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.textSecondary
+                                text = "GPS ${inspected.formattedGpsAccuracy} · Lateral ${inspected.formattedLateralOffset} · ${sdf.format(Date(inspected.updatedAtMs))}",
+                                fontSize = 10.sp,
+                                color = c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
