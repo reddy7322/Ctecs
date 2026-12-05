@@ -77,6 +77,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -85,6 +86,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CompassCalibration
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
@@ -93,12 +95,14 @@ import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -149,6 +153,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -162,6 +167,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -196,24 +202,34 @@ import com.example.model.DirectionDetectionState
 import com.example.model.GeoPoint
 import com.example.model.HomeScreensaverSettings
 import com.example.model.HudMapMarkerStyle
+import com.example.model.KmzManualCalibration
 import com.example.model.MatchConfidence
 import com.example.model.MiniMapOrientationMode
 import com.example.model.MiniMapStyle
 import com.example.model.RoadSide
 import com.example.model.RouteData
+import com.example.model.SmartCalibrationNavSummary
 import com.example.model.SmartDirectionState
 import com.example.navigation.ActiveChainageNavigationTarget
 import com.example.overlay.MiniMapRenderer
 import com.example.ui.MainViewModel
+import com.example.ui.calibration.SmartCalibrationColors
 import com.example.ui.components.SmartDirectionIndicatorBadge
 import com.example.ui.components.SmartDirectionModePickerMenu
 import com.example.ui.dialogs.ChainageManagementDialog
 import com.example.ui.dialogs.ChainageSourceBadge
 import com.example.ui.dialogs.NavigateToChainageDialog
 import com.example.ui.dialogs.NavigateToChainageQuickButton
+import com.example.ui.map.HomeMiniMapCalibrationEngine
+import com.example.ui.map.HomeMiniMapCalibrationIndicator
+import com.example.ui.map.HomeMiniMapCalibrationSnapshot
+import com.example.ui.map.HomeMiniMapCalibrationStatus
+import com.example.ui.map.HomeMiniMapLiveTelemetryPanel
+import com.example.ui.map.HomeMiniMapMarkerInspectionCard
 import com.example.ui.map.MiniMapHeadingUnavailableBadge
 import com.example.ui.map.MiniMapOfflineCoverageBadge
 import com.example.ui.map.MiniMapViewportMath
+import com.example.ui.map.drawCalibrationCoverageOverlays
 import com.example.ui.map.miniMapNavigationGestures
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.CtecsTheme
@@ -244,6 +260,9 @@ fun HomeScreen(
     val chainageCardRefreshState by viewModel.chainageCardRefreshState.collectAsStateWithLifecycle()
     val smartDirectionState by viewModel.smartDirectionState.collectAsStateWithLifecycle()
     val activeRoute by viewModel.activeRouteData.collectAsStateWithLifecycle()
+    val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
+    val routeCalibrations by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
+    val smartCalibrationNavSummary by viewModel.smartCalibrationNavSummary.collectAsStateWithLifecycle()
     val projectProfile by viewModel.projectProfile.collectAsStateWithLifecycle()
     val compassState by viewModel.compassState.collectAsStateWithLifecycle()
     val mapHeadingState by viewModel.mapHeadingState.collectAsStateWithLifecycle()
@@ -263,6 +282,7 @@ fun HomeScreen(
 
     var showChainageManagementDialog by remember { mutableStateOf(false) }
     var showNavigateToChainageDialog by remember { mutableStateOf(false) }
+    var showExpandedCalibrationMap by remember { mutableStateOf(false) }
     var activeChainageNavTarget by remember { mutableStateOf<ActiveChainageNavigationTarget?>(null) }
     val preferredExternalNavAppId by viewModel.preferredExternalNavAppId.collectAsStateWithLifecycle()
     var isScreensaverVisible by remember { mutableStateOf(false) }
@@ -298,6 +318,7 @@ fun HomeScreen(
 
     val isBlockingScreensaverModal = showChainageManagementDialog ||
         showNavigateToChainageDialog ||
+        showExpandedCalibrationMap ||
         availableUpdate != null ||
         showWhatsNewDialog ||
         interruptedSession != null ||
@@ -616,7 +637,6 @@ fun HomeScreen(
             )
 
             if (showChainageManagementDialog) {
-                val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
                 ChainageManagementDialog(
                     viewModel = viewModel,
                     matchResult = matchResult,
@@ -726,12 +746,75 @@ fun HomeScreen(
                         mapHeadingState = mapHeadingState,
                         viewDistancePreference = miniMapViewDistance,
                         speedMps = locationState.speed,
-                        isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
+                        isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive && !showExpandedCalibrationMap,
+                        matchResult = matchResult,
+                        calibrations = routeCalibrations,
+                        activeCalibration = activeCalibration,
+                        smartCalibrationNavSummary = smartCalibrationNavSummary,
+                        onExpandMapClick = { showExpandedCalibrationMap = true },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             } else {
                 Spacer(modifier = Modifier.weight(1f))
+            }
+
+            if (showExpandedCalibrationMap) {
+                ExpandedHomeCalibrationMapDialog(
+                    location = locationState.point,
+                    gpsAccuracy = locationState.accuracy,
+                    bearing = locationState.bearing,
+                    compassHeading = compassState.azimuthDegrees,
+                    compassHeadingStr = compassState.displayHeading,
+                    routeData = activeRoute,
+                    matchResult = matchResult,
+                    calibrations = routeCalibrations,
+                    activeCalibration = activeCalibration,
+                    smartCalibrationNavSummary = smartCalibrationNavSummary,
+                    mapThemePreference = when (screensaverSettings.miniMapStyle) {
+                        MiniMapStyle.DARK -> "dark"
+                        MiniMapStyle.LIGHT -> "light"
+                        else -> mapThemePreference
+                    },
+                    mapTypePreference = if (screensaverSettings.miniMapStyle == MiniMapStyle.SATELLITE) {
+                        "satellite"
+                    } else {
+                        mapTypePreference
+                    },
+                    onToggleMapTheme = {
+                        val nextStyle = when (screensaverSettings.miniMapStyle) {
+                            MiniMapStyle.DARK -> MiniMapStyle.LIGHT
+                            MiniMapStyle.LIGHT -> MiniMapStyle.STANDARD
+                            else -> MiniMapStyle.DARK
+                        }
+                        viewModel.setHomeMiniMapStyle(nextStyle)
+                    },
+                    onToggleMapType = {
+                        val nextStyle = if (screensaverSettings.miniMapStyle == MiniMapStyle.SATELLITE ||
+                            mapTypePreference == "satellite"
+                        ) {
+                            MiniMapStyle.STANDARD
+                        } else {
+                            MiniMapStyle.SATELLITE
+                        }
+                        viewModel.setHomeMiniMapStyle(nextStyle)
+                    },
+                    onRefreshLocation = { viewModel.refreshLocation() },
+                    sharedZoomLevel = screensaverSettings.miniMapZoomLevel,
+                    sharedRecenterEpoch = screensaverSettings.recenterEpoch,
+                    onSharedZoomIn = { viewModel.zoomInHomeMiniMap() },
+                    onSharedZoomOut = { viewModel.zoomOutHomeMiniMap() },
+                    onSharedRecenter = { viewModel.recenterHomeMiniMap() },
+                    screensaverSettings = screensaverSettings,
+                    mapHeadingState = mapHeadingState,
+                    viewDistancePreference = miniMapViewDistance,
+                    speedMps = locationState.speed,
+                    onOpenCalibrationManager = {
+                        showExpandedCalibrationMap = false
+                        showChainageManagementDialog = true
+                    },
+                    onDismiss = { showExpandedCalibrationMap = false }
+                )
             }
 
             // 5. Prominent Next KM Stone Card
@@ -788,7 +871,6 @@ fun HomeScreen(
             }
 
             if (showNavigateToChainageDialog) {
-                val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
                 val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
                 NavigateToChainageDialog(
                     matchResult = matchResult,
@@ -2658,6 +2740,14 @@ fun InteractiveSmartMap(
     viewDistancePreference: com.example.ui.map.MiniMapViewDistancePreference = com.example.ui.map.MiniMapViewDistancePreference(),
     speedMps: Float? = null,
     isVisible: Boolean = true,
+    matchResult: ChainageMatchResult? = null,
+    calibrations: List<KmzManualCalibration> = emptyList(),
+    activeCalibration: KmzManualCalibration? = null,
+    smartCalibrationNavSummary: SmartCalibrationNavSummary? = null,
+    isExpandedDialogMode: Boolean = false,
+    focusedCalibrationRequest: KmzManualCalibration? = null,
+    focusedCalibrationEpoch: Long = 0L,
+    onExpandMapClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2667,6 +2757,110 @@ fun InteractiveSmartMap(
     val isAppDark = com.example.ui.theme.isAppDarkTheme()
     val isDark = com.example.ui.map.MapThemeConfig.resolveIsDark(mapThemePreference, isAppDark)
     val mapTheme = com.example.ui.map.rememberMapThemeColors(isDark)
+
+    // Precompute saved calibration ±2.5 km alignment geometries once per route/calibrations update
+    val calibrationRangeGeometries = remember(
+        routeData?.id,
+        routeData?.selectedAlignmentId,
+        routeData?.alignments?.size,
+        calibrations
+    ) {
+        HomeMiniMapCalibrationEngine.buildRangeGeometries(
+            routeData = routeData,
+            calibrations = calibrations
+        )
+    }
+    val calibrationSnapshot = remember(
+        routeData?.id,
+        matchResult,
+        location,
+        gpsAccuracy,
+        calibrations,
+        activeCalibration,
+        smartCalibrationNavSummary
+    ) {
+        HomeMiniMapCalibrationEngine.resolveSnapshot(
+            routeData = routeData,
+            matchResult = matchResult,
+            location = location,
+            gpsAccuracy = gpsAccuracy,
+            calibrations = calibrations,
+            activeCalibration = activeCalibration,
+            navSummary = smartCalibrationNavSummary
+        )
+    }
+
+    // Precision-safe smooth animated GPS position along route (animates only when GPS updates)
+    var gpsAnimAnchor by remember { mutableStateOf(location) }
+    LaunchedEffect(location) {
+        val curr = location
+        val prev = gpsAnimAnchor
+        if (curr == null) {
+            gpsAnimAnchor = null
+        } else if (prev == null ||
+            kotlin.math.abs(curr.latitude - prev.latitude) > 0.05 ||
+            kotlin.math.abs(curr.longitude - prev.longitude) > 0.05
+        ) {
+            gpsAnimAnchor = curr
+        }
+    }
+    val targetDeltaLat = if (location != null && gpsAnimAnchor != null) {
+        (location.latitude - gpsAnimAnchor!!.latitude).toFloat()
+    } else 0f
+    val targetDeltaLng = if (location != null && gpsAnimAnchor != null) {
+        (location.longitude - gpsAnimAnchor!!.longitude).toFloat()
+    } else 0f
+    val animDeltaLat by animateFloatAsState(
+        targetValue = targetDeltaLat,
+        animationSpec = tween(durationMillis = if (isVisible) 320 else 0, easing = FastOutSlowInEasing),
+        label = "home_minimap_gps_lat"
+    )
+    val animDeltaLng by animateFloatAsState(
+        targetValue = targetDeltaLng,
+        animationSpec = tween(durationMillis = if (isVisible) 320 else 0, easing = FastOutSlowInEasing),
+        label = "home_minimap_gps_lng"
+    )
+    val animatedVehicleLocation = remember(location, gpsAnimAnchor, animDeltaLat, animDeltaLng) {
+        val anchor = gpsAnimAnchor
+        if (location != null && anchor != null) {
+            GeoPoint(
+                latitude = anchor.latitude + animDeltaLat.toDouble(),
+                longitude = anchor.longitude + animDeltaLng.toDouble()
+            )
+        } else {
+            location
+        }
+    }
+
+    // Event-driven smooth calibration animations (battery-friendly; no continuous loops)
+    val animatedCoverageProgress by animateFloatAsState(
+        targetValue = calibrationSnapshot.coverageProgressFraction,
+        animationSpec = tween(durationMillis = if (isVisible) 280 else 0, easing = FastOutSlowInEasing),
+        label = "home_minimap_cov_progress_anim"
+    )
+    val activeHighlightStrength by animateFloatAsState(
+        targetValue = if (calibrationSnapshot.status == HomeMiniMapCalibrationStatus.ACTIVE) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isVisible) 320 else 0, easing = FastOutSlowInEasing),
+        label = "home_minimap_active_highlight_strength"
+    )
+    val calibrationTransitionPulse = remember { Animatable(0f) }
+    LaunchedEffect(calibrationSnapshot.activeCalibration?.id, calibrationSnapshot.status, isVisible) {
+        if (isVisible && (calibrationSnapshot.status == HomeMiniMapCalibrationStatus.ACTIVE ||
+                calibrationSnapshot.status == HomeMiniMapCalibrationStatus.APPROACHING)
+        ) {
+            calibrationTransitionPulse.snapTo(1f)
+            calibrationTransitionPulse.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing)
+            )
+        } else {
+            calibrationTransitionPulse.snapTo(0f)
+        }
+    }
+
+    var inspectedCalibration by remember(routeData?.id) { mutableStateOf<KmzManualCalibration?>(null) }
+    var isCalibrationTelemetryExpanded by remember { mutableStateOf(false) }
+    val calibrationMarkerHits = remember { mutableListOf<Pair<KmzManualCalibration, Offset>>() }
 
     var previousSmartRangeM by remember(viewDistancePreference.mode) { mutableStateOf<Double?>(null) }
     val resolvedGroundRangeMetres = remember(
@@ -2902,6 +3096,35 @@ fun InteractiveSmartMap(
             }
         }
 
+        fun focusOnCalibrationRange(cal: KmzManualCalibration) {
+            val range = calibrationRangeGeometries.firstOrNull { it.calibration.id == cal.id }
+            val targetPt = range?.referencePoint
+                ?: if (cal.anchorLatitude != null && cal.anchorLongitude != null) {
+                    GeoPoint(cal.anchorLatitude, cal.anchorLongitude)
+                } else {
+                    gpsOrRouteCenter
+                }
+            isFollowingUser = false
+            exploredCenter = targetPt
+            hasUserAdjustedZoom = true
+            continuousZoom = MiniMapViewportMath.computeZoomForGroundRangeMetres(
+                latitude = targetPt.latitude,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                groundRangeMetres = maxOf(cal.totalCoverageMetres * 1.15, 1_200.0)
+            )
+        }
+
+        LaunchedEffect(focusedCalibrationEpoch) {
+            val req = focusedCalibrationRequest
+            if (focusedCalibrationEpoch > 0L && req != null) {
+                inspectedCalibration = req
+                focusOnCalibrationRange(req)
+            }
+        }
+
+        val markerTapRadiusPx = with(density) { 40.dp.toPx() }
+
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -2925,6 +3148,29 @@ fun InteractiveSmartMap(
                     )
                     exploredCenter = nextCenter
                     continuousZoom = nextZoom
+                }
+                .pointerInput(calibrationRangeGeometries, animatedMapRotation, viewportWidthPx, viewportHeightPx) {
+                    detectTapGestures { tapOffset ->
+                        if (calibrationMarkerHits.isEmpty()) return@detectTapGestures
+                        val unrotatedTap = HomeMiniMapCalibrationEngine.unrotateTapOffset(
+                            tapOffset = tapOffset,
+                            pivotX = viewportWidthPx / 2f,
+                            pivotY = viewportHeightPx / 2f,
+                            mapRotationDeg = animatedMapRotation
+                        )
+                        val nearest = calibrationMarkerHits.minByOrNull { (_, pos) ->
+                            (pos - unrotatedTap).getDistance()
+                        }
+                        if (nearest != null && (nearest.second - unrotatedTap).getDistance() <= markerTapRadiusPx) {
+                            inspectedCalibration = if (inspectedCalibration?.id == nearest.first.id) {
+                                null
+                            } else {
+                                nearest.first
+                            }
+                        } else if (inspectedCalibration != null) {
+                            inspectedCalibration = null
+                        }
+                    }
                 }
         ) {
             val _tick = tileUpdate
@@ -2984,7 +3230,7 @@ fun InteractiveSmartMap(
                     )
                 }
 
-                // High-Contrast Highway Route Polylines
+                // High-Contrast Highway Route Polylines (Original KMZ/KML Alignment)
                 if (screensaverSettings.miniMapShowRouteAlignment &&
                     routeData != null &&
                     routeData.alignments.isNotEmpty()
@@ -3021,6 +3267,25 @@ fun InteractiveSmartMap(
                     }
                 }
 
+                // Dynamic Animated Chainage Calibration Coverage Ranges (±2.5 km before & after each reference)
+                if (screensaverSettings.miniMapShowRouteAlignment && calibrationRangeGeometries.isNotEmpty()) {
+                    drawCalibrationCoverageOverlays(
+                        rangeGeometries = calibrationRangeGeometries,
+                        snapshot = calibrationSnapshot,
+                        inspectedCalibrationId = inspectedCalibration?.id,
+                        activeHighlightStrength = activeHighlightStrength,
+                        transitionPulseFraction = calibrationTransitionPulse.value,
+                        animatedCoverageProgress = animatedCoverageProgress,
+                        mapRotationDeg = animatedMapRotation,
+                        isDark = mapTheme.isDark,
+                        isExpandedMode = isExpandedDialogMode,
+                        toScreen = ::toScreen,
+                        outMarkerHits = calibrationMarkerHits
+                    )
+                } else {
+                    calibrationMarkerHits.clear()
+                }
+
                 // Route Chainage Markers
                 if (screensaverSettings.miniMapShowRouteAlignment && routeData != null) {
                     val boundPad = maxOf(w, h) * 0.45f
@@ -3038,8 +3303,9 @@ fun InteractiveSmartMap(
                 }
 
                 // Live GPS Location Marker synchronized with shared marker style & filtered heading
-                if (location != null) {
-                    val userOff = toScreen(location)
+                val renderVehicleGeo = animatedVehicleLocation ?: location
+                if (renderVehicleGeo != null) {
+                    val userOff = toScreen(renderVehicleGeo)
 
                     // GPS Accuracy circle + pulsing halo
                     val accHaloPx = if (gpsAccuracy > 0f) {
@@ -3048,8 +3314,13 @@ fun InteractiveSmartMap(
                     } else {
                         24.dp.toPx()
                     }
+                    val markerAccent = if (calibrationSnapshot.status == HomeMiniMapCalibrationStatus.ACTIVE) {
+                        SmartCalibrationColors.ActiveGreen
+                    } else {
+                        Color(0xFF38BDF8)
+                    }
                     drawCircle(
-                        color = Color(0xFF38BDF8).copy(alpha = 0.16f),
+                        color = markerAccent.copy(alpha = 0.18f),
                         radius = accHaloPx,
                         center = userOff
                     )
@@ -3090,18 +3361,96 @@ fun InteractiveSmartMap(
             }
         }
 
-        // Heading unavailable indicator (shown ONLY when no reliable heading exists yet)
-        if (mapHeadingState?.isDirectionUnavailable == true &&
+        // Top-Left Stacked HUD: Compact Live Calibration Coverage Indicator + Heading Unavailable Badge
+        val showCalibrationIndicator = !isExpandedDialogMode &&
+            (calibrations.isNotEmpty() || (matchResult != null && routeData != null))
+        val showHeadingUnavailable = mapHeadingState?.isDirectionUnavailable == true &&
             effectiveMapBearing == null &&
             location != null &&
             screensaverSettings.miniMapOrientation != MiniMapOrientationMode.NORTH_UP
-        ) {
-            MiniMapHeadingUnavailableBadge(
-                isDark = mapTheme.isDark,
+
+        if (showCalibrationIndicator || showHeadingUnavailable) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(top = 8.dp, start = 10.dp)
-            )
+                    .padding(top = 8.dp, start = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (showCalibrationIndicator) {
+                    HomeMiniMapCalibrationIndicator(
+                        snapshot = calibrationSnapshot,
+                        isDark = mapTheme.isDark,
+                        isDetailsExpanded = isCalibrationTelemetryExpanded,
+                        onToggleDetails = {
+                            isCalibrationTelemetryExpanded = !isCalibrationTelemetryExpanded
+                        },
+                        onInspectCalibration = { targetCal ->
+                            inspectedCalibration = targetCal
+                            isCalibrationTelemetryExpanded = false
+                            focusOnCalibrationRange(targetCal)
+                        }
+                    )
+                }
+                if (showHeadingUnavailable) {
+                    MiniMapHeadingUnavailableBadge(
+                        isDark = mapTheme.isDark
+                    )
+                }
+            }
+        }
+
+        // Expand Map Action Button (compact circular button next to Top-Right Compass)
+        if (!isExpandedDialogMode && onExpandMapClick != null) {
+            Surface(
+                shape = CircleShape,
+                color = controlSurfaceColor,
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 68.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onExpandMapClick)
+                    .testTag("map_expand_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.OpenInFull,
+                        contentDescription = "Expand Calibration Map",
+                        tint = controlIconColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // Inspected Calibration Marker Details Card (when tapping active or saved marker)
+        AnimatedVisibility(
+            visible = inspectedCalibration != null,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = if (isExpandedDialogMode) 12.dp else 52.dp,
+                    end = if (isExpandedDialogMode) 12.dp else 52.dp,
+                    bottom = if (isExpandedDialogMode) 12.dp else 30.dp
+                )
+        ) {
+            inspectedCalibration?.let { inspected ->
+                val distFromVehicle = matchResult?.distanceAlongAlignmentMetres
+                    ?.takeIf { it.isFinite() && matchResult.confidence != MatchConfidence.NO_MATCH }
+                    ?.let { kotlin.math.abs(it - inspected.anchorDistanceAlongMetres) }
+                HomeMiniMapMarkerInspectionCard(
+                    calibration = inspected,
+                    isActive = calibrationSnapshot.activeCalibration?.id == inspected.id,
+                    isApproaching = calibrationSnapshot.approachingCalibration?.id == inspected.id,
+                    distanceFromVehicleMetres = distFromVehicle,
+                    isDark = mapTheme.isDark,
+                    onFocusRange = { focusOnCalibrationRange(inspected) },
+                    onDismiss = { inspectedCalibration = null }
+                )
+            }
         }
 
         // Tile / Satellite Loading Banner
@@ -3495,7 +3844,7 @@ fun InteractiveSmartMap(
             )
         }
 
-        if (isVisible && !isTileLoading && tileResult?.hasMissingTiles == true) {
+        if (isVisible && !isTileLoading && tileResult?.hasMissingTiles == true && inspectedCalibration == null) {
             MiniMapOfflineCoverageBadge(
                 isDark = mapTheme.isDark,
                 hasPartialCoverage = tileResult.hasAnyCoverage,
@@ -3503,6 +3852,323 @@ fun InteractiveSmartMap(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 8.dp)
             )
+        }
+    }
+}
+
+/**
+ * Full-Screen Responsive Expanded Calibration Map Dialog launched from the Home Page Mini-Map.
+ * Displays all saved ±2.5 km calibration ranges along the actual KMZ/KML alignment, live
+ * Original vs Corrected chainage telemetry, moving coverage progress, and quick reference chips.
+ */
+@Composable
+fun ExpandedHomeCalibrationMapDialog(
+    location: GeoPoint?,
+    gpsAccuracy: Float,
+    bearing: Float?,
+    compassHeading: Float,
+    compassHeadingStr: String,
+    routeData: RouteData?,
+    matchResult: ChainageMatchResult,
+    calibrations: List<KmzManualCalibration>,
+    activeCalibration: KmzManualCalibration?,
+    smartCalibrationNavSummary: SmartCalibrationNavSummary,
+    mapThemePreference: String,
+    mapTypePreference: String,
+    onToggleMapTheme: () -> Unit,
+    onToggleMapType: () -> Unit,
+    onRefreshLocation: () -> Unit,
+    sharedZoomLevel: Float?,
+    sharedRecenterEpoch: Long,
+    onSharedZoomIn: () -> Unit,
+    onSharedZoomOut: () -> Unit,
+    onSharedRecenter: () -> Unit,
+    screensaverSettings: HomeScreensaverSettings,
+    mapHeadingState: MapHeadingState?,
+    viewDistancePreference: com.example.ui.map.MiniMapViewDistancePreference,
+    speedMps: Float?,
+    onOpenCalibrationManager: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isDark = com.example.ui.theme.isAppDarkTheme()
+    val c = CtecsTheme.colors
+    val config = LocalConfiguration.current
+    val screenH = config.screenHeightDp.dp
+    val screenW = config.screenWidthDp.dp
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+
+    val snapshot = remember(
+        routeData?.id,
+        matchResult,
+        location,
+        gpsAccuracy,
+        calibrations,
+        activeCalibration,
+        smartCalibrationNavSummary
+    ) {
+        HomeMiniMapCalibrationEngine.resolveSnapshot(
+            routeData = routeData,
+            matchResult = matchResult,
+            location = location,
+            gpsAccuracy = gpsAccuracy,
+            calibrations = calibrations,
+            activeCalibration = activeCalibration,
+            navSummary = smartCalibrationNavSummary
+        )
+    }
+
+    val orderedCals = remember(routeData?.id, calibrations) {
+        calibrations
+            .filter { routeData == null || it.routeId == routeData.id }
+            .distinctBy { it.id }
+            .sortedBy { it.manualReferenceMetres }
+    }
+    var focusedCal by remember { mutableStateOf<KmzManualCalibration?>(null) }
+    var focusEpoch by remember { mutableLongStateOf(0L) }
+
+    val statusColor by animateColorAsState(
+        targetValue = when (snapshot.status) {
+            HomeMiniMapCalibrationStatus.ACTIVE -> SmartCalibrationColors.ActiveGreen
+            HomeMiniMapCalibrationStatus.APPROACHING -> SmartCalibrationColors.UpcomingBlue
+            HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE -> c.textSecondary
+            HomeMiniMapCalibrationStatus.GPS_UNAVAILABLE -> Color(0xFFF59E0B)
+        },
+        animationSpec = tween(220),
+        label = "expanded_map_status_color"
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.subtleSeparator),
+            modifier = Modifier
+                .padding(horizontal = 10.dp, vertical = 14.dp)
+                .fillMaxWidth()
+                .heightIn(min = 320.dp, max = (screenH * 0.92f).coerceAtLeast(360.dp))
+                .then(
+                    if (isLandscape && screenW > 640.dp) Modifier.width(screenW * 0.92f) else Modifier
+                )
+                .testTag("expanded_home_calibration_map_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Sticky Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Calibration Coverage Map",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = statusColor.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = snapshot.statusLabel,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = statusColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (routeData != null) {
+                            Text(
+                                text = "${routeData.fileName.ifBlank { routeData.name }} · ${orderedCals.size} calibration${if (orderedCals.size == 1) "" else "s"}",
+                                fontSize = 10.sp,
+                                color = c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = c.secondarySurface,
+                        border = BorderStroke(1.dp, c.subtleSeparator),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenCalibrationManager)
+                            .testTag("expanded_map_manage_calibrations_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Manage Calibrations",
+                                tint = c.accent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Manage",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("expanded_calibration_map_close")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Expanded Map",
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Expanded Interactive Map Area
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                ) {
+                    InteractiveSmartMap(
+                        location = location,
+                        gpsAccuracy = gpsAccuracy,
+                        bearing = bearing,
+                        compassHeading = compassHeading,
+                        compassHeadingStr = compassHeadingStr,
+                        routeData = routeData,
+                        matchedProjectedPoint = matchResult.projectedPoint,
+                        onRefreshLocation = onRefreshLocation,
+                        mapThemePreference = mapThemePreference,
+                        mapTypePreference = mapTypePreference,
+                        onToggleMapTheme = onToggleMapTheme,
+                        onToggleMapType = onToggleMapType,
+                        sharedZoomLevel = sharedZoomLevel,
+                        sharedRecenterEpoch = sharedRecenterEpoch,
+                        onSharedZoomIn = onSharedZoomIn,
+                        onSharedZoomOut = onSharedZoomOut,
+                        onSharedRecenter = onSharedRecenter,
+                        screensaverSettings = screensaverSettings,
+                        mapHeadingState = mapHeadingState,
+                        viewDistancePreference = viewDistancePreference,
+                        speedMps = speedMps,
+                        isVisible = true,
+                        matchResult = matchResult,
+                        calibrations = calibrations,
+                        activeCalibration = activeCalibration,
+                        smartCalibrationNavSummary = smartCalibrationNavSummary,
+                        isExpandedDialogMode = true,
+                        focusedCalibrationRequest = focusedCal,
+                        focusedCalibrationEpoch = focusEpoch,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Live Chainage Correction Telemetry & Quick Reference Switcher
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HomeMiniMapLiveTelemetryPanel(
+                        snapshot = snapshot,
+                        isDark = isDark,
+                        compact = false,
+                        onInspectCalibration = { target ->
+                            focusedCal = target
+                            focusEpoch += 1L
+                        },
+                        modifier = Modifier.testTag("expanded_map_live_telemetry")
+                    )
+
+                    if (orderedCals.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            orderedCals.forEach { cal ->
+                                val isThisActive = snapshot.activeCalibration?.id == cal.id
+                                val isThisApproaching = snapshot.approachingCalibration?.id == cal.id
+                                val isSelected = focusedCal?.id == cal.id
+                                val chipColor = when {
+                                    !cal.isEnabled -> SmartCalibrationColors.DisabledGrey
+                                    isThisActive -> SmartCalibrationColors.ActiveGreen
+                                    isThisApproaching -> SmartCalibrationColors.UpcomingBlue
+                                    else -> SmartCalibrationColors.SavedCyan
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSelected || isThisActive) chipColor.copy(alpha = 0.18f) else c.secondarySurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected || isThisActive) chipColor else c.subtleSeparator
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            focusedCal = cal
+                                            focusEpoch += 1L
+                                        }
+                                        .testTag("expanded_map_ref_chip_${cal.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(chipColor)
+                                        )
+                                        Text(
+                                            text = "${cal.displayCode} · ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
