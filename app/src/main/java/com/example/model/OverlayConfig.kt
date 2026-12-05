@@ -220,7 +220,8 @@ data class CaptureSnapshot(
     val targetVideoFps: Int = 30,
     val cropMode: CameraCropMode = CameraCropMode.FULL,
     val cameraExifMetadata: Map<String, String> = emptyMap(),
-    val videoElapsedMs: Long? = null
+    val videoElapsedMs: Long? = null,
+    val landscapeFullTargetAspectRatio: Float? = null
 ) {
     val displayChainage: String
         get() = matchResult.displayChainage

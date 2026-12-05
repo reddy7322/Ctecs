@@ -619,7 +619,8 @@ object OverlayRenderer {
         mapInsetRect: RectF?
     ) {
         try {
-            val targetWidthPx = (config.logoSizeDp * 3.2f * scale).toInt().coerceIn(60, (width * 0.45f).toInt())
+            val maxLogoDim = min((width * 0.45f).toInt(), (height * 0.38f).toInt()).coerceAtLeast(60)
+            val targetWidthPx = (config.logoSizeDp * 3.2f * scale).toInt().coerceIn(60, maxLogoDim)
             val processedLogo = LogoProvider.getProcessedLogo(context, config, targetWidthPx) ?: return
 
             val logoWidth = processedLogo.width.toFloat()
@@ -628,7 +629,7 @@ object OverlayRenderer {
             val customMarginX = (config.logoMarginXDp * scale).coerceAtLeast(4f * scale)
             val customMarginY = (config.logoMarginYDp * scale).coerceAtLeast(4f * scale)
 
-            val (posX, posY) = when (config.logoPosition) {
+            val (rawPosX, rawPosY) = when (config.logoPosition) {
                 LogoPosition.TOP_RIGHT -> {
                     Pair(width - padRightPx - customMarginX - logoWidth, padTopPx + customMarginY)
                 }
@@ -659,6 +660,11 @@ object OverlayRenderer {
                     Pair((width - logoWidth) / 2f, (height - logoHeight) / 2f)
                 }
             }
+
+            val maxPosX = (width - padRightPx - logoWidth).coerceAtLeast(padLeftPx)
+            val maxPosY = (height - padBottomPx - logoHeight).coerceAtLeast(padTopPx)
+            val posX = rawPosX.coerceIn(padLeftPx, maxPosX)
+            val posY = rawPosY.coerceIn(padTopPx, maxPosY)
 
             val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 alpha = (config.logoOpacity.coerceIn(0.1f, 1f) * 255).toInt()

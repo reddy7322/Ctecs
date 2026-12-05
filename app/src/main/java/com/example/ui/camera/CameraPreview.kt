@@ -928,17 +928,44 @@ fun CameraPreview(
     // Sync preview aspect ratio to 16:9 whenever Video mode OR active Landscape video recording is running
     // so live preview FOV matches recorded video frames 1:1 without top/bottom chopping.
     val isVideoStreamActive = isVideoMode || isVideoRecording
-    val nativeSensorAspectRatio = remember(isFrontCamera, isVideoStreamActive, useStandaloneUltraWide, cameraBindEpoch) {
-        com.example.camera.CameraResolutionHelper.resolveNativeSensorAspectRatio(
+    val deviceLandscapeFullRatio = remember(context, isLandscape) {
+        com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
+    }
+    val useLandscapeFullWideStream = !isVideoStreamActive &&
+        isLandscape &&
+        cropMode == com.example.model.CameraCropMode.FULL &&
+        deviceLandscapeFullRatio >= 1.50f
+
+    val effectivePreviewAspectRatio = remember(
+        isFrontCamera,
+        isVideoStreamActive,
+        useStandaloneUltraWide,
+        cameraBindEpoch,
+        isLandscape,
+        cropMode,
+        deviceLandscapeFullRatio
+    ) {
+        com.example.camera.CameraResolutionHelper.resolveEffectivePreviewAspectRatio(
             context = context,
             isFrontCamera = isFrontCamera,
             isVideoMode = isVideoStreamActive,
+            isLandscape = isLandscape,
+            cropMode = cropMode,
+            targetLandscapeFullRatio = deviceLandscapeFullRatio,
             cameraInfo = controller.cameraInfo
         )
     }
 
-    var lastAppliedPhotoAspectBucket by remember { mutableStateOf("4:3") }
-    var lastAppliedPreviewAspectKey by remember { mutableStateOf("4:3|false") }
+    var lastAppliedPhotoAspectBucket by remember {
+        mutableStateOf(
+            if (useLandscapeFullWideStream) "landscape_full_${(deviceLandscapeFullRatio * 100f).toInt()}" else "4:3"
+        )
+    }
+    var lastAppliedPreviewAspectKey by remember {
+        mutableStateOf(
+            if (useLandscapeFullWideStream) "landscape_full_${(deviceLandscapeFullRatio * 100f).toInt()}|false" else "4:3|false"
+        )
+    }
 
     LaunchedEffect(
         isFrontCamera,
@@ -946,10 +973,16 @@ fun CameraPreview(
         standaloneUltraWideCameraId,
         logicalWideCameraId,
         isVideoStreamActive,
+        isLandscape,
+        cropMode,
+        deviceLandscapeFullRatio,
         hasCameraPermission
     ) {
         if (!hasCameraPermission) return@LaunchedEffect
-        if (videoManager?.isPreparingOrRecording() == true) return@LaunchedEffect
+        if (videoManager?.isPreparingOrRecording() == true) {
+            lastAppliedPreviewAspectKey = ""
+            return@LaunchedEffect
+        }
         try {
             val photoSensorRatio = com.example.camera.CameraResolutionHelper.resolveNativeSensorAspectRatio(
                 context = context,
@@ -963,21 +996,44 @@ fun CameraPreview(
                 isVideoMode = isVideoStreamActive,
                 cameraInfo = controller.cameraInfo
             )
-            val targetPhotoBucket = if (photoSensorRatio >= 1.55f) "16:9" else "4:3"
-            val targetPreviewKey = "${if (isVideoStreamActive || previewSensorRatio >= 1.55f) "16:9" else "4:3"}|$isVideoStreamActive"
+            val ratioBucketInt = (deviceLandscapeFullRatio * 100f).toInt()
+            val targetPhotoBucket = if (useLandscapeFullWideStream) {
+                "landscape_full_$ratioBucketInt"
+            } else if (photoSensorRatio >= 1.55f) {
+                "16:9"
+            } else {
+                "4:3"
+            }
+            val targetPreviewKey = if (useLandscapeFullWideStream) {
+                "landscape_full_$ratioBucketInt|false"
+            } else {
+                "${if (isVideoStreamActive || previewSensorRatio >= 1.55f) "16:9" else "4:3"}|$isVideoStreamActive"
+            }
             if (lastAppliedPhotoAspectBucket != targetPhotoBucket) {
-                controller.imageCaptureResolutionSelector =
+                controller.imageCaptureResolutionSelector = if (useLandscapeFullWideStream) {
+                    com.example.camera.CameraResolutionHelper.buildLandscapeFullPhotoResolutionSelector(
+                        targetLandscapeRatio = deviceLandscapeFullRatio,
+                        nativeSensorRatio = photoSensorRatio
+                    )
+                } else {
                     com.example.camera.CameraResolutionHelper.buildNativePhotoResolutionSelector(
                         sensorLongShortRatio = photoSensorRatio
                     )
+                }
                 lastAppliedPhotoAspectBucket = targetPhotoBucket
             }
             if (lastAppliedPreviewAspectKey != targetPreviewKey) {
-                controller.previewResolutionSelector =
+                controller.previewResolutionSelector = if (useLandscapeFullWideStream) {
+                    com.example.camera.CameraResolutionHelper.buildLandscapeFullPreviewResolutionSelector(
+                        targetLandscapeRatio = deviceLandscapeFullRatio,
+                        nativeSensorRatio = previewSensorRatio
+                    )
+                } else {
                     com.example.camera.CameraResolutionHelper.buildNativePreviewResolutionSelector(
                         sensorLongShortRatio = previewSensorRatio,
                         isVideoMode = isVideoStreamActive
                     )
+                }
                 lastAppliedPreviewAspectKey = targetPreviewKey
             }
         } catch (e: Exception) {
@@ -990,11 +1046,11 @@ fun CameraPreview(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val totalWidth = constraints.maxWidth.toFloat()
                 val totalHeight = constraints.maxHeight.toFloat()
-                val edgeToEdgeTransform = remember(totalWidth, totalHeight, nativeSensorAspectRatio, cropMode, isLandscape) {
+                val edgeToEdgeTransform = remember(totalWidth, totalHeight, effectivePreviewAspectRatio, cropMode, isLandscape) {
                     com.example.camera.CameraOutputFormatEngine.computeEdgeToEdgePreviewTransform(
                         containerWidth = totalWidth,
                         containerHeight = totalHeight,
-                        sensorLongShortRatio = nativeSensorAspectRatio,
+                        sensorLongShortRatio = effectivePreviewAspectRatio,
                         cropMode = cropMode,
                         isLandscape = isLandscape
                     )
@@ -1190,7 +1246,7 @@ fun CameraPreview(
                 if (cropMode != com.example.model.CameraCropMode.FULL && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
                     CameraCropModeGuideOverlay(
                         cropMode = cropMode,
-                        sensorLongShortRatio = nativeSensorAspectRatio,
+                        sensorLongShortRatio = effectivePreviewAspectRatio,
                         isLandscape = isLandscape,
                         containerWidth = constraints.maxWidth.toFloat(),
                         containerHeight = constraints.maxHeight.toFloat(),

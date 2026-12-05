@@ -87,13 +87,40 @@ object CameraOutputFormatEngine {
         sourceWidth: Int,
         sourceHeight: Int,
         cropMode: CameraCropMode,
-        isLandscape: Boolean
+        isLandscape: Boolean,
+        landscapeFullTargetAspectRatio: Float? = null
     ): CropFrameRect {
         if (sourceWidth <= 0 || sourceHeight <= 0) {
             return CropFrameRect(0, 0, sourceWidth.coerceAtLeast(0), sourceHeight.coerceAtLeast(0), false)
         }
 
         if (cropMode == CameraCropMode.FULL) {
+            val targetWideRatio = landscapeFullTargetAspectRatio
+            if (isLandscape &&
+                sourceWidth > sourceHeight &&
+                targetWideRatio != null &&
+                targetWideRatio.isFinite() &&
+                targetWideRatio >= 1.50f
+            ) {
+                val safeTarget = targetWideRatio.coerceIn(1.50f, 2.35f)
+                val currentRatio = sourceWidth.toFloat() / sourceHeight.toFloat()
+                // Preserve 100% of horizontal FOV (ZERO horizontal cropping):
+                // - If camera already delivered native wide JPEG (e.g. 4000x1800), return untouched.
+                // - If camera HAL fell back to taller full-width stream (e.g. 4000x3000 or 4000x2250),
+                //   preserve full sourceWidth and frame vertically about center to match native Full width.
+                if (currentRatio < safeTarget - 0.02f) {
+                    val rawH = (sourceWidth / safeTarget).roundToInt().coerceIn(2, sourceHeight)
+                    val evenH = (rawH and 1.inv()).coerceAtLeast(2).coerceAtMost(sourceHeight)
+                    val top = ((sourceHeight - evenH) / 2).coerceIn(0, sourceHeight - evenH)
+                    return CropFrameRect(
+                        left = 0,
+                        top = top,
+                        width = sourceWidth,
+                        height = evenH,
+                        isCropped = evenH < sourceHeight
+                    )
+                }
+            }
             return CropFrameRect(
                 left = 0,
                 top = 0,
@@ -189,19 +216,23 @@ object CameraOutputFormatEngine {
     /**
      * Applies [CameraCropMode] to a captured [Bitmap] with zero distortion and zero unnecessary copies.
      *
-     * In [CameraCropMode.FULL], returns [source] immediately without removing a single pixel.
+     * In [CameraCropMode.FULL]:
+     * - In Portrait (or when [landscapeFullTargetAspectRatio] is null), returns [source] immediately.
+     * - In Landscape with [landscapeFullTargetAspectRatio], returns [source] untouched when the camera
+     *   already captured a wide native stream, or preserves 100% horizontal width with centered vertical
+     *   framing when the HAL fell back to a taller 4:3/16:9 stream.
      * Always runs strictly BEFORE overlay/timestamp rendering so metadata & stamps are never clipped.
      */
     fun applyCropModeToBitmap(
         source: Bitmap,
         cropMode: CameraCropMode,
-        isLandscape: Boolean
+        isLandscape: Boolean,
+        landscapeFullTargetAspectRatio: Float? = null
     ): Bitmap {
-        if (cropMode == CameraCropMode.FULL) return source
         val w = source.width
         val h = source.height
         if (w <= 0 || h <= 0) return source
-        val rect = computeCropRectForMode(w, h, cropMode, isLandscape)
+        val rect = computeCropRectForMode(w, h, cropMode, isLandscape, landscapeFullTargetAspectRatio)
         if (!rect.isCropped) return source
         return try {
             Bitmap.createBitmap(source, rect.left, rect.top, rect.width, rect.height)

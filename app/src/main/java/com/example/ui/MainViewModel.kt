@@ -4660,7 +4660,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val captureBitmap = com.example.camera.CameraOutputFormatEngine.applyCropModeToBitmap(
                     source = exposureProcessed,
                     cropMode = snapshot.cropMode,
-                    isLandscape = isLandscapeShot
+                    isLandscape = isLandscapeShot,
+                    landscapeFullTargetAspectRatio = if (isLandscapeShot) snapshot.landscapeFullTargetAspectRatio else null
                 )
                 if (captureBitmap !== exposureProcessed && captureBitmap !== bitmap) {
                     intermediateBitmaps.add(captureBitmap)

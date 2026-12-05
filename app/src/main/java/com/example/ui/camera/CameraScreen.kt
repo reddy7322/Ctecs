@@ -430,13 +430,31 @@ fun CameraScreen(
             try {
                 setEnabledUseCases(LifecycleCameraController.IMAGE_CAPTURE)
                 imageCaptureMode = androidx.camera.core.ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                imageCaptureResolutionSelector =
+                val initialLandscapeFullRatio =
+                    com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
+                val startInLandscapeFull = isLandscape &&
+                    viewModel.captureMode.value != com.example.model.CaptureMode.VIDEO &&
+                    viewModel.cameraSettings.value.cropMode == com.example.model.CameraCropMode.FULL &&
+                    initialLandscapeFullRatio >= 1.50f
+                imageCaptureResolutionSelector = if (startInLandscapeFull) {
+                    com.example.camera.CameraResolutionHelper.buildLandscapeFullPhotoResolutionSelector(
+                        targetLandscapeRatio = initialLandscapeFullRatio,
+                        nativeSensorRatio = 4f / 3f
+                    )
+                } else {
                     com.example.camera.CameraResolutionHelper.buildNativePhotoResolutionSelector(4f / 3f)
-                previewResolutionSelector =
+                }
+                previewResolutionSelector = if (startInLandscapeFull) {
+                    com.example.camera.CameraResolutionHelper.buildLandscapeFullPreviewResolutionSelector(
+                        targetLandscapeRatio = initialLandscapeFullRatio,
+                        nativeSensorRatio = 4f / 3f
+                    )
+                } else {
                     com.example.camera.CameraResolutionHelper.buildNativePreviewResolutionSelector(
                         sensorLongShortRatio = 4f / 3f,
                         isVideoMode = false
                     )
+                }
             } catch (ignored: Exception) {}
         }
     }
@@ -744,7 +762,15 @@ fun CameraScreen(
 
     // Execute immediate ultra-fast shutter capture using an immutable snapshot captured at press time
     fun executeImmediatePhotoCapture() {
-        val shutterSnapshot = viewModel.createCurrentSnapshot()
+        val landscapeFullTargetRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
+            com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
+                .takeIf { it >= 1.50f }
+        } else {
+            null
+        }
+        val shutterSnapshot = viewModel.createCurrentSnapshot().copy(
+            landscapeFullTargetAspectRatio = landscapeFullTargetRatio
+        )
         viewModel.setCapturing(true)
         showQuickCaptureFlash = true
         capturePhoto(
@@ -1860,7 +1886,15 @@ fun CameraScreen(
                                     } catch (ignored: Exception) {}
                                     viewModel.setCapturing(true)
                                     showQuickCaptureFlash = true
-                                    val quickSnapshot = viewModel.createCurrentSnapshot()
+                                    val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
+                                        com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
+                                            .takeIf { it >= 1.50f }
+                                    } else {
+                                        null
+                                    }
+                                    val quickSnapshot = viewModel.createCurrentSnapshot().copy(
+                                        landscapeFullTargetAspectRatio = quickLandscapeFullRatio
+                                    )
                                     capturePhoto(
                                         controller = controller,
                                         context = context,
@@ -2968,7 +3002,15 @@ fun CameraScreen(
                                     } catch (ignored: Exception) {}
                                     viewModel.setCapturing(true)
                                     showQuickCaptureFlash = true
-                                    val quickSnapshot = viewModel.createCurrentSnapshot()
+                                    val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
+                                        com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
+                                            .takeIf { it >= 1.50f }
+                                    } else {
+                                        null
+                                    }
+                                    val quickSnapshot = viewModel.createCurrentSnapshot().copy(
+                                        landscapeFullTargetAspectRatio = quickLandscapeFullRatio
+                                    )
                                     capturePhoto(
                                         controller = controller,
                                         context = context,
