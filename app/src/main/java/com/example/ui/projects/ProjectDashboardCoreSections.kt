@@ -850,7 +850,6 @@ fun ProjectChainageCalibrationSection(
                             activeCalibrationId = activeCalibration?.id,
                             isCalibrationActive = effectivePrimaryActive,
                             primaryCalibrationId = effectivePrimaryId,
-                            conflictingCalibrationIds = matchResult.calibrationConflictIds.toSet(),
                             onSetPrimaryClick = { calId -> viewModel.setPrimaryKmzCalibration(calId) },
                             onEditClick = { cal -> recordBeingEdited = cal },
                             onDeleteClick = { cal -> recordBeingDeleted = cal }

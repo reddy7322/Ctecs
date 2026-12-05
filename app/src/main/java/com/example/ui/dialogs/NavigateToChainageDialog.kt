@@ -218,11 +218,7 @@ fun NavigateToChainageDialog(
     onClearActiveTarget: () -> Unit,
     onFeedbackMessage: (String) -> Unit,
     isDark: Boolean,
-    onDismiss: () -> Unit,
-    calibrations: List<KmzManualCalibration> = emptyList(),
-    isCalibrationActive: Boolean = true,
-    primaryCalibrationId: String? = null,
-    activeProjectId: String? = null
+    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -282,10 +278,6 @@ fun NavigateToChainageDialog(
         activeRoute?.id,
         activeRoute?.selectedAlignmentId,
         activeCalibration,
-        calibrations,
-        isCalibrationActive,
-        primaryCalibrationId,
-        activeProjectId,
         projectRoadSide,
         detectedSideLabel
     ) {
@@ -298,11 +290,7 @@ fun NavigateToChainageDialog(
                 activeRoute = activeRoute,
                 activeCalibration = activeCalibration,
                 projectRoadSide = projectRoadSide,
-                detectedSideOverride = detectedSideLabel,
-                calibrations = calibrations,
-                isCalibrationActive = isCalibrationActive,
-                primaryCalibrationId = primaryCalibrationId,
-                activeProjectId = activeProjectId
+                detectedSideOverride = detectedSideLabel
             )
         }
     }
@@ -310,10 +298,6 @@ fun NavigateToChainageDialog(
     val latestMatch by rememberUpdatedState(matchResult)
     val latestRoute by rememberUpdatedState(activeRoute)
     val latestCalibration by rememberUpdatedState(activeCalibration)
-    val latestCalibrations by rememberUpdatedState(calibrations)
-    val latestCalActive by rememberUpdatedState(isCalibrationActive)
-    val latestPrimaryCalId by rememberUpdatedState(primaryCalibrationId)
-    val latestProjectId by rememberUpdatedState(activeProjectId)
     val latestRoadSide by rememberUpdatedState(projectRoadSide)
     val latestDetectedSide by rememberUpdatedState(detectedSideLabel)
     val latestCalc by rememberUpdatedState(calculation)
@@ -326,11 +310,7 @@ fun NavigateToChainageDialog(
             activeRoute = latestRoute,
             activeCalibration = latestCalibration,
             projectRoadSide = latestRoadSide,
-            detectedSideOverride = latestDetectedSide,
-            calibrations = latestCalibrations,
-            isCalibrationActive = latestCalActive,
-            primaryCalibrationId = latestPrimaryCalId,
-            activeProjectId = latestProjectId
+            detectedSideOverride = latestDetectedSide
         )
     }
 

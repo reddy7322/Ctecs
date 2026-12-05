@@ -125,9 +125,6 @@ class PreferencesManager(context: Context) {
         val KEY_DESCRIPTION = stringPreferencesKey("description")
         val KEY_INSPECTOR = stringPreferencesKey("inspector")
         val KEY_SEPARATOR = stringPreferencesKey("separator")
-        val KEY_PROJECT_ID = stringPreferencesKey("project_id")
-        val KEY_NATURE_OF_WORK = stringPreferencesKey("nature_of_work")
-        val KEY_LANE_CONFIGURATION = stringPreferencesKey("lane_configuration")
         val KEY_DEFINED_PROJECTS = stringPreferencesKey("defined_projects_list")
 
         val KEY_TEMPLATE = stringPreferencesKey("overlay_template")
@@ -907,10 +904,7 @@ class PreferencesManager(context: Context) {
             subActivity = prefs[KEY_SUB_ACTIVITY] ?: "",
             customDescription = prefs[KEY_DESCRIPTION] ?: "",
             inspectorName = prefs[KEY_INSPECTOR] ?: "",
-            separator = prefs[KEY_SEPARATOR] ?: "||",
-            projectId = prefs[KEY_PROJECT_ID] ?: "",
-            natureOfWork = prefs[KEY_NATURE_OF_WORK] ?: "",
-            laneConfiguration = prefs[KEY_LANE_CONFIGURATION] ?: ""
+            separator = prefs[KEY_SEPARATOR] ?: "||"
         )
     }
 
@@ -1104,9 +1098,6 @@ class PreferencesManager(context: Context) {
         prefs[KEY_DESCRIPTION] = profile.customDescription
         prefs[KEY_INSPECTOR] = profile.inspectorName
         prefs[KEY_SEPARATOR] = profile.separator
-        prefs[KEY_PROJECT_ID] = profile.projectId
-        prefs[KEY_NATURE_OF_WORK] = profile.natureOfWork
-        prefs[KEY_LANE_CONFIGURATION] = profile.laneConfiguration
     }
 
     suspend fun updateOverlayConfig(config: OverlayConfig) {
@@ -1214,6 +1205,7 @@ class PreferencesManager(context: Context) {
         prefs[KEY_CUSTOM_TAG] = config.customTag
         prefs[KEY_GPS_ACCURACY_MARGIN_PRESET] = config.gpsAccuracyMarginPreset
         prefs[KEY_SAVE_ORIGINAL_IMAGE] = config.saveOriginalImage
+        prefs[KEY_SAVE_ORIGINAL_AND_STAMPED] = config.saveOriginalImage
         prefs[KEY_TIMESTAMP_MARGIN_MODE] = config.timestampMarginMode
         prefs[KEY_SHOW_INDEX_NUMBER] = config.showIndexNumber
         if (config.customFontPath != null) {
@@ -1296,6 +1288,7 @@ class PreferencesManager(context: Context) {
         prefs[KEY_FRONT_MIRROR] = settings.frontCameraMirror
         prefs[KEY_JPEG_QUALITY] = settings.jpegQuality
         prefs[KEY_SAVE_ORIGINAL_AND_STAMPED] = settings.saveOriginalAndStamped
+        prefs[KEY_SAVE_ORIGINAL_IMAGE] = settings.saveOriginalAndStamped
         prefs[KEY_PRESERVE_EXIF] = settings.preserveExif
         prefs[KEY_VIDEO_QUALITY] = settings.videoQuality.name
         prefs[KEY_VIDEO_FPS] = settings.videoFps
@@ -1763,82 +1756,6 @@ class PreferencesManager(context: Context) {
                 val setVal = (value as? Set<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
                 prefs[stringSetPreferencesKey(keyName)] = setVal
             }
-        }
-    }
-
-    /**
-     * Non-destructive app version upgrade handler (supports Stable and Beta version upgrades).
-     * - Automatically snapshots all existing preferences to `ctecs_pre_update_settings_backup.json`
-     *   before applying any upgrade step.
-     * - Never resets or overwrites existing saved user keys (Camera Timestamp Metadata, calibrations,
-     *   projects, theme, GPS, chat, or general settings).
-     * - If any migration step fails, automatically rolls back to the pre-migration snapshot.
-     */
-    suspend fun runNonDestructiveVersionUpgradeIfNeeded(
-        currentVersionCode: Int = com.example.BuildConfig.VERSION_CODE,
-        currentVersionName: String = com.example.BuildConfig.VERSION_NAME,
-        migrationBlock: ((MutablePreferences) -> Unit)? = null
-    ): Boolean {
-        val lastCodeKey = intPreferencesKey("app_last_migrated_version_code")
-        val lastNameKey = stringPreferencesKey("app_last_migrated_version_name")
-        val currentPrefs = appContext.dataStore.data.first().also { cachedPreferences = it }
-        val prevCode = currentPrefs[lastCodeKey] ?: 0
-        val prevName = currentPrefs[lastNameKey].orEmpty()
-
-        if (prevCode == currentVersionCode && prevName == currentVersionName && migrationBlock == null) {
-            return false
-        }
-
-        val preMigrationSnapshot = readRawPreferencesSnapshot()
-        writePreMigrationBackupFile(preMigrationSnapshot, prevCode, prevName, currentVersionCode, currentVersionName)
-
-        return try {
-            safeEdit { prefs ->
-                migrationBlock?.invoke(prefs)
-                prefs[lastCodeKey] = currentVersionCode
-                prefs[lastNameKey] = currentVersionName
-            }
-            true
-        } catch (_: Throwable) {
-            restoreRawPreferencesSnapshot(preMigrationSnapshot)
-            false
-        }
-    }
-
-    private fun writePreMigrationBackupFile(
-        snapshot: Map<String, Pair<PrefValueType, Any>>,
-        fromVersionCode: Int,
-        fromVersionName: String,
-        toVersionCode: Int,
-        toVersionName: String
-    ) {
-        try {
-            val entriesObj = JSONObject()
-            snapshot.forEach { (key, pair) ->
-                val (type, value) = pair
-                val item = JSONObject()
-                item.put("type", type.name)
-                if (type == PrefValueType.STRING_SET && value is Set<*>) {
-                    val arr = JSONArray()
-                    value.forEach { v -> if (v != null) arr.put(v.toString()) }
-                    item.put("value", arr)
-                } else {
-                    item.put("value", value)
-                }
-                entriesObj.put(key, item)
-            }
-            val root = JSONObject().apply {
-                put("backupTimestampMs", System.currentTimeMillis())
-                put("fromVersionCode", fromVersionCode)
-                put("fromVersionName", fromVersionName)
-                put("toVersionCode", toVersionCode)
-                put("toVersionName", toVersionName)
-                put("entries", entriesObj)
-            }
-            java.io.File(appContext.filesDir, "ctecs_pre_update_settings_backup.json")
-                .writeText(root.toString())
-        } catch (_: Exception) {
-            // Best-effort file snapshot alongside in-memory preMigrationSnapshot rollback
         }
     }
 }

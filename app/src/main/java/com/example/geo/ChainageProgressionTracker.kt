@@ -536,36 +536,6 @@ class ChainageProgressionTracker {
             pendingAutoJumpCount = 0
         }
 
-        val distFromAnchor = rawResult.distanceFromCalibrationAnchorMetres
-        val prevCalStatus = lastCalibrationStatus
-        val currCalStatus = rawResult.calibrationValidationStatus
-        val isBoundaryFlip = (prevCalStatus == com.example.model.KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE.name &&
-            currCalStatus == com.example.model.KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE.name) ||
-            (prevCalStatus == com.example.model.KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE.name &&
-                currCalStatus == com.example.model.KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE.name)
-        if (!rawResult.isUncertain && isBoundaryFlip &&
-            distFromAnchor != null &&
-            abs(distFromAnchor - com.example.model.KmzManualCalibration.DEFAULT_COVERAGE_RADIUS_METRES) <= 2.5 &&
-            prevRawCh != null && lastValidChainage != null && lastProjectedPoint != null && projPt != null
-        ) {
-            val movedDistBoundary = GeoUtils.distanceMetres(projPt, lastProjectedPoint!!)
-            val rawDeltaBoundary = abs(rawUncorrected.metres - prevRawCh.metres)
-            if (movedDistBoundary < 3.5 && rawDeltaBoundary < 4L) {
-                return rawResult.copy(
-                    chainage = lastValidChainage,
-                    rawUncorrectedChainage = prevRawCh,
-                    preciseChainageMillimetres = lastValidPreciseMm ?: lastValidChainage?.totalMillimetres,
-                    detectedSide = effectiveSide,
-                    source = lastChainageSource ?: rawResult.source,
-                    calibrationValidationStatus = prevCalStatus,
-                    manualCalibrationAnchorMetres = lastCalibrationAnchorMetres ?: rawResult.manualCalibrationAnchorMetres,
-                    manualCalibrationOffsetMetres = lastCalibrationOffset ?: rawResult.manualCalibrationOffsetMetres,
-                    lastReliableChainage = lastValidChainage,
-                    travelDirection = confirmedTravelDirection
-                )
-            }
-        }
-
         val prevOffset = lastCalibrationOffset
         val currOffset = rawChainage.metres - rawUncorrected.metres
         val calibrationStatusChanged = lastCalibrationStatus != null &&

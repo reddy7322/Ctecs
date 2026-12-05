@@ -83,10 +83,6 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("SUPABASE_SECRET_KEY")
-  ignoreList.add("SUPABASE_ACCESS_TOKEN")
-  ignoreList.add("SUPABASE_DB_PASSWORD")
-  ignoreList.add("STORE_PASSWORD")
-  ignoreList.add("KEY_PASSWORD")
   ignoreList.add("CTECS_ADMIN_INITIAL_PASSCODE")
 }
 

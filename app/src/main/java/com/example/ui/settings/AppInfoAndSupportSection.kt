@@ -207,7 +207,6 @@ fun AlwaysVisibleAppInfoSection(
     onDownloadAndInstallUpdate: () -> Unit,
     onRequestResetDefaults: () -> Unit,
     onOpenLocationPrivacy: (() -> Unit)? = null,
-    onOpenWhatsNew: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -329,22 +328,6 @@ fun AlwaysVisibleAppInfoSection(
                         color = c.textMuted,
                         fontSize = 11.sp
                     )
-                    if (onOpenWhatsNew != null) {
-                        Text(
-                            text = "•",
-                            color = c.textMuted,
-                            fontSize = 11.sp
-                        )
-                        Text(
-                            text = "What's New",
-                            color = channelColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clickable(onClick = onOpenWhatsNew)
-                                .testTag("app_info_whats_new_btn")
-                        )
-                    }
                     if (onOpenLocationPrivacy != null) {
                         Text(
                             text = "•",

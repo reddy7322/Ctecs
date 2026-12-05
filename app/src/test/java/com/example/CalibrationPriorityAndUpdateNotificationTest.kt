@@ -8,13 +8,10 @@ import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.flow.first
 import com.example.data.CentralizedProjectRepository
 import com.example.geo.KmzCalibrationEngine
 import com.example.model.Chainage
@@ -91,54 +88,36 @@ class CalibrationPriorityAndUpdateNotificationTest {
         val route = buildLinearTestRoute()
         val align = route.alignments.first()
 
-        // First calibration at dist=2,000 m (original 102+000 -> manual 102+150, offset +150 m, covers [0..4,000])
-        val firstCal = KmzCalibrationEngine.createCalibration(
+        // Primary calibration at dist=2,000 m (original 102+000 -> manual 102+150, offset +150 m)
+        val primaryCal = KmzCalibrationEngine.createCalibration(
             routeData = route,
             alignment = align,
             originalKmzMetres = 102_000L,
             manualReferenceMetres = 102_150L,
             anchorDistanceAlongMetres = 2_000.0,
             isPrimary = true,
-            idOverride = "cal-first"
+            idOverride = "cal-primary"
         )
 
-        // Extended calibration at dist=3,600 m (original 103+600 -> manual 103+900, offset +300 m, covers [1,600..5,600])
-        val extendedCal = KmzCalibrationEngine.createCalibration(
+        // Secondary calibration at dist=3,600 m (original 103+600 -> manual 103+900, offset +300 m)
+        val secondaryCal = KmzCalibrationEngine.createCalibration(
             routeData = route,
             alignment = align,
             originalKmzMetres = 103_600L,
             manualReferenceMetres = 103_900L,
             anchorDistanceAlongMetres = 3_600.0,
             isPrimary = false,
-            idOverride = "cal-extended"
+            idOverride = "cal-secondary"
         )
 
         val calMap = linkedMapOf(
-            KmzCalibrationEngine.recordStorageKey(firstCal) to firstCal,
-            KmzCalibrationEngine.recordStorageKey(extendedCal) to extendedCal
+            KmzCalibrationEngine.recordStorageKey(primaryCal) to primaryCal,
+            KmzCalibrationEngine.recordStorageKey(secondaryCal) to secondaryCal
         )
 
-        // At dist=2,300 m (300 m from firstCal at 2,000 m vs 1,300 m from extendedCal at 3,600 m):
-        // Unified Calibration selects firstCal (+150 m) because it is the closest covering reference anchor.
-        val nearFirstAnchor = KmzCalibrationEngine.evaluateAndApply(
-            rawChainage = Chainage(102_300L),
-            distanceAlongAlignmentMetres = 2_300.0,
-            routeData = route,
-            calibrations = calMap,
-            matchedAlignmentId = align.id,
-            matchedAlignmentName = align.name,
-            isCalibrationActive = true,
-            primaryCalibrationId = firstCal.id
-        )
-        assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, nearFirstAnchor.status)
-        assertEquals(150L, nearFirstAnchor.appliedOffsetMetres)
-        assertEquals(102_450L, nearFirstAnchor.outputChainage.metres)
-        assertEquals(firstCal.id, nearFirstAnchor.calibration?.id)
-
-        // At dist=3,500 m (100 m from extendedCal at 3,600 m vs 1,500 m from firstCal at 2,000 m):
-        // Unified Calibration automatically coordinates to extendedCal (+300 m) without primary/secondary bias
-        // and without stacking offsets (+150 m + +300 m).
-        val nearExtendedAnchor = KmzCalibrationEngine.evaluateAndApply(
+        // At dist=3,500 m (closer to secondary 3,600 m than primary 2,000 m, still within primary's ±2,000 m):
+        // Primary (+150 m) MUST strictly win over secondary (+300 m)!
+        val withinPrimary = KmzCalibrationEngine.evaluateAndApply(
             rawChainage = Chainage(103_500L),
             distanceAlongAlignmentMetres = 3_500.0,
             routeData = route,
@@ -146,16 +125,16 @@ class CalibrationPriorityAndUpdateNotificationTest {
             matchedAlignmentId = align.id,
             matchedAlignmentName = align.name,
             isCalibrationActive = true,
-            primaryCalibrationId = firstCal.id
+            primaryCalibrationId = primaryCal.id
         )
-        assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, nearExtendedAnchor.status)
-        assertEquals(300L, nearExtendedAnchor.appliedOffsetMetres)
-        assertEquals(103_800L, nearExtendedAnchor.outputChainage.metres)
-        assertEquals(extendedCal.id, nearExtendedAnchor.calibration?.id)
+        assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, withinPrimary.status)
+        assertEquals(150L, withinPrimary.appliedOffsetMetres)
+        assertEquals(103_650L, withinPrimary.outputChainage.metres)
+        assertEquals(primaryCal.id, withinPrimary.calibration?.id)
 
-        // At dist=4,500 m (outside firstCal's ±2,000 m [0..4,000], inside extendedCal's ±2,000 m [1,600..5,600]):
-        // Extended calibration (+300 m) continues seamlessly!
-        val insideExtendedZone = KmzCalibrationEngine.evaluateAndApply(
+        // At dist=4,500 m (outside primary's ±2,000 m [0..4,000], even though inside secondary's ±2,000 m):
+        // Must NOT silently switch to secondary; must revert to original KMZ chainage cleanly.
+        val outsidePrimary = KmzCalibrationEngine.evaluateAndApply(
             rawChainage = Chainage(104_500L),
             distanceAlongAlignmentMetres = 4_500.0,
             routeData = route,
@@ -163,28 +142,12 @@ class CalibrationPriorityAndUpdateNotificationTest {
             matchedAlignmentId = align.id,
             matchedAlignmentName = align.name,
             isCalibrationActive = true,
-            primaryCalibrationId = firstCal.id
+            primaryCalibrationId = primaryCal.id
         )
-        assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, insideExtendedZone.status)
-        assertEquals(300L, insideExtendedZone.appliedOffsetMetres)
-        assertEquals(104_800L, insideExtendedZone.outputChainage.metres)
-        assertEquals(extendedCal.id, insideExtendedZone.calibration?.id)
-
-        // At dist=6,500 m (outside ALL saved ±2,000 m calibration coverages):
-        // Reverts to original KMZ chainage cleanly without inventing any offset.
-        val outsideAll = KmzCalibrationEngine.evaluateAndApply(
-            rawChainage = Chainage(106_500L),
-            distanceAlongAlignmentMetres = 6_500.0,
-            routeData = route,
-            calibrations = calMap,
-            matchedAlignmentId = align.id,
-            matchedAlignmentName = align.name,
-            isCalibrationActive = true,
-            primaryCalibrationId = firstCal.id
-        )
-        assertEquals(KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE, outsideAll.status)
-        assertEquals(0L, outsideAll.appliedOffsetMetres)
-        assertEquals(106_500L, outsideAll.outputChainage.metres)
+        assertEquals(KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE, outsidePrimary.status)
+        assertEquals(0L, outsidePrimary.appliedOffsetMetres)
+        assertEquals(104_500L, outsidePrimary.outputChainage.metres)
+        assertEquals(primaryCal.id, outsidePrimary.calibration?.id)
     }
 
     @Test
@@ -355,13 +318,13 @@ class CalibrationPriorityAndUpdateNotificationTest {
 
         composeRule.onNodeWithTag("home_chainage_card_calibration_toggle", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertContentDescriptionContains("Active", substring = true)
+            .assertContentDescriptionContains("Active")
             .performClick()
 
         composeRule.waitForIdle()
         assertFalse(calActive)
         composeRule.onNodeWithTag("home_chainage_card_calibration_toggle", useUnmergedTree = true)
-            .assertContentDescriptionContains("Inactive", substring = true)
+            .assertContentDescriptionContains("Inactive")
     }
 
     @Test
@@ -496,254 +459,5 @@ class CalibrationPriorityAndUpdateNotificationTest {
         assertTrue(yaml.contains("betaReleases"))
         assertTrue(yaml.contains("deleteReleaseAsset"))
         assertTrue(yaml.contains("deleteRelease"))
-    }
-
-    @Test
-    fun projectCameraConfigSectionRemovesAllDefaultSectionsWhilePreservingStampVisibilityAndMetadata() {
-        var latestSavedProject: ManagedProject? = null
-        val initialProject = ManagedProject(
-            id = "PRJ-MH",
-            projectCode = "MH",
-            name = "MH",
-            isActive = true,
-            cameraConfig = com.example.model.ProjectCameraConfig(
-                showProjectInfo = true,
-                showChainage = true,
-                defaultWorkType = "MM",
-                defaultRoadSide = "RHS",
-                defaultLane = "I/L",
-                defaultActivity = "DBM",
-                defaultSubActivity = "Layer 1",
-                customDescription = "Site Tag"
-            )
-        )
-
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = "dark") {
-                com.example.ui.projects.ProjectCameraConfigSection(
-                    project = initialProject,
-                    onSave = { updated -> latestSavedProject = updated }
-                )
-            }
-        }
-
-        // Preserved elements must be displayed
-        composeRule.onNodeWithText("Project Stamp Visibility").assertIsDisplayed()
-        composeRule.onNodeWithText("Show Project Info on Photos/Videos").assertIsDisplayed()
-        composeRule.onNodeWithText("Show Chainage Stamp").assertIsDisplayed()
-        composeRule.onNodeWithTag("project_cam_show_info").assertIsDisplayed()
-        composeRule.onNodeWithTag("project_cam_show_chainage").assertIsDisplayed()
-
-        // All 6 removed Default sections must NOT exist in the UI
-        assertTrue(composeRule.onAllNodesWithText("Default Work Type").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Default Road Side").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Default Lane").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Default Activity").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Default Sub-Activity").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Custom Tag / Description").fetchSemanticsNodes().isEmpty())
-
-        // Toggling Show Chainage Stamp auto-saves immediately and preserves all existing underlying config fields
-        composeRule.onNodeWithTag("project_cam_show_chainage").performClick()
-        composeRule.waitForIdle()
-        assertNotNull(latestSavedProject)
-        assertFalse(latestSavedProject!!.cameraConfig.showChainage)
-        assertTrue(latestSavedProject!!.cameraConfig.showProjectInfo)
-        assertEquals("MM", latestSavedProject!!.cameraConfig.defaultWorkType)
-        assertEquals("RHS", latestSavedProject!!.cameraConfig.defaultRoadSide)
-        assertEquals("I/L", latestSavedProject!!.cameraConfig.defaultLane)
-        assertEquals("DBM", latestSavedProject!!.cameraConfig.defaultActivity)
-        assertEquals("Layer 1", latestSavedProject!!.cameraConfig.defaultSubActivity)
-        assertEquals("Site Tag", latestSavedProject!!.cameraConfig.customDescription)
-    }
-
-    @Test
-    fun unifiedCalibrationRemainsActiveWithinRangeSuggestsBoundaryExtensionAndRemovesPrimaryLabels() {
-        val pts = (0..10).map { km ->
-            GeoPoint(28.500000 + km * 0.009, 77.200000, 210.0)
-        }
-        val markers = (0..10).map { km ->
-            val ch = Chainage(166_000L + km * 1_000L)
-            RouteMarker("m-$km", ch.format(), ch, pts[km])
-        }
-        val align = RouteAlignment(
-            id = "align-nh168",
-            name = "NH-168 Mainline",
-            points = pts,
-            direction = "INCREASING"
-        )
-        val route = RouteData(
-            id = "route-nh168",
-            name = "NH-168 Stretch",
-            fileName = "nh168.kmz",
-            markers = markers,
-            alignments = listOf(align),
-            bounds = GeoBounds.fromPoints(pts),
-            selectedAlignmentId = align.id,
-            startChainage = Chainage(166_000L),
-            endChainage = Chainage(176_000L)
-        )
-
-        // Reference calibration at 168+550 (raw 168+500 -> +50 m, anchor=2,500 m, covers 166+550 to 170+550 [500..4,500 m])
-        val cal168 = KmzCalibrationEngine.createCalibration(
-            routeData = route,
-            alignment = align,
-            originalKmzMetres = 168_500L,
-            manualReferenceMetres = 168_550L,
-            anchorDistanceAlongMetres = 2_500.0,
-            idOverride = "cal-168-550"
-        )
-        val calMap1 = mapOf(KmzCalibrationEngine.recordStorageKey(cal168) to cal168)
-
-        // Approaching end of 168+550 range at dist=4,200 m (1,700 m from anchor -> 300 m remaining to 170+550 boundary)
-        val approachingEval = KmzCalibrationEngine.evaluateAndApply(
-            rawChainage = Chainage(170_200L),
-            distanceAlongAlignmentMetres = 4_200.0,
-            routeData = route,
-            calibrations = calMap1,
-            matchedAlignmentId = align.id,
-            matchedAlignmentName = align.name,
-            isCalibrationActive = true
-        )
-        assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, approachingEval.status)
-        assertEquals(170_250L, approachingEval.outputChainage.metres)
-        assertTrue(approachingEval.isApproachingCoverageBoundary)
-        assertEquals(300.0, approachingEval.remainingCoverageMetres ?: -1.0, 0.1)
-        assertEquals("168+250 ↔ 172+250", approachingEval.suggestedNextCoverageRangeText)
-
-        // Smart suggestion engine also flags APPROACHING_COVERAGE_BOUNDARY with remaining distance & suggested next range
-        val matchNearEdge = ChainageMatchResult(
-            chainage = Chainage(170_250L),
-            rawUncorrectedChainage = Chainage(170_200L),
-            distanceAlongAlignmentMetres = 4_200.0,
-            matchedAlignmentId = align.id,
-            matchedAlignmentName = align.name,
-            confidence = MatchConfidence.HIGH,
-            offsetMetres = 2.0,
-            signedLateralOffsetMetres = 2.0,
-            gpsAccuracy = 3.0f,
-            source = ChainageSource.CUSTOM_CORRECTION
-        )
-        val suggestion = KmzCalibrationEngine.evaluateCalibrationSuggestion(
-            routeData = route,
-            matchResult = matchNearEdge,
-            gpsPoint = pts[4],
-            gpsAccuracyMetres = 3.0f,
-            calibrations = calMap1,
-            stableSampleCount = 3,
-            requiredStableSamples = 2
-        )
-        assertEquals( com.example.model.KmzCalibrationSuggestionStatus.APPROACHING_COVERAGE_BOUNDARY, suggestion.status)
-        assertTrue(suggestion.isApproachingBoundary)
-        assertEquals(300.0, suggestion.remainingCoverageMetres ?: -1.0, 0.1)
-        assertTrue(suggestion.guidanceMessage.contains("300 m remaining"))
-
-        // Verify UI uses "Calibration" instead of "Primary Calibration" and hides PRIMARY badges
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = "dark") {
-                androidx.compose.foundation.layout.Column {
-                    com.example.ui.dialogs.PrimaryCalibrationActiveControlCard(
-                        hasSavedCalibration = true,
-                        isPrimaryCalibrationActive = true,
-                        primaryCalibration = cal168,
-                        onToggle = {}
-                    )
-                    com.example.ui.dialogs.SmartCalibrationChainageListSection(
-                        calibrations = listOf(cal168),
-                        activeRoute = route,
-                        activeAlignmentId = align.id,
-                        currentDistanceAlongMetres = 4_200.0,
-                        activeCalibrationId = cal168.id,
-                        isCalibrationActive = true,
-                        onEditClick = {},
-                        onDeleteClick = {}
-                    )
-                }
-            }
-        }
-        composeRule.onNodeWithText("Calibration").assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithText("Primary Calibration").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithTag("calibration_item_primary_badge_${cal168.id}").fetchSemanticsNodes().isEmpty())
-    }
-
-    @Test
-    fun appVersionUpgradePreservesAllSettingsMetadataAndRollsBackOnMigrationFailure() = kotlinx.coroutines.runBlocking {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val prefs = com.example.data.PreferencesManager(context)
-        prefs.resetAllSettings()
-
-        // Configure custom settings and Camera Timestamp Metadata before update
-        prefs.updateProjectProfile(
-            com.example.model.ProjectProfile(
-                projectId = "PRJ-UPGRADE-99",
-                highwayId = "NH-44",
-                packageSection = "PKG-3",
-                workType = "MM",
-                natureOfWork = "Periodic Renewal",
-                laneConfiguration = "6-Lane",
-                roadSide = com.example.model.RoadSide.LHS,
-                lane = "L2",
-                activity = "BC",
-                subActivity = "Wearing Course"
-            )
-        )
-        prefs.updateOverlayConfig(
-            com.example.model.OverlayConfig(
-                showProjectInfo = true,
-                showChainage = true,
-                showTimestampProjectId = true,
-                showTimestampWorkType = true,
-                showTimestampStretchName = true,
-                showTimestampNatureOfWork = true,
-                showCoordinates = false,
-                showAltitude = false
-            )
-        )
-        prefs.updateThemeMode("dark")
-        prefs.updatePrimaryKmzCalibrationActive(true)
-        com.example.data.PreferencesManager.awaitPendingWrites()
-
-        // 1. Simulate Stable -> Newer Stable/Beta version upgrade (v1.0.16 -> v1.0.18-beta.1)
-        val upgraded = prefs.runNonDestructiveVersionUpgradeIfNeeded(
-            currentVersionCode = 10018,
-            currentVersionName = "1.0.18-beta.1"
-        )
-        assertTrue(upgraded)
-
-        val backupFile = File(context.filesDir, "ctecs_pre_update_settings_backup.json")
-        assertTrue("Pre-migration settings backup file must be created before upgrade", backupFile.exists())
-
-        // Verify 100% of settings and Camera Timestamp Metadata remain intact after upgrade
-        com.example.data.PreferencesManager.clearMemoryCacheForProcessRestart()
-        val postUpgradeProfile = prefs.projectProfileFlow.first()
-        val postUpgradeOverlay = prefs.overlayConfigFlow.first()
-        assertEquals("PRJ-UPGRADE-99", postUpgradeProfile.projectId)
-        assertEquals("NH-44", postUpgradeProfile.highwayId)
-        assertEquals("PKG-3", postUpgradeProfile.packageSection)
-        assertEquals("MM", postUpgradeProfile.workType)
-        assertEquals("Periodic Renewal", postUpgradeProfile.natureOfWork)
-        assertEquals("6-Lane", postUpgradeProfile.laneConfiguration)
-        assertEquals(com.example.model.RoadSide.LHS, postUpgradeProfile.roadSide)
-        assertEquals("L2", postUpgradeProfile.lane)
-        assertEquals("BC", postUpgradeProfile.activity)
-        assertEquals("Wearing Course", postUpgradeProfile.subActivity)
-        assertTrue(postUpgradeOverlay.showTimestampProjectId)
-        assertTrue(postUpgradeOverlay.showTimestampWorkType)
-        assertTrue(postUpgradeOverlay.showTimestampStretchName)
-        assertTrue(postUpgradeOverlay.showTimestampNatureOfWork)
-        assertFalse(postUpgradeOverlay.showCoordinates)
-        assertEquals("dark", prefs.themeModeFlow.first())
-        assertTrue(prefs.primaryKmzCalibrationActiveFlow.first())
-
-        // 2. Simulate a failing migration step -> must automatically roll back to pre-migration backup
-        val failedUpgrade = prefs.runNonDestructiveVersionUpgradeIfNeeded(
-            currentVersionCode = 10019,
-            currentVersionName = "1.0.19"
-        ) { mutablePrefs ->
-            mutablePrefs[com.example.data.PreferencesManager.KEY_THEME_MODE] = "corrupted"
-            throw IllegalStateException("Simulated migration failure")
-        }
-        assertFalse(failedUpgrade)
-        assertEquals("dark", prefs.themeModeFlow.first())
-        assertEquals("PRJ-UPGRADE-99", prefs.projectProfileFlow.first().projectId)
     }
 }

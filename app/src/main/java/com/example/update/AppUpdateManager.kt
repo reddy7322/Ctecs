@@ -119,7 +119,7 @@ class AppUpdateManager(private val context: Context) {
 
     private val appContext = context.applicationContext
 
-    private val httpClient = com.example.network.CtecsHttpClient.newBuilder()
+    private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
@@ -356,26 +356,14 @@ class AppUpdateManager(private val context: Context) {
                 var apkSize = 0L
                 val assetsArray = json.optJSONArray("assets")
                 if (assetsArray != null) {
-                    var fallbackApkUrl: String? = null
-                    var fallbackApkSize = 0L
                     for (i in 0 until assetsArray.length()) {
                         val asset = assetsArray.getJSONObject(i)
                         val name = asset.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
-                            if (!name.contains("beta", ignoreCase = true)) {
-                                apkUrl = asset.optString("browser_download_url")
-                                apkSize = asset.optLong("size", 0L)
-                                break
-                            }
-                            if (fallbackApkUrl == null) {
-                                fallbackApkUrl = asset.optString("browser_download_url")
-                                fallbackApkSize = asset.optLong("size", 0L)
-                            }
+                            apkUrl = asset.optString("browser_download_url")
+                            apkSize = asset.optLong("size", 0L)
+                            break
                         }
-                    }
-                    if (apkUrl == null) {
-                        apkUrl = fallbackApkUrl
-                        apkSize = fallbackApkSize
                     }
                 }
 

@@ -52,8 +52,7 @@ data class ChainageMatchResult(
     val centerlineOffsetZone: CenterlineOffsetZone = CenterlineOffsetZone.OUTSIDE,
     val localTangentBearingDegrees: Double = 0.0,
     val parallelCenterlineOffset: ParallelCenterlineOffset? = null,
-    val preciseChainageMillimetres: Long? = chainage?.totalMillimetres,
-    val calibrationConflictIds: List<String> = emptyList()
+    val preciseChainageMillimetres: Long? = chainage?.totalMillimetres
 ) {
     val displayChainage: String
         get() = customChainageText?.takeIf { it.isNotBlank() }
