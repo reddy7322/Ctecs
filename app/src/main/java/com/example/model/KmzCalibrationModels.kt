@@ -9,7 +9,6 @@ import kotlin.math.roundToLong
 enum class KmzCalibrationCoverageStatus(val shortLabel: String, val detailLabel: String) {
     NOT_CALIBRATED("No calibration", "Using original KMZ/KML chainage"),
     ACTIVE_WITHIN_RANGE("Active • within 2 km coverage", "Calibration offset applied within ±2,000 m along alignment"),
-    MANUALLY_INACTIVE("Inactive", "Primary calibration paused — using original KMZ/KML chainage"),
     OUTSIDE_2KM_RANGE("Outside 2 km range", "Beyond ±2,000 m from reference — using original KMZ/KML chainage"),
     ALIGNMENT_MISMATCH("Alignment changed", "Active KMZ/KML alignment changed — recalibrate or reset"),
     GPS_UNAVAILABLE("GPS unavailable", "Waiting for valid GPS location on alignment")
@@ -211,7 +210,6 @@ data class KmzManualCalibration(
     val centerlineOffsetZone: CenterlineOffsetZone = resolveZoneFromSignedOffset(signedLateralOffsetMetres),
     val createdAtMs: Long = updatedAtMs,
     val isEnabled: Boolean = true,
-    val isPrimary: Boolean = false,
     val editHistory: List<KmzCalibrationEditHistoryEntry> = emptyList()
 ) {
     val offsetMetres: Long
@@ -272,7 +270,6 @@ data class KmzManualCalibration(
         put("signedLateralOffsetMetres", signedLateralOffsetMetres)
         put("centerlineOffsetZone", centerlineOffsetZone.name)
         put("isEnabled", isEnabled)
-        put("isPrimary", isPrimary)
         if (editHistory.isNotEmpty()) {
             val arr = JSONArray()
             editHistory.forEach { arr.put(it.toJson()) }
@@ -342,7 +339,6 @@ data class KmzManualCalibration(
             val updatedAt = obj.optLong("updatedAtMs", System.currentTimeMillis())
             val createdAt = obj.optLong("createdAtMs", updatedAt)
             val isEnabled = obj.optBoolean("isEnabled", true)
-            val isPrimary = obj.optBoolean("isPrimary", false)
 
             val historyList = mutableListOf<KmzCalibrationEditHistoryEntry>()
             val historyArr = obj.optJSONArray("editHistory")
@@ -372,7 +368,6 @@ data class KmzManualCalibration(
                 signedLateralOffsetMetres = signedLateral,
                 centerlineOffsetZone = resolvedZone,
                 isEnabled = isEnabled,
-                isPrimary = isPrimary,
                 editHistory = historyList
             )
         }

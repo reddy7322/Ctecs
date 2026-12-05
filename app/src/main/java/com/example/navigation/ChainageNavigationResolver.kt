@@ -155,61 +155,6 @@ object ChainageNavigationResolver {
     private val STRICT_DIGITS_ONLY_REGEX = Regex("""^\s*(\d{1,8})\s*$""")
     private val STRICT_DECIMAL_KM_REGEX = Regex("""^\s*(\d{1,5})\.(\d{1,3})\s*(?:km)?\s*$""", RegexOption.IGNORE_CASE)
 
-    private val DEVANAGARI_DIGITS = mapOf(
-        '०' to '0', '१' to '1', '२' to '2', '३' to '3', '४' to '4',
-        '५' to '5', '६' to '6', '७' to '7', '८' to '8', '९' to '9'
-    )
-
-    private val TELUGU_DIGITS = mapOf(
-        '౦' to '0', '౧' to '1', '౨' to '2', '౩' to '3', '౪' to '4',
-        '౫' to '5', '౬' to '6', '౭' to '7', '౮' to '8', '౯' to '9'
-    )
-
-    /**
-     * Live typing sanitizer & gentle auto-formatter for the Destination Chainage input box.
-     * - Strips invalid characters (keeps digits and at most one '+')
-     * - Prevents malformed sequences like "++", leading "+", or more than 3 metre digits after '+'
-     */
-    fun sanitizeTypingInput(raw: String): String {
-        if (raw.isEmpty()) return ""
-        val ascii = normalizeLocalizedDigits(raw)
-        val sb = StringBuilder()
-        var seenPlus = false
-        var digitsAfterPlus = 0
-        var digitsBeforePlus = 0
-
-        for (ch in ascii) {
-            when {
-                ch.isDigit() -> {
-                    if (!seenPlus) {
-                        if (digitsBeforePlus < 5) {
-                            sb.append(ch)
-                            digitsBeforePlus++
-                        }
-                    } else {
-                        if (digitsAfterPlus < 3) {
-                            sb.append(ch)
-                            digitsAfterPlus++
-                        }
-                    }
-                }
-                (ch == '+' || ch == '/' || ch == '.') && !seenPlus && digitsBeforePlus > 0 -> {
-                    sb.append('+')
-                    seenPlus = true
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun normalizeLocalizedDigits(raw: String): String {
-        val sb = StringBuilder(raw.length)
-        for (ch in raw) {
-            sb.append(DEVANAGARI_DIGITS[ch] ?: TELUGU_DIGITS[ch] ?: ch)
-        }
-        return sb.toString()
-    }
-
     /**
      * Formats user input into standard `KM+MMM` notation when committed/calculated,
      * or returns the original string if invalid.

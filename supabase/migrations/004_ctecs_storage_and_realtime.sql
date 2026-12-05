@@ -11,24 +11,17 @@ VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- Project-scoped storage policies: path convention = <project_id>/<register_or_entity_id>/<filename>
-DO $$
-BEGIN
-    DROP POLICY IF EXISTS storage_site_objects_select ON storage.objects;
-    CREATE POLICY storage_site_objects_select ON storage.objects FOR SELECT
-        USING (
-            bucket_id IN ('site-attachments', 'site-signatures', 'site-reports')
-            AND public.ctecs_is_approved_member((storage.foldername(name))[1]::UUID, auth.uid())
-        );
+CREATE POLICY storage_site_objects_select ON storage.objects FOR SELECT
+    USING (
+        bucket_id IN ('site-attachments', 'site-signatures', 'site-reports')
+        AND public.ctecs_is_approved_member((storage.foldername(name))[1]::UUID, auth.uid())
+    );
 
-    DROP POLICY IF EXISTS storage_site_objects_insert ON storage.objects;
-    CREATE POLICY storage_site_objects_insert ON storage.objects FOR INSERT
-        WITH CHECK (
-            bucket_id IN ('site-attachments', 'site-signatures', 'site-reports')
-            AND public.ctecs_is_approved_member((storage.foldername(name))[1]::UUID, auth.uid())
-        );
-EXCEPTION WHEN insufficient_privilege OR duplicate_object THEN
-    NULL;
-END $$;
+CREATE POLICY storage_site_objects_insert ON storage.objects FOR INSERT
+    WITH CHECK (
+        bucket_id IN ('site-attachments', 'site-signatures', 'site-reports')
+        AND public.ctecs_is_approved_member((storage.foldername(name))[1]::UUID, auth.uid())
+    );
 
 -- Enable Supabase Realtime replication for live multi-user monitoring tables
 DO $$

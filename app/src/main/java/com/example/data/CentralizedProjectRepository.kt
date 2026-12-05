@@ -175,7 +175,8 @@ class CentralizedProjectRepository(private val storageFile: File) {
                     routeMatchingRadiusMeters = cameraSettings.routeMatchingRadiusMeters,
                     directionControlMode = smartDirectionPrefs.controlMode,
                     manualSide = smartDirectionPrefs.normalizedManualSide ?: "RHS",
-                    alignmentDirectionConvention = smartDirectionPrefs.alignmentConvention
+                    alignmentDirectionConvention = smartDirectionPrefs.alignmentConvention,
+                    voiceDirectionAnnouncementsEnabled = smartDirectionPrefs.voiceDirectionAnnouncementsEnabled
                 ),
                 cameraConfig = ProjectCameraConfig(
                     showProjectInfo = overlayConfig.showProjectInfo,
@@ -503,25 +504,6 @@ class CentralizedProjectRepository(private val storageFile: File) {
         synchronized(lock) {
             val target = getProjectById(projectId) ?: return null
             return updateProject(target.copy(calibrations = calibrations))
-        }
-    }
-
-    fun updateCalibrationState(
-        projectId: String,
-        calibrations: Map<String, KmzManualCalibration>? = null,
-        primaryCalibrationActive: Boolean? = null,
-        primaryCalibrationId: String? = null,
-        updatePrimaryId: Boolean = false
-    ): ManagedProject? {
-        synchronized(lock) {
-            val target = getProjectById(projectId) ?: return null
-            return updateProject(
-                target.copy(
-                    calibrations = calibrations ?: target.calibrations,
-                    primaryCalibrationActive = primaryCalibrationActive ?: target.primaryCalibrationActive,
-                    primaryCalibrationId = if (updatePrimaryId) primaryCalibrationId else target.primaryCalibrationId
-                )
-            )
         }
     }
 

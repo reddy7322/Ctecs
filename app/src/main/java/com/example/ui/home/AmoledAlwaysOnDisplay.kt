@@ -149,7 +149,8 @@ fun resolveAodKmStoneStatusText(
             val sideSuffix = lastEvent.directionSide.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
             return when (lastEvent.kind) {
                 KmStoneAlertKind.ARRIVAL -> "Arrived KM ${lastEvent.stoneFormattedChainage}$sideSuffix"
-                KmStoneAlertKind.ADVANCE_WARNING -> "Approaching KM ${lastEvent.stoneFormattedChainage}$sideSuffix"
+                KmStoneAlertKind.ADVANCE_WARNING,
+                KmStoneAlertKind.VOICE_DISTANCE -> "Approaching KM ${lastEvent.stoneFormattedChainage}$sideSuffix"
             }
         }
     }

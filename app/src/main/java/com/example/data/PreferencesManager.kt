@@ -24,6 +24,7 @@ import com.example.model.CameraSettings
 import com.example.model.CaptureMode
 import com.example.model.CaptureTimer
 import com.example.model.Chainage
+import com.example.model.ChainageVoiceAssistantSettings
 import com.example.model.CoordinateFormat
 import com.example.model.CtecsWidgetSettings
 import com.example.model.DefinedProject
@@ -194,8 +195,6 @@ class PreferencesManager(context: Context) {
         val KEY_SHOW_TIMESTAMP_WORK_TYPE = booleanPreferencesKey("show_timestamp_work_type")
         val KEY_SHOW_TIMESTAMP_STRETCH_NAME = booleanPreferencesKey("show_timestamp_stretch_name")
         val KEY_SHOW_TIMESTAMP_NATURE_OF_WORK = booleanPreferencesKey("show_timestamp_nature_of_work")
-        val KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE = booleanPreferencesKey("primary_kmz_calibration_active")
-        val KEY_PRIMARY_KMZ_CALIBRATION_ID = stringPreferencesKey("primary_kmz_calibration_id")
 
         // Dynamic Location Name Keys
         val KEY_SHOW_LOCATION_NAME = booleanPreferencesKey("show_location_name")
@@ -315,6 +314,7 @@ class PreferencesManager(context: Context) {
         val KEY_NAV_NOTIFICATION_JSON = stringPreferencesKey("nav_notification_settings_json")
         val KEY_WIDGET_SETTINGS_JSON = stringPreferencesKey("widget_settings_config_json")
         val KEY_KM_STONE_ALERT_JSON = stringPreferencesKey("km_stone_alert_settings_json")
+        val KEY_CHAINAGE_VOICE_ASSISTANT_JSON = stringPreferencesKey("chainage_voice_assistant_settings_json")
         val KEY_SMART_DIRECTION_PREFS_JSON = stringPreferencesKey("smart_direction_preferences_json")
 
         // Navigation & Survey persistent user preferences
@@ -441,6 +441,9 @@ class PreferencesManager(context: Context) {
 
     fun getInitialKmStoneAlertSettings(): KmStoneAlertSettings =
         KmStoneAlertSettings.fromJsonString(getInitialPreferences()[KEY_KM_STONE_ALERT_JSON])
+
+    fun getInitialChainageVoiceAssistantSettings(): ChainageVoiceAssistantSettings =
+        ChainageVoiceAssistantSettings.fromJsonString(getInitialPreferences()[KEY_CHAINAGE_VOICE_ASSISTANT_JSON])
 
     fun getInitialSmartDirectionPreferences(): SmartDirectionPreferences =
         SmartDirectionPreferences.fromJsonString(getInitialPreferences()[KEY_SMART_DIRECTION_PREFS_JSON])
@@ -750,6 +753,17 @@ class PreferencesManager(context: Context) {
             prefs[KEY_KM_STONE_ALERT_JSON] = updated.toJsonString()
         }
         return updated
+    }
+
+    val chainageVoiceAssistantSettingsFlow: Flow<ChainageVoiceAssistantSettings> =
+        observedDataFlow.map { prefs ->
+            ChainageVoiceAssistantSettings.fromJsonString(prefs[KEY_CHAINAGE_VOICE_ASSISTANT_JSON])
+        }.distinctUntilChanged()
+
+    suspend fun updateChainageVoiceAssistantSettings(settings: ChainageVoiceAssistantSettings) {
+        safeEdit { prefs ->
+            prefs[KEY_CHAINAGE_VOICE_ASSISTANT_JSON] = settings.toJsonString()
+        }
     }
 
     val smartDirectionPreferencesFlow: Flow<SmartDirectionPreferences> =
@@ -1561,47 +1575,6 @@ class PreferencesManager(context: Context) {
             root.put(k, cal.toJson())
         }
         return root.toString()
-    }
-
-    val primaryKmzCalibrationActiveFlow: Flow<Boolean> = observedDataFlow.map { prefs ->
-        prefs[KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE] ?: true
-    }.distinctUntilChanged()
-
-    val primaryKmzCalibrationIdFlow: Flow<String?> = observedDataFlow.map { prefs ->
-        prefs[KEY_PRIMARY_KMZ_CALIBRATION_ID]?.takeIf { it.isNotBlank() }
-    }.distinctUntilChanged()
-
-    fun getInitialPrimaryKmzCalibrationActive(): Boolean = runBlocking {
-        try {
-            primaryKmzCalibrationActiveFlow.first()
-        } catch (_: Exception) {
-            true
-        }
-    }
-
-    fun getInitialPrimaryKmzCalibrationId(): String? = runBlocking {
-        try {
-            primaryKmzCalibrationIdFlow.first()
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    suspend fun updatePrimaryKmzCalibrationActive(active: Boolean) {
-        safeEdit { prefs ->
-            prefs[KEY_PRIMARY_KMZ_CALIBRATION_ACTIVE] = active
-        }
-    }
-
-    suspend fun updatePrimaryKmzCalibrationId(calibrationId: String?) {
-        safeEdit { prefs ->
-            val clean = calibrationId?.trim().orEmpty()
-            if (clean.isEmpty()) {
-                prefs.remove(KEY_PRIMARY_KMZ_CALIBRATION_ID)
-            } else {
-                prefs[KEY_PRIMARY_KMZ_CALIBRATION_ID] = clean
-            }
-        }
     }
 
     suspend fun setManualChainageOverride(chainage: Chainage?, customText: String? = null) {
