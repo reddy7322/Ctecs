@@ -740,6 +740,8 @@ fun ProjectChainageCalibrationSection(
     val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
     val liveRouteCalibrations by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
     val calibrationSuggestion by viewModel.calibrationSuggestionState.collectAsStateWithLifecycle()
+    val livePrimaryCalibrationActive by viewModel.isPrimaryKmzCalibrationActive.collectAsStateWithLifecycle()
+    val livePrimaryCalibrationId by viewModel.primaryKmzCalibrationId.collectAsStateWithLifecycle()
 
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var recordBeingEdited by remember { mutableStateOf<KmzManualCalibration?>(null) }
@@ -750,6 +752,8 @@ fun ProjectChainageCalibrationSection(
     } else {
         project.calibrations.values.distinctBy { it.id }.sortedByDescending { it.updatedAtMs }
     }
+    val effectivePrimaryActive = if (project.isActive) livePrimaryCalibrationActive else project.primaryCalibrationActive
+    val effectivePrimaryId = if (project.isActive) livePrimaryCalibrationId else project.primaryCalibrationId
 
     LazyColumn(
         modifier = Modifier
@@ -758,6 +762,17 @@ fun ProjectChainageCalibrationSection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
     ) {
+        item {
+            com.example.ui.dialogs.PrimaryCalibrationActiveControlCard(
+                hasSavedCalibration = displayedCalibrations.isNotEmpty() || (project.isActive && activeCalibration != null),
+                isPrimaryCalibrationActive = effectivePrimaryActive,
+                primaryCalibration = displayedCalibrations.firstOrNull {
+                    it.id == effectivePrimaryId || it.isPrimary
+                } ?: if (project.isActive) activeCalibration else displayedCalibrations.firstOrNull(),
+                onToggle = { active -> viewModel.setProjectPrimaryCalibrationActive(project.id, active) },
+                switchTestTag = "project_calibration_primary_active_switch"
+            )
+        }
         if (!project.isActive) {
             item {
                 InactiveProjectBanner(
@@ -833,6 +848,10 @@ fun ProjectChainageCalibrationSection(
                             currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres
                                 .takeIf { matchResult.confidence != MatchConfidence.NO_MATCH },
                             activeCalibrationId = activeCalibration?.id,
+                            isCalibrationActive = effectivePrimaryActive,
+                            primaryCalibrationId = effectivePrimaryId,
+                            conflictingCalibrationIds = matchResult.calibrationConflictIds.toSet(),
+                            onSetPrimaryClick = { calId -> viewModel.setPrimaryKmzCalibration(calId) },
                             onEditClick = { cal -> recordBeingEdited = cal },
                             onDeleteClick = { cal -> recordBeingDeleted = cal }
                         )
@@ -1374,14 +1393,6 @@ fun ProjectGpsDirectionSection(
                         }
                     }
                 }
-
-                ProjectSwitchRow(
-                    title = "Voice Direction Announcements",
-                    subtitle = "Announce confirmed LHS/RHS changes for this project",
-                    checked = cfg.voiceDirectionAnnouncementsEnabled,
-                    onCheckedChange = { saveGpsConfig(cfg.copy(voiceDirectionAnnouncementsEnabled = it)) },
-                    testTag = "project_dir_voice_switch"
-                )
             }
         }
     }

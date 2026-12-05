@@ -90,6 +90,7 @@ enum class AppTab(val label: String) {
     HIGHWAY_TOOLS("Tools"),
     SMART_NOTES("Notes"),
     WEATHER("Weather"),
+    CHAT("Chat"),
     SETTINGS("Settings")
 }
 
@@ -224,6 +225,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val locationTracker = CtecsNavigationTelemetryHub.getOrCreateLocationTracker(application)
     val compassTracker = com.example.sensor.CompassAndOrientationTracker(application)
     val appUpdateManager = com.example.update.AppUpdateManager(application)
+    val updateNotificationManager = com.example.update.UpdateNotificationManager(application)
     val whatsNewManager = com.example.update.WhatsNewManager(application)
 
     val allProjects = smartHighwayRepository.allProjects.stateIn(
@@ -304,7 +306,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showWhatsNewDialog: StateFlow<Boolean> = _showWhatsNewDialog.asStateFlow()
 
     private val _whatsNewFeatures = MutableStateFlow<List<com.example.update.WhatsNewFeature>>(
-        com.example.update.WhatsNewManager.DEFAULT_FEATURES
+        com.example.update.WhatsNewManager.getLatestFeaturesForChannel(
+            com.example.update.AppReleaseChannel.current()
+        )
     )
     val whatsNewFeatures: StateFlow<List<com.example.update.WhatsNewFeature>> = _whatsNewFeatures.asStateFlow()
 
@@ -327,7 +331,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Automatic Settings Persistence & Animated Confirmation Coordinator
-    val settingsAutoSaveCoordinator = com.example.settings.SettingsAutoSaveCoordinator(viewModelScope)
+    val settingsAutoSaveCoordinator = com.example.settings.SettingsAutoSaveCoordinator(
+        scope = viewModelScope,
+        persistenceScope = PreferencesManager.persistenceScope
+    )
 
     // Minimalist Application Startup Loader Controller (runs ONCE per process/ViewModel lifecycle)
     val startupInitializationController = com.example.ui.loader.StartupInitializationController(viewModelScope)
@@ -380,6 +387,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     // Project & Overlay Settings (Authoritative in-memory StateFlow synced with DataStore)
+    private val projectProfileMutationLock = Any()
+    private var projectProfileWriteVersion: Long = 0L
+    private var projectProfileFlushedVersion: Long = 0L
+
     private val _projectProfile = MutableStateFlow(preferencesManager.getInitialProjectProfile())
     val projectProfile: StateFlow<ProjectProfile> = _projectProfile.asStateFlow()
 
@@ -388,6 +399,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.Eagerly,
         initialValue = preferencesManager.getInitialDefinedProjects()
     )
+
+    private val overlayConfigMutationLock = Any()
+    private var overlayConfigWriteVersion: Long = 0L
+    private var overlayConfigFlushedVersion: Long = 0L
 
     private val _overlayConfig = MutableStateFlow(preferencesManager.getInitialOverlayConfig())
     val overlayConfig: StateFlow<OverlayConfig> = _overlayConfig.asStateFlow()
@@ -427,6 +442,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val themeModeMutationLock = Any()
+    private var themeModeWriteVersion: Long = 0L
+    private var themeModeFlushedVersion: Long = 0L
+
     private val _themeMode = MutableStateFlow(preferencesManager.getInitialThemeMode())
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
@@ -434,26 +453,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("theme_mode", _themeMode.value.trim().lowercase().hashCode())
         viewModelScope.launch {
             preferencesManager.themeModeFlow.collect { savedMode ->
-                _themeMode.value = savedMode
+                val accepted = synchronized(themeModeMutationLock) {
+                    if (themeModeFlushedVersion == themeModeWriteVersion) {
+                        _themeMode.value = savedMode
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (accepted) {
+                    settingsAutoSaveCoordinator.updateCommittedSignature(
+                        "theme_mode",
+                        savedMode.trim().lowercase().hashCode()
+                    )
+                }
             }
         }
         viewModelScope.launch {
             preferencesManager.overlayConfigFlow.collect { savedOverlay ->
-                _overlayConfig.value = savedOverlay
+                val accepted = synchronized(overlayConfigMutationLock) {
+                    if (overlayConfigFlushedVersion == overlayConfigWriteVersion) {
+                        _overlayConfig.value = savedOverlay
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (accepted) {
+                    settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", savedOverlay.hashCode())
+                }
             }
         }
     }
 
     fun setThemeMode(mode: String) {
         val normalized = mode.trim().lowercase()
-        _themeMode.value = normalized
+        synchronized(themeModeMutationLock) {
+            themeModeWriteVersion += 1L
+            _themeMode.value = normalized
+        }
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "theme_mode",
             sectionKey = "appearance",
             valueSignature = normalized.hashCode()
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateThemeMode(normalized)
+                val (targetVersion, targetMode) = synchronized(themeModeMutationLock) {
+                    if (themeModeWriteVersion <= themeModeFlushedVersion) return@executeSafeEdit
+                    themeModeWriteVersion to _themeMode.value
+                }
+                preferencesManager.updateThemeMode(targetMode)
+                synchronized(themeModeMutationLock) {
+                    if (targetVersion > themeModeFlushedVersion) {
+                        themeModeFlushedVersion = targetVersion
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -630,6 +684,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetWeatherIntelligenceSettings() {
         val defaults = com.example.model.WeatherIntelligenceSettings()
         _selectedWeatherWorkActivity.value = defaults.primaryActivity
+        settingsAutoSaveCoordinator.updateCommittedSignature("weather_intelligence", defaults.hashCode())
         preferencesManager.launchSafeEdit {
             preferencesManager.updateWeatherIntelligenceSettings(defaults)
         }
@@ -841,37 +896,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferencesManager.updatePreferredExternalNavAppId(appId)
             }
         }
-    }
-
-    private val _chainageVoiceAssistantSettings = MutableStateFlow(
-        preferencesManager.getInitialChainageVoiceAssistantSettings()
-    )
-    val chainageVoiceAssistantSettings: StateFlow<com.example.model.ChainageVoiceAssistantSettings> =
-        _chainageVoiceAssistantSettings.asStateFlow()
-
-    fun updateChainageVoiceAssistantSettings(
-        transform: (com.example.model.ChainageVoiceAssistantSettings) -> com.example.model.ChainageVoiceAssistantSettings
-    ) {
-        val updated = transform(_chainageVoiceAssistantSettings.value)
-        _chainageVoiceAssistantSettings.value = updated
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "chainage_voice_assistant",
-            sectionKey = "chainage_voice_assistant",
-            valueSignature = updated.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateChainageVoiceAssistantSettings(updated)
-            }
-        }
-    }
-
-    fun resetChainageVoiceAssistantSettings() {
-        val defaults = com.example.model.ChainageVoiceAssistantSettings.defaultSettings()
-        _chainageVoiceAssistantSettings.value = defaults
-        preferencesManager.launchSafeEdit {
-            preferencesManager.updateChainageVoiceAssistantSettings(defaults)
-        }
-        showToast("Chainage Voice Assistant settings reset to default", ToastType.SUCCESS)
     }
 
     val surveyShow200mLabels: StateFlow<Boolean> = preferencesManager.surveyShow200mLabelsFlow.stateIn(
@@ -1309,6 +1333,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateHomeScreensaverState { current ->
             current.withMiniMapStyle(style)
         }
+        when (style) {
+            MiniMapStyle.STANDARD -> {
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_type", "standard".hashCode())
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_theme", "system".hashCode())
+            }
+            MiniMapStyle.SATELLITE -> {
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_type", "satellite".hashCode())
+            }
+            MiniMapStyle.DARK -> {
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_type", "standard".hashCode())
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_theme", "dark".hashCode())
+            }
+            MiniMapStyle.LIGHT -> {
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_type", "standard".hashCode())
+                settingsAutoSaveCoordinator.updateCommittedSignature("map_theme", "light".hashCode())
+            }
+        }
         preferencesManager.launchSafeEdit {
             when (style) {
                 MiniMapStyle.STANDARD -> {
@@ -1402,6 +1443,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetScreensaverSettings() {
         val defaults = HomeScreensaverSettings.defaultSettings()
         updateHomeScreensaverState { defaults }
+        settingsAutoSaveCoordinator.updateCommittedSignature("map_type", "standard".hashCode())
+        settingsAutoSaveCoordinator.updateCommittedSignature("map_theme", "system".hashCode())
         preferencesManager.launchSafeEdit {
             preferencesManager.updateMapType("standard")
             preferencesManager.updateMapTheme("system")
@@ -1409,11 +1452,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Screensaver settings reset to defaults", ToastType.SUCCESS)
     }
 
-    val cameraSettings: StateFlow<com.example.model.CameraSettings> = preferencesManager.cameraSettingsFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = preferencesManager.getInitialCameraSettings()
-    )
+    private val cameraSettingsMutationLock = Any()
+    private var cameraSettingsWriteVersion: Long = 0L
+    private var cameraSettingsFlushedVersion: Long = 0L
+
+    private val _cameraSettings = MutableStateFlow(preferencesManager.getInitialCameraSettings())
+    val cameraSettings: StateFlow<com.example.model.CameraSettings> = _cameraSettings.asStateFlow()
 
     // Capture mode (PHOTO vs VIDEO)
     private val _captureMode = MutableStateFlow(preferencesManager.getInitialCaptureMode())
@@ -1490,6 +1534,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Manual KMZ/KML Chainage Calibrations (±2 km coverage per route & alignment)
     private val _kmzCalibrationsMap = MutableStateFlow(preferencesManager.getInitialKmzCalibrations())
     val kmzCalibrationsMap: StateFlow<Map<String, KmzManualCalibration>> = _kmzCalibrationsMap.asStateFlow()
+
+    // Authoritative manual Active/Inactive control & primary reference ID for the active project
+    private val _isPrimaryKmzCalibrationActive = MutableStateFlow(preferencesManager.getInitialPrimaryKmzCalibrationActive())
+    val isPrimaryKmzCalibrationActive: StateFlow<Boolean> = _isPrimaryKmzCalibrationActive.asStateFlow()
+
+    private val _primaryKmzCalibrationId = MutableStateFlow<String?>(preferencesManager.getInitialPrimaryKmzCalibrationId())
+    val primaryKmzCalibrationId: StateFlow<String?> = _primaryKmzCalibrationId.asStateFlow()
 
     private val initialLastReliableChainageSnapshot = preferencesManager.getInitialLastReliableChainageSnapshot()
     @Volatile
@@ -1589,7 +1640,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeData = effRoute,
             matchedAlignmentId = match.matchedAlignmentId,
             matchedAlignmentName = match.matchedAlignmentName,
-            currentDistanceAlongMetres = currentDist
+            currentDistanceAlongMetres = currentDist,
+            isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
+            primaryCalibrationId = _primaryKmzCalibrationId.value,
+            activeProjectId = activeManagedProject.value?.id
         ).first
     }
 
@@ -1597,7 +1651,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         route: RouteData? = activeRouteData.value,
         calibrations: Map<String, KmzManualCalibration> = _kmzCalibrationsMap.value
     ): List<KmzManualCalibration> {
-        return if (route == null) {
+        val primaryId = _primaryKmzCalibrationId.value
+        val base = if (route == null) {
             calibrations.values
                 .distinctBy { it.id }
                 .sortedByDescending { it.updatedAtMs }
@@ -1607,6 +1662,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeId = route.id
             )
         }
+        return base.sortedWith(
+            compareByDescending<KmzManualCalibration> { it.id == primaryId || it.isPrimary }
+                .thenByDescending { it.updatedAtMs }
+        )
     }
 
     private val _activeKmzCalibration = MutableStateFlow<KmzManualCalibration?>(
@@ -1619,14 +1678,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val routeKmzCalibrationsList: StateFlow<List<KmzManualCalibration>> = _routeKmzCalibrationsList.asStateFlow()
 
+    private val _hasSavedKmzCalibration = MutableStateFlow(
+        _kmzCalibrationsMap.value.isNotEmpty()
+    )
+    val hasSavedKmzCalibration: StateFlow<Boolean> = _hasSavedKmzCalibration.asStateFlow()
+
+    private val _isPrimaryCalibrationEffectiveActive = MutableStateFlow(
+        _isPrimaryKmzCalibrationActive.value && _kmzCalibrationsMap.value.isNotEmpty()
+    )
+    val isPrimaryCalibrationEffectiveActive: StateFlow<Boolean> = _isPrimaryCalibrationEffectiveActive.asStateFlow()
+
     private fun syncKmzCalibrationDerivedState(
         route: RouteData? = activeRouteData.value,
         calibrations: Map<String, KmzManualCalibration> = _kmzCalibrationsMap.value,
         match: ChainageMatchResult = _autoMatchStateFlow.value
     ) {
-        _activeKmzCalibration.value = resolveActiveKmzCalibrationSnapshot(route, calibrations, match)
-        _routeKmzCalibrationsList.value = resolveRouteKmzCalibrationsListSnapshot(route, calibrations)
-        CtecsNavigationTelemetryHub.updateTelemetry(kmzCalibrations = calibrations)
+        val activeCal = resolveActiveKmzCalibrationSnapshot(route, calibrations, match)
+        val routeList = resolveRouteKmzCalibrationsListSnapshot(route, calibrations)
+        val hasSaved = routeList.isNotEmpty() || activeCal != null || calibrations.isNotEmpty()
+        _activeKmzCalibration.value = activeCal
+        _routeKmzCalibrationsList.value = routeList
+        _hasSavedKmzCalibration.value = hasSaved
+        _isPrimaryCalibrationEffectiveActive.value = hasSaved && _isPrimaryKmzCalibrationActive.value
+        CtecsNavigationTelemetryHub.updateTelemetry(
+            kmzCalibrations = calibrations,
+            isPrimaryKmzCalibrationActive = _isPrimaryKmzCalibrationActive.value,
+            primaryKmzCalibrationId = _primaryKmzCalibrationId.value,
+            updatePrimaryCalibrationId = true
+        )
     }
 
     val calibrationSuggestionState: StateFlow<com.example.model.KmzCalibrationSuggestion> = combine(
@@ -1670,7 +1749,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return KmzCalibrationEngine.applyCalibrationToMatchResult(
             kmzMatch = normalizedMatch,
             routeData = route,
-            calibrations = calibrations
+            calibrations = calibrations,
+            isCalibrationActive = _isPrimaryKmzCalibrationActive.value,
+            primaryCalibrationId = _primaryKmzCalibrationId.value,
+            activeProjectId = activeManagedProject.value?.id
         )
     }
 
@@ -1703,8 +1785,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         route: RouteData?,
         calibrations: Map<String, KmzManualCalibration>
     ): ChainageMatchResult {
-        // Tier 4 fallback if no GPS fix
+        // Tier 4 fallback if no GPS fix — retain active calibrated chainage during temporary GPS loss
         if (loc.point == null) {
+            val prevMatch = lastCalculatedMatchResult
+            if (route != null &&
+                _isPrimaryKmzCalibrationActive.value &&
+                prevMatch != null &&
+                prevMatch.source == ChainageSource.CUSTOM_CORRECTION &&
+                prevMatch.chainage != null
+            ) {
+                return prevMatch.copy(
+                    isUncertain = true,
+                    gpsAccuracy = if (loc.accuracy > 0f) loc.accuracy else prevMatch.gpsAccuracy,
+                    timestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis()
+                )
+            }
             val baseNoGps = ChainageMatchResult.noRoute(loc.accuracy).copy(
                 source = ChainageSource.GPS,
                 timestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis()
@@ -1852,8 +1947,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Runs the single shared [com.example.navigation.SmartDirectionManager], publishes the result
      * to [CtecsNavigationTelemetryHub], updates in-memory profile & active survey road side ONLY
-     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override),
-     * and announces confirmed AUTO direction changes via TTS.
+     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override).
      */
     private fun evaluateAndPublishSmartDirection(
         loc: LocationState,
@@ -1877,8 +1971,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val confirmedBinary = dirState.confirmedBinarySide
         if (!isManualLocked && confirmedBinary != null) {
             val detectedEnum = RoadSide.fromString(confirmedBinary)
-            if (_projectProfile.value.roadSide != detectedEnum) {
-                _projectProfile.update { it.copy(roadSide = detectedEnum) }
+            synchronized(projectProfileMutationLock) {
+                if (_projectProfile.value.roadSide != detectedEnum) {
+                    _projectProfile.update { it.copy(roadSide = detectedEnum) }
+                }
             }
             // Keep active survey session synchronized with confirmed auto direction
             val activeSurvey = surveyManager.activeSession.value
@@ -1895,18 +1991,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-
-        // Announce ONLY genuinely confirmed LHS <-> RHS direction transitions in explicit AUTO mode
-        if (dirState.directionChangedFrom != null && !isManualLocked) {
-            com.example.navigation.KmStoneVoiceAnnouncementManager.announceDirectionChange(
-                context = getApplication(),
-                directionState = dirState,
-                settings = _kmStoneAlertSettings.value,
-                voiceDirectionEnabled = prefs.voiceDirectionAnnouncementsEnabled,
-                isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
-            )
-        }
-
         return dirState
     }
 
@@ -1929,8 +2013,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 locationState,
                 effectiveRouteFlow,
                 _kmzCalibrationsMap,
-                _smartDirectionPreferences
-            ) { loc, route, calibrations, _ ->
+                _smartDirectionPreferences,
+                _isPrimaryKmzCalibrationActive
+            ) { loc, route, calibrations, _, _ ->
                 val res = computeAutoMatchForState(loc, route, calibrations)
                 syncKmzCalibrationDerivedState(route, calibrations, res)
                 res
@@ -2052,7 +2137,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Synchronize authoritative in-memory ProjectProfile with persisted DataStore preferences
         viewModelScope.launch {
             preferencesManager.projectProfileFlow.collect { savedProfile ->
-                _projectProfile.value = savedProfile
+                val accepted = synchronized(projectProfileMutationLock) {
+                    if (projectProfileFlushedVersion == projectProfileWriteVersion) {
+                        _projectProfile.value = savedProfile
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (accepted) {
+                    settingsAutoSaveCoordinator.updateCommittedSignature("project_profile", savedProfile.hashCode())
+                }
+            }
+        }
+
+        // Synchronize authoritative in-memory CameraSettings with persisted DataStore preferences
+        viewModelScope.launch {
+            preferencesManager.cameraSettingsFlow.collect { savedCamera ->
+                val accepted = synchronized(cameraSettingsMutationLock) {
+                    if (cameraSettingsFlushedVersion == cameraSettingsWriteVersion) {
+                        _cameraSettings.value = savedCamera
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (accepted) {
+                    settingsAutoSaveCoordinator.updateCommittedSignature("camera_settings", savedCamera.hashCode())
+                }
             }
         }
 
@@ -2275,9 +2387,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (events.isNotEmpty()) {
                         events.forEach { evt ->
-                            if (evt.kind != com.example.navigation.KmStoneAlertKind.VOICE_DISTANCE) {
-                                _lastKmStoneAlertEvent.value = evt
-                            }
+                            _lastKmStoneAlertEvent.value = evt
                             com.example.navigation.KmStoneAlertFeedbackManager.dispatchAlert(
                                 context = getApplication(),
                                 event = evt,
@@ -2525,7 +2635,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", _navigationNotificationSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", _widgetSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", _kmStoneAlertSettings.value.hashCode())
-        settingsAutoSaveCoordinator.seedPersistedSignature("chainage_voice_assistant", _chainageVoiceAssistantSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", offlineMapAutoPreload.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_wifi_only", offlineMapWifiOnly.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("map_theme", mapThemePreference.value.lowercase().hashCode())
@@ -2589,7 +2698,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val info = result.getOrNull()
                 if (info != null && info.isUpdateAvailable) {
                     _availableUpdate.value = info
-                    // Also parse dynamic what's new from release notes
+                    // Post Android device notification (automatically deduplicated per release tag)
+                    updateNotificationManager.notifyUpdateAvailable(info)
+                    // Also parse dynamic what's new from sanitized release notes
                     val dynamicFeatures = whatsNewManager.parseReleaseNotesToFeatures(info.releaseNotes)
                     _whatsNewFeatures.value = dynamicFeatures
                 } else if (isManual) {
@@ -2605,9 +2716,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun handleUpdateNotificationAction(tagName: String? = null) {
+        updateNotificationManager.cancelNotification()
+        val existing = _availableUpdate.value
+        if (existing != null && existing.isUpdateAvailable &&
+            (tagName.isNullOrBlank() || existing.tagName.equals(tagName, ignoreCase = true))
+        ) {
+            downloadAndInstallUpdate()
+        } else {
+            checkForAppUpdate(isManual = true)
+        }
+    }
+
     fun downloadAndInstallUpdate() {
         val info = _availableUpdate.value ?: return
         val url = info.apkDownloadUrl ?: return
+        updateNotificationManager.cancelNotification()
 
         viewModelScope.launch {
             _isDownloadingUpdate.value = true
@@ -2634,6 +2758,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdateDialog() {
+        _availableUpdate.value?.let { info ->
+            if (info.tagName.isNotBlank()) {
+                updateNotificationManager.markTagDismissed(info.tagName)
+            }
+        }
+        updateNotificationManager.cancelNotification()
         _availableUpdate.value = null
     }
 
@@ -2990,6 +3120,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 KmzCalibrationEngine.SAME_ANCHOR_MERGE_PROXIMITY_METRES
         }
 
+        val activeProjectId = activeManagedProject.value?.id.orEmpty()
+        val hadNoSavedCalibrationsForRoute = _kmzCalibrationsMap.value.values.none { it.routeId == effectiveRoute.id }
+
         val calibration = if (existingAtSameAnchor != null) {
             KmzCalibrationEngine.editCalibration(
                 existing = existingAtSameAnchor.value,
@@ -2999,8 +3132,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 newOriginalKmzMetres = resolvedOriginalKmzMetres,
                 newGpsPoint = effectiveGpsPt ?: resolvedPos.point,
                 newGpsAccuracyMetres = effectiveGpsAccuracy,
-                newSignedLateralOffsetMetres = effectiveSignedLateral
-            )
+                newSignedLateralOffsetMetres = effectiveSignedLateral,
+                projectId = activeProjectId
+            ).copy(isPrimary = true)
         } else {
             KmzCalibrationEngine.createCalibration(
                 routeData = effectiveRoute,
@@ -3011,7 +3145,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 anchorPoint = effectiveGpsPt ?: resolvedPos.point,
                 gpsAccuracyMetres = effectiveGpsAccuracy,
                 signedLateralOffsetMetres = effectiveSignedLateral,
-                centerlineOffsetZone = effectiveOffsetZone
+                centerlineOffsetZone = effectiveOffsetZone,
+                isPrimary = true,
+                projectId = activeProjectId,
+                alignmentDirection = targetAlignment?.direction.orEmpty(),
+                isValidated = true
             )
         }
 
@@ -3019,13 +3157,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             existingAtSameAnchor?.key?.let { remove(it) }
             remove(KmzCalibrationEngine.storageKey(calibration.routeId, calibration.alignmentId))
+            // Only replace conflict resolution flag on same local stretch (<= 500 m);
+            // preserve all adjacent/extended and disjoint calibration zones intact.
+            entries.forEach { (k, existing) ->
+                val exAlign = existing.alignmentId.ifBlank { existing.routeId }
+                val sameLocalStretch = kotlin.math.abs(existing.anchorDistanceAlongMetres - calibration.anchorDistanceAlongMetres) <=
+                    KmzCalibrationEngine.SAME_STRETCH_CONFLICT_PROXIMITY_METRES
+                if (existing.routeId == calibration.routeId &&
+                    exAlign == resolvedAlignId &&
+                    sameLocalStretch &&
+                    existing.isPrimary
+                ) {
+                    put(k, existing.copy(isPrimary = false))
+                }
+            }
             put(recordKey, calibration)
         }.toMap()
+
+        _primaryKmzCalibrationId.value = calibration.id
+        // Automatically activate calibration whenever a valid calibration is applied
+        _isPrimaryKmzCalibrationActive.value = true
+
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(updatedMap)
+        syncActiveProjectCalibrations(
+            calibrations = updatedMap,
+            primaryActive = _isPrimaryKmzCalibrationActive.value,
+            primaryId = _primaryKmzCalibrationId.value,
+            updatePrimaryId = true
+        )
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
+            preferencesManager.updatePrimaryKmzCalibrationActive(_isPrimaryKmzCalibrationActive.value)
+            preferencesManager.updatePrimaryKmzCalibrationId(_primaryKmzCalibrationId.value)
         }
 
         // Reset only auto smoothing buffer so the calibrated offset applies immediately without touching manual LHS/RHS lock
@@ -3054,10 +3218,146 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
-        val msg = "Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} within ±2 km)"
+        val stateTag = if (_isPrimaryKmzCalibrationActive.value) "" else " (Saved — Calibration Inactive)"
+        val msg = "Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} within ±2 km)$stateTag"
         showToast(msg, ToastType.SUCCESS)
         onResult?.invoke(true, msg)
+    }
+
+    /**
+     * Manually activates or deactivates the primary Chainage Correction Calibration for the active project.
+     * Preserves all saved calibration reference points, offsets, validation results, and edit history.
+     * Reactivating restores the saved primary calibration immediately without recalibration.
+     */
+    fun setPrimaryKmzCalibrationActive(active: Boolean, showFeedback: Boolean = true) {
+        if (_isPrimaryKmzCalibrationActive.value == active) {
+            syncKmzCalibrationDerivedState()
+            return
+        }
+        _isPrimaryKmzCalibrationActive.value = active
+        syncActiveProjectCalibrations(
+            calibrations = _kmzCalibrationsMap.value,
+            primaryActive = active
+        )
+        preferencesManager.launchSafeEdit {
+            preferencesManager.updatePrimaryKmzCalibrationActive(active)
+        }
+
+        progressionTracker.resetAutoChainageFilterOnly()
+        ChainageMatcher.resetJumpValidationState()
+        lastCalculatedMatchResult = null
+
+        val baseRoute = activeRouteData.value
+        val effectiveRoute = baseRoute?.let { r ->
+            selectedAlignmentId.value?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
+        }
+        val refreshedMatch = computeAutoMatchForState(
+            loc = locationTracker.locationState.value,
+            route = effectiveRoute,
+            calibrations = _kmzCalibrationsMap.value
+        )
+        _autoMatchStateFlow.value = refreshedMatch
+        syncKmzCalibrationDerivedState(effectiveRoute, _kmzCalibrationsMap.value, refreshedMatch)
+        CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
+
+        if (showFeedback) {
+            val statusMsg = if (active) {
+                "Chainage Calibration Active"
+            } else {
+                "Chainage Calibration Inactive — using original KMZ/KML"
+            }
+            showToast(statusMsg, if (active) ToastType.SUCCESS else ToastType.INFO)
+        }
+    }
+
+    /**
+     * One-tap toggle used by the Home Page Chainage Card bottom-right switch.
+     * Reflects actual saved calibration state and never fakes an active state when no calibration exists.
+     */
+    fun togglePrimaryKmzCalibrationActive() {
+        val hasSaved = _kmzCalibrationsMap.value.isNotEmpty() || _activeKmzCalibration.value != null
+        if (!hasSaved) {
+            showToast("No saved calibration reference yet", ToastType.INFO)
+            return
+        }
+        setPrimaryKmzCalibrationActive(!_isPrimaryKmzCalibrationActive.value, showFeedback = true)
+    }
+
+    /**
+     * Explicitly designates a saved calibration reference as the authoritative Primary calibration
+     * for its alignment & coverage zone (yielding any overlapping primary while preserving disjoint zones),
+     * and resolves any active overlap conflict cleanly.
+     */
+    fun setPrimaryKmzCalibration(calibrationId: String) {
+        val currentMap = _kmzCalibrationsMap.value
+        val target = currentMap.values.firstOrNull { it.id == calibrationId } ?: return
+        val targetAlign = target.alignmentId.ifBlank { target.routeId }
+        val updatedMap = currentMap.mapValues { (_, cal) ->
+            val calAlign = cal.alignmentId.ifBlank { cal.routeId }
+            val sameAlign = cal.routeId == target.routeId && calAlign == targetAlign
+            val overlapsTarget = kotlin.math.abs(cal.anchorDistanceAlongMetres - target.anchorDistanceAlongMetres) <=
+                (cal.coverageRadiusMetres + target.coverageRadiusMetres)
+            when {
+                cal.id == target.id -> cal.copy(isPrimary = true)
+                sameAlign && overlapsTarget && cal.isPrimary -> cal.copy(isPrimary = false)
+                else -> cal
+            }
+        }
+        _primaryKmzCalibrationId.value = target.id
+        _isPrimaryKmzCalibrationActive.value = true
+        _kmzCalibrationsMap.value = updatedMap
+        syncActiveProjectCalibrations(
+            calibrations = updatedMap,
+            primaryActive = true,
+            primaryId = target.id,
+            updatePrimaryId = true
+        )
+        preferencesManager.launchSafeEdit {
+            preferencesManager.saveAllKmzCalibrations(updatedMap)
+            preferencesManager.updatePrimaryKmzCalibrationActive(true)
+            preferencesManager.updatePrimaryKmzCalibrationId(target.id)
+        }
+
+        progressionTracker.resetAutoChainageFilterOnly()
+        ChainageMatcher.resetJumpValidationState()
+        lastCalculatedMatchResult = null
+
+        val baseRoute = activeRouteData.value
+        val effectiveRoute = baseRoute?.let { r ->
+            selectedAlignmentId.value?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
+        }
+        val refreshedMatch = computeAutoMatchForState(
+            loc = locationTracker.locationState.value,
+            route = effectiveRoute,
+            calibrations = updatedMap
+        )
+        _autoMatchStateFlow.value = refreshedMatch
+        syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
+        CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
+        showToast("Calibration set to ${target.manualReferenceChainage.format()}", ToastType.SUCCESS)
+    }
+
+    fun resolveConflictingKmzCalibration(keepCalibrationId: String) {
+        setPrimaryKmzCalibration(keepCalibrationId)
+    }
+
+    /**
+     * Updates the primary calibration Active/Inactive flag for any specific Project ID.
+     * If [projectId] is the active project, immediately synchronizes the centralized calibration engine.
+     */
+    fun setProjectPrimaryCalibrationActive(projectId: String, active: Boolean) {
+        if (activeManagedProject.value?.id == projectId) {
+            setPrimaryKmzCalibrationActive(active, showFeedback = true)
+        } else {
+            centralizedProjectRepository.updateCalibrationState(
+                projectId = projectId,
+                primaryCalibrationActive = active
+            )
+        }
     }
 
     /**
@@ -3143,19 +3443,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             newManualReferenceMetres = parsedManualRef.metres,
             newOriginalKmzMetres = parsedNewOriginal,
             newGpsPoint = newGpsPointOverride,
-            newGpsAccuracyMetres = newGpsAccuracyOverride
-        )
+            newGpsAccuracyMetres = newGpsAccuracyOverride,
+            projectId = activeManagedProject.value?.id
+        ).copy(isPrimary = true)
 
+        val editedAlign = edited.alignmentId.ifBlank { edited.routeId }
         val newKey = KmzCalibrationEngine.recordStorageKey(edited)
         val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
             remove(existingEntry.key)
+            entries.forEach { (k, existing) ->
+                val exAlign = existing.alignmentId.ifBlank { existing.routeId }
+                val sameLocalStretch = kotlin.math.abs(existing.anchorDistanceAlongMetres - edited.anchorDistanceAlongMetres) <=
+                    KmzCalibrationEngine.SAME_STRETCH_CONFLICT_PROXIMITY_METRES
+                if (existing.routeId == edited.routeId &&
+                    exAlign == editedAlign &&
+                    sameLocalStretch &&
+                    existing.isPrimary
+                ) {
+                    put(k, existing.copy(isPrimary = false))
+                }
+            }
             put(newKey, edited)
         }.toMap()
+        _primaryKmzCalibrationId.value = edited.id
+        _isPrimaryKmzCalibrationActive.value = true
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(updatedMap)
+        syncActiveProjectCalibrations(
+            calibrations = updatedMap,
+            primaryActive = true,
+            primaryId = edited.id,
+            updatePrimaryId = true
+        )
 
         preferencesManager.launchSafeEdit {
             preferencesManager.saveAllKmzCalibrations(updatedMap)
+            preferencesManager.updatePrimaryKmzCalibrationActive(true)
+            preferencesManager.updatePrimaryKmzCalibrationId(edited.id)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -3178,6 +3501,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         val msg = "Updated reference ${edited.manualReferenceChainage.format()} (${edited.formattedOffset})"
         showToast(msg, ToastType.SUCCESS)
@@ -3207,11 +3531,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         matchingEntries.forEach { currentMap.remove(it.key) }
 
         val updatedMap = currentMap.toMap()
+        if (_primaryKmzCalibrationId.value == deletedRef.id || deletedRef.isPrimary) {
+            val replacementPrimary = updatedMap.values
+                .filter { it.routeId == deletedRef.routeId && it.isEnabled }
+                .maxByOrNull { it.updatedAtMs }
+            _primaryKmzCalibrationId.value = replacementPrimary?.id
+        }
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(updatedMap)
+        syncActiveProjectCalibrations(
+            calibrations = updatedMap,
+            primaryId = _primaryKmzCalibrationId.value,
+            updatePrimaryId = true
+        )
 
         preferencesManager.launchSafeEdit {
             preferencesManager.removeKmzCalibrationById(calibrationId)
+            preferencesManager.updatePrimaryKmzCalibrationId(_primaryKmzCalibrationId.value)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -3236,8 +3571,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _autoMatchStateFlow.value = refreshedMatch
             syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
             CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         } else {
             syncKmzCalibrationDerivedState(null, updatedMap)
+            CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
         }
 
         val msg = "Deleted calibration reference ${deletedRef.manualReferenceChainage.format()}"
@@ -3269,11 +3607,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             keysToRemove.forEach { currentMap.remove(it) }
         }
         val updatedMap = currentMap.toMap()
+        if (_primaryKmzCalibrationId.value != null &&
+            updatedMap.values.none { it.id == _primaryKmzCalibrationId.value }
+        ) {
+            _primaryKmzCalibrationId.value = updatedMap.values
+                .firstOrNull { it.routeId == baseRoute.id && it.isPrimary }?.id
+                ?: updatedMap.values.filter { it.routeId == baseRoute.id }.maxByOrNull { it.updatedAtMs }?.id
+        }
         _kmzCalibrationsMap.value = updatedMap
-        syncActiveProjectCalibrations(updatedMap)
+        syncActiveProjectCalibrations(
+            calibrations = updatedMap,
+            primaryId = _primaryKmzCalibrationId.value,
+            updatePrimaryId = true
+        )
 
         preferencesManager.launchSafeEdit {
             preferencesManager.removeKmzCalibration(baseRoute.id, alignmentIdOverride)
+            preferencesManager.updatePrimaryKmzCalibrationId(_primaryKmzCalibrationId.value)
         }
 
         progressionTracker.resetAutoChainageFilterOnly()
@@ -3297,6 +3647,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(effectiveRoute, updatedMap, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
 
         showToast("Reset to original KMZ/KML chainage", ToastType.INFO)
     }
@@ -3321,7 +3672,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.sharedDirectionManager.onManualDirectionSelected(normalizedLabel, nowMs)
         progressionTracker.setManualSide(normalizedLabel)
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
-        _projectProfile.update { it.copy(roadSide = side) }
+        val (profileVersion, updatedProfile) = synchronized(projectProfileMutationLock) {
+            projectProfileWriteVersion += 1L
+            val next = _projectProfile.value.copy(roadSide = side)
+            _projectProfile.value = next
+            projectProfileWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("project_profile", updatedProfile.hashCode())
+        syncActiveManagedProjectOnRuntimeEdit(profile = updatedProfile, directionPrefs = updatedPrefs)
 
         // Synchronously publish authoritative locked manual direction state so Camera preview,
         // immediate photo/video captures, Home, Screensaver, Survey, and Notifications stay 100% consistent.
@@ -3350,12 +3708,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         preferencesManager.launchSafeEdit {
             try {
-                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
-                preferencesManager.editProjectProfile { it.copy(roadSide = side) }
+                val dirSnapshot = synchronized(smartDirectionMutationLock) { _smartDirectionPreferences.value }
+                val profileSnapshot = synchronized(projectProfileMutationLock) { _projectProfile.value }
+                preferencesManager.updateSmartDirectionPreferences(dirSnapshot)
+                preferencesManager.updateProjectProfile(profileSnapshot)
             } finally {
                 synchronized(smartDirectionMutationLock) {
                     if (writeVersion > smartDirectionFlushedVersion) {
                         smartDirectionFlushedVersion = writeVersion
+                    }
+                }
+                synchronized(projectProfileMutationLock) {
+                    if (profileVersion > projectProfileFlushedVersion) {
+                        projectProfileFlushedVersion = profileVersion
                     }
                 }
             }
@@ -3380,6 +3745,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.sharedDirectionManager.onAutoModeSelected()
         progressionTracker.clearManualSide()
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
+        syncActiveManagedProjectOnRuntimeEdit(directionPrefs = updatedPrefs)
 
         // Synchronously hand control back to automatic GPS + KMZ/KML road-alignment detection
         val loc = locationTracker.locationState.value
@@ -3393,7 +3759,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         preferencesManager.launchSafeEdit {
             try {
-                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
+                val dirSnapshot = synchronized(smartDirectionMutationLock) { _smartDirectionPreferences.value }
+                preferencesManager.updateSmartDirectionPreferences(dirSnapshot)
             } finally {
                 synchronized(smartDirectionMutationLock) {
                     if (writeVersion > smartDirectionFlushedVersion) {
@@ -3408,136 +3775,120 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAlignmentDirectionConvention(convention: com.example.model.AlignmentDirectionConvention) {
-        val updatedPrefs = _smartDirectionPreferences.value.copy(alignmentConvention = convention)
-        _smartDirectionPreferences.value = updatedPrefs
+        val updatedPrefs = synchronized(smartDirectionMutationLock) {
+            smartDirectionWriteVersion += 1L
+            val next = _smartDirectionPreferences.value.copy(alignmentConvention = convention)
+            _smartDirectionPreferences.value = next
+            next
+        }
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
+        syncActiveManagedProjectOnRuntimeEdit(directionPrefs = updatedPrefs)
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "alignment_direction_convention",
             sectionKey = "chainage",
             valueSignature = updatedPrefs.hashCode()
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
+                val (targetVersion, dirSnapshot) = synchronized(smartDirectionMutationLock) {
+                    if (smartDirectionWriteVersion <= smartDirectionFlushedVersion) return@executeSafeEdit
+                    smartDirectionWriteVersion to _smartDirectionPreferences.value
+                }
+                preferencesManager.updateSmartDirectionPreferences(dirSnapshot)
+                synchronized(smartDirectionMutationLock) {
+                    if (targetVersion > smartDirectionFlushedVersion) {
+                        smartDirectionFlushedVersion = targetVersion
+                    }
+                }
             }
         }
     }
 
-    fun setVoiceDirectionAnnouncementsEnabled(enabled: Boolean) {
-        val updatedPrefs = _smartDirectionPreferences.value.copy(voiceDirectionAnnouncementsEnabled = enabled)
-        _smartDirectionPreferences.value = updatedPrefs
-        CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
+    private fun updateProjectProfileField(
+        debounceMs: Long = 0L,
+        syncProfileIdentityFields: Boolean = false,
+        syncWorkTypeField: Boolean = false,
+        syncHighwayRepo: Boolean = false,
+        transform: (ProjectProfile) -> ProjectProfile
+    ): ProjectProfile {
+        val snapshot = synchronized(projectProfileMutationLock) {
+            projectProfileWriteVersion += 1L
+            val updated = transform(_projectProfile.value)
+            _projectProfile.value = updated
+            updated
+        }
+        syncActiveManagedProjectOnRuntimeEdit(
+            profile = snapshot,
+            syncProfileIdentityFields = syncProfileIdentityFields,
+            syncWorkTypeField = syncWorkTypeField
+        )
         settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "voice_direction_announcements",
-            sectionKey = "chainage",
-            valueSignature = updatedPrefs.hashCode()
+            settingKey = "project_profile",
+            sectionKey = "project",
+            valueSignature = snapshot.hashCode(),
+            debounceMs = debounceMs
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
+                val (targetVersion, targetSnapshot) = synchronized(projectProfileMutationLock) {
+                    if (projectProfileWriteVersion <= projectProfileFlushedVersion) return@executeSafeEdit
+                    projectProfileWriteVersion to _projectProfile.value
+                }
+                preferencesManager.updateProjectProfile(targetSnapshot)
+                if (syncHighwayRepo) {
+                    syncProjectToRepository(targetSnapshot)
+                }
+                synchronized(projectProfileMutationLock) {
+                    if (targetVersion > projectProfileFlushedVersion) {
+                        projectProfileFlushedVersion = targetVersion
+                    }
+                }
             }
         }
+        return snapshot
     }
 
     fun updateLane(lane: String) {
         val clean = lane.trim()
-        _projectProfile.update { it.copy(lane = clean) }
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = _projectProfile.value.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.editProjectProfile { it.copy(lane = clean) }
-            }
-        }
+        updateProjectProfileField { it.copy(lane = clean) }
     }
 
     fun updateActivity(activity: String) {
         val clean = activity.trim()
-        _projectProfile.update { it.copy(activity = clean) }
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = _projectProfile.value.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.editProjectProfile { it.copy(activity = clean) }
-            }
-        }
+        updateProjectProfileField { it.copy(activity = clean) }
     }
 
     fun updateSubActivity(subActivity: String) {
         val clean = subActivity.trim()
-        _projectProfile.update { it.copy(subActivity = clean) }
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = _projectProfile.value.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.editProjectProfile { it.copy(subActivity = clean) }
-            }
-        }
+        updateProjectProfileField { it.copy(subActivity = clean) }
     }
 
     fun updateCustomDescription(description: String) {
         val clean = description.trim()
-        _projectProfile.update { it.copy(customDescription = clean) }
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = _projectProfile.value.hashCode(),
+        updateProjectProfileField(
             debounceMs = com.example.settings.SettingsAutoSaveCoordinator.CONTINUOUS_INPUT_DEBOUNCE_MS
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.editProjectProfile { it.copy(customDescription = clean) }
-            }
-        }
+        ) { it.copy(customDescription = clean) }
     }
 
     fun updateWorkType(workType: String) {
         val clean = workType.trim()
-        _projectProfile.update { it.copy(workType = clean) }
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = _projectProfile.value.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.editProjectProfile { it.copy(workType = clean) }
-            }
-        }
+        updateProjectProfileField(syncWorkTypeField = true) { it.copy(workType = clean) }
     }
 
     fun saveProjectProfile(profile: ProjectProfile) {
-        _projectProfile.value = profile
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = profile.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateProjectProfile(profile)
-                syncProjectToRepository(profile)
-            }
-        }
+        updateProjectProfileField(
+            syncProfileIdentityFields = true,
+            syncHighwayRepo = true
+        ) { profile }
         viewModelScope.launch {
             _uiMessages.emit(UiMessage.Success("Project profile saved"))
         }
     }
 
     fun saveProjectProfileSilent(profile: ProjectProfile) {
-        _projectProfile.value = profile
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "project_profile",
-            sectionKey = "project",
-            valueSignature = profile.hashCode(),
-            debounceMs = com.example.settings.SettingsAutoSaveCoordinator.CONTINUOUS_INPUT_DEBOUNCE_MS
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateProjectProfile(profile)
-                syncProjectToRepository(profile)
-            }
-        }
+        updateProjectProfileField(
+            debounceMs = com.example.settings.SettingsAutoSaveCoordinator.CONTINUOUS_INPUT_DEBOUNCE_MS,
+            syncProfileIdentityFields = true,
+            syncHighwayRepo = true
+        ) { profile }
     }
 
     private suspend fun syncProjectToRepository(profile: ProjectProfile) {
@@ -3611,47 +3962,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveOverlayConfig(config: OverlayConfig) {
-        _overlayConfig.value = config
+    private fun updateOverlayConfigViaCoordinator(config: OverlayConfig) {
+        synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            _overlayConfig.value = config
+        }
+        syncActiveManagedProjectOnRuntimeEdit(overlay = config)
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "overlay_config",
             sectionKey = "timestamp",
             valueSignature = config.hashCode()
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateOverlayConfig(config)
+                val (targetVersion, targetSnapshot) = synchronized(overlayConfigMutationLock) {
+                    if (overlayConfigWriteVersion <= overlayConfigFlushedVersion) return@executeSafeEdit
+                    overlayConfigWriteVersion to _overlayConfig.value
+                }
+                preferencesManager.updateOverlayConfig(targetSnapshot)
+                synchronized(overlayConfigMutationLock) {
+                    if (targetVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = targetVersion
+                    }
+                }
             }
         }
+    }
+
+    fun saveOverlayConfig(config: OverlayConfig) {
+        updateOverlayConfigViaCoordinator(config)
         viewModelScope.launch {
             _uiMessages.emit(UiMessage.Success("Overlay configuration saved"))
         }
     }
 
     fun saveOverlayConfigSilent(config: OverlayConfig) {
-        _overlayConfig.value = config
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "overlay_config",
-            sectionKey = "timestamp",
-            valueSignature = config.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateOverlayConfig(config)
-            }
-        }
+        updateOverlayConfigViaCoordinator(config)
     }
 
     fun resetMiniMapDefaults() {
-        preferencesManager.launchSafeEdit {
-            preferencesManager.editOverlayConfig { current ->
-                current.copy(
-                    showMapInset = true,
-                    photoMiniMap = com.example.model.MiniMapStyleConfig(),
-                    videoMiniMap = com.example.model.MiniMapStyleConfig()
-                )
-            }
-            preferencesManager.updateMiniMapViewDistance(
-                com.example.ui.map.MiniMapViewDistancePreference()
+        val (writeVersion, updated) = synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            val next = _overlayConfig.value.copy(
+                showMapInset = true,
+                photoMiniMap = com.example.model.MiniMapStyleConfig(),
+                videoMiniMap = com.example.model.MiniMapStyleConfig()
             )
+            _overlayConfig.value = next
+            overlayConfigWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", updated.hashCode())
+        preferencesManager.launchSafeEdit {
+            try {
+                val snapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                preferencesManager.updateOverlayConfig(snapshot)
+                preferencesManager.updateMiniMapViewDistance(
+                    com.example.ui.map.MiniMapViewDistancePreference()
+                )
+            } finally {
+                synchronized(overlayConfigMutationLock) {
+                    if (writeVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = writeVersion
+                    }
+                }
+            }
         }
         recenterHomeMiniMap()
         viewModelScope.launch {
@@ -3659,41 +4032,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveCameraSettings(settings: com.example.model.CameraSettings) {
+    private fun updateCameraSettingsViaCoordinator(settings: com.example.model.CameraSettings) {
+        synchronized(cameraSettingsMutationLock) {
+            cameraSettingsWriteVersion += 1L
+            _cameraSettings.value = settings
+        }
+        syncActiveManagedProjectOnRuntimeEdit(camera = settings)
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "camera_settings",
             sectionKey = "camera",
             valueSignature = settings.hashCode()
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateCameraSettings(settings)
+                val (targetVersion, targetSnapshot) = synchronized(cameraSettingsMutationLock) {
+                    if (cameraSettingsWriteVersion <= cameraSettingsFlushedVersion) return@executeSafeEdit
+                    cameraSettingsWriteVersion to _cameraSettings.value
+                }
+                preferencesManager.updateCameraSettings(targetSnapshot)
+                synchronized(cameraSettingsMutationLock) {
+                    if (targetVersion > cameraSettingsFlushedVersion) {
+                        cameraSettingsFlushedVersion = targetVersion
+                    }
+                }
             }
         }
+    }
+
+    private fun mutateCameraSettingsImmediately(
+        syncProject: Boolean = false,
+        transform: (com.example.model.CameraSettings) -> com.example.model.CameraSettings
+    ): com.example.model.CameraSettings {
+        val (writeVersion, updated) = synchronized(cameraSettingsMutationLock) {
+            cameraSettingsWriteVersion += 1L
+            val next = transform(_cameraSettings.value)
+            _cameraSettings.value = next
+            cameraSettingsWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("camera_settings", updated.hashCode())
+        if (syncProject) {
+            syncActiveManagedProjectOnRuntimeEdit(camera = updated)
+        }
+        preferencesManager.launchSafeEdit {
+            try {
+                val snapshot = synchronized(cameraSettingsMutationLock) { _cameraSettings.value }
+                preferencesManager.updateCameraSettings(snapshot)
+            } finally {
+                synchronized(cameraSettingsMutationLock) {
+                    if (writeVersion > cameraSettingsFlushedVersion) {
+                        cameraSettingsFlushedVersion = writeVersion
+                    }
+                }
+            }
+        }
+        return updated
+    }
+
+    fun saveCameraSettings(settings: com.example.model.CameraSettings) {
+        updateCameraSettingsViaCoordinator(settings)
         viewModelScope.launch {
             _uiMessages.emit(UiMessage.Success("Camera settings saved"))
         }
     }
 
     fun saveCameraSettingsSilent(settings: com.example.model.CameraSettings) {
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "camera_settings",
-            sectionKey = "camera",
-            valueSignature = settings.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateCameraSettings(settings)
-            }
-        }
+        updateCameraSettingsViaCoordinator(settings)
     }
 
     fun toggleRecordAudio() {
-        viewModelScope.launch {
-            val updated = preferencesManager.editCameraSettings { current ->
-                current.copy(recordAudio = !current.recordAudio)
-            }
-            val state = if (updated.recordAudio) "enabled" else "disabled"
-            showToast("Audio recording $state", ToastType.SETTINGS_SAVED)
+        val updated = mutateCameraSettingsImmediately { current ->
+            current.copy(recordAudio = !current.recordAudio)
         }
+        val state = if (updated.recordAudio) "enabled" else "disabled"
+        showToast("Audio recording $state", ToastType.SETTINGS_SAVED)
     }
 
     fun setCaptureMode(mode: com.example.model.CaptureMode) {
@@ -3704,53 +4114,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setCameraMode(mode: CameraMode) {
-        preferencesManager.launchSafeEdit {
-            preferencesManager.editCameraSettings { current ->
-                current.copy(cameraMode = mode)
+        val (camVersion, nextCam) = synchronized(cameraSettingsMutationLock) {
+            cameraSettingsWriteVersion += 1L
+            val next = _cameraSettings.value.copy(cameraMode = mode)
+            _cameraSettings.value = next
+            cameraSettingsWriteVersion to next
+        }
+        val (overlayVersion, nextOverlay) = synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            val current = _overlayConfig.value
+            val next = when (mode) {
+                CameraMode.HIGHWAY -> current.copy(
+                    showTimestamp = true,
+                    showCoordinates = true,
+                    showChainage = true,
+                    showMapInset = true,
+                    showProjectInfo = true,
+                    showCompass = true,
+                    showAltitude = true,
+                    showAccuracy = true
+                )
+                CameraMode.NORMAL -> current.copy(
+                    showTimestamp = true,
+                    showCoordinates = false,
+                    showChainage = false,
+                    showMapInset = false,
+                    showProjectInfo = false,
+                    showCompass = false,
+                    showAltitude = false,
+                    showAccuracy = false
+                )
+                CameraMode.TIMESTAMP -> current.copy(
+                    showTimestamp = true,
+                    showCoordinates = false,
+                    showChainage = false,
+                    showMapInset = false,
+                    showProjectInfo = false,
+                    showCompass = false,
+                    showAltitude = false,
+                    showAccuracy = false
+                )
+                CameraMode.LOCATION -> current.copy(
+                    showTimestamp = true,
+                    showCoordinates = true,
+                    showChainage = false,
+                    showMapInset = true,
+                    showProjectInfo = false,
+                    showCompass = true,
+                    showAltitude = true,
+                    showAccuracy = true
+                )
+                CameraMode.CUSTOM -> current
             }
-            preferencesManager.editOverlayConfig { current ->
-                when (mode) {
-                    CameraMode.HIGHWAY -> current.copy(
-                        showTimestamp = true,
-                        showCoordinates = true,
-                        showChainage = true,
-                        showMapInset = true,
-                        showProjectInfo = true,
-                        showCompass = true,
-                        showAltitude = true,
-                        showAccuracy = true
-                    )
-                    CameraMode.NORMAL -> current.copy(
-                        showTimestamp = true,
-                        showCoordinates = false,
-                        showChainage = false,
-                        showMapInset = false,
-                        showProjectInfo = false,
-                        showCompass = false,
-                        showAltitude = false,
-                        showAccuracy = false
-                    )
-                    CameraMode.TIMESTAMP -> current.copy(
-                        showTimestamp = true,
-                        showCoordinates = false,
-                        showChainage = false,
-                        showMapInset = false,
-                        showProjectInfo = false,
-                        showCompass = false,
-                        showAltitude = false,
-                        showAccuracy = false
-                    )
-                    CameraMode.LOCATION -> current.copy(
-                        showTimestamp = true,
-                        showCoordinates = true,
-                        showChainage = false,
-                        showMapInset = true,
-                        showProjectInfo = false,
-                        showCompass = true,
-                        showAltitude = true,
-                        showAccuracy = true
-                    )
-                    CameraMode.CUSTOM -> current
+            _overlayConfig.value = next
+            overlayConfigWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("camera_settings", nextCam.hashCode())
+        settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", nextOverlay.hashCode())
+        syncActiveManagedProjectOnRuntimeEdit(overlay = nextOverlay, camera = nextCam)
+        preferencesManager.launchSafeEdit {
+            try {
+                val camSnapshot = synchronized(cameraSettingsMutationLock) { _cameraSettings.value }
+                val overlaySnapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                preferencesManager.updateCameraSettings(camSnapshot)
+                preferencesManager.updateOverlayConfig(overlaySnapshot)
+            } finally {
+                synchronized(cameraSettingsMutationLock) {
+                    if (camVersion > cameraSettingsFlushedVersion) {
+                        cameraSettingsFlushedVersion = camVersion
+                    }
+                }
+                synchronized(overlayConfigMutationLock) {
+                    if (overlayVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = overlayVersion
+                    }
                 }
             }
         }
@@ -3767,10 +4204,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setExposureCompensation(ev: Int) {
         val clamped = ev.coerceIn(-4, 4)
         _exposureCompensation.value = clamped
-        preferencesManager.launchSafeEdit {
-            preferencesManager.editCameraSettings { current ->
-                current.copy(exposureCompensationStep = clamped)
-            }
+        mutateCameraSettingsImmediately { current ->
+            current.copy(exposureCompensationStep = clamped)
         }
     }
 
@@ -3780,26 +4215,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _captureExposureNormalized.value = CameraBrightnessEngine.NEUTRAL_EXPOSURE_LEVEL
             _captureExposureEvStops.value = 0f
         }
-        preferencesManager.launchSafeEdit {
-            preferencesManager.editCameraSettings { current ->
-                current.copy(
-                    autoBrightnessEnabled = enabled,
-                    exposureCompensationStep = if (enabled) 0 else current.exposureCompensationStep
-                )
-            }
+        mutateCameraSettingsImmediately { current ->
+            current.copy(
+                autoBrightnessEnabled = enabled,
+                exposureCompensationStep = if (enabled) 0 else current.exposureCompensationStep
+            )
         }
     }
 
     fun setCameraManualBrightness(normalizedLevel: Float) {
         val clamped = CameraBrightnessEngine.clampNormalizedExposure(normalizedLevel)
         _captureExposureNormalized.value = clamped
-        preferencesManager.launchSafeEdit {
-            preferencesManager.editCameraSettings { current ->
-                current.copy(
-                    autoBrightnessEnabled = false,
-                    manualPreviewBrightness = clamped
-                )
-            }
+        mutateCameraSettingsImmediately { current ->
+            current.copy(
+                autoBrightnessEnabled = false,
+                manualPreviewBrightness = clamped
+            )
         }
     }
 
@@ -3814,50 +4245,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cycleTimer() {
-        viewModelScope.launch {
-            val updated = preferencesManager.editCameraSettings { current ->
-                val next = when (current.captureTimer) {
-                    com.example.model.CaptureTimer.OFF -> com.example.model.CaptureTimer.SEC_3
-                    com.example.model.CaptureTimer.SEC_3 -> com.example.model.CaptureTimer.SEC_5
-                    com.example.model.CaptureTimer.SEC_5 -> com.example.model.CaptureTimer.SEC_10
-                    com.example.model.CaptureTimer.SEC_10 -> com.example.model.CaptureTimer.OFF
-                }
-                current.copy(captureTimer = next)
+        val updated = mutateCameraSettingsImmediately { current ->
+            val next = when (current.captureTimer) {
+                com.example.model.CaptureTimer.OFF -> com.example.model.CaptureTimer.SEC_3
+                com.example.model.CaptureTimer.SEC_3 -> com.example.model.CaptureTimer.SEC_5
+                com.example.model.CaptureTimer.SEC_5 -> com.example.model.CaptureTimer.SEC_10
+                com.example.model.CaptureTimer.SEC_10 -> com.example.model.CaptureTimer.OFF
             }
+            current.copy(captureTimer = next)
+        }
+        viewModelScope.launch {
             _uiMessages.emit(UiMessage.Info("Timer: ${updated.captureTimer.label}"))
         }
     }
 
     fun cycleGrid() {
-        viewModelScope.launch {
-            val updated = preferencesManager.editCameraSettings { current ->
-                val next = when (current.gridMode) {
-                    com.example.model.CameraGridMode.OFF -> com.example.model.CameraGridMode.GRID_3X3
-                    com.example.model.CameraGridMode.GRID_3X3 -> com.example.model.CameraGridMode.GRID_4X4
-                    com.example.model.CameraGridMode.GRID_4X4 -> com.example.model.CameraGridMode.OFF
-                }
-                current.copy(gridMode = next)
+        val updated = mutateCameraSettingsImmediately { current ->
+            val next = when (current.gridMode) {
+                com.example.model.CameraGridMode.OFF -> com.example.model.CameraGridMode.GRID_3X3
+                com.example.model.CameraGridMode.GRID_3X3 -> com.example.model.CameraGridMode.GRID_4X4
+                com.example.model.CameraGridMode.GRID_4X4 -> com.example.model.CameraGridMode.OFF
             }
+            current.copy(gridMode = next)
+        }
+        viewModelScope.launch {
             _uiMessages.emit(UiMessage.Info("Grid: ${updated.gridMode.label}"))
         }
     }
 
     fun cycleCameraCropMode() {
-        viewModelScope.launch {
-            val updated = preferencesManager.editCameraSettings { current ->
-                current.copy(cropMode = current.cropMode.next())
-            }
-            showToast("Frame: ${updated.cropMode.label}", ToastType.INFO)
+        val updated = mutateCameraSettingsImmediately { current ->
+            current.copy(cropMode = current.cropMode.next())
         }
+        showToast("Frame: ${updated.cropMode.label}", ToastType.INFO)
     }
 
     fun setCameraCropMode(mode: com.example.model.CameraCropMode) {
-        viewModelScope.launch {
-            val updated = preferencesManager.editCameraSettings { current ->
-                current.copy(cropMode = mode)
-            }
-            showToast("Frame: ${updated.cropMode.label}", ToastType.INFO)
+        val updated = mutateCameraSettingsImmediately { current ->
+            current.copy(cropMode = mode)
         }
+        showToast("Frame: ${updated.cropMode.label}", ToastType.INFO)
     }
 
     private val videoSnapshotsTimeline = mutableListOf<CaptureSnapshot>()
@@ -4264,50 +4691,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetAllSettings() {
-        viewModelScope.launch {
+        settingsAutoSaveCoordinator.clearAllPendingAndSignatures()
+        val resetProfile = ProjectProfile()
+        val resetOverlay = OverlayConfig()
+        val resetCamera = com.example.model.CameraSettings()
+        val resetDirPrefs = com.example.model.SmartDirectionPreferences()
+        val resetScreensaver = HomeScreensaverSettings()
+        val resetNavNotif = com.example.model.NavigationNotificationSettings()
+        val resetWidget = com.example.model.CtecsWidgetSettings()
+        val resetKmAlerts = com.example.model.KmStoneAlertSettings()
+
+        synchronized(themeModeMutationLock) {
+            themeModeWriteVersion += 1L
+            _themeMode.value = "system"
+            themeModeFlushedVersion = themeModeWriteVersion
+        }
+        synchronized(projectProfileMutationLock) {
+            projectProfileWriteVersion += 1L
+            _projectProfile.value = resetProfile
+            projectProfileFlushedVersion = projectProfileWriteVersion
+        }
+        synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            _overlayConfig.value = resetOverlay
+            overlayConfigFlushedVersion = overlayConfigWriteVersion
+        }
+        synchronized(cameraSettingsMutationLock) {
+            cameraSettingsWriteVersion += 1L
+            _cameraSettings.value = resetCamera
+            cameraSettingsFlushedVersion = cameraSettingsWriteVersion
+        }
+        synchronized(smartDirectionMutationLock) {
+            smartDirectionWriteVersion += 1L
+            _smartDirectionPreferences.value = resetDirPrefs
+            smartDirectionFlushedVersion = smartDirectionWriteVersion
+        }
+        synchronized(homeScreensaverMutationLock) {
+            homeScreensaverWriteVersion += 1L
+            _homeScreensaverSettings.value = resetScreensaver
+            homeScreensaverFlushedVersion = homeScreensaverWriteVersion
+        }
+        synchronized(navNotifMutationLock) {
+            navNotifWriteVersion += 1L
+            _navigationNotificationSettings.value = resetNavNotif
+            navNotifFlushedVersion = navNotifWriteVersion
+        }
+        synchronized(widgetSettingsMutationLock) {
+            widgetSettingsWriteVersion += 1L
+            _widgetSettings.value = resetWidget
+            widgetSettingsFlushedVersion = widgetSettingsWriteVersion
+        }
+        synchronized(kmStoneAlertMutationLock) {
+            kmStoneAlertWriteVersion += 1L
+            _kmStoneAlertSettings.value = resetKmAlerts
+            kmStoneAlertFlushedVersion = kmStoneAlertWriteVersion
+        }
+
+        _manualChainage.value = null
+        _manualChainageText.value = null
+        _liveManualCalibration.value = com.example.model.ManualChainageCalibrationState()
+        _manualCalibrationCommand.value = com.example.model.ManualChainageCalibrationState()
+        _kmzCalibrationsMap.value = emptyMap()
+        lastPersistedManualMetres = null
+        lastPersistedManualCalibrated = false
+        progressionTracker.resetManualProgressionSession()
+        selectedAlignmentId.value = null
+        _isFlashOn.value = false
+        _isFrontCamera.value = false
+        _captureMode.value = com.example.model.CaptureMode.PHOTO
+        _currentZoomRatio.value = 1.0f
+        _exposureCompensation.value = 0
+        progressionTracker.clearManualSide()
+
+        activeManagedProject.value?.let { activeProj ->
+            centralizedProjectRepository.updateProject(
+                activeProj.copy(
+                    selectedAlignmentId = null,
+                    cameraConfig = com.example.model.ProjectCameraConfig(),
+                    gpsDirectionConfig = com.example.model.ProjectGpsDirectionConfig()
+                )
+            )
+        }
+
+        settingsAutoSaveCoordinator.seedPersistedSignature("theme_mode", "system".hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("project_profile", resetProfile.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("camera_settings", resetCamera.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("overlay_config", resetOverlay.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("screensaver_settings", resetScreensaver.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", resetNavNotif.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", resetWidget.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", resetKmAlerts.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", true.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("offline_wifi_only", false.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("map_theme", "system".hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("map_type", "standard".hashCode())
+
+        CtecsNavigationTelemetryHub.updateTelemetry(
+            projectProfile = resetProfile,
+            screensaverSettings = resetScreensaver,
+            navigationNotificationSettings = resetNavNotif,
+            widgetSettings = resetWidget,
+            kmStoneAlertSettings = resetKmAlerts,
+            directionPreferences = resetDirPrefs,
+            is24HourFormat = false
+        )
+        com.example.widget.CtecsWidgetUpdater.cacheWidgetSettings(getApplication(), resetWidget)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
+
+        preferencesManager.launchSafeEdit {
             preferencesManager.resetAllSettings()
-            _projectProfile.value = ProjectProfile()
-            _homeScreensaverSettings.value = HomeScreensaverSettings()
-            _navigationNotificationSettings.value = com.example.model.NavigationNotificationSettings()
-            _widgetSettings.value = com.example.model.CtecsWidgetSettings()
-            _kmStoneAlertSettings.value = com.example.model.KmStoneAlertSettings()
-            _manualChainage.value = null
-            _manualChainageText.value = null
-            _liveManualCalibration.value = com.example.model.ManualChainageCalibrationState()
-            _manualCalibrationCommand.value = com.example.model.ManualChainageCalibrationState()
-            _kmzCalibrationsMap.value = emptyMap()
-            lastPersistedManualMetres = null
-            lastPersistedManualCalibrated = false
-            progressionTracker.resetManualProgressionSession()
-            selectedAlignmentId.value = null
-            _isFlashOn.value = false
-            _isFrontCamera.value = false
-            _captureMode.value = com.example.model.CaptureMode.PHOTO
-            _currentZoomRatio.value = 1.0f
-            _exposureCompensation.value = 0
-            progressionTracker.clearManualSide()
-            CtecsNavigationTelemetryHub.updateTelemetry(
-                projectProfile = ProjectProfile(),
-                screensaverSettings = HomeScreensaverSettings(),
-                navigationNotificationSettings = com.example.model.NavigationNotificationSettings(),
-                widgetSettings = com.example.model.CtecsWidgetSettings(),
-                kmStoneAlertSettings = com.example.model.KmStoneAlertSettings(),
-                is24HourFormat = false
-            )
-            com.example.widget.CtecsWidgetUpdater.cacheWidgetSettings(
-                getApplication(),
-                com.example.model.CtecsWidgetSettings()
-            )
-            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
+        }
+        viewModelScope.launch {
             _uiMessages.emit(UiMessage.Info("All settings reset to defaults"))
         }
     }
 
     fun resetOverlayDefaults() {
         val reset = OverlayConfig()
-        _overlayConfig.value = reset
+        val writeVersion = synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            _overlayConfig.value = reset
+            overlayConfigWriteVersion
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", reset.hashCode())
+        syncActiveManagedProjectOnRuntimeEdit(overlay = reset)
+        preferencesManager.launchSafeEdit {
+            try {
+                val snapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                preferencesManager.updateOverlayConfig(snapshot)
+            } finally {
+                synchronized(overlayConfigMutationLock) {
+                    if (writeVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = writeVersion
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
-            preferencesManager.updateOverlayConfig(reset)
             _uiMessages.emit(UiMessage.Info("Reset to default overlay settings"))
         }
     }
@@ -4316,12 +4836,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val savedPath = com.example.overlay.LogoProvider.saveCustomLogoToInternalStorage(getApplication(), uri)
             if (savedPath != null) {
-                preferencesManager.editOverlayConfig { current ->
-                    current.copy(
+                val (writeVersion, updated) = synchronized(overlayConfigMutationLock) {
+                    overlayConfigWriteVersion += 1L
+                    val next = _overlayConfig.value.copy(
                         showLogo = true,
                         logoPreset = "custom",
                         logoUri = savedPath
                     )
+                    _overlayConfig.value = next
+                    overlayConfigWriteVersion to next
+                }
+                settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", updated.hashCode())
+                preferencesManager.executeSafeEdit {
+                    try {
+                        val snapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                        preferencesManager.updateOverlayConfig(snapshot)
+                    } finally {
+                        synchronized(overlayConfigMutationLock) {
+                            if (writeVersion > overlayConfigFlushedVersion) {
+                                overlayConfigFlushedVersion = writeVersion
+                            }
+                        }
+                    }
                 }
                 _uiMessages.emit(UiMessage.Success("Custom logo image saved successfully"))
             } else {
@@ -4331,13 +4867,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeCustomLogo() {
-        viewModelScope.launch {
-            preferencesManager.editOverlayConfig { current ->
-                current.copy(
-                    logoPreset = "ctecs",
-                    logoUri = null
-                )
+        val (writeVersion, updated) = synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            val next = _overlayConfig.value.copy(
+                logoPreset = "ctecs",
+                logoUri = null
+            )
+            _overlayConfig.value = next
+            overlayConfigWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", updated.hashCode())
+        preferencesManager.launchSafeEdit {
+            try {
+                val snapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                preferencesManager.updateOverlayConfig(snapshot)
+            } finally {
+                synchronized(overlayConfigMutationLock) {
+                    if (writeVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = writeVersion
+                    }
+                }
             }
+        }
+        viewModelScope.launch {
             _uiMessages.emit(UiMessage.Info("Custom logo removed. Switched to CTECS preset."))
         }
     }
@@ -5216,27 +5768,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .sortedWith(compareByDescending<RouteEntity> { it.id == project.primaryRouteId }.thenByDescending { it.importedAt })
     }
 
-    private fun syncActiveProjectCalibrations(calibrations: Map<String, KmzManualCalibration>) {
+    private fun syncActiveProjectCalibrations(
+        calibrations: Map<String, KmzManualCalibration>,
+        primaryActive: Boolean? = null,
+        primaryId: String? = null,
+        updatePrimaryId: Boolean = false
+    ) {
         val active = activeManagedProject.value ?: return
-        centralizedProjectRepository.updateCalibrations(active.id, calibrations)
+        centralizedProjectRepository.updateCalibrationState(
+            projectId = active.id,
+            calibrations = calibrations,
+            primaryCalibrationActive = primaryActive,
+            primaryCalibrationId = primaryId,
+            updatePrimaryId = updatePrimaryId
+        )
+    }
+
+    private fun syncActiveManagedProjectOnRuntimeEdit(
+        profile: ProjectProfile = _projectProfile.value,
+        overlay: OverlayConfig = _overlayConfig.value,
+        camera: com.example.model.CameraSettings = _cameraSettings.value,
+        directionPrefs: com.example.model.SmartDirectionPreferences = _smartDirectionPreferences.value,
+        syncProfileIdentityFields: Boolean = false,
+        syncWorkTypeField: Boolean = false
+    ) {
+        val current = activeManagedProject.value ?: return
+        val base = when {
+            syncProfileIdentityFields -> current.copy(
+                name = profile.highwayId.ifBlank { current.name },
+                location = profile.packageSection,
+                startChainage = profile.startChainage,
+                endChainage = profile.endChainage,
+                workType = profile.workType,
+                natureOfWork = profile.natureOfWork,
+                laneConfiguration = profile.laneConfiguration,
+                projectManager = profile.inspectorName
+            )
+            syncWorkTypeField -> current.copy(workType = profile.workType)
+            else -> current
+        }
+        val nextCameraCfg = base.cameraConfig.copy(
+            showProjectInfo = overlay.showProjectInfo,
+            showChainage = overlay.showChainage,
+            showTimestampProjectId = overlay.showTimestampProjectId,
+            showTimestampWorkType = overlay.showTimestampWorkType,
+            showTimestampStretchName = overlay.showTimestampStretchName,
+            showTimestampNatureOfWork = overlay.showTimestampNatureOfWork,
+            defaultRoadSide = profile.roadSide.label,
+            defaultLane = profile.lane,
+            defaultWorkType = if (syncProfileIdentityFields || syncWorkTypeField) {
+                profile.workType
+            } else {
+                base.cameraConfig.defaultWorkType
+            },
+            defaultActivity = profile.activity,
+            defaultSubActivity = profile.subActivity,
+            customDescription = profile.customDescription,
+            separator = profile.separator
+        )
+        val nextGpsCfg = base.gpsDirectionConfig.copy(
+            gpsAccuracyThresholdMeters = camera.gpsAccuracyThresholdMeters,
+            routeMatchingRadiusMeters = camera.routeMatchingRadiusMeters,
+            directionControlMode = directionPrefs.controlMode,
+            manualSide = directionPrefs.normalizedManualSide ?: base.gpsDirectionConfig.manualSide,
+            alignmentDirectionConvention = directionPrefs.alignmentConvention
+        )
+        val updated = base.copy(
+            cameraConfig = nextCameraCfg,
+            gpsDirectionConfig = nextGpsCfg
+        )
+        if (updated != current) {
+            centralizedProjectRepository.updateProject(updated)
+        }
     }
 
     private fun captureLiveStateIntoActiveProject() {
         val current = activeManagedProject.value ?: return
         val liveDir = _smartDirectionPreferences.value
-        val liveCam = cameraSettings.value
-        val liveOverlay = overlayConfig.value
+        val liveCam = _cameraSettings.value
+        val liveOverlay = _overlayConfig.value
         val liveProfile = _projectProfile.value
         val updated = current.copy(
             selectedAlignmentId = selectedAlignmentId.value,
             calibrations = _kmzCalibrationsMap.value,
+            primaryCalibrationActive = _isPrimaryKmzCalibrationActive.value,
+            primaryCalibrationId = _primaryKmzCalibrationId.value,
             gpsDirectionConfig = current.gpsDirectionConfig.copy(
                 gpsAccuracyThresholdMeters = liveCam.gpsAccuracyThresholdMeters,
                 routeMatchingRadiusMeters = liveCam.routeMatchingRadiusMeters,
                 directionControlMode = liveDir.controlMode,
                 manualSide = liveDir.normalizedManualSide ?: current.gpsDirectionConfig.manualSide,
-                alignmentDirectionConvention = liveDir.alignmentConvention,
-                voiceDirectionAnnouncementsEnabled = liveDir.voiceDirectionAnnouncementsEnabled
+                alignmentDirectionConvention = liveDir.alignmentConvention
             ),
             cameraConfig = current.cameraConfig.copy(
                 showProjectInfo = liveOverlay.showProjectInfo,
@@ -5258,6 +5880,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun initializeCentralizedProjects() {
+        preferencesManager.runNonDestructiveVersionUpgradeIfNeeded()
         smartHighwayRepository.purgeLegacyAutoSeededProject()
         val existingRoutes = db.routeDao().getAllRoutes().first()
         val highwayProjects = db.highwayProjectDao().getAllProjects().first()
@@ -5270,8 +5893,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeRouteId = activeRouteId,
             existingCalibrations = _kmzCalibrationsMap.value,
             smartDirectionPrefs = _smartDirectionPreferences.value,
-            cameraSettings = cameraSettings.value,
-            overlayConfig = overlayConfig.value
+            cameraSettings = _cameraSettings.value,
+            overlayConfig = _overlayConfig.value
         )
         if (active != null) {
             applyManagedProjectToRuntime(active)
@@ -5289,10 +5912,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 natureOfWork = "",
                 laneConfiguration = ""
             )
-            _projectProfile.value = cleanProfile
+            val profileVersion = synchronized(projectProfileMutationLock) {
+                projectProfileWriteVersion += 1L
+                _projectProfile.value = cleanProfile
+                projectProfileWriteVersion
+            }
+            settingsAutoSaveCoordinator.updateCommittedSignature("project_profile", cleanProfile.hashCode())
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateProjectProfile(cleanProfile)
-                preferencesManager.updateDefinedProjects(emptyList())
+                try {
+                    preferencesManager.updateProjectProfile(cleanProfile)
+                    preferencesManager.updateDefinedProjects(emptyList())
+                } finally {
+                    synchronized(projectProfileMutationLock) {
+                        if (profileVersion > projectProfileFlushedVersion) {
+                            projectProfileFlushedVersion = profileVersion
+                        }
+                    }
+                }
             }
         }
     }
@@ -5300,12 +5936,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun applyManagedProjectToRuntime(project: com.example.model.ManagedProject) {
         // 1. Project profile & legacy definedProjects mirror
         val nextProfile = project.toProjectProfile()
-        _projectProfile.value = nextProfile
+        val profileVersion = synchronized(projectProfileMutationLock) {
+            projectProfileWriteVersion += 1L
+            _projectProfile.value = nextProfile
+            projectProfileWriteVersion
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("project_profile", nextProfile.hashCode())
         preferencesManager.executeSafeEdit {
-            preferencesManager.updateProjectProfile(nextProfile)
-            preferencesManager.updateDefinedProjects(
-                centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
-            )
+            try {
+                preferencesManager.updateProjectProfile(nextProfile)
+                preferencesManager.updateDefinedProjects(
+                    centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+                )
+            } finally {
+                synchronized(projectProfileMutationLock) {
+                    if (profileVersion > projectProfileFlushedVersion) {
+                        projectProfileFlushedVersion = profileVersion
+                    }
+                }
+            }
         }
         syncProjectToRepository(nextProfile)
 
@@ -5326,39 +5975,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeRepository.clearActiveRoute()
         }
 
-        // 3. Project-isolated manual KMZ calibrations (zero cross-project bleed!)
+        // 3. Project-isolated manual KMZ calibrations & primary Active/Inactive state (zero cross-project bleed!)
+        val resolvedProjectPrimaryId = project.primaryCalibrationId
+            ?.takeIf { id -> project.calibrations.values.any { it.id == id } }
+            ?: project.calibrations.values.firstOrNull { it.isPrimary }?.id
+            ?: project.calibrations.values.maxByOrNull { it.updatedAtMs }?.id
+        _isPrimaryKmzCalibrationActive.value = project.primaryCalibrationActive
+        _primaryKmzCalibrationId.value = resolvedProjectPrimaryId
         _kmzCalibrationsMap.value = project.calibrations
         preferencesManager.executeSafeEdit {
             preferencesManager.saveAllKmzCalibrations(project.calibrations)
+            preferencesManager.updatePrimaryKmzCalibrationActive(project.primaryCalibrationActive)
+            preferencesManager.updatePrimaryKmzCalibrationId(resolvedProjectPrimaryId)
         }
 
         // 4. Project-specific GPS & Direction configuration
         val gpsCfg = project.gpsDirectionConfig
-        val nextDirPrefs = _smartDirectionPreferences.value.copy(
-            controlMode = gpsCfg.directionControlMode,
-            manualOverrideSide = gpsCfg.manualSide,
-            alignmentConvention = gpsCfg.alignmentDirectionConvention,
-            voiceDirectionAnnouncementsEnabled = gpsCfg.voiceDirectionAnnouncementsEnabled
-        )
-        _smartDirectionPreferences.value = nextDirPrefs
-        val nextOverlayConfig = _overlayConfig.value.copy(
-            showProjectInfo = project.cameraConfig.showProjectInfo,
-            showChainage = project.cameraConfig.showChainage,
-            showTimestampProjectId = project.cameraConfig.showTimestampProjectId,
-            showTimestampWorkType = project.cameraConfig.showTimestampWorkType,
-            showTimestampStretchName = project.cameraConfig.showTimestampStretchName,
-            showTimestampNatureOfWork = project.cameraConfig.showTimestampNatureOfWork
-        )
-        _overlayConfig.value = nextOverlayConfig
-        preferencesManager.executeSafeEdit {
-            preferencesManager.updateSmartDirectionPreferences(nextDirPrefs)
-            preferencesManager.updateCameraSettings(
-                cameraSettings.value.copy(
-                    gpsAccuracyThresholdMeters = gpsCfg.gpsAccuracyThresholdMeters,
-                    routeMatchingRadiusMeters = gpsCfg.routeMatchingRadiusMeters
-                )
+        val (dirVersion, nextDirPrefs) = synchronized(smartDirectionMutationLock) {
+            smartDirectionWriteVersion += 1L
+            val next = _smartDirectionPreferences.value.copy(
+                controlMode = gpsCfg.directionControlMode,
+                manualOverrideSide = gpsCfg.manualSide,
+                alignmentConvention = gpsCfg.alignmentDirectionConvention
             )
-            preferencesManager.updateOverlayConfig(nextOverlayConfig)
+            _smartDirectionPreferences.value = next
+            smartDirectionWriteVersion to next
+        }
+        val (overlayVersion, nextOverlayConfig) = synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            val next = _overlayConfig.value.copy(
+                showProjectInfo = project.cameraConfig.showProjectInfo,
+                showChainage = project.cameraConfig.showChainage,
+                showTimestampProjectId = project.cameraConfig.showTimestampProjectId,
+                showTimestampWorkType = project.cameraConfig.showTimestampWorkType,
+                showTimestampStretchName = project.cameraConfig.showTimestampStretchName,
+                showTimestampNatureOfWork = project.cameraConfig.showTimestampNatureOfWork
+            )
+            _overlayConfig.value = next
+            overlayConfigWriteVersion to next
+        }
+        val (cameraVersion, nextCameraSettings) = synchronized(cameraSettingsMutationLock) {
+            cameraSettingsWriteVersion += 1L
+            val next = _cameraSettings.value.copy(
+                gpsAccuracyThresholdMeters = gpsCfg.gpsAccuracyThresholdMeters,
+                routeMatchingRadiusMeters = gpsCfg.routeMatchingRadiusMeters
+            )
+            _cameraSettings.value = next
+            cameraSettingsWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", nextOverlayConfig.hashCode())
+        settingsAutoSaveCoordinator.updateCommittedSignature("camera_settings", nextCameraSettings.hashCode())
+        preferencesManager.executeSafeEdit {
+            try {
+                preferencesManager.updateSmartDirectionPreferences(nextDirPrefs)
+                preferencesManager.updateCameraSettings(nextCameraSettings)
+                preferencesManager.updateOverlayConfig(nextOverlayConfig)
+            } finally {
+                synchronized(smartDirectionMutationLock) {
+                    if (dirVersion > smartDirectionFlushedVersion) {
+                        smartDirectionFlushedVersion = dirVersion
+                    }
+                }
+                synchronized(overlayConfigMutationLock) {
+                    if (overlayVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = overlayVersion
+                    }
+                }
+                synchronized(cameraSettingsMutationLock) {
+                    if (cameraVersion > cameraSettingsFlushedVersion) {
+                        cameraSettingsFlushedVersion = cameraVersion
+                    }
+                }
+            }
         }
 
         // 5. Recompute live chainage match against the newly active project's alignment & calibrations
@@ -5373,6 +6061,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _autoMatchStateFlow.value = refreshedMatch
         syncKmzCalibrationDerivedState(activeRoute, project.calibrations, refreshedMatch)
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
     }
 
     /**
@@ -5545,12 +6234,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Auto-saves Camera Timestamp Metadata visibility (Project ID, Work Type, Stretch Name, Nature of Work)
      * strictly for the currently Active Project ID and updates live Camera/Photo/Video overlay config immediately.
      */
-    suspend fun updateActiveProjectTimestampMetadataVisibilitySync(
+    private fun applyActiveProjectTimestampMetadataVisibilityLocal(
         showProjectId: Boolean? = null,
         showWorkType: Boolean? = null,
         showStretchName: Boolean? = null,
         showNatureOfWork: Boolean? = null
-    ): com.example.model.ManagedProject? {
+    ): Pair<com.example.model.ManagedProject, Long>? {
         val current = activeManagedProject.value ?: return null
         val nextCameraCfg = current.cameraConfig.copy(
             showProjectInfo = true,
@@ -5560,23 +6249,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showTimestampNatureOfWork = showNatureOfWork ?: current.cameraConfig.showTimestampNatureOfWork
         )
         val saved = centralizedProjectRepository.updateProject(current.copy(cameraConfig = nextCameraCfg))
-        val nextOverlay = _overlayConfig.value.copy(
-            showProjectInfo = true,
-            showTimestampProjectId = saved.cameraConfig.showTimestampProjectId,
-            showTimestampWorkType = saved.cameraConfig.showTimestampWorkType,
-            showTimestampStretchName = saved.cameraConfig.showTimestampStretchName,
-            showTimestampNatureOfWork = saved.cameraConfig.showTimestampNatureOfWork
-        )
-        _overlayConfig.value = nextOverlay
+        val (overlayVersion, nextOverlay) = synchronized(overlayConfigMutationLock) {
+            overlayConfigWriteVersion += 1L
+            val next = _overlayConfig.value.copy(
+                showProjectInfo = true,
+                showTimestampProjectId = saved.cameraConfig.showTimestampProjectId,
+                showTimestampWorkType = saved.cameraConfig.showTimestampWorkType,
+                showTimestampStretchName = saved.cameraConfig.showTimestampStretchName,
+                showTimestampNatureOfWork = saved.cameraConfig.showTimestampNatureOfWork
+            )
+            _overlayConfig.value = next
+            overlayConfigWriteVersion to next
+        }
+        settingsAutoSaveCoordinator.updateCommittedSignature("overlay_config", nextOverlay.hashCode())
+        return saved to overlayVersion
+    }
+
+    suspend fun updateActiveProjectTimestampMetadataVisibilitySync(
+        showProjectId: Boolean? = null,
+        showWorkType: Boolean? = null,
+        showStretchName: Boolean? = null,
+        showNatureOfWork: Boolean? = null
+    ): com.example.model.ManagedProject? {
+        val (saved, overlayVersion) = applyActiveProjectTimestampMetadataVisibilityLocal(
+            showProjectId = showProjectId,
+            showWorkType = showWorkType,
+            showStretchName = showStretchName,
+            showNatureOfWork = showNatureOfWork
+        ) ?: return null
         preferencesManager.executeSafeEdit {
-            preferencesManager.editOverlayConfig { cfg ->
-                cfg.copy(
-                    showProjectInfo = true,
-                    showTimestampProjectId = saved.cameraConfig.showTimestampProjectId,
-                    showTimestampWorkType = saved.cameraConfig.showTimestampWorkType,
-                    showTimestampStretchName = saved.cameraConfig.showTimestampStretchName,
-                    showTimestampNatureOfWork = saved.cameraConfig.showTimestampNatureOfWork
-                )
+            try {
+                val snapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                preferencesManager.updateOverlayConfig(snapshot)
+            } finally {
+                synchronized(overlayConfigMutationLock) {
+                    if (overlayVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = overlayVersion
+                    }
+                }
             }
         }
         return saved
@@ -5588,13 +6298,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showStretchName: Boolean? = null,
         showNatureOfWork: Boolean? = null
     ) {
-        viewModelScope.launch {
-            updateActiveProjectTimestampMetadataVisibilitySync(
-                showProjectId = showProjectId,
-                showWorkType = showWorkType,
-                showStretchName = showStretchName,
-                showNatureOfWork = showNatureOfWork
-            )
+        val (_, overlayVersion) = applyActiveProjectTimestampMetadataVisibilityLocal(
+            showProjectId = showProjectId,
+            showWorkType = showWorkType,
+            showStretchName = showStretchName,
+            showNatureOfWork = showNatureOfWork
+        ) ?: return
+        preferencesManager.launchSafeEdit {
+            try {
+                val snapshot = synchronized(overlayConfigMutationLock) { _overlayConfig.value }
+                preferencesManager.updateOverlayConfig(snapshot)
+            } finally {
+                synchronized(overlayConfigMutationLock) {
+                    if (overlayVersion > overlayConfigFlushedVersion) {
+                        overlayConfigFlushedVersion = overlayVersion
+                    }
+                }
+            }
         }
     }
 
@@ -6021,8 +6741,1368 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastProjectImportReport.value = null
     }
 
+    // =========================================================================
+    // SUPABASE INSTALLATION TELEMETRY, TRANSPARENT LOCATION & ADMIN DASHBOARD
+    // =========================================================================
+    private val installationTelemetryManager =
+        com.example.admin.InstallationTelemetryManager(application)
+    private val supabaseAdminClient = com.example.admin.SupabaseAdminClient()
+
+    val telemetrySyncStatus: StateFlow<com.example.admin.TelemetrySyncStatus> =
+        installationTelemetryManager.syncStatus
+    val locationTrackingPrivacyState: StateFlow<com.example.admin.LocationTrackingPrivacyState> =
+        installationTelemetryManager.locationPrivacyState
+    val adminSession: StateFlow<com.example.admin.AdminSession?> =
+        supabaseAdminClient.session
+
+    private val _adminDashboardUiState =
+        MutableStateFlow(com.example.admin.AdminDashboardUiState())
+    val adminDashboardUiState: StateFlow<com.example.admin.AdminDashboardUiState> =
+        _adminDashboardUiState.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            installationTelemetryManager.syncInstallation()
+        }
+    }
+
+    fun syncInstallationTelemetry(force: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val privacy = installationTelemetryManager.locationPrivacyState.value
+            val fgSample = if (privacy.isOptedIn && installationTelemetryManager.hasLocationPermission()) {
+                val pt = locationState.value.point ?: lastValidLocation.value
+                if (pt != null && pt.latitude.isFinite() && pt.longitude.isFinite() &&
+                    !(pt.latitude == 0.0 && pt.longitude == 0.0)
+                ) {
+                    com.example.admin.ForegroundLocationSample(
+                        latitude = pt.latitude,
+                        longitude = pt.longitude,
+                        accuracyMeters = locationState.value.accuracy.takeIf { it > 0f },
+                        approximateLocation = currentLocationName.value.takeIf { it.isNotBlank() }
+                    )
+                } else null
+            } else null
+
+            installationTelemetryManager.syncInstallation(
+                force = force,
+                optionalForegroundLocation = fgSample
+            )
+        }
+    }
+
+    fun refreshTelemetryLocationPermissionState() {
+        installationTelemetryManager.refreshPermissionState()
+    }
+
+    fun setTelemetryLocationOptIn(enabled: Boolean) {
+        installationTelemetryManager.setLocationOptIn(enabled)
+        if (enabled && installationTelemetryManager.hasLocationPermission()) {
+            syncInstallationTelemetry(force = true)
+        }
+    }
+
+    fun onTelemetryLocationPermissionResult(granted: Boolean) {
+        installationTelemetryManager.refreshPermissionState()
+        if (granted) {
+            installationTelemetryManager.setLocationOptIn(true)
+            syncInstallationTelemetry(force = true)
+        } else {
+            installationTelemetryManager.setLocationOptIn(false)
+        }
+    }
+
+    fun setTelemetryLocationRetentionDays(days: Int) {
+        installationTelemetryManager.updateRetentionDays(days)
+        if (installationTelemetryManager.locationPrivacyState.value.isOptedIn &&
+            installationTelemetryManager.hasLocationPermission()
+        ) {
+            syncInstallationTelemetry(force = true)
+        }
+    }
+
+    fun deleteTelemetryStoredLocation() {
+        viewModelScope.launch(Dispatchers.IO) {
+            installationTelemetryManager.deleteStoredLocation()
+        }
+    }
+
+    fun clearAdminAuthError() {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            authError = null,
+            sessionNotice = null
+        )
+    }
+
+    fun loginAdmin(passcode: String, onAuthenticated: () -> Unit = {}) {
+        if (_adminDashboardUiState.value.isAuthenticating) return
+        viewModelScope.launch {
+            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                isAuthenticating = true,
+                authError = null,
+                sessionNotice = null
+            )
+            when (val res = supabaseAdminClient.login(passcode)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isAuthenticating = false,
+                        authError = null,
+                        errorMessage = null
+                    )
+                    onAuthenticated()
+                    refreshAdminDashboard(isPullRefresh = false)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isAuthenticating = false,
+                        authError = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isAuthenticating = false,
+                        authError = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshAdminDashboard(isPullRefresh: Boolean = false) {
+        if (supabaseAdminClient.currentActiveSession() == null) {
+            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                isLoading = false,
+                isRefreshing = false,
+                sessionNotice = "Session expired. Please sign in again."
+            )
+            return
+        }
+        val state = _adminDashboardUiState.value
+        viewModelScope.launch {
+            _adminDashboardUiState.value = state.copy(
+                isLoading = !isPullRefresh && state.snapshot.syncedAtIso == null,
+                isRefreshing = isPullRefresh || state.snapshot.syncedAtIso != null,
+                errorMessage = null
+            )
+            when (
+                val res = supabaseAdminClient.fetchDashboardSnapshot(
+                    dateFilter = state.dateFilter,
+                    channelFilter = state.channelFilter,
+                    searchQuery = state.searchQuery
+                )
+            ) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = null,
+                        snapshot = res.data
+                    )
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        selectedDeviceDetail = null,
+                        sessionNotice = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAdminDateFilter(filter: com.example.admin.AdminDateFilter) {
+        if (_adminDashboardUiState.value.dateFilter == filter) return
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(dateFilter = filter)
+        refreshAdminDashboard(isPullRefresh = true)
+    }
+
+    fun setAdminChannelFilter(filter: com.example.admin.AdminChannelFilter) {
+        if (_adminDashboardUiState.value.channelFilter == filter) return
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(channelFilter = filter)
+        refreshAdminDashboard(isPullRefresh = true)
+    }
+
+    fun setAdminSearchQuery(query: String) {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(searchQuery = query)
+        refreshAdminDashboard(isPullRefresh = true)
+    }
+
+    fun openAdminDeviceDetail(record: com.example.admin.AdminInstallationRecord) {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            selectedDeviceDetail = record,
+            isLoadingDeviceDetail = true,
+            deviceDetailError = null
+        )
+        viewModelScope.launch {
+            when (val res = supabaseAdminClient.fetchDeviceDetail(record.installationId)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        selectedDeviceDetail = res.data,
+                        isLoadingDeviceDetail = false,
+                        deviceDetailError = null
+                    )
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        selectedDeviceDetail = null,
+                        isLoadingDeviceDetail = false,
+                        sessionNotice = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isLoadingDeviceDetail = false,
+                        deviceDetailError = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissAdminDeviceDetail() {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            selectedDeviceDetail = null,
+            isLoadingDeviceDetail = false,
+            deviceDetailError = null
+        )
+    }
+
+    fun deleteAdminDeviceLocation(installationId: String) {
+        viewModelScope.launch {
+            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                isLoadingDeviceDetail = true,
+                deviceDetailError = null
+            )
+            when (val res = supabaseAdminClient.deleteDeviceLocation(installationId)) {
+                is com.example.admin.AdminResult.Success -> {
+                    val updatedDetail = _adminDashboardUiState.value.selectedDeviceDetail?.let {
+                        if (it.installationId == installationId) {
+                            it.copy(hasLocation = false, location = null)
+                        } else it
+                    }
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        selectedDeviceDetail = updatedDetail,
+                        isLoadingDeviceDetail = false
+                    )
+                    refreshAdminDashboard(isPullRefresh = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        selectedDeviceDetail = null,
+                        isLoadingDeviceDetail = false,
+                        sessionNotice = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isLoadingDeviceDetail = false,
+                        deviceDetailError = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun changeAdminPasscode(currentPasscode: String, newPasscode: String) {
+        viewModelScope.launch {
+            _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                isChangingPasscode = true,
+                passcodeChangeError = null,
+                passcodeChangeSuccess = null
+            )
+            when (val res = supabaseAdminClient.changePasscode(currentPasscode, newPasscode)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isChangingPasscode = false,
+                        passcodeChangeError = null,
+                        passcodeChangeSuccess = "Administrator passcode updated successfully."
+                    )
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isChangingPasscode = false,
+                        passcodeChangeError = res.message
+                    )
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+                        isChangingPasscode = false,
+                        passcodeChangeError = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAdminPasscodeStatus() {
+        _adminDashboardUiState.value = _adminDashboardUiState.value.copy(
+            passcodeChangeError = null,
+            passcodeChangeSuccess = null
+        )
+    }
+
+    fun logoutAdmin() {
+        viewModelScope.launch {
+            supabaseAdminClient.logout()
+            _adminDashboardUiState.value = com.example.admin.AdminDashboardUiState()
+            _adminChatUiState.value = com.example.chat.AdminChatUiState()
+        }
+    }
+
+    // =========================================================================
+    // CTECS BUILT-IN PUBLIC & PRIVATE CHAT SYSTEM + ADMIN CHAT MANAGEMENT
+    // =========================================================================
+    private val chatRepository = com.example.chat.ChatRepository(
+        context = application,
+        installationIdProvider = { installationTelemetryManager.getOrCreateInstallationId() }
+    )
+    private val chatNotificationManager = com.example.chat.ChatNotificationManager(application)
+
+    private val _userChatUiState = MutableStateFlow(
+        com.example.chat.UserChatUiState(
+            installationId = chatRepository.getInstallationId(),
+            displayName = chatRepository.getSavedDisplayName(),
+            hasEnteredChat = chatRepository.hasEnteredChat(),
+            pendingOfflineCount = chatRepository.getPendingOfflineCount(),
+            notificationsEnabled = chatNotificationManager.isEnabled(),
+            publicMessages = chatRepository.getCachedPublicMessages(),
+            privateMessages = chatRepository.getCachedPrivateMessages()
+        )
+    )
+    val userChatUiState: StateFlow<com.example.chat.UserChatUiState> = _userChatUiState.asStateFlow()
+
+    private val _adminChatUiState = MutableStateFlow(com.example.chat.AdminChatUiState())
+    val adminChatUiState: StateFlow<com.example.chat.AdminChatUiState> = _adminChatUiState.asStateFlow()
+
+    private val _pendingOpenAdminChat = MutableStateFlow(false)
+    val pendingOpenAdminChat: StateFlow<Boolean> = _pendingOpenAdminChat.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            pollChatUnreadAndNotify()
+        }
+    }
+
+    fun consumePendingOpenAdminChat() {
+        _pendingOpenAdminChat.value = false
+    }
+
+    fun openChatFromNotification(sectionKey: String) {
+        when (sectionKey) {
+            com.example.chat.ChatNotificationManager.SECTION_ADMIN_CHAT -> {
+                _pendingOpenAdminChat.value = true
+                setTab(AppTab.SETTINGS)
+            }
+            com.example.chat.ChatNotificationManager.SECTION_PRIVATE -> {
+                _userChatUiState.update {
+                    it.copy(
+                        activeNavTab = com.example.chat.ChatNavTab.PRIVATE,
+                        activeSection = com.example.chat.ChatSection.PRIVATE
+                    )
+                }
+                setTab(AppTab.CHAT)
+                refreshCurrentChat(silent = false)
+            }
+            else -> {
+                _userChatUiState.update {
+                    it.copy(
+                        activeNavTab = com.example.chat.ChatNavTab.PUBLIC,
+                        activeSection = com.example.chat.ChatSection.PUBLIC
+                    )
+                }
+                setTab(AppTab.CHAT)
+                refreshCurrentChat(silent = false)
+            }
+        }
+    }
+
+    fun enterChat(displayName: String) {
+        val trimmed = displayName.trim()
+        if (trimmed.length < 2) {
+            _userChatUiState.update { it.copy(errorMessage = "Enter at least 2 characters.") }
+            return
+        }
+        if (com.example.chat.ChatNameValidator.isReservedAdminDisplayName(trimmed)) {
+            _userChatUiState.update { it.copy(errorMessage = "Reserved for Admin.") }
+            return
+        }
+        viewModelScope.launch {
+            _userChatUiState.update { it.copy(isLoading = true, errorMessage = null, statusNotice = null) }
+            when (val res = chatRepository.enterChatWithDisplayName(trimmed)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _userChatUiState.update {
+                        it.copy(
+                            displayName = chatRepository.getSavedDisplayName(),
+                            hasEnteredChat = true,
+                            isLoading = false,
+                            errorMessage = null,
+                            unreadPrivateCount = res.data
+                        )
+                    }
+                    refreshCurrentChat(silent = false)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update {
+                        it.copy(
+                            displayName = chatRepository.getSavedDisplayName(),
+                            hasEnteredChat = chatRepository.hasEnteredChat(),
+                            isLoading = false,
+                            errorMessage = res.message
+                        )
+                    }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    if (res.message.contains("reserved", ignoreCase = true)) {
+                        _userChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                    } else {
+                        chatRepository.saveDisplayNameLocally(trimmed)
+                        _userChatUiState.update {
+                            it.copy(
+                                displayName = chatRepository.getSavedDisplayName(),
+                                hasEnteredChat = true,
+                                isLoading = false,
+                                statusNotice = null
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setChatNavTab(tab: com.example.chat.ChatNavTab) {
+        val nextSection = if (tab == com.example.chat.ChatNavTab.PRIVATE) {
+            com.example.chat.ChatSection.PRIVATE
+        } else {
+            com.example.chat.ChatSection.PUBLIC
+        }
+        _userChatUiState.update {
+            it.copy(
+                activeNavTab = tab,
+                activeSection = nextSection,
+                replyingTo = null,
+                editingMessage = null,
+                errorMessage = null
+            )
+        }
+        if (supabaseAdminClient.currentActiveSession() != null) {
+            val adminTab = if (tab == com.example.chat.ChatNavTab.PUBLIC) {
+                com.example.chat.AdminChatTab.PUBLIC
+            } else {
+                com.example.chat.AdminChatTab.PRIVATE
+            }
+            _adminChatUiState.update {
+                it.copy(
+                    activeTab = adminTab,
+                    selectedConversation = null,
+                    replyingTo = null,
+                    editingMessage = null,
+                    errorMessage = null
+                )
+            }
+            refreshAdminChatUnified(silent = false)
+        } else {
+            refreshCurrentChat(silent = false)
+        }
+    }
+
+    fun setChatSearchQuery(query: String) {
+        _userChatUiState.update { it.copy(searchQuery = query) }
+        _adminChatUiState.update { it.copy(searchQuery = query) }
+        if (supabaseAdminClient.currentActiveSession() != null) {
+            refreshAdminChatUnified(silent = true)
+        }
+    }
+
+    fun setChatSection(section: com.example.chat.ChatSection) {
+        setChatNavTab(
+            if (section == com.example.chat.ChatSection.PRIVATE) com.example.chat.ChatNavTab.PRIVATE
+            else com.example.chat.ChatNavTab.PUBLIC
+        )
+    }
+
+    fun refreshCurrentChat(silent: Boolean = false) {
+        if (!_userChatUiState.value.hasEnteredChat) return
+        val navTab = _userChatUiState.value.activeNavTab
+        viewModelScope.launch {
+            if (!silent) {
+                _userChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
+            }
+            if (navTab == com.example.chat.ChatNavTab.PRIVATE) {
+                when (val res = chatRepository.fetchPrivateConversation(markRead = true)) {
+                    is com.example.admin.AdminResult.Success -> {
+                        _userChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = null,
+                                privateConversation = res.data.conversation,
+                                privateMessages = res.data.messages,
+                                privateTypingUsers = res.data.typingUsers,
+                                unreadPrivateCount = 0,
+                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
+                            )
+                        }
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _userChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _userChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                privateMessages = chatRepository.getCachedPrivateMessages(),
+                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
+                            )
+                        }
+                    }
+                }
+            } else {
+                when (val res = chatRepository.fetchPublicMessages()) {
+                    is com.example.admin.AdminResult.Success -> {
+                        _userChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = null,
+                                publicMessages = res.data.messages,
+                                publicTypingUsers = res.data.typingUsers,
+                                onlineUsersCount = res.data.onlineUsersCount,
+                                unreadPrivateCount = res.data.unreadPrivateCount,
+                                privateConversation = res.data.privateConversation ?: it.privateConversation,
+                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
+                            )
+                        }
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _userChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _userChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                publicMessages = chatRepository.getCachedPublicMessages(),
+                                pendingOfflineCount = chatRepository.getPendingOfflineCount()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendChatMessage(content: String) {
+        val state = _userChatUiState.value
+        val clean = content.trim()
+        val att = state.pendingAttachment
+        if (clean.isEmpty() && att == null) return
+        val replyTo = state.replyingTo
+        val section = state.activeSection
+
+        viewModelScope.launch {
+            _userChatUiState.update {
+                it.copy(
+                    isSending = true,
+                    errorMessage = null,
+                    replyingTo = null,
+                    pendingAttachment = null
+                )
+            }
+            when (val res = chatRepository.sendMessage(section, clean, replyTo, att)) {
+                is com.example.admin.AdminResult.Success -> {
+                    val sent = res.data
+                    _userChatUiState.update { cur ->
+                        val nextPublic = if (section == com.example.chat.ChatSection.PUBLIC) {
+                            cur.publicMessages + sent
+                        } else cur.publicMessages
+                        val nextPrivate = if (section == com.example.chat.ChatSection.PRIVATE) {
+                            cur.privateMessages + sent
+                        } else cur.privateMessages
+                        cur.copy(
+                            isSending = false,
+                            publicMessages = nextPublic,
+                            privateMessages = nextPrivate,
+                            pendingOfflineCount = chatRepository.getPendingOfflineCount(),
+                            statusNotice = if (sent.isPendingOffline) {
+                                "Queued offline — will send automatically when back online."
+                            } else null
+                        )
+                    }
+                    if (!sent.isPendingOffline) {
+                        refreshCurrentChat(silent = true)
+                    }
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun setChatReplyTo(message: com.example.chat.ChatMessage?) {
+        _userChatUiState.update { it.copy(replyingTo = message, editingMessage = null) }
+    }
+
+    fun startEditChatMessage(message: com.example.chat.ChatMessage) {
+        _userChatUiState.update { it.copy(editingMessage = message, replyingTo = null) }
+    }
+
+    fun cancelChatReplyOrEdit() {
+        _userChatUiState.update { it.copy(replyingTo = null, editingMessage = null) }
+    }
+
+    fun submitEditChatMessage(newContent: String) {
+        val editing = _userChatUiState.value.editingMessage ?: return
+        val section = _userChatUiState.value.activeSection
+        val clean = newContent.trim()
+        if (clean.isEmpty()) return
+
+        viewModelScope.launch {
+            _userChatUiState.update { it.copy(isSending = true, editingMessage = null, errorMessage = null) }
+            when (val res = chatRepository.editOwnMessage(section, editing.id, clean)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _userChatUiState.update { it.copy(isSending = false) }
+                    refreshCurrentChat(silent = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _userChatUiState.update { it.copy(isSending = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun deleteOwnChatMessage(message: com.example.chat.ChatMessage) {
+        val section = _userChatUiState.value.activeSection
+        viewModelScope.launch {
+            when (val res = chatRepository.deleteOwnMessage(section, message.id)) {
+                is com.example.admin.AdminResult.Success -> {
+                    showToast("Message deleted")
+                    refreshCurrentChat(silent = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun deleteOwnPrivateConversation() {
+        viewModelScope.launch {
+            when (val res = chatRepository.deleteOwnPrivateConversation()) {
+                is com.example.admin.AdminResult.Success -> {
+                    _userChatUiState.update {
+                        it.copy(
+                            privateConversation = null,
+                            privateMessages = emptyList(),
+                            unreadPrivateCount = 0
+                        )
+                    }
+                    showToast("Conversation deleted")
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun reportChatMessage(message: com.example.chat.ChatMessage, reason: String) {
+        val section = _userChatUiState.value.activeSection
+        viewModelScope.launch {
+            when (val res = chatRepository.reportMessage(section, message.id, reason)) {
+                is com.example.admin.AdminResult.Success -> {
+                    showToast("Message reported")
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun setChatPendingAttachment(attachment: com.example.chat.PendingChatAttachment?) {
+        _userChatUiState.update { it.copy(pendingAttachment = attachment) }
+    }
+
+    fun toggleChatNotifications(enabled: Boolean) {
+        chatNotificationManager.setEnabled(enabled)
+        _userChatUiState.update { it.copy(notificationsEnabled = enabled) }
+    }
+
+    fun sendChatTyping(isTyping: Boolean, isAdminMode: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (isAdminMode) {
+                val token = supabaseAdminClient.currentActiveSession()?.sessionToken ?: return@launch
+                val selectedConv = _adminChatUiState.value.selectedConversation
+                val scope = if (selectedConv != null) "private" else "public"
+                chatRepository.adminSetTyping(token, scope, selectedConv?.id, isTyping)
+            } else {
+                val section = _userChatUiState.value.activeSection
+                chatRepository.sendTypingStatus(section, isTyping)
+            }
+        }
+    }
+
+    fun togglePinOwnPrivateMessage(message: com.example.chat.ChatMessage) {
+        viewModelScope.launch {
+            when (val res = chatRepository.togglePinOwnPrivateMessage(message.id, !message.isPinned)) {
+                is com.example.admin.AdminResult.Success -> {
+                    showToast(if (!message.isPinned) "Pinned" else "Unpinned")
+                    refreshCurrentChat(silent = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _userChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun forwardChatMessageToPublic(message: com.example.chat.ChatMessage, isAdminMode: Boolean) {
+        viewModelScope.launch {
+            if (isAdminMode) {
+                val token = activeAdminTokenOrNotify() ?: return@launch
+                when (
+                    val res = chatRepository.adminSendPublicAnnouncement(
+                        adminToken = token,
+                        content = message.content,
+                        isAnnouncement = false,
+                        isPinned = false,
+                        forwardedFromSender = message.senderName
+                    )
+                ) {
+                    is com.example.admin.AdminResult.Success -> {
+                        showToast("Forwarded to Public")
+                        refreshAdminChatUnified(silent = true)
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                }
+            } else {
+                when (
+                    val res = chatRepository.sendMessage(
+                        scope = com.example.chat.ChatSection.PUBLIC,
+                        content = message.content,
+                        forwardedFromSender = message.senderName
+                    )
+                ) {
+                    is com.example.admin.AdminResult.Success -> {
+                        showToast("Forwarded to Public")
+                        refreshCurrentChat(silent = true)
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _userChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _userChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun forwardChatMessageToPrivate(
+        message: com.example.chat.ChatMessage,
+        targetConversationId: String?,
+        isAdminMode: Boolean
+    ) {
+        viewModelScope.launch {
+            if (isAdminMode && !targetConversationId.isNullOrBlank()) {
+                val token = activeAdminTokenOrNotify() ?: return@launch
+                when (
+                    val res = chatRepository.adminReplyPrivate(
+                        adminToken = token,
+                        conversationId = targetConversationId,
+                        content = message.content,
+                        forwardedFromSender = message.senderName
+                    )
+                ) {
+                    is com.example.admin.AdminResult.Success -> {
+                        showToast("Forwarded")
+                        refreshAdminChatUnified(silent = true)
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                }
+            } else {
+                when (
+                    val res = chatRepository.sendMessage(
+                        scope = com.example.chat.ChatSection.PRIVATE,
+                        content = message.content,
+                        forwardedFromSender = message.senderName
+                    )
+                ) {
+                    is com.example.admin.AdminResult.Success -> {
+                        showToast("Forwarded to Admin")
+                        refreshCurrentChat(silent = true)
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _userChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _userChatUiState.update { it.copy(errorMessage = res.message) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun pollChatUnreadAndNotify() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (chatRepository.hasEnteredChat()) {
+                val res = chatRepository.pollUnread()
+                if (res is com.example.admin.AdminResult.Success) {
+                    val data = res.data
+                    _userChatUiState.update {
+                        it.copy(
+                            unreadPrivateCount = data.unreadPrivateCount,
+                            onlineUsersCount = data.onlineUsersCount
+                        )
+                    }
+                    if (data.unreadPrivateCount > 0 && !data.latestAdminReplyId.isNullOrBlank()) {
+                        chatNotificationManager.notifyPrivateAdminReply(
+                            messageId = data.latestAdminReplyId,
+                            messagePreview = data.latestAdminReplyContent ?: "New private reply from Admin",
+                            unreadCount = data.unreadPrivateCount
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Admin Chat Management ViewModel Actions ---
+
+    private fun activeAdminTokenOrNotify(): String? {
+        val token = supabaseAdminClient.currentActiveSession()?.sessionToken
+        if (token.isNullOrBlank()) {
+            _adminChatUiState.update {
+                it.copy(isLoading = false, isSubmitting = false, errorMessage = "Admin session expired.")
+            }
+            return null
+        }
+        return token
+    }
+
+    fun refreshAdminChatUnified(silent: Boolean = false) {
+        val token = activeAdminTokenOrNotify() ?: return
+        val cur = _adminChatUiState.value
+        val navTab = _userChatUiState.value.activeNavTab
+        viewModelScope.launch {
+            if (!silent) {
+                _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
+            }
+            val overviewRes = chatRepository.adminFetchOverview(token)
+            if (overviewRes is com.example.admin.AdminResult.Success) {
+                val ov = overviewRes.data
+                _adminChatUiState.update { it.copy(overview = ov) }
+                if (ov.unreadPrivateMessages > 0) {
+                    chatNotificationManager.notifyAdminNewChatActivity(
+                        dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
+                        title = "CTECS Chat: ${ov.unreadPrivateMessages} unread",
+                        body = "Open Chat to respond."
+                    )
+                }
+            }
+
+            val selected = _adminChatUiState.value.selectedConversation
+            if (selected != null) {
+                when (val msgRes = chatRepository.adminFetchPrivateMessages(token, selected.id)) {
+                    is com.example.admin.AdminResult.Success -> {
+                        _adminChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                selectedConversation = msgRes.data.conversation ?: selected,
+                                selectedConversationMessages = msgRes.data.messages,
+                                selectedConversationTypingUsers = msgRes.data.typingUsers
+                            )
+                        }
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
+                    }
+                }
+                return@launch
+            }
+
+            if (navTab == com.example.chat.ChatNavTab.CHATS || navTab == com.example.chat.ChatNavTab.PUBLIC) {
+                when (val pubRes = chatRepository.adminFetchPublicFeed(token, cur.searchQuery)) {
+                    is com.example.admin.AdminResult.Success -> {
+                        _adminChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                publicMessages = pubRes.data.messages,
+                                publicTypingUsers = pubRes.data.typingUsers
+                            )
+                        }
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = pubRes.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = pubRes.message) }
+                    }
+                }
+            }
+
+            if (navTab == com.example.chat.ChatNavTab.CHATS || navTab == com.example.chat.ChatNavTab.PRIVATE) {
+                when (val convRes = chatRepository.adminFetchPrivateConversations(token, cur.filter, cur.searchQuery)) {
+                    is com.example.admin.AdminResult.Success -> {
+                        _adminChatUiState.update {
+                            it.copy(isLoading = false, privateConversations = convRes.data)
+                        }
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = convRes.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = convRes.message) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshAdminReports() {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminFetchReports(token)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update { it.copy(reports = res.data) }
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun setAdminChatReplyTo(message: com.example.chat.ChatMessage?) {
+        _adminChatUiState.update { it.copy(replyingTo = message, editingMessage = null) }
+    }
+
+    fun startAdminEditChatMessage(message: com.example.chat.ChatMessage) {
+        _adminChatUiState.update { it.copy(editingMessage = message, replyingTo = null) }
+    }
+
+    fun cancelAdminReplyOrEdit() {
+        _adminChatUiState.update { it.copy(replyingTo = null, editingMessage = null) }
+    }
+
+    fun setAdminPendingAttachment(attachment: com.example.chat.PendingChatAttachment?) {
+        _adminChatUiState.update { it.copy(pendingAttachment = attachment) }
+    }
+
+    fun adminSubmitEditChatMessage(newContent: String) {
+        val editing = _adminChatUiState.value.editingMessage ?: return
+        _adminChatUiState.update { it.copy(editingMessage = null) }
+        adminEditChatMessage(editing.scope, editing.id, newContent)
+    }
+
+    fun refreshAdminChat() {
+        val token = activeAdminTokenOrNotify() ?: return
+        val cur = _adminChatUiState.value
+        viewModelScope.launch {
+            _adminChatUiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val overviewRes = chatRepository.adminFetchOverview(token)
+            if (overviewRes is com.example.admin.AdminResult.Success) {
+                val ov = overviewRes.data
+                _adminChatUiState.update { it.copy(overview = ov) }
+                if (ov.unreadPrivateMessages > 0) {
+                    chatNotificationManager.notifyAdminNewChatActivity(
+                        dedupKey = "unread_${ov.unreadPrivateMessages}_${ov.totalPrivateConversations}",
+                        title = "CTECS Chat: ${ov.unreadPrivateMessages} unread private message(s)",
+                        body = "Open Chat to respond."
+                    )
+                }
+            }
+
+            val selected = _adminChatUiState.value.selectedConversation
+            if (selected != null) {
+                when (val msgRes = chatRepository.adminFetchPrivateMessages(token, selected.id)) {
+                    is com.example.admin.AdminResult.Success -> {
+                        _adminChatUiState.update {
+                            it.copy(
+                                isLoading = false,
+                                selectedConversation = msgRes.data.conversation ?: selected,
+                                selectedConversationMessages = msgRes.data.messages,
+                                selectedConversationTypingUsers = msgRes.data.typingUsers
+                            )
+                        }
+                    }
+                    is com.example.admin.AdminResult.Unauthorized -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
+                    }
+                    is com.example.admin.AdminResult.Failure -> {
+                        _adminChatUiState.update { it.copy(isLoading = false, errorMessage = msgRes.message) }
+                    }
+                }
+                return@launch
+            }
+
+            when (cur.activeTab) {
+                com.example.chat.AdminChatTab.PRIVATE -> {
+                    when (val res = chatRepository.adminFetchPrivateConversations(token, cur.filter, cur.searchQuery)) {
+                        is com.example.admin.AdminResult.Success -> {
+                            _adminChatUiState.update {
+                                it.copy(isLoading = false, privateConversations = res.data)
+                            }
+                        }
+                        is com.example.admin.AdminResult.Unauthorized -> {
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                        }
+                        is com.example.admin.AdminResult.Failure -> {
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                        }
+                    }
+                }
+                com.example.chat.AdminChatTab.PUBLIC -> {
+                    when (val res = chatRepository.adminFetchPublicFeed(token, cur.searchQuery)) {
+                        is com.example.admin.AdminResult.Success -> {
+                            _adminChatUiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    publicMessages = res.data.messages,
+                                    publicTypingUsers = res.data.typingUsers
+                                )
+                            }
+                        }
+                        is com.example.admin.AdminResult.Unauthorized -> {
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                        }
+                        is com.example.admin.AdminResult.Failure -> {
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                        }
+                    }
+                }
+                com.example.chat.AdminChatTab.REPORTS -> {
+                    when (val res = chatRepository.adminFetchReports(token)) {
+                        is com.example.admin.AdminResult.Success -> {
+                            _adminChatUiState.update {
+                                it.copy(isLoading = false, reports = res.data)
+                            }
+                        }
+                        is com.example.admin.AdminResult.Unauthorized -> {
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                        }
+                        is com.example.admin.AdminResult.Failure -> {
+                            _adminChatUiState.update { it.copy(isLoading = false, errorMessage = res.message) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAdminChatTab(tab: com.example.chat.AdminChatTab) {
+        _adminChatUiState.update {
+            it.copy(activeTab = tab, selectedConversation = null, statusNotice = null, errorMessage = null)
+        }
+        refreshAdminChat()
+    }
+
+    fun setAdminChatFilter(filter: com.example.chat.AdminChatFilter) {
+        _adminChatUiState.update { it.copy(filter = filter) }
+        refreshAdminChatUnified(silent = false)
+    }
+
+    fun setAdminChatSearch(query: String) {
+        _adminChatUiState.update { it.copy(searchQuery = query) }
+        refreshAdminChat()
+    }
+
+    fun openAdminPrivateConversation(conv: com.example.chat.ChatPrivateConversation) {
+        _adminChatUiState.update {
+            it.copy(
+                selectedConversation = conv,
+                selectedConversationMessages = emptyList(),
+                selectedConversationTypingUsers = emptyList(),
+                replyingTo = null,
+                editingMessage = null,
+                pendingAttachment = null,
+                statusNotice = null,
+                errorMessage = null
+            )
+        }
+        refreshAdminChatUnified(silent = false)
+    }
+
+    fun closeAdminPrivateConversation() {
+        _adminChatUiState.update {
+            it.copy(
+                selectedConversation = null,
+                selectedConversationMessages = emptyList(),
+                selectedConversationTypingUsers = emptyList(),
+                replyingTo = null,
+                editingMessage = null,
+                pendingAttachment = null
+            )
+        }
+        refreshAdminChatUnified(silent = false)
+    }
+
+    fun adminSendPrivateReply(content: String) {
+        val token = activeAdminTokenOrNotify() ?: return
+        val cur = _adminChatUiState.value
+        val convId = cur.selectedConversation?.id ?: return
+        val replyToId = cur.replyingTo?.id
+        val att = cur.pendingAttachment
+        if (content.trim().isEmpty() && att == null) return
+        viewModelScope.launch {
+            _adminChatUiState.update {
+                it.copy(isSubmitting = true, errorMessage = null, replyingTo = null, pendingAttachment = null)
+            }
+            when (
+                val res = chatRepository.adminReplyPrivate(
+                    adminToken = token,
+                    conversationId = convId,
+                    content = content,
+                    replyToId = replyToId,
+                    attachment = att
+                )
+            ) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update { it.copy(isSubmitting = false) }
+                    refreshAdminChatUnified(silent = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminSendPublicAnnouncement(content: String, isAnnouncement: Boolean, isPinned: Boolean) {
+        val token = activeAdminTokenOrNotify() ?: return
+        val cur = _adminChatUiState.value
+        val replyToId = cur.replyingTo?.id
+        val att = cur.pendingAttachment
+        if (content.trim().isEmpty() && att == null) return
+        viewModelScope.launch {
+            _adminChatUiState.update {
+                it.copy(
+                    isSubmitting = true,
+                    errorMessage = null,
+                    statusNotice = null,
+                    replyingTo = null,
+                    pendingAttachment = null
+                )
+            }
+            when (
+                val res = chatRepository.adminSendPublicAnnouncement(
+                    adminToken = token,
+                    content = content,
+                    isAnnouncement = isAnnouncement,
+                    isPinned = isPinned,
+                    replyToId = replyToId,
+                    attachment = att
+                )
+            ) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update {
+                        it.copy(isSubmitting = false, statusNotice = "Posted")
+                    }
+                    refreshAdminChatUnified(silent = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(isSubmitting = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminEditChatMessage(scope: String, messageId: String, newContent: String) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminEditMessage(token, scope, messageId, newContent)) {
+                is com.example.admin.AdminResult.Success -> {
+                    refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminDeleteChatMessage(scope: String, messageId: String) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminDeleteMessage(token, scope, messageId)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update { it.copy(statusNotice = "Deleted") }
+                    refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminTogglePinChatMessage(scope: String, messageId: String, isPinned: Boolean) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminTogglePinMessage(token, scope, messageId, isPinned)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update {
+                        it.copy(statusNotice = if (isPinned) "Pinned" else "Unpinned")
+                    }
+                    refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminUpdatePrivateConversation(conversationId: String, isPinned: Boolean?, status: String?) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminUpdateConversation(token, conversationId, isPinned, status)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update { cur ->
+                        val updatedSelected = if (cur.selectedConversation?.id == conversationId) {
+                            res.data
+                        } else cur.selectedConversation
+                        cur.copy(selectedConversation = updatedSelected)
+                    }
+                    refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminDeletePrivateConversation(conversationId: String) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminDeleteConversation(token, conversationId)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update {
+                        it.copy(
+                            selectedConversation = if (it.selectedConversation?.id == conversationId) null else it.selectedConversation,
+                            selectedConversationMessages = if (it.selectedConversation?.id == conversationId) emptyList() else it.selectedConversationMessages,
+                            statusNotice = "Deleted"
+                        )
+                    }
+                    refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminClearEligibleChats(scope: String) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminClearEligibleChats(token, scope)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update { it.copy(statusNotice = "Cleared") }
+                    refreshAdminChatUnified(silent = true)
+                    refreshAdminChat()
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun adminResolveChatReport(reportId: String, status: String, deleteMessage: Boolean, muteSender: Boolean) {
+        val token = activeAdminTokenOrNotify() ?: return
+        viewModelScope.launch {
+            when (val res = chatRepository.adminResolveReport(token, reportId, status, deleteMessage, muteSender)) {
+                is com.example.admin.AdminResult.Success -> {
+                    _adminChatUiState.update { it.copy(statusNotice = "Updated") }
+                    refreshAdminReports()
+                    refreshAdminChatUnified(silent = true)
+                }
+                is com.example.admin.AdminResult.Unauthorized -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+                is com.example.admin.AdminResult.Failure -> {
+                    _adminChatUiState.update { it.copy(errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
+        settingsAutoSaveCoordinator.flushPendingWrites()
         super.onCleared()
+        supabaseAdminClient.clearSessionLocally()
         stopLocationIfIdle()
         calibrationMatchingScope.cancel()
     }

@@ -1012,12 +1012,12 @@ class CentralizedProjectManagementTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("timestamp_metadata_popup").assertIsDisplayed()
         composeRule.onNodeWithText("MH | MM | 168+100 RHS MCW BC").assertIsDisplayed()
-        composeRule.onNodeWithTag("ts_meta_toggle_project_id").assertIsDisplayed()
-        composeRule.onNodeWithTag("ts_meta_toggle_work_type").assertIsDisplayed()
-        composeRule.onNodeWithTag("ts_meta_toggle_stretch_name").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("ts_meta_toggle_project_id").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("ts_meta_toggle_work_type").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("ts_meta_toggle_stretch_name").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("ts_meta_toggle_nature_of_work").assertIsDisplayed()
-        composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS MCW BC").assertIsDisplayed()
+        composeRule.onNodeWithTag("ts_meta_toggle_nature_of_work").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS MCW BC").performScrollTo().assertIsDisplayed()
     }
 
     private fun tamperZipEntry(zipBytes: ByteArray, entryToTamper: String): ByteArray {

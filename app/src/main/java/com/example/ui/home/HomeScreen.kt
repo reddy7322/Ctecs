@@ -584,6 +584,9 @@ fun HomeScreen(
             val detectedSide = smartDirectionState.confirmedSide
                 ?: smartDirectionState.detectionState.shortLabel
 
+            val hasSavedKmzCalibration by viewModel.hasSavedKmzCalibration.collectAsStateWithLifecycle()
+            val isPrimaryKmzCalibrationActive by viewModel.isPrimaryKmzCalibrationActive.collectAsStateWithLifecycle()
+
             CentralChainageDisplay(
                 chainageText = homeChainageDisplay.mainChainage,
                 millimetreText = homeChainageDisplay.millimetreText,
@@ -595,6 +598,9 @@ fun HomeScreen(
                 rawChainage = matchResult.rawUncorrectedChainage?.format(),
                 calibrationValidationStatus = matchResult.calibrationValidationStatus,
                 smartDirectionState = smartDirectionState,
+                hasSavedCalibration = hasSavedKmzCalibration,
+                isPrimaryCalibrationActive = isPrimaryKmzCalibrationActive,
+                onTogglePrimaryCalibration = { viewModel.togglePrimaryKmzCalibrationActive() },
                 cardBgColor = cardBgColor,
                 cardBorderColor = cardBorderColor,
                 mainTextColor = mainTextColor,
@@ -794,7 +800,9 @@ fun HomeScreen(
 
             if (showNavigateToChainageDialog) {
                 val activeCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
-                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
+                val routeCalibrationsList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
+                val primaryCalId by viewModel.primaryKmzCalibrationId.collectAsStateWithLifecycle()
+                val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
                 NavigateToChainageDialog(
                     matchResult = matchResult,
                     activeRoute = activeRoute,
@@ -805,7 +813,6 @@ fun HomeScreen(
                     nextKmStoneSuggestion = nextKmState.nextChainage.takeIf { nextKmState.isReliable },
                     activeTarget = activeChainageNavTarget?.takeIf { it.routeId == activeRoute?.id },
                     preferredExternalAppId = preferredExternalNavAppId,
-                    voiceAssistantSettings = voiceAssistantSettings,
                     onSavePreferredExternalAppId = { viewModel.setPreferredExternalNavAppId(it) },
                     onStartInAppTarget = { target ->
                         activeChainageNavTarget = target
@@ -817,7 +824,11 @@ fun HomeScreen(
                         viewModel.showToast(msg, com.example.ui.ToastType.INFO)
                     },
                     isDark = isDark,
-                    onDismiss = { showNavigateToChainageDialog = false }
+                    onDismiss = { showNavigateToChainageDialog = false },
+                    calibrations = routeCalibrationsList,
+                    isCalibrationActive = isPrimaryKmzCalibrationActive,
+                    primaryCalibrationId = primaryCalId,
+                    activeProjectId = activeProject?.id
                 )
             }
 
@@ -1040,6 +1051,9 @@ fun CentralChainageDisplay(
     calibrationValidationStatus: String? = null,
     smartDirectionState: SmartDirectionState? = null,
     millimetreText: String = "--- mm",
+    hasSavedCalibration: Boolean = false,
+    isPrimaryCalibrationActive: Boolean = false,
+    onTogglePrimaryCalibration: (() -> Unit)? = null,
     cardBgColor: Color,
     cardBorderColor: Color,
     mainTextColor: Color,
@@ -1084,7 +1098,8 @@ fun CentralChainageDisplay(
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     val subtleGlowAccent = when {
-        calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name -> c.warning
+        calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ||
+            calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION.name -> c.warning
         source == ChainageSource.MANUAL -> c.error
         source == ChainageSource.CUSTOM_CORRECTION -> c.accentSecondary
         else -> Color.Transparent
@@ -1359,12 +1374,16 @@ fun CentralChainageDisplay(
                             "KMZ (OUTSIDE 2 KM)"
                         com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ->
                             "KMZ (ALIGN CHANGED)"
+                        com.example.model.KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION.name ->
+                            "KMZ (CONFLICT)"
                         else -> "KMZ"
                     }
                     ChainageSource.GPS -> "GPS"
                 }
 
                 val (confText, confCol) = when {
+                    calValStatus == com.example.model.KmzCalibrationCoverageStatus.CONFLICT_REQUIRES_VALIDATION.name ->
+                        "Resolve Conflict" to c.warning
                     calValStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ->
                         "Align Changed" to c.warning
                     isAwaitingReliableFix -> "Awaiting GPS" to c.error
@@ -1464,7 +1483,9 @@ fun CentralChainageDisplay(
             }
         }
 
-        // Exclusive live fractional-metre millimetre readout at the bottom-right corner of the Home Page Chainage Card
+        // Bottom-right corner of the Home Page Chainage Card:
+        // Preserves the exclusive live fractional-metre mm readout and adds a tiny animated
+        // primary calibration Active/Inactive toggle synchronized with calibration settings.
         val hasNumericMm = millimetreText != "--- mm"
         val mmColor by animateColorAsState(
             targetValue = when {
@@ -1476,18 +1497,102 @@ fun CentralChainageDisplay(
             animationSpec = tween(durationMillis = 220),
             label = "home_chainage_mm_color"
         )
-        Text(
-            text = millimetreText,
-            color = mmColor,
-            fontSize = if (isCompact) 9.sp else 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            letterSpacing = 0.2.sp,
-            maxLines = 1,
+        val isCalibrationEffectivelyActive = hasSavedCalibration && isPrimaryCalibrationActive
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = if (isCompact) 7.dp else 10.dp, bottom = if (isCompact) 3.dp else 4.dp)
-                .testTag("home_chainage_card_mm_indicator")
+                .padding(end = if (isCompact) 6.dp else 9.dp, bottom = if (isCompact) 3.dp else 4.dp)
+        ) {
+            Text(
+                text = millimetreText,
+                color = mmColor,
+                fontSize = if (isCompact) 9.sp else 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                letterSpacing = 0.2.sp,
+                maxLines = 1,
+                modifier = Modifier.testTag("home_chainage_card_mm_indicator")
+            )
+
+            if (onTogglePrimaryCalibration != null) {
+                HomeChainageCalibrationMiniToggle(
+                    isActive = isCalibrationEffectivelyActive,
+                    hasSavedCalibration = hasSavedCalibration,
+                    isDark = isDark,
+                    isCompact = isCompact,
+                    onToggle = onTogglePrimaryCalibration
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeChainageCalibrationMiniToggle(
+    isActive: Boolean,
+    hasSavedCalibration: Boolean,
+    isDark: Boolean,
+    isCompact: Boolean,
+    onToggle: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    val trackWidth = if (isCompact) 24.dp else 26.dp
+    val trackHeight = if (isCompact) 13.dp else 14.dp
+    val thumbSize = if (isCompact) 9.dp else 10.dp
+    val thumbOffset by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isActive) (trackWidth - thumbSize - 2.dp) else 2.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "home_cal_toggle_thumb"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            isActive -> c.success.copy(alpha = if (isDark) 0.88f else 0.92f)
+            hasSavedCalibration -> c.textSecondary.copy(alpha = if (isDark) 0.32f else 0.26f)
+            else -> c.textSecondary.copy(alpha = if (isDark) 0.18f else 0.16f)
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "home_cal_toggle_track"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isActive -> c.success
+            hasSavedCalibration -> c.textSecondary.copy(alpha = 0.45f)
+            else -> c.subtleSeparator
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "home_cal_toggle_border"
+    )
+    val accessibilityDesc = when {
+        !hasSavedCalibration -> "Chainage Calibration Inactive (No saved calibration)"
+        isActive -> "Chainage Calibration Active"
+        else -> "Chainage Calibration Inactive"
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(0.75.dp, borderColor, CircleShape)
+            .clickable(onClick = onToggle)
+            .semantics {
+                contentDescription = accessibilityDesc
+            }
+            .testTag("home_chainage_card_calibration_toggle")
+            .size(width = trackWidth, height = trackHeight),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = thumbOffset)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(
+                    if (isActive) Color.White
+                    else if (isDark) Color.White.copy(alpha = 0.72f)
+                    else Color.White.copy(alpha = 0.95f)
+                )
         )
     }
 }

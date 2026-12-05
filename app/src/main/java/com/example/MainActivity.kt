@@ -208,6 +208,20 @@ class MainActivity : ComponentActivity() {
     }
 
     fun handleWidgetLaunchIntent(intent: Intent?) {
+        val chatSection = intent?.getStringExtra(com.example.chat.ChatNotificationManager.EXTRA_CHAT_OPEN_SECTION)
+        if (!chatSection.isNullOrBlank()) {
+            viewModel.openChatFromNotification(chatSection)
+            intent.removeExtra(com.example.chat.ChatNotificationManager.EXTRA_CHAT_OPEN_SECTION)
+            return
+        }
+        val updateAction = intent?.getStringExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_ACTION)
+        if (updateAction == com.example.update.UpdateNotificationManager.ACTION_UPDATE_NOW) {
+            val tag = intent.getStringExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_TAG)
+            viewModel.handleUpdateNotificationAction(tag)
+            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_ACTION)
+            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_UPDATE_TAG)
+            return
+        }
         val target = intent?.getStringExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET) ?: return
         when (target) {
             CtecsWidgetUpdater.TARGET_CHAINAGE,
@@ -228,6 +242,8 @@ class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         com.example.geo.OsmTileManager.trimMemory(level)
+        com.example.geo.ChainageMatcher.trimGeometryCache(level)
+        com.example.network.CtecsHttpClient.trimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             com.example.overlay.MiniMapRenderer.clearCache()
             com.example.overlay.LogoProvider.clearCache()
@@ -242,6 +258,9 @@ class MainActivity : ComponentActivity() {
     override fun onLowMemory() {
         super.onLowMemory()
         com.example.geo.OsmTileManager.clearMemoryCache()
+        com.example.geo.ChainageMatcher.clearGeometryCache()
+        com.example.geo.KmzCalibrationEngine.clearFingerprintCache()
+        com.example.network.CtecsHttpClient.evictIdleConnections()
         com.example.overlay.MiniMapRenderer.clearCache()
         com.example.overlay.LogoProvider.clearCache()
         com.example.ui.photos.VideoThumbnailCache.clear()

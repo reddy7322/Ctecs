@@ -121,8 +121,7 @@ data class ProjectGpsDirectionConfig(
     val routeMatchingRadiusMeters: Double = 100.0,
     val directionControlMode: DirectionControlMode = DirectionControlMode.AUTO,
     val manualSide: String = "RHS",
-    val alignmentDirectionConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT,
-    val voiceDirectionAnnouncementsEnabled: Boolean = false
+    val alignmentDirectionConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("gpsAccuracyThresholdMeters", gpsAccuracyThresholdMeters.toDouble())
@@ -130,7 +129,6 @@ data class ProjectGpsDirectionConfig(
         put("directionControlMode", directionControlMode.name)
         put("manualSide", manualSide)
         put("alignmentDirectionConvention", alignmentDirectionConvention.name)
-        put("voiceDirectionAnnouncementsEnabled", voiceDirectionAnnouncementsEnabled)
     }
 
     companion object {
@@ -149,8 +147,7 @@ data class ProjectGpsDirectionConfig(
                 routeMatchingRadiusMeters = obj.optDouble("routeMatchingRadiusMeters", 100.0).coerceIn(20.0, 300.0),
                 directionControlMode = mode,
                 manualSide = obj.optString("manualSide", "RHS").ifBlank { "RHS" },
-                alignmentDirectionConvention = conv,
-                voiceDirectionAnnouncementsEnabled = obj.optBoolean("voiceDirectionAnnouncementsEnabled", false)
+                alignmentDirectionConvention = conv
             )
         }
     }
@@ -278,6 +275,8 @@ data class ManagedProject(
     val selectedAlignmentId: String? = null,
     val alignmentUrls: List<String> = emptyList(),
     val calibrations: Map<String, KmzManualCalibration> = emptyMap(),
+    val primaryCalibrationActive: Boolean = true,
+    val primaryCalibrationId: String? = null,
     val savedRoutes: List<ProjectRouteRecord> = emptyList(),
     val gpsDirectionConfig: ProjectGpsDirectionConfig = ProjectGpsDirectionConfig(),
     val cameraConfig: ProjectCameraConfig = ProjectCameraConfig(),
@@ -346,6 +345,8 @@ data class ManagedProject(
             calObj.put(key, cal.toJson())
         }
         put("calibrations", calObj)
+        put("primaryCalibrationActive", primaryCalibrationActive)
+        put("primaryCalibrationId", primaryCalibrationId ?: "")
         val routesArr = JSONArray()
         savedRoutes.forEach { routesArr.put(it.toJson()) }
         put("savedRoutes", routesArr)
@@ -520,6 +521,8 @@ data class ManagedProject(
                 selectedAlignmentId = obj.optString("selectedAlignmentId", "").ifBlank { null },
                 alignmentUrls = urls,
                 calibrations = calMap,
+                primaryCalibrationActive = obj.optBoolean("primaryCalibrationActive", true),
+                primaryCalibrationId = obj.optString("primaryCalibrationId", "").ifBlank { null },
                 savedRoutes = savedRoutes,
                 gpsDirectionConfig = ProjectGpsDirectionConfig.fromJson(obj.optJSONObject("gpsDirectionConfig")),
                 cameraConfig = cameraCfg,
@@ -546,7 +549,7 @@ enum class ProjectDashboardSection(val id: String, val number: Int, val title: S
     CHAINAGE_CALIBRATION("calibration", 4, "Chainage Correction & Calibration", "2 km manual references, list & live track"),
     ROUTES("routes", 5, "Routes", "Project routes, map, start/end points & history"),
     GPS_DIRECTION("gps_direction", 6, "GPS & Direction", "LHS/RHS detection, convention & matching radius"),
-    CAMERA_CONFIG("camera", 7, "Camera Project Configuration", "Stamp project info, side, lane & work tags"),
+    CAMERA_CONFIG("camera", 7, "Camera Project Configuration", "Project stamp & chainage visibility on photos/videos"),
     SURVEY_DPR("survey_dpr", 8, "Survey & DPR", "Survey sessions, DPR reports & sign-off defaults"),
     PROGRESS_RECORDS("records", 9, "Site Progress & Records", "Activities, QC records, photos & history"),
     DOCUMENTS_LINKS("links", 10, "Project Documents & Links", "Drawings, DPR, QC & contract resource links"),

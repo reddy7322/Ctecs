@@ -206,6 +206,8 @@ fun AlwaysVisibleAppInfoSection(
     onCheckForUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onRequestResetDefaults: () -> Unit,
+    onOpenLocationPrivacy: (() -> Unit)? = null,
+    onOpenWhatsNew: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -318,11 +320,48 @@ fun AlwaysVisibleAppInfoSection(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.testTag("app_info_version")
                 )
-                Text(
-                    text = if (isBetaApp) "Update Channel: Beta" else "Update Channel: Stable",
-                    color = c.textMuted,
-                    fontSize = 11.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isBetaApp) "Update Channel: Beta" else "Update Channel: Stable",
+                        color = c.textMuted,
+                        fontSize = 11.sp
+                    )
+                    if (onOpenWhatsNew != null) {
+                        Text(
+                            text = "•",
+                            color = c.textMuted,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "What's New",
+                            color = channelColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenWhatsNew)
+                                .testTag("app_info_whats_new_btn")
+                        )
+                    }
+                    if (onOpenLocationPrivacy != null) {
+                        Text(
+                            text = "•",
+                            color = c.textMuted,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "Location Privacy",
+                            color = c.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable(onClick = onOpenLocationPrivacy)
+                                .testTag("app_info_location_privacy_btn")
+                        )
+                    }
+                }
             }
         }
 

@@ -102,12 +102,45 @@ class CentralizedProjectRepository(private val storageFile: File) {
                 // attached to the active project so zero existing files are ever lost.
                 val assignedIds = _projects.value.flatMap { it.associatedRouteIds }.toSet()
                 val unassigned = existingRoutes.map { it.id }.filter { it !in assignedIds }
-                if (unassigned.isNotEmpty()) {
-                    val active = _projects.value.firstOrNull { it.isActive } ?: _projects.value.first()
-                    val mergedIds = (active.associatedRouteIds + unassigned).distinct()
+                val active = _projects.value.firstOrNull { it.isActive } ?: _projects.value.first()
+                val mergedRouteIds = if (unassigned.isNotEmpty()) {
+                    (active.associatedRouteIds + unassigned).distinct()
+                } else {
+                    active.associatedRouteIds
+                }
+                val resolvedPrimaryRoute = active.primaryRouteId
+                    ?: activeRouteId?.takeIf { it in mergedRouteIds }
+                    ?: mergedRouteIds.firstOrNull()
+
+                // Merge any saved calibrations belonging to the active project or its routes
+                // so calibrations persisted in DataStore are never lost across app restarts or version updates.
+                val matchingSavedCalibrations = existingCalibrations.filter { (_, cal) ->
+                    val projectMatches = cal.projectId.isBlank() || cal.projectId == active.id
+                    val routeMatches = cal.routeId in mergedRouteIds ||
+                        (resolvedPrimaryRoute != null && cal.routeId == resolvedPrimaryRoute)
+                    projectMatches && (routeMatches || mergedRouteIds.isEmpty())
+                }
+                val mergedCalibrations = LinkedHashMap<String, KmzManualCalibration>(active.calibrations)
+                var calibrationsChanged = false
+                matchingSavedCalibrations.forEach { (k, savedCal) ->
+                    val existingById = mergedCalibrations.entries.firstOrNull { it.value.id == savedCal.id || it.key == k }
+                    if (existingById == null) {
+                        mergedCalibrations[k] = savedCal
+                        calibrationsChanged = true
+                    } else if (savedCal.updatedAtMs > existingById.value.updatedAtMs) {
+                        mergedCalibrations.remove(existingById.key)
+                        mergedCalibrations[k] = savedCal
+                        calibrationsChanged = true
+                    }
+                }
+
+                if (unassigned.isNotEmpty() || calibrationsChanged) {
                     val updated = active.copy(
-                        associatedRouteIds = mergedIds,
-                        primaryRouteId = active.primaryRouteId ?: activeRouteId?.takeIf { it in mergedIds } ?: mergedIds.firstOrNull()
+                        associatedRouteIds = mergedRouteIds,
+                        primaryRouteId = resolvedPrimaryRoute,
+                        calibrations = mergedCalibrations,
+                        primaryCalibrationId = active.primaryCalibrationId
+                            ?: mergedCalibrations.values.maxByOrNull { it.updatedAtMs }?.id
                     )
                     commitInternal(_projects.value.map { if (it.id == updated.id) updated else it })
                 }
@@ -175,8 +208,7 @@ class CentralizedProjectRepository(private val storageFile: File) {
                     routeMatchingRadiusMeters = cameraSettings.routeMatchingRadiusMeters,
                     directionControlMode = smartDirectionPrefs.controlMode,
                     manualSide = smartDirectionPrefs.normalizedManualSide ?: "RHS",
-                    alignmentDirectionConvention = smartDirectionPrefs.alignmentConvention,
-                    voiceDirectionAnnouncementsEnabled = smartDirectionPrefs.voiceDirectionAnnouncementsEnabled
+                    alignmentDirectionConvention = smartDirectionPrefs.alignmentConvention
                 ),
                 cameraConfig = ProjectCameraConfig(
                     showProjectInfo = overlayConfig.showProjectInfo,
@@ -504,6 +536,25 @@ class CentralizedProjectRepository(private val storageFile: File) {
         synchronized(lock) {
             val target = getProjectById(projectId) ?: return null
             return updateProject(target.copy(calibrations = calibrations))
+        }
+    }
+
+    fun updateCalibrationState(
+        projectId: String,
+        calibrations: Map<String, KmzManualCalibration>? = null,
+        primaryCalibrationActive: Boolean? = null,
+        primaryCalibrationId: String? = null,
+        updatePrimaryId: Boolean = false
+    ): ManagedProject? {
+        synchronized(lock) {
+            val target = getProjectById(projectId) ?: return null
+            return updateProject(
+                target.copy(
+                    calibrations = calibrations ?: target.calibrations,
+                    primaryCalibrationActive = primaryCalibrationActive ?: target.primaryCalibrationActive,
+                    primaryCalibrationId = if (updatePrimaryId) primaryCalibrationId else target.primaryCalibrationId
+                )
+            )
         }
     }
 

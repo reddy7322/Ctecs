@@ -6,10 +6,24 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 20;
+const MAX_RATE_LIMIT_ENTRIES = 10_000;
 const ipHits = new Map<string, { count: number; resetAt: number }>();
+
+function pruneRateLimitMap(now: number) {
+  if (ipHits.size <= MAX_RATE_LIMIT_ENTRIES / 2) return;
+  for (const [k, v] of ipHits) {
+    if (now >= v.resetAt) ipHits.delete(k);
+  }
+  while (ipHits.size >= MAX_RATE_LIMIT_ENTRIES) {
+    const oldestKey = ipHits.keys().next().value;
+    if (oldestKey === undefined) break;
+    ipHits.delete(oldestKey);
+  }
+}
 
 function checkRateLimit(clientIp: string): boolean {
   const now = Date.now();
+  pruneRateLimitMap(now);
   const entry = ipHits.get(clientIp);
   if (!entry || now >= entry.resetAt) {
     ipHits.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
@@ -61,7 +75,8 @@ Deno.serve(async (req: Request) => {
     if (kind === "project_code") {
       const { data, error } = await client.rpc("validate_project_code", { p_code: code });
       if (error) {
-        return new Response(JSON.stringify({ valid: false, error: error.message }), {
+        console.error("[ctecs-sharing-code] project code validation error:", error);
+        return new Response(JSON.stringify({ valid: false, error: "Invalid or expired project code." }), {
           status: 400,
           headers: { "Content-Type": "application/json" },
         });
@@ -91,7 +106,8 @@ Deno.serve(async (req: Request) => {
       headers: { "Content-Type": "application/json" },
     });
   } catch (err) {
-    return new Response(JSON.stringify({ valid: false, error: String(err) }), {
+    console.error("[ctecs-sharing-code] request processing error:", err);
+    return new Response(JSON.stringify({ valid: false, error: "Unable to verify sharing code." }), {
       status: 500,
       headers: { "Content-Type": "application/json" },
     });

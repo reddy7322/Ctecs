@@ -88,127 +88,66 @@ fun ProjectCameraConfigSection(
     val c = CtecsTheme.colors
     val cfg = project.cameraConfig
 
-    var showProjectInfo by remember(project.id) { mutableStateOf(cfg.showProjectInfo) }
-    var showChainage by remember(project.id) { mutableStateOf(cfg.showChainage) }
-    var defaultRoadSide by remember(project.id) { mutableStateOf(cfg.defaultRoadSide) }
-    var defaultLane by remember(project.id) { mutableStateOf(cfg.defaultLane) }
-    var defaultWorkType by remember(project.id) { mutableStateOf(cfg.defaultWorkType) }
-    var defaultActivity by remember(project.id) { mutableStateOf(cfg.defaultActivity) }
-    var defaultSubActivity by remember(project.id) { mutableStateOf(cfg.defaultSubActivity) }
-    var customDescription by remember(project.id) { mutableStateOf(cfg.customDescription) }
-    var separator by remember(project.id) { mutableStateOf(cfg.separator) }
+    var showProjectInfo by remember(project.id, cfg.showProjectInfo) { mutableStateOf(cfg.showProjectInfo) }
+    var showChainage by remember(project.id, cfg.showChainage) { mutableStateOf(cfg.showChainage) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = c.surface),
-            border = BorderStroke(1.dp, c.subtleSeparator)
+            border = BorderStroke(1.dp, c.subtleSeparator),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Project Stamp Visibility", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Project Stamp Visibility",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary
+                )
                 ProjectSwitchRow(
                     title = "Show Project Info on Photos/Videos",
                     checked = showProjectInfo,
-                    onCheckedChange = { showProjectInfo = it },
+                    onCheckedChange = { enabled ->
+                        showProjectInfo = enabled
+                        onSave(
+                            project.copy(
+                                cameraConfig = project.cameraConfig.copy(
+                                    showProjectInfo = enabled,
+                                    showChainage = showChainage
+                                )
+                            )
+                        )
+                    },
                     testTag = "project_cam_show_info"
                 )
                 ProjectSwitchRow(
                     title = "Show Chainage Stamp",
                     checked = showChainage,
-                    onCheckedChange = { showChainage = it },
+                    onCheckedChange = { enabled ->
+                        showChainage = enabled
+                        onSave(
+                            project.copy(
+                                cameraConfig = project.cameraConfig.copy(
+                                    showProjectInfo = showProjectInfo,
+                                    showChainage = enabled
+                                )
+                            )
+                        )
+                    },
                     testTag = "project_cam_show_chainage"
                 )
             }
         }
-
-        Text("Default Work Type", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ProjectProfile.WORK_TYPE_PRESETS.forEach { preset ->
-                val selected = defaultWorkType.equals(preset.code, ignoreCase = true) ||
-                    (defaultWorkType.isBlank() && preset.code.equals("None", ignoreCase = true))
-                FilterChip(
-                    selected = selected,
-                    onClick = { defaultWorkType = preset.code },
-                    label = { Text(preset.code, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) },
-                    border = null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = c.accent.copy(alpha = 0.18f),
-                        selectedLabelColor = c.accent,
-                        containerColor = c.surface,
-                        labelColor = c.textSecondary
-                    )
-                )
-            }
-        }
-
-        Text("Default Road Side", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("RHS", "LHS", "BHS", "MEDIAN", "NONE").forEach { side ->
-                val selected = defaultRoadSide.equals(side, ignoreCase = true)
-                FilterChip(
-                    selected = selected,
-                    onClick = { defaultRoadSide = side },
-                    label = { Text(side, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) },
-                    border = null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = c.accent.copy(alpha = 0.18f),
-                        selectedLabelColor = c.accent,
-                        containerColor = c.surface,
-                        labelColor = c.textSecondary
-                    )
-                )
-            }
-        }
-
-        ProjectField("Default Lane", defaultLane, { defaultLane = it }, "project_cam_lane")
-        ProjectField("Default Activity", defaultActivity, { defaultActivity = it }, "project_cam_activity")
-        ProjectField("Default Sub-Activity", defaultSubActivity, { defaultSubActivity = it }, "project_cam_subactivity")
-        ProjectField("Custom Tag / Description", customDescription, { customDescription = it }, "project_cam_desc")
-        ProjectField("Stamp Field Separator", separator, { separator = it }, "project_cam_separator")
-
-        Spacer(Modifier.height(4.dp))
-        Button(
-            onClick = {
-                onSave(
-                    project.copy(
-                        cameraConfig = cfg.copy(
-                            showProjectInfo = showProjectInfo,
-                            showChainage = showChainage,
-                            defaultRoadSide = defaultRoadSide,
-                            defaultLane = defaultLane.trim(),
-                            defaultWorkType = defaultWorkType.trim(),
-                            defaultActivity = defaultActivity.trim(),
-                            defaultSubActivity = defaultSubActivity.trim(),
-                            customDescription = customDescription.trim(),
-                            separator = separator.ifBlank { " | " }
-                        )
-                    )
-                )
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("save_project_camera_config_button")
-        ) {
-            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Save Camera Project Config", fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(16.dp))
     }
 }
 
