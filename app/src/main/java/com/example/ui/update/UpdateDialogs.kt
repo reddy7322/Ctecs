@@ -273,7 +273,7 @@ fun WhatsNewDialog(
         title = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "What's New – Stable Update",
+                    text = "What's New in Ctecs",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = dialogColors.titleColor
@@ -292,7 +292,7 @@ fun WhatsNewDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 simplifiedFeatures.forEach { feature ->
                     WhatsNewSimplifiedRow(feature = feature, dialogColors = dialogColors)
@@ -326,30 +326,27 @@ fun WhatsNewSimplifiedRow(
     dialogColors: com.example.ui.theme.DialogThemeTokens
 ) {
     val c = CtecsTheme.colors
-    val isFix = feature.category.equals("FIX", ignoreCase = true) ||
-        feature.title.contains("Fix", ignoreCase = true) ||
-        feature.title.contains("Bug", ignoreCase = true)
-    val (icon, iconColor) = if (isFix) {
+    val (icon, iconColor) = if (feature.title.contains("Bug", ignoreCase = true)) {
         Pair(Icons.Default.Build, c.success)
     } else {
-        Pair(Icons.Default.Stars, c.accent)
+        Pair(Icons.Default.Stars, c.warning)
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = dialogColors.surfaceColor,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(iconColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
@@ -358,26 +355,24 @@ fun WhatsNewSimplifiedRow(
                     imageVector = icon,
                     contentDescription = null,
                     tint = iconColor,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = feature.title,
-                    fontWeight = if (feature.description.isBlank()) FontWeight.SemiBold else FontWeight.Bold,
-                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
                     color = dialogColors.titleColor
                 )
-                if (feature.description.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = feature.description,
-                        fontSize = 12.sp,
-                        color = dialogColors.textSecondaryColor,
-                        lineHeight = 16.sp
-                    )
-                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = feature.description,
+                    fontSize = 12.sp,
+                    color = dialogColors.textSecondaryColor,
+                    lineHeight = 16.sp
+                )
             }
         }
     }

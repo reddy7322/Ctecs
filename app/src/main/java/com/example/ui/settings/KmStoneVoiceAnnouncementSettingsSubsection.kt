@@ -210,7 +210,7 @@ internal fun KmStoneVoiceAnnouncementSettingsSubsection(
             // Master Voice Announcement ON/OFF
             KmFlatSwitchRow(
                 title = "Voice Announcement",
-                subtitle = "",
+                subtitle = "Speak upcoming KM Stones along calibrated road alignment using Android TTS",
                 checked = settings.voiceAnnouncementEnabled,
                 accentColor = accentColor,
                 tag = "km_alert_switch_voice_enabled",
@@ -358,8 +358,9 @@ internal fun KmStoneVoiceAnnouncementSettingsSubsection(
                 }
             }
 
+            // Dynamic Distance Intervals (multi-select)
             Text(
-                text = "Announcement Intervals",
+                text = "Dynamic Announcement Intervals (Road Alignment)",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -783,7 +784,7 @@ internal fun KmStoneVoiceAnnouncementSettingsSubsection(
             // Repeat Announcement ON/OFF
             KmFlatSwitchRow(
                 title = "Repeat Announcement",
-                subtitle = "",
+                subtitle = "Repeat each spoken KM Stone announcement once after a short pause",
                 checked = settings.voiceRepeatEnabled,
                 accentColor = accentColor,
                 tag = "km_alert_switch_voice_repeat",

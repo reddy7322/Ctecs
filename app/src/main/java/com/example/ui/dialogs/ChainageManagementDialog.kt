@@ -955,7 +955,7 @@ fun SmartCalibrationSuggestionCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "Calibration Suggestion",
+                        text = "Smart Calibration Suggestion",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = c.textPrimary,
@@ -1051,7 +1051,7 @@ fun SmartCalibrationChainageListSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Calibration Chainage List (${calibrations.size})",
+                text = "Smart Calibration Chainage List (${calibrations.size})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = c.textPrimary,

@@ -470,7 +470,7 @@ enum class MiniMapViewDistanceMode(
     DIST_10KM("10km", "10 KM", 10_000.0),
     DIST_20KM("20km", "20 KM", 20_000.0),
     CUSTOM("custom", "Custom Distance", null),
-    SMART_AUTO("smart_auto", "Auto", null);
+    SMART_AUTO("smart_auto", "Smart Auto", null);
 
     companion object {
         val DEFAULT: MiniMapViewDistanceMode = DIST_250M
@@ -506,7 +506,7 @@ data class MiniMapViewDistancePreference(
     fun summaryLabel(): String {
         return when (mode) {
             MiniMapViewDistanceMode.CUSTOM -> "Custom (${formatDistanceLabel(validatedCustomMetres)})"
-            MiniMapViewDistanceMode.SMART_AUTO -> "Auto"
+            MiniMapViewDistanceMode.SMART_AUTO -> "Smart Auto"
             else -> mode.label
         }
     }

@@ -276,7 +276,7 @@ fun SmartAnimatedAlignmentTrack(
                     )
                     Column {
                         Text(
-                            text = "Centerline & Parallel Offset",
+                            text = "Animated Centerline & Parallel Offset",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = c.textPrimary,

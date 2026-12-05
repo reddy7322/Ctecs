@@ -1297,7 +1297,7 @@ fun ProjectGpsDirectionSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("LHS/RHS Direction", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
+                        Text("Smart LHS/RHS Direction", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
                         Text(
                             text = if (project.isActive) smartDirectionState.detailReason else "Applies automatically when '${project.name}' is active",
                             fontSize = 11.5.sp,

@@ -148,26 +148,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeManagedProject: StateFlow<com.example.model.ManagedProject?> =
         centralizedProjectRepository.activeProject
 
-    sealed class ProjectManagementNavEntry {
-        data object List : ProjectManagementNavEntry()
-        data object Create : ProjectManagementNavEntry()
-        data class Dashboard(val projectId: String) : ProjectManagementNavEntry()
-        data class Section(
-            val projectId: String,
-            val section: com.example.model.ProjectDashboardSection
-        ) : ProjectManagementNavEntry()
-    }
-
-    private val _projectManagementOriginTab = MutableStateFlow(AppTab.HOME)
-    val projectManagementOriginTab: StateFlow<AppTab> = _projectManagementOriginTab.asStateFlow()
-
-    private val _projectManagementBackStack = MutableStateFlow<List<ProjectManagementNavEntry>>(emptyList())
-    val projectManagementBackStack: StateFlow<List<ProjectManagementNavEntry>> =
-        _projectManagementBackStack.asStateFlow()
-
-    private val _isCreateProjectOpen = MutableStateFlow(false)
-    val isCreateProjectOpen: StateFlow<Boolean> = _isCreateProjectOpen.asStateFlow()
-
     private val _selectedProjectDashboardId = MutableStateFlow<String?>(null)
     val selectedProjectDashboardId: StateFlow<String?> = _selectedProjectDashboardId.asStateFlow()
 
@@ -2649,21 +2629,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTab(tab: AppTab) {
-        val previous = _currentTab.value
-        val enteringProjects = (tab == AppTab.PROJECTS || tab == AppTab.ROUTES) &&
-            previous != AppTab.PROJECTS && previous != AppTab.ROUTES
-        if (enteringProjects) {
-            _projectManagementOriginTab.value = previous
-            if (_projectManagementBackStack.value.isEmpty()) {
-                val activeId = activeManagedProject.value?.id
-                val initialStack = if (tab == AppTab.ROUTES && activeId != null) {
-                    listOf(ProjectManagementNavEntry.Section(activeId, com.example.model.ProjectDashboardSection.ROUTES))
-                } else {
-                    listOf(ProjectManagementNavEntry.List)
-                }
-                applyProjectManagementStack(initialStack)
-            }
-        }
         _currentTab.value = tab
         locationTracker.setHighFrequencyMode(tab == AppTab.CAMERA || tab == AppTab.SURVEY)
     }
@@ -5057,154 +5022,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastProjectImportReport = MutableStateFlow<com.example.backup.ProjectImportReport?>(null)
     val lastProjectImportReport: StateFlow<com.example.backup.ProjectImportReport?> = _lastProjectImportReport.asStateFlow()
 
-    private fun applyProjectManagementStack(stack: List<ProjectManagementNavEntry>) {
-        _projectManagementBackStack.value = stack
-        when (val top = stack.lastOrNull()) {
-            null, is ProjectManagementNavEntry.List -> {
-                _isCreateProjectOpen.value = false
-                _selectedProjectDashboardId.value = null
-                _selectedProjectDashboardSection.value = null
-            }
-            is ProjectManagementNavEntry.Create -> {
-                _isCreateProjectOpen.value = true
-                _selectedProjectDashboardId.value = null
-                _selectedProjectDashboardSection.value = null
-            }
-            is ProjectManagementNavEntry.Dashboard -> {
-                _isCreateProjectOpen.value = false
-                _selectedProjectDashboardId.value = top.projectId
-                _selectedProjectDashboardSection.value = null
-            }
-            is ProjectManagementNavEntry.Section -> {
-                _isCreateProjectOpen.value = false
-                _selectedProjectDashboardId.value = top.projectId
-                _selectedProjectDashboardSection.value = top.section
-            }
-        }
-    }
-
     fun openProjectManagement(
         projectId: String? = null,
         section: com.example.model.ProjectDashboardSection? = null
     ) {
-        val current = _currentTab.value
-        if (current != AppTab.PROJECTS && current != AppTab.ROUTES) {
-            _projectManagementOriginTab.value = current
-        }
-        val initialStack = when {
-            projectId != null && section != null ->
-                listOf(ProjectManagementNavEntry.Section(projectId, section))
-            projectId != null ->
-                listOf(ProjectManagementNavEntry.Dashboard(projectId))
-            else ->
-                listOf(ProjectManagementNavEntry.List)
-        }
-        applyProjectManagementStack(initialStack)
-        _currentTab.value = AppTab.PROJECTS
-        locationTracker.setHighFrequencyMode(false)
-    }
-
-    fun openCreateProject() {
-        val base = _projectManagementBackStack.value.ifEmpty { listOf(ProjectManagementNavEntry.List) }
-        if (base.lastOrNull() is ProjectManagementNavEntry.Create) return
-        applyProjectManagementStack(base + ProjectManagementNavEntry.Create)
-    }
-
-    fun closeCreateProject() {
-        val current = _projectManagementBackStack.value
-        if (current.lastOrNull() is ProjectManagementNavEntry.Create) {
-            val remaining = current.dropLast(1)
-            if (remaining.isNotEmpty()) {
-                applyProjectManagementStack(remaining)
-            } else {
-                applyProjectManagementStack(listOf(ProjectManagementNavEntry.List))
-            }
-        } else {
-            _isCreateProjectOpen.value = false
-        }
+        _selectedProjectDashboardId.value = projectId
+        _selectedProjectDashboardSection.value = if (projectId != null) section else null
+        setTab(AppTab.PROJECTS)
     }
 
     fun openProjectDashboard(
         projectId: String,
         section: com.example.model.ProjectDashboardSection? = null
     ) {
-        val current = _projectManagementBackStack.value.ifEmpty { listOf(ProjectManagementNavEntry.List) }
-        val next = mutableListOf<ProjectManagementNavEntry>()
-        next.addAll(current)
-        val dashEntry = ProjectManagementNavEntry.Dashboard(projectId)
-        if (next.lastOrNull() != dashEntry) {
-            next.add(dashEntry)
-        }
-        if (section != null) {
-            val secEntry = ProjectManagementNavEntry.Section(projectId, section)
-            if (next.lastOrNull() != secEntry) {
-                next.add(secEntry)
-            }
-        }
-        applyProjectManagementStack(next)
+        _selectedProjectDashboardId.value = projectId
+        _selectedProjectDashboardSection.value = section
     }
 
     fun selectProjectDashboardSection(section: com.example.model.ProjectDashboardSection?) {
-        val projectId = _selectedProjectDashboardId.value
-        if (section == null) {
-            val current = _projectManagementBackStack.value
-            if (current.lastOrNull() is ProjectManagementNavEntry.Section) {
-                navigateBackInProjectManagement()
-            } else {
-                _selectedProjectDashboardSection.value = null
-            }
-            return
-        }
-        if (projectId == null) {
-            _selectedProjectDashboardSection.value = section
-            return
-        }
-        val current = _projectManagementBackStack.value.ifEmpty {
-            listOf(ProjectManagementNavEntry.Dashboard(projectId))
-        }
-        val targetEntry = ProjectManagementNavEntry.Section(projectId, section)
-        if (current.lastOrNull() == targetEntry) return
-        applyProjectManagementStack(current + targetEntry)
+        _selectedProjectDashboardSection.value = section
     }
 
     fun closeProjectDashboard() {
-        val current = _projectManagementBackStack.value
-        if (current.isEmpty()) {
-            _selectedProjectDashboardSection.value = null
-            _selectedProjectDashboardId.value = null
-            return
-        }
-        val trimmed = current.dropLastWhile {
-            it is ProjectManagementNavEntry.Section || it is ProjectManagementNavEntry.Dashboard
-        }
-        if (trimmed.isNotEmpty()) {
-            applyProjectManagementStack(trimmed)
-        } else {
-            // Dashboard or Section was opened directly from another page (e.g. Camera -> Routes)
-            navigateBackInProjectManagement()
-        }
-    }
-
-    /**
-     * Step-by-step Back navigation for Project Management and all its subpages.
-     * Pops internal subpage history first (e.g., Calibration -> Highway Alignment ->
-     * Project Dashboard -> Project List), and only exits Project Management to the
-     * actual previous page ([projectManagementOriginTab]) once at the root entry.
-     * Never forces navigation to Home unless Home was the actual previous page.
-     */
-    fun navigateBackInProjectManagement(): Boolean {
-        val current = _projectManagementBackStack.value
-        if (current.size > 1) {
-            applyProjectManagementStack(current.dropLast(1))
-            return true
-        }
-        val targetOrigin = _projectManagementOriginTab.value.takeIf {
-            it != AppTab.PROJECTS && it != AppTab.ROUTES
-        } ?: AppTab.HOME
-        applyProjectManagementStack(emptyList())
-        _currentTab.value = targetOrigin
-        locationTracker.setHighFrequencyMode(targetOrigin == AppTab.CAMERA || targetOrigin == AppTab.SURVEY)
-        return true
+        _selectedProjectDashboardSection.value = null
+        _selectedProjectDashboardId.value = null
     }
 
     fun getRoutesForProject(

@@ -264,7 +264,7 @@ fun SmartDirectionModePickerMenu(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Auto Detection",
+                        text = "Auto (Smart Detection)",
                         fontWeight = if (isAuto) FontWeight.Bold else FontWeight.Normal
                     )
                 }

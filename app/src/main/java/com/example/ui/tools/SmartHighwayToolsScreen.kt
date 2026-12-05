@@ -352,7 +352,7 @@ fun SmartHighwayToolsScreen(
             ToolGridItem(
                 id = "standards_library",
                 title = "MoRTH & IRC Standards",
-                subtitle = "Specifications & clause viewer",
+                subtitle = "Dynamic specifications & clause viewer",
                 icon = Icons.Default.MenuBook,
                 badgeBg = Color(0xFF2563EB),
                 category = "MoRTH Standards",

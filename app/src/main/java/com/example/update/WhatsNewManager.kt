@@ -18,29 +18,14 @@ class WhatsNewManager(private val context: Context) {
 
         val SIMPLIFIED_FEATURES = listOf(
             WhatsNewFeature(
-                title = "Improved app stability and performance.",
-                description = "",
-                category = "IMPROVEMENT"
-            ),
-            WhatsNewFeature(
-                title = "Fixed chainage display issues.",
-                description = "",
+                title = "Minor Bugs Fixed",
+                description = "General stability, UI layout, and performance improvements across modules.",
                 category = "FIX"
             ),
             WhatsNewFeature(
-                title = "Improved Project Management and navigation.",
-                description = "",
-                category = "IMPROVEMENT"
-            ),
-            WhatsNewFeature(
-                title = "Simplified Settings interface.",
-                description = "",
-                category = "IMPROVEMENT"
-            ),
-            WhatsNewFeature(
-                title = "General bug fixes and optimizations.",
-                description = "",
-                category = "FIX"
+                title = "New Improved Features Added",
+                description = "Complete Dark/Light theme consistency and enhanced workflow capabilities.",
+                category = "FEATURE"
             )
         )
 

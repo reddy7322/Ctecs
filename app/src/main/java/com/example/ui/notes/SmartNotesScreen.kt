@@ -2028,7 +2028,7 @@ fun SmartNotesScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Quantity: Length × Width × Depth", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ctecsColors.textSecondary)
+                                Text("Smart Quantity: Length × Width × Depth", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ctecsColors.textSecondary)
                                 Text("${"%.2f".format(Locale.US, mainQty)} $mainQtyUnit", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ctecsColors.accent)
                             }
                         }
@@ -3133,7 +3133,7 @@ fun SmartScanEditorDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Default.Tune, contentDescription = null, tint = dialogColors.primaryAccent)
-                Text("Document Scanner", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dialogColors.titleColor)
+                Text("Smart Document Scanner", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dialogColors.titleColor)
             }
         },
         text = {

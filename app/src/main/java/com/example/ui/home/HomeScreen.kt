@@ -565,16 +565,12 @@ fun HomeScreen(
             )
 
             // 2. Dominant Central Chainage Display (Borderless Hero Focus)
-            val homeChainageDisplay = remember(
-                matchResult,
-                activeRoute?.id,
-                locationState.point
-            ) {
-                com.example.model.resolveHomeChainageDisplayParts(
-                    matchResult = matchResult,
-                    hasActiveRoute = activeRoute != null,
-                    hasLocationFix = locationState.point != null
-                )
+            val displayChainageText = when {
+                matchResult.source == ChainageSource.MANUAL || matchResult.isManual -> matchResult.displayChainage
+                activeRoute == null -> "NO KMZ"
+                matchResult.chainage != null -> matchResult.displayChainage
+                locationState.point == null -> "--+---"
+                else -> "--+---"
             }
 
             val isAwaitingReliableFix = activeRoute != null &&
@@ -585,8 +581,7 @@ fun HomeScreen(
                 ?: smartDirectionState.detectionState.shortLabel
 
             CentralChainageDisplay(
-                chainageText = homeChainageDisplay.mainChainage,
-                millimetreText = homeChainageDisplay.millimetreText,
+                chainageText = displayChainageText,
                 detectedSide = detectedSide,
                 confidence = matchResult.confidence,
                 offsetMetres = matchResult.offsetMetres,
@@ -611,7 +606,7 @@ fun HomeScreen(
                 },
                 onResetSideToAuto = {
                     viewModel.resetSideToAuto()
-                    viewModel.showToast("Auto LHS/RHS detection resumed", com.example.ui.ToastType.INFO)
+                    viewModel.showToast("Smart Auto LHS/RHS detection resumed", com.example.ui.ToastType.INFO)
                 },
                 onToggleSide = {
                     val nextSide = if (detectedSide == "LHS") com.example.model.RoadSide.RHS else com.example.model.RoadSide.LHS
@@ -1039,7 +1034,6 @@ fun CentralChainageDisplay(
     rawChainage: String? = null,
     calibrationValidationStatus: String? = null,
     smartDirectionState: SmartDirectionState? = null,
-    millimetreText: String = "--- mm",
     cardBgColor: Color,
     cardBorderColor: Color,
     mainTextColor: Color,
@@ -1464,25 +1458,23 @@ fun CentralChainageDisplay(
             }
         }
 
-        // Exclusive live fractional-metre millimetre readout at the bottom-right corner of the Home Page Chainage Card
-        val hasNumericMm = millimetreText != "--- mm"
+        // Exclusive tiny "mm" precision visual indicator at the bottom-right corner of the Home Page Chainage Card
         val mmColor by animateColorAsState(
-            targetValue = when {
-                !hasNumericMm -> subTextColor.copy(alpha = if (isDark) 0.45f else 0.52f)
-                source == ChainageSource.CUSTOM_CORRECTION ->
-                    c.accentSecondary.copy(alpha = if (isDark) 0.88f else 0.90f)
-                else -> subTextColor.copy(alpha = if (isDark) 0.78f else 0.82f)
+            targetValue = if (source == ChainageSource.CUSTOM_CORRECTION) {
+                c.accentSecondary.copy(alpha = if (isDark) 0.72f else 0.78f)
+            } else {
+                subTextColor.copy(alpha = if (isDark) 0.56f else 0.64f)
             },
-            animationSpec = tween(durationMillis = 220),
+            animationSpec = tween(durationMillis = 280),
             label = "home_chainage_mm_color"
         )
         Text(
-            text = millimetreText,
+            text = "mm",
             color = mmColor,
-            fontSize = if (isCompact) 9.sp else 9.5.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            letterSpacing = 0.2.sp,
+            letterSpacing = 0.4.sp,
             maxLines = 1,
             modifier = Modifier
                 .align(Alignment.BottomEnd)

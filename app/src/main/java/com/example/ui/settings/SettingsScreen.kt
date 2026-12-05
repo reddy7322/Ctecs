@@ -424,7 +424,7 @@ fun SettingsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.BrandingWatermark,
-                            contentDescription = "Timestamp Live Preview",
+                            contentDescription = "Smart Timestamp Live Preview",
                             tint = timestampAccent
                         )
                     }
@@ -519,24 +519,32 @@ fun SettingsScreen(
             // Expand / Collapse All Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
-                    onClick = {
-                        allSectionKeys.forEach { expandedSections[it] = true }
-                    },
-                    modifier = Modifier.testTag("settings_expand_all_button")
-                ) {
-                    Text("Expand All", fontSize = 11.sp, color = primaryAccent, fontWeight = FontWeight.SemiBold)
-                }
-                TextButton(
-                    onClick = {
-                        allSectionKeys.forEach { expandedSections[it] = false }
-                    },
-                    modifier = Modifier.testTag("settings_collapse_all_button")
-                ) {
-                    Text("Collapse All", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "CATEGORIES",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row {
+                    TextButton(
+                        onClick = {
+                            allSectionKeys.forEach { expandedSections[it] = true }
+                        },
+                        modifier = Modifier.testTag("settings_expand_all_button")
+                    ) {
+                        Text("Expand All", fontSize = 11.sp, color = primaryAccent, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(
+                        onClick = {
+                            allSectionKeys.forEach { expandedSections[it] = false }
+                        },
+                        modifier = Modifier.testTag("settings_collapse_all_button")
+                    ) {
+                        Text("Collapse All", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
 
@@ -558,18 +566,20 @@ fun SettingsScreen(
                     isExpanded = expandedSections["camera"] ?: false,
                     onToggleExpand = { expandedSections["camera"] = !(expandedSections["camera"] ?: false) }
                 ) {
+                    // Borderless minimalist automatic quality notice (zero manual output/resolution/quality selectors)
                     Text(
-                        text = "Auto Max Quality",
+                        text = "Automatic maximum native photo & video quality • Adapts to Portrait & Landscape",
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.sp,
                         color = c.textSecondary,
                         modifier = Modifier
-                            .padding(bottom = 6.dp)
+                            .padding(bottom = 8.dp)
                             .testTag("settings_auto_output_status")
                     )
 
                     CompactSwitchRow(
                         title = "Touch to take photo",
+                        subtitle = "Tap viewfinder to focus and capture",
                         checked = currentCameraSettings.touchToCapture,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(touchToCapture = it)) },
                         tag = "switch_touch_to_capture"
@@ -577,6 +587,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Shutter sound",
+                        subtitle = "Play camera shutter audio on photo capture",
                         checked = currentCameraSettings.captureSound,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(captureSound = it)) },
                         tag = "switch_shutter_sound"
@@ -584,6 +595,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Horizon level indicator",
+                        subtitle = "Show alignment level line on viewfinder",
                         checked = currentCameraSettings.showHorizonLevel,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(showHorizonLevel = it)) },
                         tag = "switch_horizon_level"
@@ -591,6 +603,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Easy to toggle cameras",
+                        subtitle = "Double-tap viewfinder to switch rear and front lenses",
                         checked = currentCameraSettings.easyToggleCameras,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(easyToggleCameras = it)) },
                         tag = "switch_easy_toggle_cameras"
@@ -598,6 +611,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Battery save mode",
+                        subtitle = "Softly dim viewfinder display to conserve battery",
                         checked = currentCameraSettings.batterySaveMode,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(batterySaveMode = it)) },
                         tag = "switch_battery_save"
@@ -666,6 +680,7 @@ fun SettingsScreen(
                     val saveOriginalActive = currentOverlay.saveOriginalImage || currentCameraSettings.saveOriginalAndStamped
                     CompactSwitchRow(
                         title = "Save original photo",
+                        subtitle = "Keep un-watermarked copy alongside stamped image",
                         checked = saveOriginalActive,
                         onCheckedChange = { enabled ->
                             viewModel.saveOverlayConfigSilent(currentOverlay.copy(saveOriginalImage = enabled))
@@ -676,6 +691,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Preserve EXIF metadata",
+                        subtitle = "Embed GPS, timestamp, and project metadata in JPEG EXIF",
                         checked = currentCameraSettings.preserveExif,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(preserveExif = it)) },
                         tag = "switch_preserve_exif"
@@ -683,6 +699,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Front camera mirror",
+                        subtitle = "Flip captured front-camera photos horizontally",
                         checked = currentCameraSettings.frontCameraMirror,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(frontCameraMirror = it)) },
                         tag = "switch_front_mirror"
@@ -724,6 +741,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Record Audio",
+                        subtitle = "Include microphone audio track in recorded videos",
                         checked = currentCameraSettings.recordAudio,
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(recordAudio = it)) },
                         tag = "switch_record_audio"
@@ -791,13 +809,13 @@ fun SettingsScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "Timestamp Live Preview",
+                                        text = "Smart Timestamp Live Preview",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "${currentOverlay.watermarkPosition} • ${currentOverlay.fontFamily} ${currentOverlay.fontSizeSp.toInt()}sp",
+                                        text = "${currentOverlay.watermarkPosition} • ${currentOverlay.fontFamily} ${currentOverlay.fontSizeSp.toInt()}sp • Tap for live popup",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = timestampAccent,
                                         fontWeight = FontWeight.SemiBold
@@ -843,8 +861,20 @@ fun SettingsScreen(
                     SmartFadeDivider()
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    // ----------------------------------------------------
+                    // SUBSECTION 1: DISPLAY & OVERLAY TOGGLES
+                    // ----------------------------------------------------
+                    Text(
+                        text = "DISPLAY & OVERLAY TOGGLES",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                    )
+
                     CompactSwitchRow(
                         title = "Enable Timestamp Burn-In",
+                        subtitle = "Render timestamp onto captured photos & videos",
                         checked = currentOverlay.burnInTimestamp,
                         onCheckedChange = { viewModel.saveOverlayConfigSilent(currentOverlay.copy(burnInTimestamp = it)) },
                         tag = "switch_burn_in_timestamp"
@@ -852,6 +882,7 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Current Location Name",
+                        subtitle = "Auto-resolve locality via GPS",
                         checked = currentOverlay.showLocationName,
                         onCheckedChange = { viewModel.saveOverlayConfigSilent(currentOverlay.copy(showLocationName = it)) },
                         tag = "switch_show_location_name"
@@ -946,8 +977,20 @@ fun SettingsScreen(
 
                     SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    // ----------------------------------------------------
+                    // WEATHER INFORMATION (DYNAMIC TIMESTAMP METADATA)
+                    // ----------------------------------------------------
+                    Text(
+                        text = "WEATHER INFORMATION",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                    )
+
                     CompactSwitchRow(
                         title = "Show Weather Information",
+                        subtitle = "Include dynamic location & capture-time weather in 4-line timestamp (Default OFF)",
                         checked = currentOverlay.showWeatherInfo,
                         onCheckedChange = {
                             viewModel.saveOverlayConfigSilent(currentOverlay.copy(showWeatherInfo = it))
@@ -965,6 +1008,7 @@ fun SettingsScreen(
                         ) {
                             CompactSwitchRow(
                                 title = "Show Temperature",
+                                subtitle = "Actual temperature (°C) at capture time",
                                 checked = currentOverlay.weatherShowTemperature,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowTemperature = it))
@@ -973,6 +1017,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Show Weather Condition",
+                                subtitle = "Condition label (e.g. Sunny, Partly Cloudy, Rainy)",
                                 checked = currentOverlay.weatherShowCondition,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowCondition = it))
@@ -981,6 +1026,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Show Location Name",
+                                subtitle = "Auto-resolved locality paired with weather",
                                 checked = currentOverlay.weatherShowLocationName,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowLocationName = it))
@@ -989,6 +1035,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Show GPS Coordinates",
+                                subtitle = "Latitude & longitude with N/S & E/W notation",
                                 checked = currentOverlay.weatherShowCoordinates,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowCoordinates = it))
@@ -997,6 +1044,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Show Humidity",
+                                subtitle = "Relative humidity (%) at capture time",
                                 checked = currentOverlay.weatherShowHumidity,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowHumidity = it))
@@ -1005,6 +1053,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Show Wind Speed",
+                                subtitle = "Wind speed (km/h) at capture time",
                                 checked = currentOverlay.weatherShowWindSpeed,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowWindSpeed = it))
@@ -1013,6 +1062,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Show Wind Direction",
+                                subtitle = "Compass wind direction (N, NE, NW, etc.)",
                                 checked = currentOverlay.weatherShowWindDirection,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherShowWindDirection = it))
@@ -1021,6 +1071,7 @@ fun SettingsScreen(
                             )
                             CompactSwitchRow(
                                 title = "Omit Stale Weather (>45 min)",
+                                subtitle = "Hide weather automatically when observation is too old",
                                 checked = currentOverlay.weatherOmitIfStale,
                                 onCheckedChange = {
                                     viewModel.saveOverlayConfigSilent(currentOverlay.copy(weatherOmitIfStale = it))
@@ -1132,12 +1183,15 @@ fun SettingsScreen(
 
                     SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    // ----------------------------------------------------
+                    // SUBSECTION 2: DROPDOWN - TIMESTAMP FORMAT PRESETS
+                    // ----------------------------------------------------
                     Text(
-                        text = "Timestamp Format",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        text = "TIMESTAMP FORMAT PRESETS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
 
                     val formatPresets = listOf(
@@ -1319,12 +1373,15 @@ fun SettingsScreen(
 
                     SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    // ----------------------------------------------------
+                    // SUBSECTION 3: DROPDOWN - WATERMARK PLACEMENT POSITION
+                    // ----------------------------------------------------
                     Text(
-                        text = "Watermark Position",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        text = "WATERMARK PLACEMENT POSITION",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
 
                     val placementPositions = listOf(
@@ -1415,12 +1472,15 @@ fun SettingsScreen(
 
                     SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    // ----------------------------------------------------
+                    // SUBSECTION 4: DROPDOWN - FONT SELECTION & TYPOGRAPHY
+                    // ----------------------------------------------------
                     Text(
-                        text = "Font",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        text = "FONT SELECTION & TYPOGRAPHY",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
 
                     val systemFonts = listOf(
@@ -1637,7 +1697,18 @@ fun SettingsScreen(
                         }
                     }
 
-                    SmartFadeDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    // ----------------------------------------------------
+                    // SUBSECTION 5: FONT & TEXT CUSTOMIZATION
+                    // ----------------------------------------------------
+                    Text(
+                        text = "FONT & TEXT CUSTOMIZATION",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
 
                     SliderRow(
                         title = "Font Size (SP)",
@@ -1712,12 +1783,15 @@ fun SettingsScreen(
 
                     SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    // ----------------------------------------------------
+                    // SUBSECTION 6: COLOR, STROKE & SHADOW
+                    // ----------------------------------------------------
                     Text(
-                        text = "Text Color",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        text = "TEXT COLOR, OUTLINE & SHADOW",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
 
                     val colorPresets = listOf(
@@ -1861,19 +1935,23 @@ fun SettingsScreen(
 
                     CompactSwitchRow(
                         title = "Enable Text Shadow",
+                        subtitle = "Render dark contrast outline behind text for high daylight readability",
                         checked = currentOverlay.hasTextShadow,
                         onCheckedChange = { viewModel.saveOverlayConfigSilent(currentOverlay.copy(hasTextShadow = it)) },
                         tag = "switch_has_text_shadow"
                     )
 
-                    SmartFadeDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+                    // ----------------------------------------------------
+                    // SUBSECTION 7: BACKGROUND PANEL STYLE
+                    // ----------------------------------------------------
                     Text(
-                        text = "Background Style",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        text = "TEXT BACKGROUND PANEL STYLE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
 
                     val bgStyles = listOf("Transparent", "Translucent", "Solid")
@@ -1956,7 +2034,18 @@ fun SettingsScreen(
                         }
                     }
 
-                    SmartFadeDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    SmartFadeDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    // ----------------------------------------------------
+                    // SUBSECTION 8: MANUAL OVERLAY PADDING CONTROLS
+                    // ----------------------------------------------------
+                    Text(
+                        text = "MANUAL OVERLAY PADDING",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = timestampAccent,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
 
                     CompactSwitchRow(
                         title = "Same Padding for Photo & Video",
@@ -2255,7 +2344,14 @@ fun SettingsScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Upload your company or project logo",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
                                 Button(
                                     onClick = { photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                     colors = ButtonDefaults.buttonColors(containerColor = primaryAccent, contentColor = primaryAccentContent),
@@ -2467,9 +2563,18 @@ fun SettingsScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         SmartFadeDivider()
                         Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = "PDF DEFAULT LOGO & SIGNATURE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryAccent
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         // --- PDF HEADER LOGO ---
                         Text(
@@ -2939,7 +3044,7 @@ fun SettingsScreen(
                         if (navNotificationSettings.showOnLockScreen) append(" • Lock Screen")
                     }
                 } else {
-                    "OFF"
+                    "OFF • Status bar & lock-screen updates"
                 }
                 SmartDropdownSection(
                     title = "Navigation Notifications",
@@ -3109,9 +3214,9 @@ fun SettingsScreen(
                 SmartDropdownSection(
                     title = "Backup & Restore",
                     subtitle = if (backupHistoryCount.isNotEmpty()) {
-                        "${backupHistoryCount.size} backup(s)"
+                        "${backupHistoryCount.size} backup(s) • Export & restore all CTECS settings"
                     } else {
-                        ""
+                        "Export, validate & restore all settings across devices"
                     },
                     icon = Icons.Default.Backup,
                     accentColor = primaryAccent,
@@ -3993,12 +4098,19 @@ private fun SmartTimestampPreviewDialog(
                             )
                         }
                     }
-                    Text(
-                        text = "Timestamp Preview",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = dialogColors.titleColor
-                    )
+                    Column {
+                        Text(
+                            text = "Smart Timestamp Preview",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = dialogColors.titleColor
+                        )
+                        Text(
+                            text = "Real-time live watermark & layout simulation",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = dialogColors.textSecondaryColor
+                        )
+                    }
                 }
                 IconButton(onClick = onToggleOrientation) {
                     Icon(
@@ -4192,11 +4304,12 @@ private fun SmartTimestampPreviewDialog(
                     }
                 }
 
+                // Quick Position Selector inside Popup
                 Text(
-                    text = "Position",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = dialogColors.textColor
+                    text = "QUICK POSITION SELECTOR",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
                 )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),

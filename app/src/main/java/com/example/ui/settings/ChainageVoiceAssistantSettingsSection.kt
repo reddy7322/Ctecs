@@ -257,6 +257,22 @@ fun ChainageVoiceAssistantSettingsSectionContent(
         }
     }
 
+    val voiceOutputSubtitle = remember(settings.voiceOutputEnabled, ttsStatus) {
+        when {
+            !settings.voiceOutputEnabled ->
+                "Voice Output is OFF • Visual destination confirmation remains active"
+            ttsStatus.isReady && ttsStatus.isFallbackActive ->
+                "Active via fallback (${ttsStatus.activeEngineLabel}) • Preference preserved"
+            ttsStatus.isReady ->
+                "Ready • ${ttsStatus.activeEngineLabel.ifBlank { "Android TTS" }}"
+            ttsStatus.status == TtsAvailabilityStatus.INITIALIZING ||
+                ttsStatus.status == TtsAvailabilityStatus.NOT_INITIALIZED ->
+                "Initializing Android Text-to-Speech engine…"
+            else ->
+                "Engine setup required • Visual destination confirmation remains active"
+        }
+    }
+
     val selectedLangAvailability = ttsStatus.languageCheck?.availability
     val isSelectedLangMissingOrUnsupported = settings.voiceOutputEnabled &&
         (selectedLangAvailability == TtsLanguageAvailability.MISSING_DATA ||
@@ -272,7 +288,7 @@ fun ChainageVoiceAssistantSettingsSectionContent(
         // Master Voice Assistant ON/OFF
         KmFlatSwitchRow(
             title = "Voice Assistant",
-            subtitle = "",
+            subtitle = "Enable smart voice search and spoken confirmation inside Navigate to Chainage",
             checked = settings.voiceAssistantEnabled,
             accentColor = accentColor,
             tag = "cva_switch_enabled",
@@ -287,7 +303,7 @@ fun ChainageVoiceAssistantSettingsSectionContent(
         // Voice Search ON/OFF
         KmFlatSwitchRow(
             title = "Voice Search",
-            subtitle = "",
+            subtitle = "Speak destination chainages naturally (e.g. \"201 plus 500\")",
             checked = settings.voiceSearchEnabled,
             accentColor = accentColor,
             tag = "cva_switch_voice_search",
@@ -395,9 +411,10 @@ fun ChainageVoiceAssistantSettingsSectionContent(
 
         SmartFadeDivider()
 
+        // Voice Output ON/OFF with truthful readiness status in subtitle
         KmFlatSwitchRow(
             title = "Voice Output",
-            subtitle = "",
+            subtitle = voiceOutputSubtitle,
             checked = settings.voiceOutputEnabled,
             accentColor = accentColor,
             tag = "cva_switch_voice_output",
@@ -814,7 +831,7 @@ fun ChainageVoiceAssistantSettingsSectionContent(
         // Voice Confirmation Before Navigation ON/OFF
         KmFlatSwitchRow(
             title = "Voice Confirmation Before Navigation",
-            subtitle = "",
+            subtitle = "Confirm recognized destination and road-alignment distance before starting navigation",
             checked = settings.voiceConfirmationBeforeNav,
             accentColor = accentColor,
             tag = "cva_switch_confirm_before_nav",
@@ -826,7 +843,7 @@ fun ChainageVoiceAssistantSettingsSectionContent(
         // Automatic Listening After Popup Opens (OFF by default)
         KmFlatSwitchRow(
             title = "Automatic Listening on Popup Open",
-            subtitle = "",
+            subtitle = "Start listening immediately when Navigate to Chainage opens (OFF by default)",
             checked = settings.autoListenOnPopupOpen,
             accentColor = accentColor,
             tag = "cva_switch_auto_listen",

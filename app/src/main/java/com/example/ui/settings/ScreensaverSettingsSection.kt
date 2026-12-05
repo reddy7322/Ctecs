@@ -214,7 +214,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Automatic Activation",
-                subtitle = null,
+                subtitle = "Open after Home Page inactivity",
                 checked = settings.autoActivateEnabled,
                 enabled = settings.masterEnabled,
                 onCheckedChange = { auto ->
@@ -368,7 +368,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Automatic timer restart",
-                subtitle = null,
+                subtitle = "Restart countdown after dismissal",
                 checked = settings.autoRestartTimer,
                 enabled = settings.masterEnabled,
                 onCheckedChange = { restart ->
@@ -430,7 +430,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Auto Orientation",
-                subtitle = null,
+                subtitle = "Adapt Portrait & Landscape automatically from device rotation",
                 checked = settings.autoOrientationEnabled,
                 onCheckedChange = { enabled ->
                     onUpdateSettings { it.withAutoOrientation(enabled) }
@@ -472,7 +472,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Car Dashboard Mirror Mode (HUD)",
-                subtitle = null,
+                subtitle = "Mirrors Landscape HUD for windshield reflection (Portrait stays upright Normal)",
                 checked = settings.mirrorModePreferred || settings.isMirrorMode,
                 onCheckedChange = onToggleMirror,
                 accentColor = secondaryColor,
@@ -481,7 +481,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Keep Screen Awake",
-                subtitle = null,
+                subtitle = "Prevent display sleep while Screensaver is active",
                 checked = settings.keepScreenAwake,
                 onCheckedChange = { awake ->
                     onUpdateSettings { it.withKeepScreenAwake(awake) }
@@ -492,7 +492,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Screen OFF / ON Quick Control",
-                subtitle = null,
+                subtitle = "Show power-saving black-screen button on the active Screensaver",
                 checked = settings.showScreenOffControl,
                 onCheckedChange = { show ->
                     onUpdateSettings { it.withShowScreenOffControl(show) }
@@ -503,7 +503,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Orientation Lock",
-                subtitle = null,
+                subtitle = "Hold current Portrait or Landscape orientation",
                 checked = settings.orientationLocked,
                 onCheckedChange = { locked ->
                     onUpdateSettings { it.withOrientationLock(locked) }
@@ -555,7 +555,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Enable AMOLED Always-On Display",
-                subtitle = null,
+                subtitle = "Pure-black #000000 low-power display mode inside active Screensaver",
                 checked = settings.aodEnabled,
                 onCheckedChange = { enabled ->
                     onUpdateSettings { it.withAodEnabled(enabled) }
@@ -566,7 +566,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "Automatic AOD on Screen OFF",
-                subtitle = null,
+                subtitle = "Switch directly into AMOLED AOD when tapping Screen OFF on the Screensaver",
                 checked = settings.aodAutoActivateOnScreenOff,
                 enabled = settings.aodEnabled,
                 onCheckedChange = { auto ->
@@ -635,7 +635,7 @@ fun ScreensaverSettingsSectionContent(
 
             ScreensaverSwitchRow(
                 title = "AMOLED Burn-In Protection",
-                subtitle = null,
+                subtitle = "Periodically shifts minimal AOD text to protect OLED pixels from static wear",
                 checked = settings.aodBurnInProtectionEnabled,
                 enabled = settings.aodEnabled,
                 onCheckedChange = { enabled ->
@@ -677,6 +677,12 @@ fun ScreensaverSettingsSectionContent(
                 Text("Preview Full-Screen AMOLED AOD", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             }
 
+            Text(
+                text = "Runs as an in-app AMOLED low-power display while CTECS Screensaver is active. Android hardware lock-screen AOD remains controlled by system settings.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         }
 
         // ============================================================
@@ -693,7 +699,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Show Live Chainage",
-                subtitle = null,
+                subtitle = "Display calibrated chainage hero readout in screensaver",
                 checked = settings.showChainage,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(showChainage = v) } },
                 accentColor = accentColor,
@@ -728,7 +734,7 @@ fun ScreensaverSettingsSectionContent(
             )
             ScreensaverSwitchRow(
                 title = "Odometer Rolling Animation",
-                subtitle = null,
+                subtitle = "Smooth drum-roll transition between chainage digits",
                 checked = settings.chainageOdometerAnimation,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(chainageOdometerAnimation = v) } },
                 accentColor = accentColor,
@@ -777,7 +783,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Show LHS / RHS Indicator",
-                subtitle = null,
+                subtitle = "Displays verified road side and travel arrow when alignment lock is reliable",
                 checked = settings.showDirectionSide,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(showDirectionSide = v) } },
                 accentColor = secondaryColor,
@@ -793,8 +799,8 @@ fun ScreensaverSettingsSectionContent(
                 tagPrefix = "screensaver_direction_style"
             )
             ScreensaverSwitchRow(
-                title = "Directional Arrows",
-                subtitle = null,
+                title = "Animated Directional Arrows",
+                subtitle = "Subtle pulsing arrow motion indicating increasing/decreasing side",
                 checked = settings.directionArrowsAnimated,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(directionArrowsAnimated = v) } },
                 accentColor = secondaryColor,
@@ -843,7 +849,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Show Live GPS Speedometer",
-                subtitle = null,
+                subtitle = "Displays real GPS velocity in km/h (or -- km/h when unavailable)",
                 checked = settings.showSpeedometer,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(showSpeedometer = v) } },
                 accentColor = accentColor,
@@ -877,16 +883,16 @@ fun ScreensaverSettingsSectionContent(
                 tagPrefix = "screensaver_speed_color"
             )
             ScreensaverSwitchRow(
-                title = "Speedometer Needle Motion",
-                subtitle = null,
+                title = "Animate Speedometer Needle",
+                subtitle = "Smooth needle sweep on circular instrument gauge",
                 checked = settings.speedometerAnimateNeedle,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(speedometerAnimateNeedle = v) } },
                 accentColor = accentColor,
                 tag = "screensaver_speed_needle_switch"
             )
             ScreensaverSwitchRow(
-                title = "Digital Number Transitions",
-                subtitle = null,
+                title = "Animate Digital Numbers",
+                subtitle = "Smooth numeric speed transitions",
                 checked = settings.speedometerAnimateNumbers,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(speedometerAnimateNumbers = v) } },
                 accentColor = accentColor,
@@ -908,7 +914,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Show Current Location Name",
-                subtitle = null,
+                subtitle = "Reverse-geocoded village, locality, or highway segment name",
                 checked = settings.showLocation,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(showLocation = v) } },
                 accentColor = secondaryColor,
@@ -933,8 +939,8 @@ fun ScreensaverSettingsSectionContent(
                 tagPrefix = "screensaver_location_pos"
             )
             ScreensaverSwitchRow(
-                title = "Reverse-Geocoding Updates",
-                subtitle = null,
+                title = "Dynamic Reverse-Geocoding Updates",
+                subtitle = "Automatically refresh place names as vehicle moves across locations",
                 checked = settings.locationDynamicUpdates,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(locationDynamicUpdates = v) } },
                 accentColor = secondaryColor,
@@ -956,7 +962,7 @@ fun ScreensaverSettingsSectionContent(
         ) {
             ScreensaverSwitchRow(
                 title = "Show Shared Mini Map",
-                subtitle = null,
+                subtitle = "Home Page & Screensaver",
                 checked = settings.miniMapVisible,
                 onCheckedChange = { v -> onUpdateSettings { it.withMiniMapVisible(v) } },
                 accentColor = accentColor,

@@ -306,6 +306,15 @@ fun BackupRestoreContent(
                         modifier = Modifier.testTag("restore_mode_selective_chip")
                     )
                 }
+                Text(
+                    text = if (defaultRestoreMode == RestoreMode.COMPLETE) {
+                        "Restores all categories while preserving existing media & projects."
+                    } else {
+                        "Pick specific categories during import preview."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -337,7 +346,14 @@ fun BackupRestoreContent(
             }
         }
 
-        if (history.isNotEmpty()) {
+        if (history.isEmpty()) {
+            Text(
+                text = "Exported backups appear here for restore or sharing.",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 history.forEach { item ->
                     BackupHistoryCard(
