@@ -53,21 +53,132 @@ jobs:
           yes | sdkmanager --licenses 2>/dev/null || true
 
       - name: Decode Upload Keystore
+        env:
+          SECRET_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "Decoding release keystore..."
-          if [ -n "${{ secrets.UPLOAD_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.UPLOAD_KEYSTORE_BASE64 }}" | base64 --decode > upload-keystore.jks
-          elif [ -f "upload.keystore.base64" ]; then
-            base64 --decode upload.keystore.base64 > upload-keystore.jks
-          elif [ -f "upload-keystore.jks" ]; then
-            echo "upload-keystore.jks already present in workspace."
-          else
+          echo "Decoding and verifying release keystore..."
+
+          cat << 'EOF' > /tmp/VerifyKeystore.java
+          import java.io.File;
+          import java.security.KeyStore;
+
+          public class VerifyKeystore {
+              public static void main(String[] args) throws Exception {
+                  File file = new File(args[0]);
+                  char[] storePass = args[1].toCharArray();
+                  char[] keyPass = args[2].toCharArray();
+                  String alias = args[3];
+                  KeyStore ks = KeyStore.getInstance(file, storePass);
+                  if (ks.getKey(alias, keyPass) == null) {
+                      throw new RuntimeException("Alias not found: " + alias);
+                  }
+              }
+          }
+          EOF
+
+          CANDIDATE_FILES=()
+          CANDIDATE_LABELS=()
+
+          if [ -n "$SECRET_KEYSTORE_BASE64" ]; then
+            if printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > /tmp/ks_secret.jks 2>/dev/null && [ -s /tmp/ks_secret.jks ]; then
+              CANDIDATE_FILES+=("/tmp/ks_secret.jks")
+              CANDIDATE_LABELS+=("secrets.UPLOAD_KEYSTORE_BASE64")
+            else
+              echo "::warning::Failed to base64-decode secrets.UPLOAD_KEYSTORE_BASE64; falling back to repository keystore."
+            fi
+          fi
+
+          if [ -f "upload.keystore.base64" ]; then
+            if tr -d ' \t\r\n' < upload.keystore.base64 | base64 --decode > /tmp/ks_repo_b64.jks 2>/dev/null && [ -s /tmp/ks_repo_b64.jks ]; then
+              CANDIDATE_FILES+=("/tmp/ks_repo_b64.jks")
+              CANDIDATE_LABELS+=("upload.keystore.base64")
+            fi
+          fi
+
+          if [ -f "upload-keystore.jks" ]; then
+            cp upload-keystore.jks /tmp/ks_repo_upload.jks
+            CANDIDATE_FILES+=("/tmp/ks_repo_upload.jks")
+            CANDIDATE_LABELS+=("upload-keystore.jks")
+          fi
+
+          if [ -f "my-upload-key.jks" ]; then
+            cp my-upload-key.jks /tmp/ks_repo_my.jks
+            CANDIDATE_FILES+=("/tmp/ks_repo_my.jks")
+            CANDIDATE_LABELS+=("my-upload-key.jks")
+          fi
+
+          if [ "${#CANDIDATE_FILES[@]}" -eq 0 ]; then
             echo "ERROR: Keystore not found!"
             exit 1
           fi
+
+          TRIM_SP=$(printf '%s' "$SECRET_STORE_PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          TRIM_KP=$(printf '%s' "$SECRET_KEY_PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          DEFAULT_PW="ctecs123456"
+
+          PW_STORE_LIST=()
+          PW_KEY_LIST=()
+          add_pw_pair() {
+            local sp="$1"
+            local kp="$2"
+            if [ -n "$sp" ] && [ -n "$kp" ]; then
+              PW_STORE_LIST+=("$sp")
+              PW_KEY_LIST+=("$kp")
+            fi
+          }
+
+          add_pw_pair "$SECRET_STORE_PASSWORD" "$SECRET_KEY_PASSWORD"
+          add_pw_pair "$TRIM_SP" "$TRIM_KP"
+          add_pw_pair "$TRIM_SP" "$TRIM_SP"
+          add_pw_pair "$TRIM_KP" "$TRIM_KP"
+          add_pw_pair "$DEFAULT_PW" "$DEFAULT_PW"
+
+          MATCHED_KS=""
+          MATCHED_LABEL=""
+          MATCHED_SP=""
+          MATCHED_KP=""
+
+          for i in "${!CANDIDATE_FILES[@]}"; do
+            ks="${CANDIDATE_FILES[$i]}"
+            label="${CANDIDATE_LABELS[$i]}"
+            for j in "${!PW_STORE_LIST[@]}"; do
+              sp="${PW_STORE_LIST[$j]}"
+              kp="${PW_KEY_LIST[$j]}"
+              if java /tmp/VerifyKeystore.java "$ks" "$sp" "$kp" "upload" >/dev/null 2>&1; then
+                MATCHED_KS="$ks"
+                MATCHED_LABEL="$label"
+                MATCHED_SP="$sp"
+                MATCHED_KP="$kp"
+                break 2
+              fi
+            done
+          done
+
+          if [ -z "$MATCHED_KS" ]; then
+            echo "ERROR: Could not unlock key alias 'upload' in any available keystore with the provided or default passwords."
+            rm -f /tmp/VerifyKeystore.java /tmp/ks_*.jks
+            exit 1
+          fi
+
+          cp "$MATCHED_KS" upload-keystore.jks
           # Ensure both expected filenames exist for build configuration compatibility
-          cp upload-keystore.jks my-upload-key.jks
-          echo "Keystore ready at $(pwd)/upload-keystore.jks"
+          cp "$MATCHED_KS" my-upload-key.jks
+          rm -f /tmp/VerifyKeystore.java /tmp/ks_*.jks
+
+          echo "::add-mask::$MATCHED_SP"
+          echo "::add-mask::$MATCHED_KP"
+          {
+            echo "RESOLVED_STORE_PASSWORD<<__CTECS_PW_EOF__"
+            printf '%s\n' "$MATCHED_SP"
+            echo "__CTECS_PW_EOF__"
+            echo "RESOLVED_KEY_PASSWORD<<__CTECS_PW_EOF__"
+            printf '%s\n' "$MATCHED_KP"
+            echo "__CTECS_PW_EOF__"
+          } >> "$GITHUB_ENV"
+
+          echo "Verified keystore ($MATCHED_LABEL) with alias 'upload' ready at $(pwd)/upload-keystore.jks"
 
       - name: Resolve Channel, Auto Increment & Update Version
         run: |
@@ -188,8 +299,8 @@ jobs:
       - name: Build Release APK and AAB
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/upload-keystore.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'ctecs123456' }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'ctecs123456' }}
+          STORE_PASSWORD: ${{ env.RESOLVED_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ env.RESOLVED_KEY_PASSWORD }}
           BUILD_CHANNEL: ${{ env.CHANNEL }}
         run: |
           if [ -f "./gradlew" ]; then
