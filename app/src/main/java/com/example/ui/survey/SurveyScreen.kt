@@ -157,6 +157,16 @@ fun SurveyScreen(
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
     val smartDirectionState by viewModel.smartDirectionState.collectAsStateWithLifecycle()
     val activeRoute by viewModel.activeRouteData.collectAsStateWithLifecycle()
+    val liveMatchResult by viewModel.liveMatchResult.collectAsStateWithLifecycle()
+    val activeKmzCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
+    val routeCalibrationsList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
+    val smartCalibrationSummary by viewModel.smartCalibrationNavSummary.collectAsStateWithLifecycle()
+    val smartRefreshStatus by viewModel.smartRefreshStatus.collectAsStateWithLifecycle()
+    val savedCalibrationAutoReuseNotice by viewModel.savedCalibrationAutoReuseNotice.collectAsStateWithLifecycle()
+    val pendingImportedCalibrationReviews by viewModel.pendingImportedCalibrationReviews.collectAsStateWithLifecycle()
+
+    var showQuickCalSwitchDialog by remember { mutableStateOf(false) }
+    var showFullCalManagerDialog by remember { mutableStateOf(false) }
 
     var previousSmartRangeM by remember(miniMapViewDistance.mode) { mutableStateOf<Double?>(null) }
     val resolvedGroundRangeMetres = remember(
@@ -479,6 +489,94 @@ fun SurveyScreen(
                         color = colors.sky,
                         style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
+                }
+
+                // 3b. Smart Calibration 5 KM Coverage Layers & Orange Reference Markers on Loaded Route
+                if (activeRoute != null && routeCalibrationsList.isNotEmpty()) {
+                    routeCalibrationsList.forEach { cal ->
+                        val align = activeRoute!!.alignments.firstOrNull {
+                            cal.alignmentId.isNotBlank() && it.id == cal.alignmentId
+                        } ?: activeRoute!!.alignments.firstOrNull()
+                        if (align != null && align.points.size >= 2) {
+                            val cached = com.example.geo.ChainageMatcher.getOrCreateCachedGeometry(
+                                align,
+                                activeRoute!!.markers
+                            )
+                            if (cached.totalLengthM > 0.0) {
+                                val isDisabledOrUnverified = !cal.isEnabled ||
+                                    cal.verificationStatus != com.example.model.CalibrationVerificationStatus.VERIFIED
+                                val isThisActive = smartCalibrationSummary.isSmartCalibrationActive &&
+                                    smartCalibrationSummary.activeCalibration?.id == cal.id &&
+                                    !isDisabledOrUnverified
+                                val isThisUpcoming = smartCalibrationSummary.upcomingCalibration?.id == cal.id &&
+                                    !isDisabledOrUnverified
+                                val layerColor = when {
+                                    isDisabledOrUnverified -> com.example.ui.calibration.SmartCalibrationColors.DisabledGrey
+                                    isThisActive -> com.example.ui.calibration.SmartCalibrationColors.ActiveGreen
+                                    isThisUpcoming -> com.example.ui.calibration.SmartCalibrationColors.UpcomingBlue
+                                    else -> com.example.ui.calibration.SmartCalibrationColors.SavedCyan
+                                }
+                                val covStart = (cal.anchorDistanceAlongMetres - cal.coverageBeforeMetres)
+                                    .coerceIn(0.0, cached.totalLengthM)
+                                val covEnd = (cal.anchorDistanceAlongMetres + cal.coverageAfterMetres)
+                                    .coerceIn(0.0, cached.totalLengthM)
+                                if (covEnd > covStart + 1.0) {
+                                    val calPath = Path()
+                                    val sGeo = com.example.geo.ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, covStart)
+                                    val sOff = toUnrotated(sGeo)
+                                    calPath.moveTo(sOff.x, sOff.y)
+                                    for (idx in 1 until cached.points.size - 1) {
+                                        val d = cached.cumulativeDistances[idx]
+                                        if (d in covStart..covEnd) {
+                                            val ptOff = toUnrotated(cached.points[idx])
+                                            calPath.lineTo(ptOff.x, ptOff.y)
+                                        }
+                                    }
+                                    val eGeo = com.example.geo.ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, covEnd)
+                                    val eOff = toUnrotated(eGeo)
+                                    calPath.lineTo(eOff.x, eOff.y)
+
+                                    drawPath(
+                                        path = calPath,
+                                        color = layerColor.copy(alpha = if (isThisActive) 0.35f else 0.18f),
+                                        style = Stroke(width = if (isThisActive) 16f else 11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                    drawPath(
+                                        path = calPath,
+                                        color = layerColor,
+                                        style = Stroke(width = if (isThisActive) 6.5f else 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                }
+
+                                val refGeo = if (cal.anchorLatitude != null && cal.anchorLongitude != null) {
+                                    GeoPoint(cal.anchorLatitude, cal.anchorLongitude)
+                                } else {
+                                    com.example.geo.ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
+                                        cached,
+                                        cal.anchorDistanceAlongMetres
+                                    )
+                                }
+                                val refOff = toUnrotated(refGeo)
+                                if (isThisActive) {
+                                    drawCircle(
+                                        color = com.example.ui.calibration.SmartCalibrationColors.ActiveGreen.copy(alpha = pulseAlpha * 0.45f),
+                                        radius = 18f,
+                                        center = refOff
+                                    )
+                                }
+                                drawCircle(color = Color.White, radius = 9f, center = refOff)
+                                drawCircle(
+                                    color = if (isDisabledOrUnverified) {
+                                        com.example.ui.calibration.SmartCalibrationColors.DisabledGrey
+                                    } else {
+                                        com.example.ui.calibration.SmartCalibrationColors.ReferenceOrange
+                                    },
+                                    radius = 6.5f,
+                                    center = refOff
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // 5. Live Vehicle Position Indicator (Accuracy Halo + Pulse Ring + Directional Navigation Arrow)
@@ -814,6 +912,48 @@ fun SurveyScreen(
                     }
                 }
             }
+
+            // Smart Calibration Active Mini-Map HUD & Quick Switch Strip (below top toolbar)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 60.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    if (smartCalibrationSummary.isSmartCalibrationActive) {
+                        com.example.ui.calibration.SmartMiniMapCalibrationHud(
+                            summary = smartCalibrationSummary,
+                            currentChainageLabel = liveMatchResult.displayChainage,
+                            isDarkSurface = isDark,
+                            onClick = { showQuickCalSwitchDialog = true }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    if (activeRoute != null || routeCalibrationsList.isNotEmpty()) {
+                        com.example.ui.calibration.SmartCalibrationQuickSwitchPill(
+                            summary = smartCalibrationSummary,
+                            hasActiveRoute = activeRoute != null,
+                            isDarkSurface = isDark,
+                            onClick = { showQuickCalSwitchDialog = true }
+                        )
+                    }
+                }
+
+                com.example.ui.calibration.SavedCalibrationAutoReuseBanner(
+                    notice = savedCalibrationAutoReuseNotice,
+                    pendingReviewCount = pendingImportedCalibrationReviews.size,
+                    onOpenCalibrationManager = { showFullCalManagerDialog = true },
+                    onDismiss = { viewModel.dismissSavedCalibrationNotice() }
+                )
+            }
         }
 
         // ----------------------------------------------------
@@ -922,12 +1062,22 @@ fun SurveyScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            val chainageDisplay = activeSession?.displayCurrentChainage ?: "190+000"
+                            val chainageDisplay = when {
+                                smartCalibrationSummary.isSmartCalibrationActive && liveMatchResult.chainage != null ->
+                                    liveMatchResult.displayChainage
+                                activeSession != null -> activeSession!!.displayCurrentChainage
+                                liveMatchResult.chainage != null -> liveMatchResult.displayChainage
+                                else -> "190+000"
+                            }
                             Text(
                                 text = chainageDisplay,
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = colors.gold,
+                                color = if (smartCalibrationSummary.isSmartCalibrationActive) {
+                                    com.example.ui.calibration.SmartCalibrationColors.ActiveGreen
+                                } else {
+                                    colors.gold
+                                },
                                 letterSpacing = 0.5.sp
                             )
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1421,6 +1571,45 @@ fun SurveyScreen(
                 viewModel.setThemeMode(selectedMode)
             },
             onDismiss = { showThemeDialog = false }
+        )
+    }
+
+    // 10. Quick Calibration Switch Dialog (Survey Screen - Force Refresh never interrupts active recording)
+    if (showQuickCalSwitchDialog) {
+        com.example.ui.calibration.SmartCalibrationQuickSwitchDialog(
+            summary = smartCalibrationSummary,
+            calibrations = routeCalibrationsList,
+            currentChainageLabel = liveMatchResult.displayChainage,
+            refreshStatus = smartRefreshStatus,
+            currentDistanceAlongMetres = liveMatchResult.distanceAlongAlignmentMetres
+                .takeIf { liveMatchResult.confidence != com.example.model.MatchConfidence.NO_MATCH },
+            onSelectAutoMode = { viewModel.returnToAutoCalibrationMode() },
+            onSelectManualCalibration = { calId ->
+                viewModel.setCalibrationSelectionMode(
+                    mode = com.example.model.CalibrationSelectionMode.MANUAL,
+                    manualCalibrationId = calId
+                )
+            },
+            onSelectPrevious = { viewModel.selectPreviousCalibration() },
+            onSelectNext = { viewModel.selectNextCalibration() },
+            onToggleEnabled = { calId, enabled -> viewModel.toggleCalibrationEnabled(calId, enabled) },
+            onForceRefreshAll = { viewModel.forceRefreshAll(sourceTag = "survey_quick_switch") },
+            onAppendToKmlKmz = { viewModel.appendCalibrationsToActiveKmlKmz() },
+            onOpenFullCalibrationManager = { showFullCalManagerDialog = true },
+            onDismiss = { showQuickCalSwitchDialog = false }
+        )
+    }
+
+    // 11. Full Smart Calibration Manager Dialog (opened from Survey Quick Switch)
+    if (showFullCalManagerDialog) {
+        com.example.ui.dialogs.ChainageManagementDialog(
+            viewModel = viewModel,
+            matchResult = liveMatchResult,
+            activeRoute = activeRoute,
+            currentGpsPoint = locationState.point,
+            currentGpsAccuracy = locationState.accuracy,
+            activeCalibration = activeKmzCalibration,
+            onDismiss = { showFullCalManagerDialog = false }
         )
     }
 }

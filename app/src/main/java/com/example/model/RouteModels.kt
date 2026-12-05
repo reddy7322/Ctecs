@@ -69,7 +69,8 @@ data class RouteData(
     val endChainage: Chainage?,
     val importedAt: Long = System.currentTimeMillis(),
     val selectedAlignmentId: String? = null,
-    val diagnostics: AlignmentDiagnostics? = null
+    val diagnostics: AlignmentDiagnostics? = null,
+    val embeddedCalibrations: List<KmzManualCalibration> = emptyList()
 ) {
     val totalCoverageKm: Double
         get() {

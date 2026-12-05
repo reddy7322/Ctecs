@@ -592,6 +592,15 @@ fun CameraScreen(
     val currentLocationName by viewModel.currentLocationName.collectAsStateWithLifecycle()
     val lastPhoto by viewModel.lastCapturedPhoto.collectAsStateWithLifecycle()
     val showManualDialog by viewModel.showManualChainageDialog.collectAsStateWithLifecycle()
+    val smartCalibrationSummary by viewModel.smartCalibrationNavSummary.collectAsStateWithLifecycle()
+    val routeCalibrationsList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
+    val smartRefreshStatus by viewModel.smartRefreshStatus.collectAsStateWithLifecycle()
+    val savedCalibrationAutoReuseNotice by viewModel.savedCalibrationAutoReuseNotice.collectAsStateWithLifecycle()
+    val pendingImportedCalibrationReviews by viewModel.pendingImportedCalibrationReviews.collectAsStateWithLifecycle()
+    val activeKmzCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
+
+    var showQuickCalSwitchDialog by remember { mutableStateOf(false) }
+    var showFullCalManagerDialog by remember { mutableStateOf(false) }
 
     val isVideoCaptureMode = (captureMode == CaptureMode.VIDEO || isRecording)
     val activeMiniMapConfig = overlayConfig.getEffectiveMiniMapConfig(isVideo = isVideoCaptureMode)
@@ -1040,27 +1049,41 @@ fun CameraScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .offset(x = offsetX, y = offsetY)
-                        .size(width = mapW, height = mapH)
-                        .clickable { showSimDialog = true }
-                        .testTag(if (isLandscape) "landscape_minimap_preview" else "portrait_minimap_preview")
+                Column(
+                    modifier = Modifier.offset(x = offsetX, y = offsetY),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    MiniMapPreview(
-                        location = effectiveMiniMapLocation,
-                        bearing = mapHeadingState.headingDegrees ?: locationState.bearing,
-                        routeData = activeRoute,
-                        highwayTag = projectProfile.highwayId,
-                        miniMapConfig = activeMiniMapConfig,
-                        chainageLabel = reliableMiniMapChainage,
-                        sideLabel = reliableMiniMapSide,
-                        isGpsRetained = isMiniMapGpsRetained,
-                        mapHeadingState = mapHeadingState,
-                        viewDistancePreference = miniMapViewDistance,
-                        speedMps = locationState.speed,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = mapW, height = mapH)
+                            .clickable { showQuickCalSwitchDialog = true }
+                            .testTag(if (isLandscape) "landscape_minimap_preview" else "portrait_minimap_preview")
+                    ) {
+                        MiniMapPreview(
+                            location = effectiveMiniMapLocation,
+                            bearing = mapHeadingState.headingDegrees ?: locationState.bearing,
+                            routeData = activeRoute,
+                            highwayTag = projectProfile.highwayId,
+                            miniMapConfig = activeMiniMapConfig,
+                            chainageLabel = reliableMiniMapChainage,
+                            sideLabel = reliableMiniMapSide,
+                            isGpsRetained = isMiniMapGpsRetained,
+                            mapHeadingState = mapHeadingState,
+                            viewDistancePreference = miniMapViewDistance,
+                            speedMps = locationState.speed,
+                            calibrations = routeCalibrationsList,
+                            smartCalibrationSummary = smartCalibrationSummary,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (smartCalibrationSummary.isSmartCalibrationActive) {
+                        com.example.ui.calibration.SmartMiniMapCalibrationHud(
+                            summary = smartCalibrationSummary,
+                            currentChainageLabel = reliableMiniMapChainage.ifBlank { matchResult.displayChainage },
+                            isDarkSurface = true,
+                            onClick = { showQuickCalSwitchDialog = true }
+                        )
+                    }
                 }
             }
         }
@@ -1272,7 +1295,17 @@ fun CameraScreen(
                                 modifier = Modifier.testTag("camera_crop_mode_button")
                             )
 
-                            // 9. Settings Gear Button
+                            // 9. Compact Quick Calibration Switch Pill
+                            if (hasActiveRoute || routeCalibrationsList.isNotEmpty()) {
+                                com.example.ui.calibration.SmartCalibrationQuickSwitchPill(
+                                    summary = smartCalibrationSummary,
+                                    hasActiveRoute = hasActiveRoute,
+                                    isDarkSurface = true,
+                                    onClick = { showQuickCalSwitchDialog = true }
+                                )
+                            }
+
+                            // 10. Settings Gear Button
                             IconButton(
                                 onClick = { showQuickSettingsPopup = true },
                                 modifier = Modifier
@@ -2276,37 +2309,51 @@ fun CameraScreen(
                     )
                     val indicatorAlpha = if (isAcquiring) pulseAlpha else 1.0f
 
-                    FloatingGlassCard(
-                        shape = RoundedCornerShape(10.dp),
-                        backgroundColor = Color(0x1A101726),
-                        borderColor = Color(0x35FFFFFF),
-                        onClick = { showSimDialog = true },
-                        modifier = Modifier
-                            .wrapContentWidth()
-                            .wrapContentHeight()
-                            .testTag("gps_status_pill")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        FloatingGlassCard(
+                            shape = RoundedCornerShape(10.dp),
+                            backgroundColor = Color(0x1A101726),
+                            borderColor = Color(0x35FFFFFF),
+                            onClick = { showSimDialog = true },
+                            modifier = Modifier
+                                .wrapContentWidth()
+                                .wrapContentHeight()
+                                .testTag("gps_status_pill")
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(HighlightYellow)
-                                    .alpha(indicatorAlpha)
-                            )
-                            Text(
-                                text = if (locationState.point != null) {
-                                    String.format(Locale.US, "GPS ±%.0fm", locationState.accuracy)
-                                } else {
-                                    "GPS Acquiring..."
-                                },
-                                color = Color.White,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(HighlightYellow)
+                                        .alpha(indicatorAlpha)
+                                )
+                                Text(
+                                    text = if (locationState.point != null) {
+                                        String.format(Locale.US, "GPS ±%.0fm", locationState.accuracy)
+                                    } else {
+                                        "GPS Acquiring..."
+                                    },
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        if (hasActiveRoute || routeCalibrationsList.isNotEmpty()) {
+                            com.example.ui.calibration.SmartCalibrationQuickSwitchPill(
+                                summary = smartCalibrationSummary,
+                                hasActiveRoute = hasActiveRoute,
+                                isDarkSurface = true,
+                                onClick = { showQuickCalSwitchDialog = true }
                             )
                         }
                     }
@@ -3221,6 +3268,57 @@ fun CameraScreen(
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(top = if (isLandscape) 98.dp else 86.dp)
+            )
+        }
+
+        // Saved KML/KMZ Calibration Auto-Reuse Banner
+        com.example.ui.calibration.SavedCalibrationAutoReuseBanner(
+            notice = savedCalibrationAutoReuseNotice,
+            pendingReviewCount = pendingImportedCalibrationReviews.size,
+            onOpenCalibrationManager = { showFullCalManagerDialog = true },
+            onDismiss = { viewModel.dismissSavedCalibrationNotice() },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = if (isLandscape) 56.dp else 108.dp, start = 12.dp, end = 12.dp)
+        )
+
+        // Quick Calibration Switch Dialog (Camera Screen)
+        if (showQuickCalSwitchDialog) {
+            com.example.ui.calibration.SmartCalibrationQuickSwitchDialog(
+                summary = smartCalibrationSummary,
+                calibrations = routeCalibrationsList,
+                currentChainageLabel = reliableMiniMapChainage.ifBlank { matchResult.displayChainage },
+                refreshStatus = smartRefreshStatus,
+                currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres
+                    .takeIf { matchResult.confidence != com.example.model.MatchConfidence.NO_MATCH },
+                onSelectAutoMode = { viewModel.returnToAutoCalibrationMode() },
+                onSelectManualCalibration = { calId ->
+                    viewModel.setCalibrationSelectionMode(
+                        mode = com.example.model.CalibrationSelectionMode.MANUAL,
+                        manualCalibrationId = calId
+                    )
+                },
+                onSelectPrevious = { viewModel.selectPreviousCalibration() },
+                onSelectNext = { viewModel.selectNextCalibration() },
+                onToggleEnabled = { calId, enabled -> viewModel.toggleCalibrationEnabled(calId, enabled) },
+                onForceRefreshAll = { viewModel.forceRefreshAll(sourceTag = "camera_quick_switch") },
+                onAppendToKmlKmz = { viewModel.appendCalibrationsToActiveKmlKmz() },
+                onOpenFullCalibrationManager = { showFullCalManagerDialog = true },
+                onDismiss = { showQuickCalSwitchDialog = false }
+            )
+        }
+
+        // Full Smart Calibration Manager Dialog (opened from Camera Quick Switch)
+        if (showFullCalManagerDialog) {
+            com.example.ui.dialogs.ChainageManagementDialog(
+                viewModel = viewModel,
+                matchResult = matchResult,
+                activeRoute = activeRoute,
+                currentGpsPoint = locationState.point,
+                currentGpsAccuracy = locationState.accuracy,
+                activeCalibration = activeKmzCalibration,
+                onDismiss = { showFullCalManagerDialog = false }
             )
         }
 

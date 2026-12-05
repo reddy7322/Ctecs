@@ -335,9 +335,9 @@ class KmzManualCalibrationTest {
         assertEquals(191_470L, decAhead.outputChainage.metres)
     }
 
-    // 5 & 6. Exact ±2,000 m boundary and Outside ±2,000 m reversion
+    // 5 & 6. Exact ±2,500 m (2.5 km) boundary and Outside ±2,500 m reversion
     @Test
-    fun `scenarios 5 and 6 exact 2000m boundary stays active and outside 2km reverts cleanly to original KMZ`() {
+    fun `scenarios 5 and 6 exact 2500m boundary stays active and outside 2_5km reverts cleanly to original KMZ`() {
         val route = createRoute()
         val cal = KmzCalibrationEngine.createCalibration(
             routeData = route,
@@ -347,21 +347,21 @@ class KmzManualCalibrationTest {
         )
         val map = mapOf(KmzCalibrationEngine.storageKey(cal.routeId, cal.alignmentId) to cal)
 
-        // Exact +2000 m & -2000 m
+        // Exact +2500 m & -2500 m
         val exactPlus = KmzCalibrationEngine.evaluateAndApply(
-            Chainage(194_200L), cal.anchorDistanceAlongMetres + 2000.0, route, map, cal.alignmentId
+            Chainage(194_700L), cal.anchorDistanceAlongMetres + 2500.0, route, map, cal.alignmentId
         )
         assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, exactPlus.status)
-        assertEquals(194_230L, exactPlus.outputChainage.metres)
+        assertEquals(194_730L, exactPlus.outputChainage.metres)
 
         val exactMinus = KmzCalibrationEngine.evaluateAndApply(
-            Chainage(190_200L), cal.anchorDistanceAlongMetres - 2000.0, route, map, cal.alignmentId
+            Chainage(189_700L), cal.anchorDistanceAlongMetres - 2500.0, route, map, cal.alignmentId
         )
         assertEquals(KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE, exactMinus.status)
-        assertEquals(190_230L, exactMinus.outputChainage.metres)
+        assertEquals(189_730L, exactMinus.outputChainage.metres)
 
-        // Outside +2001 m, +2500 m, -2500 m, +4000 m -> reverts to original KMZ untouched
-        for ((origM, distDelta) in listOf(194_201L to 2001.0, 194_700L to 2500.0, 189_700L to -2500.0, 196_200L to 4000.0)) {
+        // Outside +2501 m, +3000 m, -3000 m, +4000 m -> reverts to original KMZ untouched
+        for ((origM, distDelta) in listOf(194_701L to 2501.0, 195_200L to 3000.0, 189_200L to -3000.0, 196_200L to 4000.0)) {
             val outEval = KmzCalibrationEngine.evaluateAndApply(
                 Chainage(origM), cal.anchorDistanceAlongMetres + distDelta, route, map, cal.alignmentId
             )
@@ -503,27 +503,27 @@ class KmzManualCalibrationTest {
         assertEquals(DirectionControlMode.MANUAL_OVERRIDE, vm1.smartDirectionPreferences.value.controlMode)
         assertEquals("LHS", vm1.smartDirectionPreferences.value.manualOverrideSide)
 
-        // Scenario 12: Start video recording and drive across 2km boundary (192+200 -> 194+500)
+        // Scenario 12: Start video recording and drive across 2.5km boundary (192+200 -> 194+900)
         vm1.onVideoRecordingStarted(nowMs = t0 + 1000L)
         delay(40)
         pushFreshGpsFix(
             vm1.locationTracker,
-            lat = pointAlongIncreasingRoute(188_000L, 194_500L).latitude,
+            lat = pointAlongIncreasingRoute(188_000L, 194_900L).latitude,
             lng = baseLng,
-            fixTimeMs = t0 + 30_000L
+            fixTimeMs = t0 + 50_000L
         )
         delay(100)
         vm1.onVideoRecordingTick(5)
-        vm1.onVideoRecordingStopped(nowMs = t0 + 31_000L)
+        vm1.onVideoRecordingStopped(nowMs = t0 + 51_000L)
 
         val videoSamples = vm1.getVideoChainageHistorySnapshot()
         assertTrue("Video timeline should contain samples", videoSamples.size >= 2)
         assertEquals(192_230L, videoSamples.first().chainageMetres)
         assertEquals(ChainageSource.CUSTOM_CORRECTION, videoSamples.first().source)
-        // Outside 2km boundary (+2,300 m > 2,000 m), timeline sample falls back to original KMZ (194+500)
+        // Outside 2.5km boundary (+2,700 m > 2,500 m), timeline sample falls back to original KMZ (194+900)
         val lastSample = videoSamples.last()
         assertEquals(ChainageSource.KMZ, lastSample.source)
-        assertTrue(abs((lastSample.chainageMetres ?: 0L) - 194_500L) <= 10L)
+        assertTrue(abs((lastSample.chainageMetres ?: 0L) - 194_900L) <= 10L)
 
         // Scenario 14: Replace calibration with 192+245 -> offset must be +45m, NEVER +75m!
         vm1.applyManualKmzCalibration(
@@ -701,18 +701,18 @@ class KmzManualCalibrationTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("calibration_coverage_status_text")
-            .assertTextContains("Active • within 2 km coverage")
+            .assertTextContains("Active • within 2.5 km coverage")
         composeTestRule.onNodeWithTag("calibration_offset_text").assertTextContains("+30 m", substring = true)
         composeTestRule.onNodeWithTag("calibration_reset_button").assertIsEnabled()
 
-        // Switch to Dark theme & move beyond ±2 km -> Outside 2 km range warning
+        // Switch to Dark theme & move beyond ±2.5 km -> Outside 2.5 km range warning
         composeTestRule.runOnIdle {
             isDark = true
-            currentDistAlong = 6_500.0
-            currentRawMetres = 194_500L
+            currentDistAlong = 7_500.0
+            currentRawMetres = 195_500L
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("calibration_coverage_status_text").assertTextContains("Outside 2 km range")
+        composeTestRule.onNodeWithTag("calibration_coverage_status_text").assertTextContains("Outside 2.5 km range")
         composeTestRule.onNodeWithTag("calibration_alignment_name").assertTextContains("NH-58 Test Route", substring = true)
         composeTestRule.onAllNodesWithText("LHS Mainline", substring = true).onFirst().assertIsDisplayed()
 
@@ -1047,12 +1047,12 @@ class KmzManualCalibrationTest {
         )
         val calMap = mapOf(KmzCalibrationEngine.recordStorageKey(cal) to cal)
 
-        // Point on Leg 3 at distAlong = 2,600 m (2,500 m along road from anchor -> OUTSIDE ±2,000 m!)
-        // Yet its straight-line GPS distance to anchor (100 m on Leg 1) is only ~360 m (< 2,000 m)!
+        // Point on Leg 3 at distAlong = 2,700 m (2,600 m along road from anchor -> OUTSIDE ±2,500 m!)
+        // Yet its straight-line GPS distance to anchor (100 m on Leg 1) is only ~360 m (< 2,500 m)!
         val anchorPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, 100.0)
-        val farAlongNearStraightPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, 2_600.0)
+        val farAlongNearStraightPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, 2_700.0)
         val straightLineDistM = com.example.geo.GeoUtils.distanceMetres(anchorPt, farAlongNearStraightPt)
-        assertTrue("Straight-line distance must be well under 2,000 m (was $straightLineDistM)", straightLineDistM < 500.0)
+        assertTrue("Straight-line distance must be well under 2,500 m (was $straightLineDistM)", straightLineDistM < 500.0)
 
         val rawMatchFar = ChainageMatcher.match(
             gpsPoint = farAlongNearStraightPt,
@@ -1066,8 +1066,8 @@ class KmzManualCalibrationTest {
         assertEquals(0L, appliedFar.manualCalibrationOffsetMetres)
         assertEquals(appliedFar.rawUncorrectedChainage?.metres, appliedFar.chainage?.metres)
 
-        // Point on Leg 3 at distAlong = 2,050 m (1,950 m along road from anchor -> INSIDE ±2,000 m!)
-        val insideCurvePt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, 2_050.0)
+        // Point on Leg 3 at distAlong = 2,500 m (2,400 m along road from anchor -> INSIDE ±2,500 m!)
+        val insideCurvePt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, 2_500.0)
         val rawMatchInside = ChainageMatcher.match(
             gpsPoint = insideCurvePt,
             gpsAccuracy = 3.0f,
@@ -1080,10 +1080,10 @@ class KmzManualCalibrationTest {
         assertEquals((appliedInside.rawUncorrectedChainage?.metres ?: 0L) + 30L, appliedInside.chainage?.metres)
     }
 
-    // 20. Non-Uniform Alignment Marker Intervals (50 m, 180 m, 730 m, 1,240 m, 1,800 m) with exact interpolation & ±2 km coverage
+    // 20. Non-Uniform Alignment Marker Intervals (50 m, 180 m, 730 m, 1,240 m, 1,800 m) with exact interpolation & ±2.5 km coverage
     @Test
-    fun `scenario 20 non-uniform alignment intervals interpolate accurately and apply calibration once within 2km`() {
-        val offsets = listOf(0L, 50L, 230L, 960L, 2_200L, 4_000L, 5_500L)
+    fun `scenario 20 non-uniform alignment intervals interpolate accurately and apply calibration once within 2_5km`() {
+        val offsets = listOf(0L, 50L, 230L, 960L, 2_700L, 4_500L, 6_000L)
         val startCh = 190_000L
         val pts = offsets.map { d -> GeoPoint(baseLat + d * degPerMetre, baseLng) }
         val markers = offsets.mapIndexed { idx, d ->
@@ -1105,21 +1105,21 @@ class KmzManualCalibrationTest {
             bounds = GeoBounds.fromPoints(pts),
             selectedAlignmentId = align.id,
             startChainage = Chainage(startCh),
-            endChainage = Chainage(startCh + 5_500L)
+            endChainage = Chainage(startCh + 6_000L)
         )
 
-        // Anchor at 192+200 -> 192+230 (+30 m offset)
-        val resolvedAnchor = KmzCalibrationEngine.resolveAlignmentPositionForOriginalChainage(route, 192_200L, align)
+        // Anchor at 192+700 -> 192+730 (+30 m offset)
+        val resolvedAnchor = KmzCalibrationEngine.resolveAlignmentPositionForOriginalChainage(route, 192_700L, align)
         val cal = KmzCalibrationEngine.createCalibration(
             routeData = route,
             alignment = align,
-            originalKmzMetres = 192_200L,
-            manualReferenceMetres = 192_230L,
+            originalKmzMetres = 192_700L,
+            manualReferenceMetres = 192_730L,
             anchorDistanceAlongMetres = resolvedAnchor.distanceAlongAlignmentMetres
         )
         val calMap = mapOf(KmzCalibrationEngine.recordStorageKey(cal) to cal)
 
-        // Mid-interval inside 730 m gap (190+230..190+960 -> test at 190+600, distFromAnchor = 1,600 m <= 2,000 m)
+        // Mid-interval inside 730 m gap (190+230..190+960 -> test at 190+600, distFromAnchor = 2,100 m <= 2,500 m)
         val pt190600 = GeoPoint(baseLat + 600.0 * degPerMetre, baseLng)
         val rawMid = ChainageMatcher.match(pt190600, 3.0f, routeData = route, fixTimeMs = 1_700_410_001_000L)
         assertEquals(190_600L, rawMid.chainage?.metres)
@@ -1127,7 +1127,7 @@ class KmzManualCalibrationTest {
         assertEquals(190_630L, calMid.chainage?.metres)
         assertEquals(30L, calMid.manualCalibrationOffsetMetres)
 
-        // Outside -2,000 m boundary (190+150 -> distFromAnchor = 2,050 m > 2,000 m -> original KMZ)
+        // Outside -2,500 m boundary (190+150 -> distFromAnchor = 2,550 m > 2,500 m -> original KMZ)
         val pt190150 = GeoPoint(baseLat + 150.0 * degPerMetre, baseLng)
         val rawBefore = ChainageMatcher.match(pt190150, 3.0f, routeData = route, fixTimeMs = 1_700_410_002_000L)
         val calBefore = KmzCalibrationEngine.applyCalibrationToMatchResult(rawBefore, route, calMap)
@@ -1135,11 +1135,11 @@ class KmzManualCalibrationTest {
         assertEquals(ChainageSource.KMZ, calBefore.source)
         assertEquals(0L, calBefore.manualCalibrationOffsetMetres)
 
-        // Outside +2,000 m boundary (194+300 -> distFromAnchor = 2,100 m > 2,000 m -> original KMZ)
-        val pt194300 = GeoPoint(baseLat + 4_300.0 * degPerMetre, baseLng)
-        val rawAfter = ChainageMatcher.match(pt194300, 3.0f, routeData = route, fixTimeMs = 1_700_410_003_000L)
+        // Outside +2,500 m boundary (195+300 -> distFromAnchor = 2,600 m > 2,500 m -> original KMZ)
+        val pt195300 = GeoPoint(baseLat + 5_300.0 * degPerMetre, baseLng)
+        val rawAfter = ChainageMatcher.match(pt195300, 3.0f, routeData = route, fixTimeMs = 1_700_410_003_000L)
         val calAfter = KmzCalibrationEngine.applyCalibrationToMatchResult(rawAfter, route, calMap)
-        assertEquals(194_300L, calAfter.chainage?.metres)
+        assertEquals(195_300L, calAfter.chainage?.metres)
         assertEquals(ChainageSource.KMZ, calAfter.source)
         assertEquals(0L, calAfter.manualCalibrationOffsetMetres)
     }
@@ -1239,9 +1239,9 @@ class KmzManualCalibrationTest {
         assertEquals(ChainageSource.KMZ, poorTracked.source)
         assertNull(poorTracked.lastReliableChainage)
 
-        // 2. Forward crossing from exact +2,000.0 m boundary (calibrated +30 m) to +2,010.0 m (outside -> exact original KMZ!)
+        // 2. Forward crossing from exact +2,500.0 m boundary (calibrated +30 m) to +2,510.0 m (outside -> exact original KMZ!)
         val t1 = 1_700_430_002_000L
-        val atBoundaryPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 2_000.0)
+        val atBoundaryPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 2_500.0)
         val rawBoundary = ChainageMatcher.match(atBoundaryPt, 3.0f, routeData = route, fixTimeMs = t1)
         val expectedRawAtBoundary = rawBoundary.chainage!!.metres
         val calBoundary = KmzCalibrationEngine.applyCalibrationToMatchResult(rawBoundary, route, calMap)
@@ -1249,9 +1249,9 @@ class KmzManualCalibrationTest {
         assertEquals(expectedRawAtBoundary + 30L, trackedBoundary.chainage?.metres)
         assertEquals(ChainageSource.CUSTOM_CORRECTION, trackedBoundary.source)
 
-        // Step 10 m past exact 2,000 m boundary: MUST snap immediately to exact original KMZ (NO EMA blend!)
+        // Step 10 m past exact 2,500 m boundary: MUST snap immediately to exact original KMZ (NO EMA blend!)
         val t2 = t1 + 1_000L
-        val pastBoundaryPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 2_010.0)
+        val pastBoundaryPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 2_510.0)
         val rawPast = ChainageMatcher.match(pastBoundaryPt, 3.0f, routeData = route, previousResult = trackedBoundary, fixTimeMs = t2)
         val expectedRawPast = rawPast.chainage!!.metres
         val calPast = KmzCalibrationEngine.applyCalibrationToMatchResult(rawPast, route, calMap)
@@ -1260,9 +1260,9 @@ class KmzManualCalibrationTest {
         assertEquals(ChainageSource.KMZ, trackedPast.source)
         assertEquals(com.example.model.TravelChainageDirection.FORWARD, trackedPast.travelDirection)
 
-        // 3. Reverse re-entry back inside boundary (+1,990.0 m from anchor) -> MUST snap immediately to raw + 30 m!
+        // 3. Reverse re-entry back inside boundary (+2,490.0 m from anchor) -> MUST snap immediately to raw + 30 m!
         val t3 = t2 + 1_000L
-        val reEnterPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 1_990.0)
+        val reEnterPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 2_490.0)
         val rawReEnter = ChainageMatcher.match(reEnterPt, 3.0f, routeData = route, previousResult = trackedPast, fixTimeMs = t3)
         val expectedRawReEnter = rawReEnter.chainage!!.metres
         val calReEnter = KmzCalibrationEngine.applyCalibrationToMatchResult(rawReEnter, route, calMap)
@@ -1271,7 +1271,7 @@ class KmzManualCalibrationTest {
         assertEquals(ChainageSource.CUSTOM_CORRECTION, trackedReEnter.source)
 
         // 4. Stale GPS fix (> 20 s old relative to nowMs) -> MUST be held as uncertain, NOT overwriting chainage
-        val stalePt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 1_950.0)
+        val stalePt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, anchorDist + 2_450.0)
         val rawStale = ChainageMatcher.match(stalePt, 3.0f, routeData = route, previousResult = trackedReEnter, fixTimeMs = t3 + 500L)
         val calStale = KmzCalibrationEngine.applyCalibrationToMatchResult(rawStale, route, calMap)
         val trackedStale = tracker.processResult(calStale, route.id, nowMs = t3 + 35_000L)

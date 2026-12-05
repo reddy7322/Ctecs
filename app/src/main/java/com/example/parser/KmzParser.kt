@@ -5,6 +5,7 @@ import com.example.model.AlignmentDiagnostics
 import com.example.model.Chainage
 import com.example.model.GeoBounds
 import com.example.model.GeoPoint
+import com.example.model.KmzManualCalibration
 import com.example.model.RouteAlignment
 import com.example.model.RouteData
 import com.example.model.RouteMarker
@@ -446,7 +447,7 @@ object KmzParser {
         }
 
         // Strip UTF-8 BOM if stream was passed directly to parseKmlStream
-        val cleanBytes = if (rawBytes.size >= 3 &&
+        val bomStripped = if (rawBytes.size >= 3 &&
             rawBytes[0] == 0xEF.toByte() &&
             rawBytes[1] == 0xBB.toByte() &&
             rawBytes[2] == 0xBF.toByte()
@@ -454,6 +455,15 @@ object KmzParser {
             rawBytes.copyOfRange(3, rawBytes.size)
         } else {
             rawBytes
+        }
+        val firstNonWs = bomStripped.indexOfFirst { b ->
+            val ch = b.toInt() and 0xFF
+            ch != ' '.code && ch != '\t'.code && ch != '\r'.code && ch != '\n'.code
+        }
+        val cleanBytes = if (firstNonWs > 0) {
+            bomStripped.copyOfRange(firstNonWs, bomStripped.size)
+        } else {
+            bomStripped
         }
 
         if (cleanBytes.isEmpty()) {
@@ -476,6 +486,12 @@ object KmzParser {
             )
         }
 
+        val embeddedCalibrations = runCatching {
+            KmlKmzCalibrationCodec.extractEmbeddedCalibrationsFromKmlXml(
+                String(cleanBytes, Charsets.UTF_8)
+            )
+        }.getOrDefault(emptyList())
+
         val parser = try {
             val factory = XmlPullParserFactory.newInstance()
             factory.isNamespaceAware = false
@@ -491,7 +507,12 @@ object KmzParser {
         }
 
         if (parser == null) {
-            return parseKmlWithDom(ByteArrayInputStream(cleanBytes), originalFileName, selectedKmlEntryName)
+            return parseKmlWithDom(
+                inputStream = ByteArrayInputStream(cleanBytes),
+                originalFileName = originalFileName,
+                selectedKmlEntryName = selectedKmlEntryName,
+                embeddedCalibrations = embeddedCalibrations
+            )
         }
 
         try {
@@ -500,6 +521,7 @@ object KmzParser {
             var documentName: String? = null
             val folderStack = ArrayDeque<String>()
             var pendingContainerTag: String? = null
+            var calibrationFolderDepth = 0
 
             val markers = mutableListOf<RouteMarker>()
             val alignments = mutableListOf<RouteAlignment>()
@@ -515,14 +537,29 @@ object KmzParser {
                 when (eventType) {
                     XmlPullParser.START_TAG -> {
                         val tagLower = parser.name.lowercase(Locale.ROOT).substringAfterLast(':')
+                        if (calibrationFolderDepth > 0) {
+                            if (tagLower == "folder") {
+                                calibrationFolderDepth++
+                            }
+                            eventType = parser.next()
+                            continue
+                        }
                         when (tagLower) {
                             "kml" -> {
                                 sawKmlOrContainerTag = true
                             }
                             "document", "folder" -> {
                                 sawKmlOrContainerTag = true
-                                pendingContainerTag = tagLower
-                                folderStack.addLast("")
+                                val folderIdAttr = parser.getAttributeValue(null, "id")
+                                if (tagLower == "folder" &&
+                                    folderIdAttr != null &&
+                                    folderIdAttr.equals(KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID, ignoreCase = true)
+                                ) {
+                                    calibrationFolderDepth = 1
+                                } else {
+                                    pendingContainerTag = tagLower
+                                    folderStack.addLast("")
+                                }
                             }
                             "name" -> {
                                 val text = try { parser.nextText().trim() } catch (e: Exception) { "" }
@@ -592,7 +629,11 @@ object KmzParser {
                     }
                     XmlPullParser.END_TAG -> {
                         val tagLower = parser.name.lowercase(Locale.ROOT).substringAfterLast(':')
-                        if (tagLower == "document" || tagLower == "folder") {
+                        if (calibrationFolderDepth > 0) {
+                            if (tagLower == "folder") {
+                                calibrationFolderDepth--
+                            }
+                        } else if (tagLower == "document" || tagLower == "folder") {
                             if (folderStack.isNotEmpty()) {
                                 folderStack.removeLast()
                             }
@@ -621,14 +662,20 @@ object KmzParser {
                 markers = markers,
                 alignments = alignments,
                 unclassifiedPoints = unclassifiedPoints,
-                rawStats = stats
+                rawStats = stats,
+                embeddedCalibrations = embeddedCalibrations
             )
         } catch (e: RouteParseException) {
             throw e
         } catch (e: XmlPullParserException) {
             // Try DOM fallback before reporting invalid XML syntax
             try {
-                return parseKmlWithDom(ByteArrayInputStream(cleanBytes), originalFileName, selectedKmlEntryName)
+                return parseKmlWithDom(
+                    inputStream = ByteArrayInputStream(cleanBytes),
+                    originalFileName = originalFileName,
+                    selectedKmlEntryName = selectedKmlEntryName,
+                    embeddedCalibrations = embeddedCalibrations
+                )
             } catch (domRe: RouteParseException) {
                 throw domRe
             } catch (_: Exception) {
@@ -636,7 +683,12 @@ object KmzParser {
             }
         } catch (e: Exception) {
             try {
-                return parseKmlWithDom(ByteArrayInputStream(cleanBytes), originalFileName, selectedKmlEntryName)
+                return parseKmlWithDom(
+                    inputStream = ByteArrayInputStream(cleanBytes),
+                    originalFileName = originalFileName,
+                    selectedKmlEntryName = selectedKmlEntryName,
+                    embeddedCalibrations = embeddedCalibrations
+                )
             } catch (domRe: RouteParseException) {
                 throw domRe
             } catch (domErr: Exception) {
@@ -649,7 +701,8 @@ object KmzParser {
     private fun parseKmlWithDom(
         inputStream: InputStream,
         originalFileName: String,
-        selectedKmlEntryName: String = originalFileName
+        selectedKmlEntryName: String = originalFileName,
+        embeddedCalibrations: List<KmzManualCalibration> = emptyList()
     ): RouteData {
         try {
             val dbFactory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
@@ -694,6 +747,7 @@ object KmzParser {
 
             for (i in 0 until allElements.length) {
                 val elem = allElements.item(i) as? org.w3c.dom.Element ?: continue
+                if (isInsideCalibrationFolderDom(elem)) continue
                 val tag = elem.nodeName.lowercase(Locale.ROOT).substringAfterLast(':')
                 if (tag == "placemark") {
                     placemarkCount++
@@ -772,6 +826,7 @@ object KmzParser {
             if (alignments.isEmpty()) {
                 for (i in 0 until allElements.length) {
                     val elem = allElements.item(i) as? org.w3c.dom.Element ?: continue
+                    if (isInsideCalibrationFolderDom(elem)) continue
                     val tag = elem.nodeName.lowercase(Locale.ROOT).substringAfterLast(':')
                     if (tag == "linestring" || tag == "linearring") {
                         rawLineStringCount++
@@ -809,7 +864,8 @@ object KmzParser {
                 markers = markers,
                 alignments = alignments,
                 unclassifiedPoints = unclassifiedPoints,
-                rawStats = stats
+                rawStats = stats,
+                embeddedCalibrations = embeddedCalibrations
             )
         } catch (e: RouteParseException) {
             throw e
@@ -818,6 +874,22 @@ object KmzParser {
         } catch (e: Exception) {
             throw RouteParseException("Error parsing KML ($originalFileName): ${e.message}", e)
         }
+    }
+
+    private fun isInsideCalibrationFolderDom(node: org.w3c.dom.Node): Boolean {
+        var curr: org.w3c.dom.Node? = node
+        while (curr != null) {
+            if (curr is org.w3c.dom.Element) {
+                val tag = curr.nodeName?.lowercase(Locale.ROOT)?.substringAfterLast(':')
+                if (tag == "folder" &&
+                    curr.getAttribute("id").equals(KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID, ignoreCase = true)
+                ) {
+                    return true
+                }
+            }
+            curr = curr.parentNode
+        }
+        return false
     }
 
     private fun isDirectPlacemarkDescendant(node: org.w3c.dom.Node, targetPlacemark: org.w3c.dom.Element): Boolean {
@@ -871,7 +943,8 @@ object KmzParser {
         markers: List<RouteMarker>,
         alignments: List<RouteAlignment>,
         unclassifiedPoints: List<Pair<String, GeoPoint>> = emptyList(),
-        rawStats: RawKmlStats = RawKmlStats()
+        rawStats: RawKmlStats = RawKmlStats(),
+        embeddedCalibrations: List<KmzManualCalibration> = emptyList()
     ): RouteData {
         // 1. Sort explicit chainage markers numerically and remove only exact coordinate+chainage duplicates
         val sortedExplicitMarkers = if (markers.isNotEmpty()) {
@@ -983,7 +1056,8 @@ object KmzParser {
             bounds = bounds,
             startChainage = startChainage,
             endChainage = endChainage,
-            diagnostics = diagnostics
+            diagnostics = diagnostics,
+            embeddedCalibrations = embeddedCalibrations
         )
     }
 

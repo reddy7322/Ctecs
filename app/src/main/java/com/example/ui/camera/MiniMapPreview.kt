@@ -2,7 +2,11 @@ package com.example.ui.camera
 
 import android.graphics.RectF
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -58,9 +62,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.geo.MapHeadingState
 import com.example.geo.OsmTileManager
 import com.example.model.GeoPoint
+import com.example.model.KmzManualCalibration
 import com.example.model.MiniMapOrientationMode
 import com.example.model.MiniMapStyleConfig
 import com.example.model.RouteData
+import com.example.model.SmartCalibrationNavSummary
 import com.example.overlay.MiniMapRenderer
 import com.example.ui.map.MiniMapHeadingUnavailableBadge
 import com.example.ui.map.MiniMapOfflineCoverageBadge
@@ -105,6 +111,8 @@ fun MiniMapPreview(
     fadeToColor: Color? = null,
     viewDistancePreference: com.example.ui.map.MiniMapViewDistancePreference = com.example.ui.map.MiniMapViewDistancePreference(),
     speedMps: Float? = null,
+    calibrations: List<KmzManualCalibration> = emptyList(),
+    smartCalibrationSummary: SmartCalibrationNavSummary? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -148,6 +156,23 @@ fun MiniMapPreview(
             location != null &&
             miniMapConfig.orientationMode != MiniMapOrientationMode.NORTH_UP
 
+        val isSmartCalActive = smartCalibrationSummary?.isSmartCalibrationActive == true
+        val calPulseFraction = if (isSmartCalActive) {
+            val infinite = rememberInfiniteTransition(label = "minimap_cal_pulse_ring")
+            val anim by infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "minimap_cal_pulse_val"
+            )
+            anim
+        } else {
+            0f
+        }
+
         BoxWithConstraints(
             modifier = modifier
                 .clip(RoundedCornerShape(cornerRadiusDp))
@@ -171,7 +196,11 @@ fun MiniMapPreview(
                         sideLabel = sideLabel,
                         isGpsRetained = isGpsRetained,
                         dpScale = density.density,
-                        groundRangeMetres = resolvedGroundRangeMetres
+                        groundRangeMetres = resolvedGroundRangeMetres,
+                        calibrations = calibrations,
+                        activeCalibrationId = smartCalibrationSummary?.activeCalibration?.id,
+                        upcomingCalibrationId = smartCalibrationSummary?.upcomingCalibration?.id,
+                        pulseFraction = calPulseFraction
                     )
                 }
             }

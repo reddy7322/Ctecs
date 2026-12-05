@@ -481,6 +481,82 @@ class RouteRepository(
         null
     }
 
+    suspend fun getActiveRouteLocalFile(): File? = withContext(Dispatchers.IO) {
+        val activeId = _activeRouteData.value?.id ?: preferencesManager.activeRouteIdFlow.firstOrNull()
+        if (activeId != null) {
+            val entity = routeDao.getRouteById(activeId)
+            val path = entity?.localFilePath
+            if (!path.isNullOrBlank()) {
+                val f = File(path)
+                if (f.exists() && f.isFile) return@withContext f
+            }
+        }
+        null
+    }
+
+    /**
+     * Safely appends, updates, or deletes CTECS Smart Calibrations directly inside the project's
+     * active `.kml` or `.kmz` file without modifying original route geometry, styles, or KMZ assets.
+     */
+    suspend fun syncCalibrationsToActiveRouteFile(
+        calibrations: List<com.example.model.KmzManualCalibration>,
+        activeCalibrationId: String? = null,
+        upcomingCalibrationId: String? = null
+    ): com.example.parser.KmlKmzCalibrationCodec.KmlCalibrationWriteResult = withContext(Dispatchers.IO) {
+        importMutex.withLock {
+            val route = _activeRouteData.value
+                ?: return@withLock com.example.parser.KmlKmzCalibrationCodec.KmlCalibrationWriteResult(
+                    success = false,
+                    message = "No active KML/KMZ route loaded."
+                )
+            val entity = routeDao.getRouteById(route.id)
+            val filePath = entity?.localFilePath
+            val file = filePath?.let { File(it) }
+            if (file == null || !file.exists()) {
+                return@withLock com.example.parser.KmlKmzCalibrationCodec.KmlCalibrationWriteResult(
+                    success = false,
+                    message = "Active KML/KMZ file is not stored locally."
+                )
+            }
+            val result = com.example.parser.KmlKmzCalibrationCodec.writeCalibrationsToRouteFile(
+                targetFile = file,
+                routeData = route,
+                calibrations = calibrations,
+                activeCalibrationId = activeCalibrationId,
+                upcomingCalibrationId = upcomingCalibrationId
+            )
+            if (result.success) {
+                loadedSourcePath = file.absolutePath
+                loadedSourceLength = file.length()
+                loadedSourceLastModified = file.lastModified()
+                _activeRouteData.value = route.copy(
+                    embeddedCalibrations = calibrations.map {
+                        it.copy(
+                            appendedToKmlKmz = true,
+                            sourceOrigin = com.example.model.CalibrationSourceOrigin.KML_KMZ_EMBEDDED
+                        )
+                    }
+                )
+            }
+            result
+        }
+    }
+
+    /**
+     * Copies the active (already calibration-appended) KML/KMZ file to an external SAF [targetUri].
+     */
+    suspend fun exportActiveRouteFileToUri(targetUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytesPair = getActiveRouteBytes()
+                ?: throw IllegalStateException("No active KML/KMZ file available to export.")
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                out.write(bytesPair.second)
+                out.flush()
+            } ?: throw IllegalStateException("Unable to open destination file for export.")
+            bytesPair.first
+        }
+    }
+
     suspend fun importRouteFromUrl(
         rawUrl: String,
         httpClient: okhttp3.OkHttpClient = com.example.parser.KmlUrlImporter.defaultClient,

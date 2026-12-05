@@ -9,6 +9,28 @@ enum class ChainageCardRefreshState {
     WARNING
 }
 
+enum class SmartRefreshStage(val label: String) {
+    IDLE(""),
+    REFRESHING("Refreshing..."),
+    MATCHING_GPS("Matching GPS..."),
+    LOADING_SAVED_CALIBRATION("Loading Saved Calibration..."),
+    APPLYING_CORRECTION("Applying Correction..."),
+    SYNCHRONISING("Synchronising..."),
+    COMPLETED("Refresh Completed."),
+    FAILED_RETAINED("Refresh Failed – Previous Valid State Retained.")
+}
+
+data class SmartRefreshStatus(
+    val stage: SmartRefreshStage = SmartRefreshStage.IDLE,
+    val detail: String = "",
+    val generationId: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val isInProgress: Boolean = false
+) {
+    val displayLabel: String
+        get() = stage.label
+}
+
 /**
  * Lightweight persisted snapshot of the last validated reliable chainage for cold-start
  * and background/foreground restoration. Intentionally omits raw GPS coordinates.

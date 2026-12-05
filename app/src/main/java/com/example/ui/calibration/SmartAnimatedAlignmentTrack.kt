@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.geo.ChainageMatcher
 import com.example.geo.KmzCalibrationEngine
+import com.example.model.CalibrationVerificationStatus
 import com.example.model.CenterlineOffsetZone
 import com.example.model.ChainageMatchResult
 import com.example.model.GeoPoint
@@ -421,12 +422,14 @@ fun SmartAnimatedAlignmentTrack(
                             style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
 
-                        // 2. Highlight calibrated ±2 km sections along the real road centerline
+                        // 2. Highlight calibrated ±2.5 km (5 km total) sections along the real road centerline
                         alignmentCalibrations.forEach { cal ->
-                            val isThisActive = activeCalibration?.id == cal.id
-                            val covStart = (cal.anchorDistanceAlongMetres - cal.coverageRadiusMetres)
+                            val isDisabledOrUnverified = !cal.isEnabled ||
+                                cal.verificationStatus != CalibrationVerificationStatus.VERIFIED
+                            val isThisActive = activeCalibration?.id == cal.id && !isDisabledOrUnverified
+                            val covStart = (cal.anchorDistanceAlongMetres - cal.coverageBeforeMetres)
                                 .coerceIn(0.0, cachedGeometry.totalLengthM)
-                            val covEnd = (cal.anchorDistanceAlongMetres + cal.coverageRadiusMetres)
+                            val covEnd = (cal.anchorDistanceAlongMetres + cal.coverageAfterMetres)
                                 .coerceIn(0.0, cachedGeometry.totalLengthM)
                             if (covEnd > covStart + 1.0) {
                                 val covPath = buildSubPolylinePath(
@@ -435,10 +438,14 @@ fun SmartAnimatedAlignmentTrack(
                                     endDistM = covEnd,
                                     geoToCanvas = ::geoToCanvas
                                 )
-                                val sectionColor = if (isThisActive) c.success else c.accent
+                                val sectionColor = when {
+                                    isDisabledOrUnverified -> SmartCalibrationColors.DisabledGrey
+                                    isThisActive -> SmartCalibrationColors.ActiveGreen
+                                    else -> SmartCalibrationColors.SavedCyan
+                                }
                                 drawPath(
                                     path = covPath,
-                                    color = sectionColor.copy(alpha = if (isThisActive) 0.28f else 0.16f),
+                                    color = sectionColor.copy(alpha = if (isThisActive) 0.30f else 0.16f),
                                     style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                 )
                                 drawPath(
@@ -465,7 +472,7 @@ fun SmartAnimatedAlignmentTrack(
                             )
                         }
 
-                        // 4. Draw calibration reference markers along alignment
+                        // 4. Draw calibration reference markers along alignment (Orange reference point)
                         markerHitPositions.clear()
                         alignmentCalibrations.forEach { cal ->
                             val refGeo = if (cal.anchorLatitude != null && cal.anchorLongitude != null) {
@@ -479,13 +486,19 @@ fun SmartAnimatedAlignmentTrack(
                             val refCanvasPos = geoToCanvas(refGeo)
                             markerHitPositions.add(cal to refCanvasPos)
 
-                            val isThisActive = activeCalibration?.id == cal.id
+                            val isDisabledOrUnverified = !cal.isEnabled ||
+                                cal.verificationStatus != CalibrationVerificationStatus.VERIFIED
+                            val isThisActive = activeCalibration?.id == cal.id && !isDisabledOrUnverified
                             val isThisInspected = inspectedCalibration?.id == cal.id
-                            val markerColor = if (isThisActive) c.success else c.accentSecondary
+                            val markerColor = if (isDisabledOrUnverified) {
+                                SmartCalibrationColors.DisabledGrey
+                            } else {
+                                SmartCalibrationColors.ReferenceOrange
+                            }
 
                             if (isThisActive || isThisInspected) {
                                 drawCircle(
-                                    color = markerColor.copy(alpha = 0.26f),
+                                    color = (if (isThisActive) SmartCalibrationColors.ActiveGreen else markerColor).copy(alpha = 0.30f),
                                     radius = 12.dp.toPx(),
                                     center = refCanvasPos
                                 )
@@ -707,7 +720,7 @@ fun SmartAnimatedAlignmentTrack(
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = "Ref ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
+                                    text = "${cal.displayCode} • ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
                                     fontSize = 10.5.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
@@ -741,7 +754,7 @@ fun SmartAnimatedAlignmentTrack(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Reference ${inspected.manualReferenceChainage.format()} • Offset ${inspected.formattedOffset}",
+                                    text = "${inspected.displayCode} | Ref ${inspected.manualReferenceChainage.format()} • Offset ${inspected.formattedOffset}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = c.accent
@@ -756,7 +769,7 @@ fun SmartAnimatedAlignmentTrack(
                                 )
                             }
                             Text(
-                                text = "Original KMZ: ${inspected.originalKmzChainage.format()} • Coverage: ${inspected.formattedCoverageRange}",
+                                text = "Range: ${inspected.formattedBoundarySpan} (${inspected.formattedCoverageRange}) • Orig KMZ: ${inspected.originalKmzChainage.format()}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = c.textPrimary
                             )

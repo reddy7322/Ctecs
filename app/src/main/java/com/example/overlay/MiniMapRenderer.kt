@@ -11,9 +11,12 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import com.example.geo.ChainageMatcher
 import com.example.geo.GeoUtils
 import com.example.geo.OsmTileManager
+import com.example.model.CalibrationVerificationStatus
 import com.example.model.GeoPoint
+import com.example.model.KmzManualCalibration
 import com.example.model.MiniMapCornerShape
 import com.example.model.MiniMapDirectionStyle
 import com.example.model.MiniMapOrientationMode
@@ -162,7 +165,11 @@ object MiniMapRenderer {
         chainageLabel: String?,
         sideLabel: String?,
         dpScale: Float,
-        groundRangeMetres: Double = com.example.ui.map.MiniMapViewportMath.DEFAULT_GROUND_VIEW_RANGE_METRES
+        groundRangeMetres: Double = com.example.ui.map.MiniMapViewportMath.DEFAULT_GROUND_VIEW_RANGE_METRES,
+        calibrations: List<KmzManualCalibration> = emptyList(),
+        activeCalibrationId: String? = null,
+        upcomingCalibrationId: String? = null,
+        pulseFraction: Float = 0f
     ) {
         if (!config.enabled || config.opacity <= 0.01f) return
         if (bounds.width() <= 2f || bounds.height() <= 2f) return
@@ -441,6 +448,105 @@ object MiniMapRenderer {
                     canvas.drawLine(-tickSize, -tickSize * 0.7f, tickSize * 0.5f, 0f, roadDirPaint)
                     canvas.drawLine(-tickSize, tickSize * 0.7f, tickSize * 0.5f, 0f, roadDirPaint)
                     canvas.restore()
+                }
+
+                // Draw color-coded Smart Calibration 5 KM coverage bands & Orange Reference Markers
+                if (calibrations.isNotEmpty()) {
+                    for (cal in calibrations) {
+                        val align = routeData.alignments.firstOrNull {
+                            cal.alignmentId.isNotBlank() && it.id == cal.alignmentId
+                        } ?: routeData.alignments.firstOrNull() ?: continue
+                        if (align.points.size < 2) continue
+                        val cached = ChainageMatcher.getOrCreateCachedGeometry(align, routeData.markers)
+                        if (cached.totalLengthM <= 0.0) continue
+
+                        val isThisActive = activeCalibrationId != null && cal.id == activeCalibrationId && cal.isEnabled
+                        val isThisUpcoming = upcomingCalibrationId != null && cal.id == upcomingCalibrationId && cal.isEnabled
+                        val isDisabledOrUnverified = !cal.isEnabled || cal.verificationStatus != CalibrationVerificationStatus.VERIFIED
+
+                        val calColor = when {
+                            isDisabledOrUnverified -> Color.parseColor("#9E9E9E") // Grey
+                            isThisActive -> Color.parseColor("#00E65E")           // Bright Green
+                            isThisUpcoming -> Color.parseColor("#2988FF")         // Blue
+                            else -> Color.parseColor("#00D0EB")                   // Cyan / Turquoise (Saved)
+                        }
+
+                        val covStart = (cal.anchorDistanceAlongMetres - cal.coverageBeforeMetres)
+                            .coerceIn(0.0, cached.totalLengthM)
+                        val covEnd = (cal.anchorDistanceAlongMetres + cal.coverageAfterMetres)
+                            .coerceIn(0.0, cached.totalLengthM)
+
+                        if (covEnd > covStart + 1.0) {
+                            val calPath = Path()
+                            val startGeo = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, covStart)
+                            val (s0x, s0y) = toScreen(startGeo)
+                            calPath.moveTo(s0x, s0y)
+                            for (i in 1 until cached.points.size - 1) {
+                                val d = cached.cumulativeDistances[i]
+                                if (d in covStart..covEnd) {
+                                    val (px, py) = toScreen(cached.points[i])
+                                    calPath.lineTo(px, py)
+                                }
+                            }
+                            val endGeo = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, covEnd)
+                            val (e0x, e0y) = toScreen(endGeo)
+                            calPath.lineTo(e0x, e0y)
+
+                            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.argb(
+                                    if (isThisActive) (95 + (pulseFraction * 65f).toInt()).coerceIn(60, 180) else 55,
+                                    Color.red(calColor),
+                                    Color.green(calColor),
+                                    Color.blue(calColor)
+                                )
+                                strokeWidth = (if (isThisActive) 8.5f else 6.0f) * dpScale
+                                style = Paint.Style.STROKE
+                                strokeCap = Paint.Cap.ROUND
+                                strokeJoin = Paint.Join.ROUND
+                            }
+                            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = calColor
+                                strokeWidth = (if (isThisActive) 3.8f else 2.6f) * dpScale
+                                style = Paint.Style.STROKE
+                                strokeCap = Paint.Cap.ROUND
+                                strokeJoin = Paint.Join.ROUND
+                            }
+                            canvas.drawPath(calPath, glowPaint)
+                            canvas.drawPath(calPath, linePaint)
+                        }
+
+                        // Reference Point Marker (Orange #FF8C00)
+                        val refGeo = if (cal.anchorLatitude != null && cal.anchorLongitude != null) {
+                            GeoPoint(cal.anchorLatitude, cal.anchorLongitude)
+                        } else {
+                            ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, cal.anchorDistanceAlongMetres)
+                        }
+                        val (rx, ry) = toScreen(refGeo)
+                        if (rx in (bounds.left - 12f)..(bounds.right + 12f) &&
+                            ry in (bounds.top - 12f)..(bounds.bottom + 12f)
+                        ) {
+                            if (isThisActive) {
+                                val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = Color.argb(
+                                        (110 - (pulseFraction * 75f).toInt()).coerceIn(25, 130),
+                                        0, 230, 94
+                                    )
+                                    style = Paint.Style.FILL
+                                }
+                                canvas.drawCircle(rx, ry, (7.0f + pulseFraction * 5.0f) * dpScale, pulsePaint)
+                            }
+                            val refBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = Color.WHITE
+                                style = Paint.Style.FILL
+                            }
+                            val refFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = if (isDisabledOrUnverified) Color.parseColor("#9E9E9E") else Color.parseColor("#FF8C00")
+                                style = Paint.Style.FILL
+                            }
+                            canvas.drawCircle(rx, ry, 4.6f * dpScale, refBorder)
+                            canvas.drawCircle(rx, ry, 3.3f * dpScale, refFill)
+                        }
+                    }
                 }
             }
 
