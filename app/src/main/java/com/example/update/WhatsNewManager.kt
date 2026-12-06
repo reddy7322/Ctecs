@@ -27,27 +27,53 @@ class WhatsNewManager(private val context: Context) {
         private val KEY_LAST_FETCHED_LATEST_TAG = stringPreferencesKey("last_fetched_latest_stable_tag")
 
         const val HISTORY_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
+        const val MAX_STABLE_RELEASES = 2
         const val UNAVAILABLE_NOTES_FALLBACK_MESSAGE =
-            "Release notes are currently unavailable. Check your internet connection or tap Refresh to load the latest changelog."
+            "Release notes are currently unavailable. Tap Refresh to check again."
 
         private val SEEN_VERSION_LOCK = Mutex()
         private val IN_MEMORY_SESSION_POPPED_VERSIONS = mutableSetOf<String>()
 
-        private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)\]\(([^)]+)\)""")
+        private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]*)\]\(([^)]*)\)""")
+        private val URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
         private val NUMBERED_LIST_PREFIX_REGEX = Regex("""^\d+[.)]\s+""")
         private val BOLD_COLON_REGEX = Regex("""^\*\*(.+?)\*\*\s*:\s*(.*)$""")
         private val BOLD_DASH_REGEX = Regex("""^\*\*(.+?)\*\*\s+[–—-]\s+(.*)$""")
+        private val RELEASE_HEADER_ECHO_REGEX = Regex(
+            """^(?:#+\s*)?(?:ctecs\s*)?(?:release\s*)?v?\d+(?:\.\d+)+(?:[.\-_a-z0-9]*)?(?:\s+release)?\s*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val DEV_NOISE_LINE_REGEX = Regex(
+            """^(?:chore|ci|build|style|test|tests|docs|merge\s+pull\s+request|merge\s+branch|revert\s+|bump\s+|co-authored-by:|signed-off-by:)\b.*""",
+            RegexOption.IGNORE_CASE
+        )
+        private val CONVENTIONAL_COMMIT_PREFIX_REGEX = Regex(
+            """^(feat|feature|fix|fixed|bugfix|hotfix|perf|improve|improved|enhancement|refactor|ui|ux|update)(?:\([^)]*\))?:\s+""",
+            RegexOption.IGNORE_CASE
+        )
+        private val AUTHOR_AND_PR_REGEX = Regex(
+            """\s+by\s+@[A-Za-z0-9_\-]+(?:\s+in\s+\S*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        private val IN_PR_REGEX = Regex("""\s+in\s+#\d+\b""", RegexOption.IGNORE_CASE)
+        private val PAREN_PR_OR_HASH_REGEX = Regex("""\s*\((?:#\d+|[0-9a-fA-F]{7,40})\)""")
+        private val BRACKET_PR_OR_HASH_REGEX = Regex("""\s*\[(?:#\d+|[0-9a-fA-F]{6,40})\]""")
+        private val MENTION_REGEX = Regex("""@[A-Za-z0-9_\-]+""")
+        private val SHORT_HEX_HASH_REGEX = Regex("""\b[0-9a-fA-F]{7,40}\b""")
+        private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+        private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
 
         /**
-         * Dynamically parses GitHub release notes markdown into structured
-         * New Features, Improvements, and Bug Fixes without any hardcoded items.
+         * Dynamically parses release notes into two clean, user-friendly sections:
+         * - New Features (newly added capabilities)
+         * - Bug Fixes (minor bugs fixed and improvements)
+         * Strips GitHub links, commit URLs, developer details, technical logs, and raw Markdown.
          */
         fun parseStructuredReleaseNotes(notes: String): StructuredReleaseNotes {
             val trimmed = notes.trim()
             if (trimmed.isBlank()) return StructuredReleaseNotes()
 
             val newFeatures = mutableListOf<WhatsNewFeature>()
-            val improvements = mutableListOf<WhatsNewFeature>()
             val bugFixes = mutableListOf<WhatsNewFeature>()
 
             var currentSection: ReleaseChangeCategory? = null
@@ -56,14 +82,7 @@ class WhatsNewManager(private val context: Context) {
 
             for (rawLine in trimmed.lines()) {
                 val line = rawLine.trim()
-                if (line.isBlank()) continue
-                if (line == "---" || line == "***" || line == "___") continue
-                if (line.startsWith("![")) continue // Markdown image/badge
-
-                // Skip GitHub auto-footer diff links (e.g. "**Full Changelog**: https://github.com/...")
-                val lowerLine = line.lowercase(Locale.ROOT)
-                if (lowerLine.contains("full changelog") && lowerLine.contains("http")) continue
-                if (lowerLine.startsWith("http://") || lowerLine.startsWith("https://")) continue
+                if (isNoiseOrTechnicalLine(line)) continue
 
                 val detectedSection = detectSectionHeading(line)
                 if (detectedSection != null) {
@@ -71,49 +90,46 @@ class WhatsNewManager(private val context: Context) {
                     continue
                 }
 
-                // Skip non-categorized markdown headings such as "## CTECS v1.2.0"
-                if (line.startsWith("#")) {
-                    continue
-                }
+                // Skip remaining non-categorized markdown headings (e.g. "## CTECS v1.2.0")
+                if (line.startsWith("#")) continue
 
                 val bulletContent = extractBulletContent(line)
                 if (bulletContent != null) {
                     foundAnyBullet = true
-                    if (isNoiseBullet(bulletContent)) continue
-                    val feature = buildFeatureFromLine(bulletContent, currentSection)
-                    when (feature.category) {
-                        ReleaseChangeCategory.BUG_FIXES.key -> bugFixes.add(feature)
-                        ReleaseChangeCategory.IMPROVEMENTS.key -> improvements.add(feature)
-                        else -> newFeatures.add(feature)
+                    buildFeatureFromLine(bulletContent, currentSection)?.let { feature ->
+                        if (feature.category == ReleaseChangeCategory.BUG_FIXES.key) {
+                            bugFixes.add(feature)
+                        } else {
+                            newFeatures.add(feature)
+                        }
                     }
                 } else {
                     proseLines.add(currentSection to line)
                 }
             }
 
-            // If the release body uses prose sentences without markdown bullet points, preserve them cleanly
             if (!foundAnyBullet && proseLines.isNotEmpty()) {
                 for ((section, prose) in proseLines) {
-                    if (isNoiseBullet(prose)) continue
-                    val feature = buildFeatureFromLine(prose, section)
-                    when (feature.category) {
-                        ReleaseChangeCategory.BUG_FIXES.key -> bugFixes.add(feature)
-                        ReleaseChangeCategory.IMPROVEMENTS.key -> improvements.add(feature)
-                        else -> newFeatures.add(feature)
+                    buildFeatureFromLine(prose, section)?.let { feature ->
+                        if (feature.category == ReleaseChangeCategory.BUG_FIXES.key) {
+                            bugFixes.add(feature)
+                        } else {
+                            newFeatures.add(feature)
+                        }
                     }
                 }
             }
 
             return StructuredReleaseNotes(
-                newFeatures = newFeatures,
-                improvements = improvements,
-                bugFixes = bugFixes
+                newFeatures = deduplicateFeatures(newFeatures),
+                improvements = emptyList(),
+                bugFixes = deduplicateFeatures(bugFixes)
             )
         }
 
         /**
-         * Preserves chronological parse ordering for callers consuming flat list of features.
-         * Returns emptyList() when notes are unavailable (never fabricates hardcoded notes).
+         * Preserves chronological parse ordering for callers consuming a flat list of features.
+         * Returns emptyList() when notes are unavailable or contain only links/boilerplate.
          */
         fun parseReleaseNotesToFeatures(notes: String): List<WhatsNewFeature> {
             val trimmed = notes.trim()
@@ -126,13 +142,7 @@ class WhatsNewManager(private val context: Context) {
 
             for (rawLine in trimmed.lines()) {
                 val line = rawLine.trim()
-                if (line.isBlank()) continue
-                if (line == "---" || line == "***" || line == "___") continue
-                if (line.startsWith("![")) continue
-
-                val lowerLine = line.lowercase(Locale.ROOT)
-                if (lowerLine.contains("full changelog") && lowerLine.contains("http")) continue
-                if (lowerLine.startsWith("http://") || lowerLine.startsWith("https://")) continue
+                if (isNoiseOrTechnicalLine(line)) continue
 
                 val detectedSection = detectSectionHeading(line)
                 if (detectedSection != null) {
@@ -144,8 +154,7 @@ class WhatsNewManager(private val context: Context) {
                 val bulletContent = extractBulletContent(line)
                 if (bulletContent != null) {
                     foundAnyBullet = true
-                    if (isNoiseBullet(bulletContent)) continue
-                    ordered.add(buildFeatureFromLine(bulletContent, currentSection))
+                    buildFeatureFromLine(bulletContent, currentSection)?.let { ordered.add(it) }
                 } else {
                     proseLines.add(currentSection to line)
                 }
@@ -153,17 +162,63 @@ class WhatsNewManager(private val context: Context) {
 
             if (!foundAnyBullet && proseLines.isNotEmpty()) {
                 for ((section, prose) in proseLines) {
-                    if (isNoiseBullet(prose)) continue
-                    ordered.add(buildFeatureFromLine(prose, section))
+                    buildFeatureFromLine(prose, section)?.let { ordered.add(it) }
                 }
             }
 
-            return ordered
+            return deduplicateFeatures(ordered)
+        }
+
+        private fun deduplicateFeatures(items: List<WhatsNewFeature>): List<WhatsNewFeature> {
+            val seen = mutableSetOf<String>()
+            val out = mutableListOf<WhatsNewFeature>()
+            for (item in items) {
+                val key = "${item.title.lowercase(Locale.ROOT)}|${item.description.lowercase(Locale.ROOT)}"
+                if (seen.add(key)) {
+                    out.add(item)
+                }
+            }
+            return out
+        }
+
+        private fun isNoiseOrTechnicalLine(line: String): Boolean {
+            if (line.isBlank()) return true
+            if (line == "---" || line == "***" || line == "___") return true
+            if (line.startsWith("![")) return true
+
+            val lower = line.lowercase(Locale.ROOT)
+            if (lower.startsWith("http://") || lower.startsWith("https://")) return true
+            if (lower.contains("full changelog") ||
+                lower.contains("new contributors") ||
+                lower.contains("generated by") ||
+                lower.contains("made their first contribution")
+            ) {
+                return true
+            }
+            // Drop standalone compare/commits links (even wrapped in bullet/bold), but allow feature bullets that include an inline commit link
+            val strippedCheck = sanitizeInlineText(
+                line.removePrefix("- ").removePrefix("* ").removePrefix("• ").trim()
+            )
+            if (strippedCheck.isBlank()) return true
+            if (lower.contains("/compare/") || lower.contains("/commits/")) {
+                return strippedCheck.split(' ').size <= 3
+            }
+            if (RELEASE_HEADER_ECHO_REGEX.matches(line.replace("*", "").trim())) return true
+            if (DEV_NOISE_LINE_REGEX.matches(line.removePrefix("- ").removePrefix("* ").trim())) return true
+            if (lower.startsWith("at com.") ||
+                lower.startsWith("java.") ||
+                lower.startsWith("sha256") ||
+                lower.startsWith("[debug]") ||
+                lower.startsWith("[info]")
+            ) {
+                return true
+            }
+            return false
         }
 
         private fun detectSectionHeading(line: String): ReleaseChangeCategory? {
             val isHeadingSyntax = line.startsWith("#") ||
-                (line.endsWith(":") && line.length <= 45) ||
+                (line.endsWith(":") && line.length <= 48) ||
                 (line.startsWith("**") && line.endsWith("**") && line.length <= 48)
             if (!isHeadingSyntax) return null
 
@@ -180,16 +235,15 @@ class WhatsNewManager(private val context: Context) {
                     normalized == "fixes" ||
                     normalized == "bug fixes" ||
                     normalized == "fixed" ||
-                    normalized.contains("known issue") -> ReleaseChangeCategory.BUG_FIXES
-
-                normalized.contains("improv") ||
+                    normalized.contains("improv") ||
                     normalized.contains("enhanc") ||
                     normalized.contains("optim") ||
                     normalized.contains("performance") ||
                     normalized == "changes" ||
                     normalized == "changed" ||
                     normalized == "updates" ||
-                    normalized == "updated" -> ReleaseChangeCategory.IMPROVEMENTS
+                    normalized == "updated" ||
+                    normalized.contains("known issue") -> ReleaseChangeCategory.BUG_FIXES
 
                 normalized.contains("new feature") ||
                     normalized == "features" ||
@@ -215,42 +269,93 @@ class WhatsNewManager(private val context: Context) {
             }
         }
 
-        private fun isNoiseBullet(content: String): Boolean {
-            val lower = content.lowercase(Locale.ROOT)
-            return lower.contains("full changelog") && lower.contains("http")
-        }
-
-        private fun cleanMarkdownInline(raw: String): String {
-            return raw
-                .replace(MARKDOWN_LINK_REGEX, "$1")
+        private fun sanitizeInlineText(raw: String): String {
+            var text = raw.replace(MARKDOWN_LINK_REGEX) { match ->
+                val label = match.groupValues[1].trim()
+                when {
+                    label.isBlank() -> ""
+                    label.startsWith("http://", ignoreCase = true) ||
+                        label.startsWith("https://", ignoreCase = true) -> ""
+                    label.startsWith("#") && label.drop(1).all { it.isDigit() } -> ""
+                    Regex("""^[0-9a-fA-F]{6,40}$""").matches(label) -> ""
+                    else -> label
+                }
+            }
+            text = text
+                .replace(URL_REGEX, "")
+                .replace(AUTHOR_AND_PR_REGEX, "")
+                .replace(IN_PR_REGEX, "")
+                .replace(PAREN_PR_OR_HASH_REGEX, "")
+                .replace(BRACKET_PR_OR_HASH_REGEX, "")
+                .replace(MENTION_REGEX, "")
+                .replace(SHORT_HEX_HASH_REGEX, "")
+                .replace(HTML_TAG_REGEX, " ")
                 .replace("**", "")
                 .replace("__", "")
+                .replace("~~", "")
                 .replace("`", "")
+                .replace(Regex("""^\s*#+\s*"""), "")
+                .replace(Regex("""^\s*>\s*"""), "")
+                .replace(MULTI_SPACE_REGEX, " ")
                 .trim()
+                .trimEnd('-', '–', '—', ':')
+                .trim()
+
+            return if (text.isNotEmpty()) {
+                text.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+                }
+            } else {
+                ""
+            }
+        }
+
+        private fun extractConventionalCommitCategory(rawContent: String): Pair<ReleaseChangeCategory?, String> {
+            val match = CONVENTIONAL_COMMIT_PREFIX_REGEX.find(rawContent.trim()) ?: return null to rawContent
+            val prefixToken = match.groupValues[1].lowercase(Locale.ROOT)
+            val hint = when (prefixToken) {
+                "feat", "feature" -> ReleaseChangeCategory.NEW_FEATURES
+                "fix", "fixed", "bugfix", "hotfix", "perf", "improve", "improved", "enhancement", "refactor", "ui", "ux", "update" ->
+                    ReleaseChangeCategory.BUG_FIXES
+                else -> null
+            }
+            val stripped = rawContent.trim().substring(match.range.last + 1).trim()
+            return hint to stripped
+        }
+
+        private fun isDiscardableSanitizedChange(title: String, desc: String): Boolean {
+            val combined = "$title $desc".trim()
+            if (combined.length < 4) return true
+            if (RELEASE_HEADER_ECHO_REGEX.matches(combined)) return true
+            if (DEV_NOISE_LINE_REGEX.matches(combined)) return true
+            return false
         }
 
         private fun buildFeatureFromLine(
             rawContent: String,
             section: ReleaseChangeCategory?
-        ): WhatsNewFeature {
-            val cleanedFull = cleanMarkdownInline(
-                rawContent.replace(MARKDOWN_LINK_REGEX, "$1")
-            )
+        ): WhatsNewFeature? {
+            if (isNoiseOrTechnicalLine(rawContent)) return null
+
+            val (commitHint, dePrefixedRaw) = extractConventionalCommitCategory(rawContent)
+            if (dePrefixedRaw.isBlank()) return null
+
             var title: String
             var desc: String
 
-            val boldColonMatch = BOLD_COLON_REGEX.find(rawContent)
-            val boldDashMatch = BOLD_DASH_REGEX.find(rawContent)
+            val boldColonMatch = BOLD_COLON_REGEX.find(dePrefixedRaw)
+            val boldDashMatch = BOLD_DASH_REGEX.find(dePrefixedRaw)
             when {
                 boldColonMatch != null -> {
-                    title = cleanMarkdownInline(boldColonMatch.groupValues[1])
-                    desc = cleanMarkdownInline(boldColonMatch.groupValues[2])
+                    title = sanitizeInlineText(boldColonMatch.groupValues[1])
+                    desc = sanitizeInlineText(boldColonMatch.groupValues[2])
                 }
                 boldDashMatch != null -> {
-                    title = cleanMarkdownInline(boldDashMatch.groupValues[1])
-                    desc = cleanMarkdownInline(boldDashMatch.groupValues[2])
+                    title = sanitizeInlineText(boldDashMatch.groupValues[1])
+                    desc = sanitizeInlineText(boldDashMatch.groupValues[2])
                 }
                 else -> {
+                    val cleanedFull = sanitizeInlineText(dePrefixedRaw)
                     val colonIdx = findTitleColonIndex(cleanedFull)
                     if (colonIdx in 1..70) {
                         title = cleanedFull.substring(0, colonIdx).trim()
@@ -262,8 +367,15 @@ class WhatsNewManager(private val context: Context) {
                 }
             }
 
+            if (title.isBlank() && desc.isNotBlank()) {
+                title = desc
+                desc = ""
+            }
+            if (isDiscardableSanitizedChange(title, desc)) return null
+
+            val effectiveSection = commitHint ?: section
             val category = classifyCategory(
-                section = section,
+                section = effectiveSection,
                 title = title,
                 description = desc
             )
@@ -279,7 +391,6 @@ class WhatsNewManager(private val context: Context) {
             var idx = text.indexOf(':')
             while (idx != -1) {
                 val after = text.substring(idx + 1)
-                // Skip URL schemes like https:// or http://
                 if (!after.startsWith("//")) {
                     return idx
                 }
@@ -294,26 +405,37 @@ class WhatsNewManager(private val context: Context) {
             description: String
         ): ReleaseChangeCategory {
             val combined = "$title $description".lowercase(Locale.ROOT)
-            val explicitFixPrefix = title.lowercase(Locale.ROOT).let {
-                it.startsWith("fix") || it.startsWith("bug") || it.startsWith("resolved") || it.startsWith("patch")
+            val explicitFixOrImprovePrefix = title.lowercase(Locale.ROOT).let {
+                it.startsWith("fix") ||
+                    it.startsWith("bug") ||
+                    it.startsWith("resolved") ||
+                    it.startsWith("patch") ||
+                    it.startsWith("improv") ||
+                    it.startsWith("enhanc") ||
+                    it.startsWith("optim") ||
+                    it.startsWith("faster") ||
+                    it.startsWith("cleaner") ||
+                    it.startsWith("simplif")
             }
             if (section != null) {
-                // Allow explicit "Bug fix:" lines inside generic feature lists to be grouped accurately under Bug Fixes
-                if (section == ReleaseChangeCategory.NEW_FEATURES && explicitFixPrefix) {
+                if (section == ReleaseChangeCategory.NEW_FEATURES && explicitFixOrImprovePrefix) {
                     return ReleaseChangeCategory.BUG_FIXES
                 }
-                return section
+                return if (section == ReleaseChangeCategory.IMPROVEMENTS) {
+                    ReleaseChangeCategory.BUG_FIXES
+                } else {
+                    section
+                }
             }
             return when {
-                explicitFixPrefix ||
+                explicitFixOrImprovePrefix ||
                     combined.contains("bug fix") ||
                     combined.contains("bugfix") ||
                     combined.contains("fixed ") ||
                     combined.contains("crash") ||
                     combined.contains("resolved ") ||
-                    combined.contains("issue ") -> ReleaseChangeCategory.BUG_FIXES
-
-                combined.contains("improv") ||
+                    combined.contains("issue ") ||
+                    combined.contains("improv") ||
                     combined.contains("enhanc") ||
                     combined.contains("optim") ||
                     combined.contains("performance") ||
@@ -321,7 +443,7 @@ class WhatsNewManager(private val context: Context) {
                     combined.contains("cleaner") ||
                     combined.contains("polish") ||
                     combined.contains("streamlin") ||
-                    combined.contains("simplif") -> ReleaseChangeCategory.IMPROVEMENTS
+                    combined.contains("simplif") -> ReleaseChangeCategory.BUG_FIXES
 
                 else -> ReleaseChangeCategory.NEW_FEATURES
             }
@@ -329,7 +451,7 @@ class WhatsNewManager(private val context: Context) {
 
         fun serializeHistory(entries: List<StableReleaseNoteEntry>): String {
             val arr = JSONArray()
-            for (entry in entries) {
+            for (entry in entries.take(MAX_STABLE_RELEASES)) {
                 arr.put(
                     JSONObject().apply {
                         put("versionName", entry.versionName)
@@ -373,9 +495,24 @@ class WhatsNewManager(private val context: Context) {
                     val versionName = obj.optString("versionName", "").trim()
                     if (versionName.isBlank()) continue
                     val rawNotes = obj.optString("rawNotes", "")
-                    val newFeatures = deserializeFeatureList(obj.optJSONArray("newFeatures"))
-                    val improvements = deserializeFeatureList(obj.optJSONArray("improvements"))
-                    val bugFixes = deserializeFeatureList(obj.optJSONArray("bugFixes"))
+                    val structuredFromRaw = if (rawNotes.isNotBlank()) {
+                        parseStructuredReleaseNotes(rawNotes)
+                    } else {
+                        null
+                    }
+                    val newFeatures = structuredFromRaw?.newFeatures ?: deserializeSanitizedFeatureList(
+                        obj.optJSONArray("newFeatures"),
+                        ReleaseChangeCategory.NEW_FEATURES.key
+                    )
+                    val bugFixes = structuredFromRaw?.bugFixes ?: (
+                        deserializeSanitizedFeatureList(
+                            obj.optJSONArray("bugFixes"),
+                            ReleaseChangeCategory.BUG_FIXES.key
+                        ) + deserializeSanitizedFeatureList(
+                            obj.optJSONArray("improvements"),
+                            ReleaseChangeCategory.BUG_FIXES.key
+                        )
+                    )
                     val publishedAt = obj.optString("publishedAt", "")
                     val formattedDate = obj.optString("formattedDate", "").ifBlank {
                         AppUpdateManager.formatReleaseDate(publishedAt)
@@ -389,7 +526,7 @@ class WhatsNewManager(private val context: Context) {
                             formattedDate = formattedDate,
                             rawNotes = rawNotes,
                             newFeatures = newFeatures,
-                            improvements = improvements,
+                            improvements = emptyList(),
                             bugFixes = bugFixes,
                             htmlUrl = obj.optString("htmlUrl", ""),
                             fetchedAtMs = obj.optLong("fetchedAtMs", 0L)
@@ -402,19 +539,27 @@ class WhatsNewManager(private val context: Context) {
             }
         }
 
-        private fun deserializeFeatureList(arr: JSONArray?): List<WhatsNewFeature> {
+        private fun deserializeSanitizedFeatureList(
+            arr: JSONArray?,
+            targetCategoryKey: String
+        ): List<WhatsNewFeature> {
             if (arr == null) return emptyList()
             val list = mutableListOf<WhatsNewFeature>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val title = obj.optString("title", "").trim()
-                val desc = obj.optString("description", "").trim()
-                val category = obj.optString("category", ReleaseChangeCategory.NEW_FEATURES.key)
-                if (title.isNotBlank() || desc.isNotBlank()) {
-                    list.add(WhatsNewFeature(title = title, description = desc, category = category))
+                val title = sanitizeInlineText(obj.optString("title", "").trim())
+                val desc = sanitizeInlineText(obj.optString("description", "").trim())
+                if (!isDiscardableSanitizedChange(title, desc)) {
+                    list.add(
+                        WhatsNewFeature(
+                            title = title,
+                            description = desc,
+                            category = targetCategoryKey
+                        )
+                    )
                 }
             }
-            return list
+            return deduplicateFeatures(list)
         }
 
         fun sortAndDeduplicateHistory(entries: List<StableReleaseNoteEntry>): List<StableReleaseNoteEntry> {
@@ -428,11 +573,13 @@ class WhatsNewManager(private val context: Context) {
                     map[key] = entry
                 }
             }
-            return map.values.sortedWith { a, b ->
-                val cmp = AppUpdateManager.parseVersion(b.versionName)
-                    .compareTo(AppUpdateManager.parseVersion(a.versionName))
-                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
-            }
+            return map.values
+                .sortedWith { a, b ->
+                    val cmp = AppUpdateManager.parseVersion(b.versionName)
+                        .compareTo(AppUpdateManager.parseVersion(a.versionName))
+                    if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+                }
+                .take(MAX_STABLE_RELEASES)
         }
 
         internal fun resetSessionPoppedCacheForTesting() {

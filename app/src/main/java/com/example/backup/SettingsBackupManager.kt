@@ -180,6 +180,7 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_SHOW_HORIZON_LEVEL.name,
                 PreferencesManager.KEY_PREVIEW_RATIO.name,
                 PreferencesManager.KEY_CAPTURE_SOUND.name,
+                PreferencesManager.KEY_CAPTURE_HAPTIC_FEEDBACK.name,
                 PreferencesManager.KEY_VOLUME_SHUTTER.name,
                 PreferencesManager.KEY_FRONT_MIRROR.name,
                 PreferencesManager.KEY_EXPOSURE_COMP.name,
@@ -288,6 +289,7 @@ class SettingsBackupManager(
         PreferencesManager.KEY_SHOW_HORIZON_LEVEL.name,
         PreferencesManager.KEY_PREVIEW_RATIO.name,
         PreferencesManager.KEY_CAPTURE_SOUND.name,
+        PreferencesManager.KEY_CAPTURE_HAPTIC_FEEDBACK.name,
         PreferencesManager.KEY_VOLUME_SHUTTER.name,
         PreferencesManager.KEY_FRONT_MIRROR.name,
         PreferencesManager.KEY_EXPOSURE_COMP.name,
@@ -588,6 +590,7 @@ class SettingsBackupManager(
         putEntry(PreferencesManager.KEY_SHOW_HORIZON_LEVEL.name, PrefValueType.BOOLEAN, camera.showHorizonLevel)
         putEntry(PreferencesManager.KEY_PREVIEW_RATIO.name, PrefValueType.STRING, camera.previewRatio.name)
         putEntry(PreferencesManager.KEY_CAPTURE_SOUND.name, PrefValueType.BOOLEAN, camera.captureSound)
+        putEntry(PreferencesManager.KEY_CAPTURE_HAPTIC_FEEDBACK.name, PrefValueType.BOOLEAN, camera.captureHapticFeedback)
         putEntry(PreferencesManager.KEY_VOLUME_SHUTTER.name, PrefValueType.BOOLEAN, camera.volumeButtonShutter)
         putEntry(PreferencesManager.KEY_FRONT_MIRROR.name, PrefValueType.BOOLEAN, camera.frontCameraMirror)
         putEntry(PreferencesManager.KEY_JPEG_QUALITY.name, PrefValueType.INT, camera.jpegQuality)

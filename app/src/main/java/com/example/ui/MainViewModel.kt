@@ -5934,6 +5934,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Unified auto-save & runtime sync for Project Quick Settings & Camera Configuration.
+     * Preserves all non-camera project records, alignments, calibrations, and EXIF metadata,
+     * and synchronizes changes immediately with Camera preview, Photo/Video timestamp overlay,
+     * and ProjectProfile without disturbing active GPS/route matching.
+     */
+    suspend fun updateProjectQuickSettingsSync(
+        updated: com.example.model.ManagedProject,
+        roadSideExplicitlyChanged: Boolean = false
+    ): com.example.model.ManagedProject {
+        val existing = centralizedProjectRepository.getProjectById(updated.id)
+        val candidateCode = updated.projectCode.trim()
+        val safeProjectCode = when {
+            candidateCode.isEmpty() -> existing?.projectCode?.ifBlank { updated.id } ?: updated.id
+            !isProjectIdAvailable(candidateCode, excludeInternalId = updated.id) ->
+                existing?.projectCode?.ifBlank { updated.id } ?: updated.id
+            else -> candidateCode
+        }
+        val cleanWorkType = updated.workType.trim()
+        val syncedCamCfg = updated.cameraConfig.copy(
+            defaultWorkType = if (cleanWorkType.isNotEmpty()) {
+                com.example.model.ManagedProject.shortWorkTypeTag(cleanWorkType)
+            } else {
+                ""
+            },
+            defaultLane = updated.cameraConfig.defaultLane.trim(),
+            defaultActivity = updated.cameraConfig.defaultActivity.trim(),
+            defaultSubActivity = updated.cameraConfig.defaultSubActivity.trim(),
+            customDescription = updated.cameraConfig.customDescription.trim(),
+            separator = updated.cameraConfig.separator.ifBlank { "||" }
+        )
+        val syncedGpsCfg = if (roadSideExplicitlyChanged) {
+            updated.gpsDirectionConfig.copy(
+                directionControlMode = com.example.model.DirectionControlMode.MANUAL_OVERRIDE,
+                manualSide = syncedCamCfg.defaultRoadSide
+            )
+        } else {
+            updated.gpsDirectionConfig
+        }
+        val normalized = updated.copy(
+            projectCode = safeProjectCode,
+            location = updated.location.trim(),
+            workType = cleanWorkType,
+            natureOfWork = updated.natureOfWork.trim(),
+            cameraConfig = syncedCamCfg,
+            gpsDirectionConfig = syncedGpsCfg
+        )
+        val saved = centralizedProjectRepository.updateProject(normalized)
+
+        if (saved.isActive) {
+            val nextProfile = saved.toProjectProfile()
+            _projectProfile.value = nextProfile
+            val nextOverlay = _overlayConfig.value.copy(
+                showProjectInfo = saved.cameraConfig.showProjectInfo,
+                showChainage = saved.cameraConfig.showChainage,
+                showTimestampProjectId = saved.cameraConfig.showTimestampProjectId,
+                showTimestampWorkType = saved.cameraConfig.showTimestampWorkType,
+                showTimestampStretchName = saved.cameraConfig.showTimestampStretchName,
+                showTimestampNatureOfWork = saved.cameraConfig.showTimestampNatureOfWork
+            )
+            _overlayConfig.value = nextOverlay
+            if (roadSideExplicitlyChanged) {
+                updateSide(RoadSide.fromString(saved.cameraConfig.defaultRoadSide))
+            }
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateProjectProfile(nextProfile)
+                preferencesManager.updateOverlayConfig(nextOverlay)
+                preferencesManager.updateDefinedProjects(
+                    centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+                )
+            }
+            syncProjectToRepository(nextProfile)
+        } else {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateDefinedProjects(
+                    centralizedProjectRepository.projects.value.map { it.toDefinedProject() }
+                )
+            }
+        }
+        return saved
+    }
+
+    fun updateProjectQuickSettings(
+        updated: com.example.model.ManagedProject,
+        roadSideExplicitlyChanged: Boolean = false,
+        silent: Boolean = true,
+        toastMessage: String? = null
+    ) {
+        viewModelScope.launch {
+            val saved = updateProjectQuickSettingsSync(updated, roadSideExplicitlyChanged)
+            if (!silent) {
+                showToast(toastMessage ?: "Saved '${saved.name}'", ToastType.SETTINGS_SAVED)
+            }
+        }
+    }
+
+    /**
      * Auto-saves Camera Timestamp Metadata visibility (Project ID, Work Type, Stretch Name, Nature of Work)
      * strictly for the currently Active Project ID and updates live Camera/Photo/Video overlay config immediately.
      */

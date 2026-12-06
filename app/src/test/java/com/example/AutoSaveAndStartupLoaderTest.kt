@@ -15,12 +15,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.PreferencesManager
 import com.example.settings.SettingSaveEntry
@@ -313,10 +315,18 @@ class AutoSaveAndStartupLoaderTest {
             composeRule.onAllNodesWithText("Preferences saved automatically", substring = true, ignoreCase = true)
                 .fetchSemanticsNodes().isEmpty()
         )
-        composeRule.onNodeWithTag("settings_app_info_section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_category_display_widgets").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("settings_app_info_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_version").assertIsDisplayed()
+        val appInfoTop = composeRule.onNodeWithTag("settings_app_info_section").fetchSemanticsNode().boundsInRoot.top
+        val searchTop = composeRule.onNodeWithTag("settings_search_input").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("App Info section must be positioned at the top above search bar", appInfoTop < searchTop)
+
+        composeRule.onNodeWithTag("settings_category_index")
+            .performScrollToNode(hasTestTag("settings_category_display_widgets"))
+        composeRule.onNodeWithTag("settings_category_display_widgets").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_category_index")
+            .performScrollToNode(hasTestTag("settings_item_appearance"))
         composeRule.onNodeWithTag("settings_item_appearance").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_appearance_section").assertIsDisplayed()

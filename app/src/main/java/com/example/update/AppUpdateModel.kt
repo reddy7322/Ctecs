@@ -57,6 +57,5 @@ data class StableReleaseNoteEntry(
     val hasNotesContent: Boolean
         get() = newFeatures.isNotEmpty() ||
             improvements.isNotEmpty() ||
-            bugFixes.isNotEmpty() ||
-            rawNotes.isNotBlank()
+            bugFixes.isNotEmpty()
 }

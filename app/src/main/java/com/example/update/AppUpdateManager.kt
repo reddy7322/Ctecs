@@ -231,10 +231,12 @@ class AppUpdateManager(private val context: Context) {
                     result.add(entry)
                 }
             }
-            return result.sortedWith { a, b ->
-                val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
-                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
-            }
+            return result
+                .sortedWith { a, b ->
+                    val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
+                    if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+                }
+                .take(WhatsNewManager.MAX_STABLE_RELEASES)
         }
 
         fun parseSingleStableReleaseJson(
@@ -603,7 +605,7 @@ class AppUpdateManager(private val context: Context) {
                                 collected.add(entry)
                             }
                         }
-                        if (arr.length() < 30) {
+                        if (arr.length() < 30 || collected.size >= WhatsNewManager.MAX_STABLE_RELEASES) {
                             shouldStopPaging = true
                         }
                     }
@@ -623,10 +625,12 @@ class AppUpdateManager(private val context: Context) {
                 }
             }
 
-            val sorted = collected.sortedWith { a, b ->
-                val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
-                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
-            }
+            val sorted = collected
+                .sortedWith { a, b ->
+                    val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
+                    if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+                }
+                .take(WhatsNewManager.MAX_STABLE_RELEASES)
             Result.success(sorted)
         } catch (e: Exception) {
             Result.failure(e)

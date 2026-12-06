@@ -529,6 +529,14 @@ fun SettingsScreen(
                     )
 
                     CompactSwitchRow(
+                        title = "Capture haptic feedback",
+                        subtitle = "Subtle vibration when photo capture succeeds",
+                        checked = currentCameraSettings.captureHapticFeedback,
+                        onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(captureHapticFeedback = it)) },
+                        tag = "switch_capture_haptic"
+                    )
+
+                    CompactSwitchRow(
                         title = "Horizon level indicator",
                         subtitle = "Show alignment level line on viewfinder",
                         checked = currentCameraSettings.showHorizonLevel,
@@ -3230,13 +3238,26 @@ private fun SettingsCategoryIndex(
             .testTag("settings_category_index"),
         contentPadding = PaddingValues(bottom = 72.dp)
     ) {
+        if (trimmedQuery.isEmpty()) {
+            item(key = "settings_app_info_permanent") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    appInfoContent()
+                }
+                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+            }
+        }
+
         item(key = "settings_search") {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .testTag("settings_search_input"),
                 placeholder = {
                     Text(
@@ -3369,16 +3390,6 @@ private fun SettingsCategoryIndex(
                     }
 
                     HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
-                }
-            }
-
-            item(key = "settings_app_info_permanent") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    appInfoContent()
                 }
             }
         }

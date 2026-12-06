@@ -262,8 +262,9 @@ fun ProjectDashboardScreen(
                     projectRoutes = projectKmzRoutes
                 )
                 ProjectDashboardSection.CAMERA_CONFIG -> ProjectCameraConfigSection(
+                    viewModel = viewModel,
                     project = project,
-                    onSave = { updated -> viewModel.updateManagedProject(updated) }
+                    onDone = { viewModel.selectProjectDashboardSection(null) }
                 )
                 ProjectDashboardSection.CHAINAGE_CALIBRATION -> ProjectChainageCalibrationSection(
                     viewModel = viewModel,

@@ -91,6 +91,15 @@ class DynamicWhatsNewAndChangeLogTest {
                 "published_at": "2026-11-10T08:15:00Z",
                 "html_url": "https://github.com/reddy7322/Ctecs/releases/tag/v1.9.0",
                 "body": "- **AMOLED Mode**: Pure black Settings redesign.\n- Improved battery usage in standby."
+              },
+              {
+                "tag_name": "v1.8.0",
+                "name": "CTECS v1.8.0",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-10-05T08:15:00Z",
+                "html_url": "https://github.com/reddy7322/Ctecs/releases/tag/v1.8.0",
+                "body": "- Older third release should be excluded beyond latest 2"
               }
             ]
         """.trimIndent()
@@ -107,16 +116,59 @@ class DynamicWhatsNewAndChangeLogTest {
         assertEquals("Live coverage halo on home mini-map.", v2.newFeatures[0].description)
         assertEquals("Automated KMZ Boundary Markers", v2.newFeatures[1].title)
 
-        assertEquals(1, v2.improvements.size)
-        assertEquals("Faster GPS Lock", v2.improvements[0].title)
-
-        assertEquals(1, v2.bugFixes.size)
-        assertEquals("Fixed video audio sync on 60fps capture.", v2.bugFixes[0].title)
+        assertTrue(v2.improvements.isEmpty())
+        assertEquals(2, v2.bugFixes.size)
+        assertEquals("Faster GPS Lock", v2.bugFixes[0].title)
+        assertEquals("Fixed video audio sync on 60fps capture.", v2.bugFixes[1].title)
 
         // No hardcoded defaults when release body is empty
         val emptyStructured = WhatsNewManager.parseStructuredReleaseNotes("")
         assertTrue(emptyStructured.isEmpty)
         assertTrue(WhatsNewManager.parseReleaseNotesToFeatures("").isEmpty())
+    }
+
+    @Test
+    fun parseReleaseNotes_stripsMarkdownUrlsCommitHashesAndDeveloperNoise() {
+        val rawBody = """
+            Ctecs Release 1.0.34
+            ## What's Changed
+            * feat(camera): **Smart Haptic Feedback** on photo capture by @reddy7322 in https://github.com/reddy7322/Ctecs/pull/42
+            * fix(gps): [Chainage Drift](https://github.com/reddy7322/Ctecs/commit/abcdef123456) resolved smooth recovery (#43) (abcdef1)
+            * perf: Faster launch startup by @contributor1 in #44
+            * chore: Bump dependencies and CI workflow
+            * ci: Update GitHub Actions runner
+            **Full Changelog**: https://github.com/reddy7322/Ctecs/commits/v1.0.34
+        """.trimIndent()
+
+        val structured = WhatsNewManager.parseStructuredReleaseNotes(rawBody)
+        assertEquals(1, structured.newFeatures.size)
+        assertEquals(2, structured.bugFixes.size)
+        assertTrue(structured.improvements.isEmpty())
+
+        val allRendered = (structured.newFeatures + structured.bugFixes).joinToString(" ") {
+            "${it.title} ${it.description}"
+        }
+        assertFalse(allRendered.contains("github.com", ignoreCase = true))
+        assertFalse(allRendered.contains("http", ignoreCase = true))
+        assertFalse(allRendered.contains("Full Changelog", ignoreCase = true))
+        assertFalse(allRendered.contains("@"))
+        assertFalse(allRendered.contains("#42"))
+        assertFalse(allRendered.contains("abcdef1"))
+        assertFalse(allRendered.contains("**"))
+        assertFalse(allRendered.contains("feat(", ignoreCase = true))
+        assertFalse(allRendered.contains("fix(", ignoreCase = true))
+        assertFalse(allRendered.contains("chore", ignoreCase = true))
+        assertFalse(allRendered.contains("Ctecs Release 1.0.34", ignoreCase = true))
+
+        assertTrue(structured.newFeatures[0].title.contains("Smart Haptic Feedback on photo capture"))
+        assertTrue(structured.bugFixes[0].title.contains("Chainage Drift resolved smooth recovery"))
+        assertTrue(structured.bugFixes[1].title.contains("Faster launch startup"))
+
+        // Release with only title + Full Changelog link yields empty notes -> shows clean fallback instead of raw link
+        val changelogOnly = WhatsNewManager.parseStructuredReleaseNotes(
+            "Ctecs Release 1.0.34\n\n**Full Changelog**: https://github.com/reddy7322/Ctecs/commits/v1.0.34"
+        )
+        assertTrue(changelogOnly.isEmpty)
     }
 
     @Test
@@ -194,17 +246,39 @@ class DynamicWhatsNewAndChangeLogTest {
 
         val currentMatch = manager.getReleaseNotesForVersion("v1.2.0")
         assertNotNull(currentMatch)
-        assertEquals(1, currentMatch?.improvements?.size)
-        assertEquals(1, currentMatch?.bugFixes?.size)
+        assertTrue(currentMatch?.improvements?.isEmpty() == true)
+        assertEquals(2, currentMatch?.bugFixes?.size)
+
+        // Newer stable release replaces the older entry, strictly keeping latest 2 releases
+        val batch3 = listOf(
+            AppUpdateManager.toStableReleaseNoteEntry(
+                AppReleaseInfo(
+                    tagName = "v1.3.0",
+                    versionName = "1.3.0",
+                    releaseName = "CTECS v1.3.0",
+                    releaseNotes = "### New Features\n- Photo capture haptics",
+                    publishedAt = "2026-12-06T10:00:00Z",
+                    apkDownloadUrl = null,
+                    htmlUrl = "",
+                    isUpdateAvailable = false
+                )
+            )!!
+        )
+        manager.syncStableReleaseHistory(forceRefresh = true) { Result.success(batch3) }
+        val updatedHistory = manager.getCachedReleaseHistory()
+        assertEquals(2, updatedHistory.size)
+        assertEquals("1.3.0", updatedHistory[0].versionName)
+        assertEquals("1.2.0", updatedHistory[1].versionName)
+        assertNull(manager.getReleaseNotesForVersion("1.1.0"))
 
         // Beta release info must never pollute stable release history
         manager.recordStableReleaseInfo(
             AppReleaseInfo(
-                tagName = "v1.3.0-beta.1",
-                versionName = "1.3.0-beta.1",
+                tagName = "v1.4.0-beta.1",
+                versionName = "1.4.0-beta.1",
                 releaseName = "Beta 1",
                 releaseNotes = "- Beta item",
-                publishedAt = "2026-12-05T10:00:00Z",
+                publishedAt = "2026-12-07T10:00:00Z",
                 apkDownloadUrl = null,
                 htmlUrl = "",
                 isUpdateAvailable = true,
@@ -212,7 +286,7 @@ class DynamicWhatsNewAndChangeLogTest {
                 isBeta = true
             )
         )
-        assertNull(manager.getReleaseNotesForVersion("1.3.0-beta.1"))
+        assertNull(manager.getReleaseNotesForVersion("1.4.0-beta.1"))
     }
 
     @Test
@@ -248,7 +322,7 @@ class DynamicWhatsNewAndChangeLogTest {
         composeRule.onNodeWithTag("whats_new_version_badge").assertTextContains("v2.4.0")
         composeRule.onNodeWithTag("whats_new_release_date").assertTextContains("Dec 5, 2026")
         composeRule.onNodeWithTag("whats_new_section_features").assertIsDisplayed()
-        composeRule.onNodeWithTag("whats_new_section_improvements").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("whats_new_section_improvements").assertCountEquals(0)
         composeRule.onNodeWithTag("whats_new_section_bug_fixes").assertIsDisplayed()
         composeRule.onNodeWithText("Smart Calibration Range").assertIsDisplayed()
         composeRule.onNodeWithText("AMOLED Settings Layout").assertIsDisplayed()
@@ -342,6 +416,75 @@ class DynamicWhatsNewAndChangeLogTest {
         composeRule.onNodeWithTag("release_history_close_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onAllNodesWithTag("release_history_dialog").assertCountEquals(0)
+    }
+
+    @Test
+    fun releaseHistoryDialog_limitsToTwoReleases_showsVersionAndDateOnlyHeaders_andFallbackWhenEmpty() {
+        val entries = listOf(
+            StableReleaseNoteEntry(
+                versionName = "1.0.35",
+                tagName = "v1.0.35",
+                releaseName = "Ctecs Release 1.0.35",
+                publishedAt = "2026-12-06T12:00:00Z",
+                formattedDate = "Dec 6, 2026",
+                rawNotes = "",
+                newFeatures = listOf(
+                    com.example.update.WhatsNewFeature("Photo capture haptics", "Crisp feedback on capture.", ReleaseChangeCategory.NEW_FEATURES.key)
+                ),
+                bugFixes = listOf(
+                    com.example.update.WhatsNewFeature("Fixed GPS reconnect delay", "", ReleaseChangeCategory.BUG_FIXES.key)
+                )
+            ),
+            StableReleaseNoteEntry(
+                versionName = "1.0.34",
+                tagName = "v1.0.34",
+                releaseName = "Ctecs Release 1.0.34",
+                publishedAt = "2026-12-05T12:00:00Z",
+                formattedDate = "Dec 5, 2026",
+                rawNotes = "**Full Changelog**: https://github.com/reddy7322/Ctecs/commits/v1.0.34"
+            ),
+            StableReleaseNoteEntry(
+                versionName = "1.0.33",
+                tagName = "v1.0.33",
+                releaseName = "Ctecs Release 1.0.33",
+                publishedAt = "2026-11-28T12:00:00Z",
+                formattedDate = "Nov 28, 2026",
+                rawNotes = "",
+                newFeatures = listOf(
+                    com.example.update.WhatsNewFeature("Older third release", "", ReleaseChangeCategory.NEW_FEATURES.key)
+                )
+            )
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "light") {
+                com.example.ui.update.ReleaseHistoryDialog(
+                    history = entries,
+                    isLoading = false,
+                    errorMessage = null,
+                    onRefresh = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        // Shows latest 2 releases only
+        composeRule.onNodeWithTag("release_history_item_1.0.35").assertIsDisplayed()
+        composeRule.onNodeWithTag("release_history_item_1.0.34").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("release_history_item_1.0.33").assertCountEquals(0)
+
+        // Header shows version + date only (no LATEST/CURRENT badges, no raw links or release title echoes)
+        composeRule.onNodeWithText("v1.0.35").assertIsDisplayed()
+        composeRule.onNodeWithText("Dec 6, 2026").assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("LATEST", substring = true)).assertCountEquals(0)
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("github.com", substring = true)).assertCountEquals(0)
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("Full Changelog", substring = true)).assertCountEquals(0)
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("Ctecs Release 1.0.35", substring = true)).assertCountEquals(0)
+
+        // Expanding 1.0.34 with no parsed features shows friendly fallback, not raw URL
+        composeRule.onNodeWithTag("release_history_item_1.0.34").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("release_history_entry_fallback_1.0.34").performScrollTo().assertIsDisplayed()
     }
 
     @Test

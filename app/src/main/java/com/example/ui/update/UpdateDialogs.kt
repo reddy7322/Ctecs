@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
@@ -292,18 +291,17 @@ fun WhatsNewDialog(
                     !it.category.equals(ReleaseChangeCategory.BUG_FIXES.key, ignoreCase = true))
         }
     }
-    val improvements = remember(releaseEntry, features) {
-        releaseEntry?.improvements ?: features.filter {
-            it.category.equals(ReleaseChangeCategory.IMPROVEMENTS.key, ignoreCase = true)
-        }
-    }
     val bugFixes = remember(releaseEntry, features) {
-        releaseEntry?.bugFixes ?: features.filter {
-            it.category.equals(ReleaseChangeCategory.BUG_FIXES.key, ignoreCase = true)
+        if (releaseEntry != null) {
+            releaseEntry.bugFixes + releaseEntry.improvements
+        } else {
+            features.filter {
+                it.category.equals(ReleaseChangeCategory.BUG_FIXES.key, ignoreCase = true) ||
+                    it.category.equals(ReleaseChangeCategory.IMPROVEMENTS.key, ignoreCase = true)
+            }
         }
     }
-    val hasCategorizedItems = newFeatures.isNotEmpty() || improvements.isNotEmpty() || bugFixes.isNotEmpty()
-    val hasRawFallbackText = !hasCategorizedItems && !releaseEntry?.rawNotes.isNullOrBlank()
+    val hasCategorizedItems = newFeatures.isNotEmpty() || bugFixes.isNotEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -385,7 +383,7 @@ fun WhatsNewDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (isLoading && !hasCategorizedItems && !hasRawFallbackText) {
+                if (isLoading && !hasCategorizedItems) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -420,18 +418,6 @@ fun WhatsNewDialog(
                             sectionTag = "whats_new_section_features"
                         )
                     }
-                    if (improvements.isNotEmpty()) {
-                        DynamicReleaseCategoryBlock(
-                            categoryTitle = "Improvements",
-                            items = improvements,
-                            icon = Icons.AutoMirrored.Filled.TrendingUp,
-                            accentColor = c.accentSecondary,
-                            surfaceColor = dialogColors.surfaceColor,
-                            titleColor = dialogColors.titleColor,
-                            textSecondaryColor = dialogColors.textSecondaryColor,
-                            sectionTag = "whats_new_section_improvements"
-                        )
-                    }
                     if (bugFixes.isNotEmpty()) {
                         DynamicReleaseCategoryBlock(
                             categoryTitle = "Bug Fixes",
@@ -442,20 +428,6 @@ fun WhatsNewDialog(
                             titleColor = dialogColors.titleColor,
                             textSecondaryColor = dialogColors.textSecondaryColor,
                             sectionTag = "whats_new_section_bug_fixes"
-                        )
-                    }
-                } else if (hasRawFallbackText) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = dialogColors.surfaceColor,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = releaseEntry?.rawNotes.orEmpty().trim(),
-                            fontSize = 12.5.sp,
-                            color = dialogColors.textColor,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.padding(12.dp)
                         )
                     }
                 } else {
@@ -544,9 +516,12 @@ fun ReleaseHistoryDialog(
 ) {
     val c = CtecsTheme.colors
     val dialogColors = rememberDialogColors()
-    var expandedVersions by remember(history) {
+    val visibleHistory = remember(history) {
+        history.take(WhatsNewManager.MAX_STABLE_RELEASES)
+    }
+    var expandedVersions by remember(visibleHistory) {
         mutableStateOf(
-            history.firstOrNull()?.versionName?.let { setOf(it) } ?: emptySet()
+            visibleHistory.firstOrNull()?.versionName?.let { setOf(it) } ?: emptySet()
         )
     }
 
@@ -559,22 +534,22 @@ fun ReleaseHistoryDialog(
         )
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             color = dialogColors.containerColor,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 20.dp)
-                .widthIn(max = 520.dp)
+                .widthIn(max = 500.dp)
                 .fillMaxWidth()
-                .heightIn(max = 620.dp)
+                .heightIn(max = 580.dp)
                 .testTag("release_history_dialog")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Header
+                // Compact Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+                        .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -585,7 +560,7 @@ fun ReleaseHistoryDialog(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
                                 .background(c.accent.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
@@ -594,21 +569,22 @@ fun ReleaseHistoryDialog(
                                 imageVector = Icons.Default.History,
                                 contentDescription = null,
                                 tint = c.accent,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "What's New & Change Log",
-                                fontSize = 16.sp,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = dialogColors.titleColor,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Stable Releases",
-                                fontSize = 11.5.sp,
+                                text = "Latest Stable Releases",
+                                fontSize = 11.sp,
                                 color = dialogColors.textSecondaryColor
                             )
                         }
@@ -652,48 +628,48 @@ fun ReleaseHistoryDialog(
 
                 SmartFadeDivider(color = c.subtleSeparator)
 
-                // Body
+                // Body (Latest 2 Stable Releases Only)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                         .testTag("release_history_list"),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (history.isEmpty() && isLoading) {
+                    if (visibleHistory.isEmpty() && isLoading) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(dialogColors.surfaceColor)
-                                .padding(16.dp)
+                                .padding(14.dp)
                                 .testTag("release_history_loading_state"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                                 color = c.accent
                             )
                             Text(
                                 text = "Fetching latest stable release notes...",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 color = dialogColors.textSecondaryColor
                             )
                         }
-                    } else if (history.isEmpty()) {
+                    } else if (visibleHistory.isEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = dialogColors.surfaceColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("release_history_unavailable_fallback")
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
+                                modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
@@ -708,7 +684,7 @@ fun ReleaseHistoryDialog(
                                     )
                                     Text(
                                         text = "Release Notes Unavailable",
-                                        fontSize = 13.5.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = dialogColors.titleColor
                                     )
@@ -729,7 +705,7 @@ fun ReleaseHistoryDialog(
                                         contentColor = c.onAccent
                                     ),
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 38.dp)
+                                        .defaultMinSize(minHeight = 36.dp)
                                         .testTag("release_history_retry_btn")
                                 ) {
                                     Icon(
@@ -743,18 +719,10 @@ fun ReleaseHistoryDialog(
                             }
                         }
                     } else {
-                        history.forEachIndexed { index, entry ->
+                        visibleHistory.forEach { entry ->
                             val isExpanded = entry.versionName in expandedVersions
-                            val isInstalled = AppUpdateManager.versionsMatch(
-                                entry.versionName,
-                                BuildConfig.VERSION_NAME
-                            )
-                            val isLatest = index == 0
-
                             VersionReleaseHistoryCard(
                                 entry = entry,
-                                isInstalled = isInstalled,
-                                isLatest = isLatest,
                                 isExpanded = isExpanded,
                                 onToggleExpand = {
                                     expandedVersions = if (isExpanded) {
@@ -775,77 +743,44 @@ fun ReleaseHistoryDialog(
 @Composable
 private fun VersionReleaseHistoryCard(
     entry: StableReleaseNoteEntry,
-    isInstalled: Boolean,
-    isLatest: Boolean,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit
 ) {
     val c = CtecsTheme.colors
     val dialogColors = rememberDialogColors()
+    val mergedBugFixes = remember(entry) { entry.bugFixes + entry.improvements }
+    val hasStructuredItems = entry.newFeatures.isNotEmpty() || mergedBugFixes.isNotEmpty()
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = dialogColors.surfaceColor,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("release_history_item_${entry.versionName}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Header: Version number and release date only
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "v${entry.versionName}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = dialogColors.titleColor
-                        )
-                        if (isInstalled) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = c.success.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = "CURRENT",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = c.success,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        } else if (isLatest) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = c.accent.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = "LATEST",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = c.accent,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    val dateText = entry.formattedDate.ifBlank { "Release date unavailable" }
                     Text(
-                        text = dateText,
-                        fontSize = 11.5.sp,
+                        text = "v${entry.versionName}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = dialogColors.titleColor
+                    )
+                    Text(
+                        text = entry.formattedDate.ifBlank { "Release date unavailable" },
+                        fontSize = 11.sp,
                         color = dialogColors.textSecondaryColor
                     )
                 }
@@ -854,7 +789,7 @@ private fun VersionReleaseHistoryCard(
                     imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (isExpanded) "Collapse" else "Expand",
                     tint = dialogColors.textSecondaryColor,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
@@ -862,64 +797,41 @@ private fun VersionReleaseHistoryCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SmartFadeDivider(color = c.subtleSeparator)
 
-                    if (entry.releaseName.isNotBlank() &&
-                        !entry.releaseName.equals("v${entry.versionName}", ignoreCase = true) &&
-                        !entry.releaseName.equals("CTECS v${entry.versionName}", ignoreCase = true)
-                    ) {
+                    if (hasStructuredItems) {
+                        if (entry.newFeatures.isNotEmpty()) {
+                            DynamicReleaseCategoryBlock(
+                                categoryTitle = "New Features",
+                                items = entry.newFeatures,
+                                icon = Icons.Default.Stars,
+                                accentColor = c.accent,
+                                surfaceColor = dialogColors.containerColor,
+                                titleColor = dialogColors.titleColor,
+                                textSecondaryColor = dialogColors.textSecondaryColor
+                            )
+                        }
+                        if (mergedBugFixes.isNotEmpty()) {
+                            DynamicReleaseCategoryBlock(
+                                categoryTitle = "Bug Fixes",
+                                items = mergedBugFixes,
+                                icon = Icons.Default.Build,
+                                accentColor = c.success,
+                                surfaceColor = dialogColors.containerColor,
+                                titleColor = dialogColors.titleColor,
+                                textSecondaryColor = dialogColors.textSecondaryColor
+                            )
+                        }
+                    } else {
                         Text(
-                            text = entry.releaseName,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = dialogColors.titleColor
-                        )
-                    }
-
-                    if (entry.newFeatures.isNotEmpty()) {
-                        DynamicReleaseCategoryBlock(
-                            categoryTitle = "New Features",
-                            items = entry.newFeatures,
-                            icon = Icons.Default.Stars,
-                            accentColor = c.accent,
-                            surfaceColor = dialogColors.containerColor,
-                            titleColor = dialogColors.titleColor,
-                            textSecondaryColor = dialogColors.textSecondaryColor
-                        )
-                    }
-                    if (entry.improvements.isNotEmpty()) {
-                        DynamicReleaseCategoryBlock(
-                            categoryTitle = "Improvements",
-                            items = entry.improvements,
-                            icon = Icons.AutoMirrored.Filled.TrendingUp,
-                            accentColor = c.accentSecondary,
-                            surfaceColor = dialogColors.containerColor,
-                            titleColor = dialogColors.titleColor,
-                            textSecondaryColor = dialogColors.textSecondaryColor
-                        )
-                    }
-                    if (entry.bugFixes.isNotEmpty()) {
-                        DynamicReleaseCategoryBlock(
-                            categoryTitle = "Bug Fixes",
-                            items = entry.bugFixes,
-                            icon = Icons.Default.Build,
-                            accentColor = c.success,
-                            surfaceColor = dialogColors.containerColor,
-                            titleColor = dialogColors.titleColor,
-                            textSecondaryColor = dialogColors.textSecondaryColor
-                        )
-                    }
-                    if (entry.allItems.isEmpty()) {
-                        Text(
-                            text = entry.rawNotes.ifBlank {
-                                "No detailed release notes available for this version."
-                            },
+                            text = "Release notes are unavailable for this version.",
                             fontSize = 12.sp,
                             color = dialogColors.textSecondaryColor,
-                            lineHeight = 17.sp
+                            lineHeight = 16.sp,
+                            modifier = Modifier.testTag("release_history_entry_fallback_${entry.versionName}")
                         )
                     }
                 }

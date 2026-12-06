@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -77,183 +76,65 @@ import java.util.Date
 import java.util.Locale
 
 // =========================================================================
-// CAMERA CONFIGURATION (Project-Specific Settings & Overrides Only)
-// Global camera defaults apply automatically without duplication.
+// UNIFIED CAMERA CONFIGURATION & PROJECT QUICK SETTINGS
+// Uses the exact same UnifiedProjectQuickSettingsPanel, data, and live state.
 // =========================================================================
 @Composable
 fun ProjectCameraConfigSection(
+    viewModel: MainViewModel,
     project: ManagedProject,
-    onSave: (ManagedProject) -> Unit
+    onDone: () -> Unit = {}
 ) {
-    val c = CtecsTheme.colors
-    val cfg = project.cameraConfig
-
-    var showProjectInfo by remember(project.id) { mutableStateOf(cfg.showProjectInfo) }
-    var showChainage by remember(project.id) { mutableStateOf(cfg.showChainage) }
-    var showTimestampProjectId by remember(project.id) { mutableStateOf(cfg.showTimestampProjectId) }
-    var showTimestampWorkType by remember(project.id) { mutableStateOf(cfg.showTimestampWorkType) }
-    var showTimestampStretchName by remember(project.id) { mutableStateOf(cfg.showTimestampStretchName) }
-    var showTimestampNatureOfWork by remember(project.id) { mutableStateOf(cfg.showTimestampNatureOfWork) }
-    var defaultRoadSide by remember(project.id) { mutableStateOf(cfg.defaultRoadSide) }
-    var defaultLane by remember(project.id) { mutableStateOf(cfg.defaultLane) }
-    var defaultActivity by remember(project.id) { mutableStateOf(cfg.defaultActivity) }
-    var defaultSubActivity by remember(project.id) { mutableStateOf(cfg.defaultSubActivity) }
-    var customDescription by remember(project.id) { mutableStateOf(cfg.customDescription) }
-    var separator by remember(project.id) { mutableStateOf(cfg.separator) }
+    val matchResult by viewModel.liveMatchResult.collectAsStateWithLifecycle()
+    val liveChainage = if (project.isActive) {
+        matchResult.takeIf { it.chainage != null && !it.isUncertain }?.displayChainage
+    } else {
+        null
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-            .testTag("project_camera_config_section"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("project_camera_config_section")
     ) {
-        Text(
-            text = "Global camera settings apply automatically. Adjust only project-specific stamp overrides below.",
-            fontSize = 11.5.sp,
-            color = c.textSecondary
+        UnifiedProjectQuickSettingsPanel(
+            project = project,
+            liveChainageFormatted = liveChainage,
+            isProjectIdAvailable = { candidate ->
+                viewModel.isProjectIdAvailable(candidate, excludeInternalId = project.id)
+            },
+            onAutoSave = { updated, roadSideChanged ->
+                viewModel.updateProjectQuickSettings(
+                    updated = updated,
+                    roadSideExplicitlyChanged = roadSideChanged,
+                    silent = true
+                )
+            },
+            onUseDefaults = { defaultsApplied ->
+                viewModel.updateProjectQuickSettings(
+                    updated = defaultsApplied,
+                    roadSideExplicitlyChanged = false,
+                    silent = false,
+                    toastMessage = "Restored global camera defaults"
+                )
+            },
+            onDone = { finalProject ->
+                viewModel.updateProjectQuickSettings(
+                    updated = finalProject,
+                    roadSideExplicitlyChanged = false,
+                    silent = false,
+                    toastMessage = "Saved '${finalProject.name}'"
+                )
+                onDone()
+            },
+            onActivateProject = if (!project.isActive) {
+                { viewModel.activateManagedProject(project.id) }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxSize()
         )
-
-        Card(
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = c.surface),
-            border = BorderStroke(1.dp, c.subtleSeparator)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Project Stamp Overrides", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
-                ProjectSwitchRow(
-                    title = "Show Project Info",
-                    checked = showProjectInfo,
-                    onCheckedChange = { showProjectInfo = it },
-                    testTag = "project_cam_show_info"
-                )
-                ProjectSwitchRow(
-                    title = "Show Chainage Stamp",
-                    checked = showChainage,
-                    onCheckedChange = { showChainage = it },
-                    testTag = "project_cam_show_chainage"
-                )
-                ProjectSwitchRow(
-                    title = "Project ID in Timestamp",
-                    checked = showTimestampProjectId,
-                    onCheckedChange = { showTimestampProjectId = it },
-                    testTag = "project_cam_show_project_id"
-                )
-                ProjectSwitchRow(
-                    title = "Work Type in Timestamp",
-                    checked = showTimestampWorkType,
-                    onCheckedChange = { showTimestampWorkType = it },
-                    testTag = "project_cam_show_work_type"
-                )
-                ProjectSwitchRow(
-                    title = "Stretch Name in Timestamp",
-                    checked = showTimestampStretchName,
-                    onCheckedChange = { showTimestampStretchName = it },
-                    testTag = "project_cam_show_stretch"
-                )
-                ProjectSwitchRow(
-                    title = "Nature of Work in Timestamp",
-                    checked = showTimestampNatureOfWork,
-                    onCheckedChange = { showTimestampNatureOfWork = it },
-                    testTag = "project_cam_show_nature"
-                )
-            }
-        }
-
-        Text("Road Side Override", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("RHS", "LHS", "BHS", "MEDIAN", "NONE").forEach { side ->
-                val selected = defaultRoadSide.equals(side, ignoreCase = true)
-                FilterChip(
-                    selected = selected,
-                    onClick = { defaultRoadSide = side },
-                    label = { Text(side, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) },
-                    border = null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = c.accent.copy(alpha = 0.18f),
-                        selectedLabelColor = c.accent,
-                        containerColor = c.surface,
-                        labelColor = c.textSecondary
-                    )
-                )
-            }
-        }
-
-        ProjectField("Lane Override", defaultLane, { defaultLane = it }, "project_cam_lane")
-        ProjectField("Activity Override", defaultActivity, { defaultActivity = it }, "project_cam_activity")
-        ProjectField("Sub-Activity Override", defaultSubActivity, { defaultSubActivity = it }, "project_cam_subactivity")
-        ProjectField("Custom Tag / Description", customDescription, { customDescription = it }, "project_cam_desc")
-        ProjectField("Field Separator", separator, { separator = it }, "project_cam_separator")
-
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = {
-                    val defaults = com.example.model.ProjectCameraConfig(
-                        defaultWorkType = project.workType.ifBlank { cfg.defaultWorkType }
-                    )
-                    showProjectInfo = defaults.showProjectInfo
-                    showChainage = defaults.showChainage
-                    showTimestampProjectId = defaults.showTimestampProjectId
-                    showTimestampWorkType = defaults.showTimestampWorkType
-                    showTimestampStretchName = defaults.showTimestampStretchName
-                    showTimestampNatureOfWork = defaults.showTimestampNatureOfWork
-                    defaultRoadSide = defaults.defaultRoadSide
-                    defaultLane = defaults.defaultLane
-                    defaultActivity = defaults.defaultActivity
-                    defaultSubActivity = defaults.defaultSubActivity
-                    customDescription = defaults.customDescription
-                    separator = defaults.separator
-                    onSave(project.copy(cameraConfig = defaults))
-                },
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, c.subtleSeparator),
-                modifier = Modifier
-                    .weight(0.85f)
-                    .height(46.dp)
-                    .testTag("reset_project_camera_config_button")
-            ) {
-                Text("Use Defaults", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
-            }
-            Button(
-                onClick = {
-                    onSave(
-                        project.copy(
-                            cameraConfig = cfg.copy(
-                                showProjectInfo = showProjectInfo,
-                                showChainage = showChainage,
-                                showTimestampProjectId = showTimestampProjectId,
-                                showTimestampWorkType = showTimestampWorkType,
-                                showTimestampStretchName = showTimestampStretchName,
-                                showTimestampNatureOfWork = showTimestampNatureOfWork,
-                                defaultRoadSide = defaultRoadSide,
-                                defaultLane = defaultLane.trim(),
-                                defaultWorkType = project.workType.ifBlank { cfg.defaultWorkType },
-                                defaultActivity = defaultActivity.trim(),
-                                defaultSubActivity = defaultSubActivity.trim(),
-                                customDescription = customDescription.trim(),
-                                separator = separator.ifBlank { "||" }
-                            )
-                        )
-                    )
-                },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                modifier = Modifier
-                    .weight(1.15f)
-                    .height(46.dp)
-                    .testTag("save_project_camera_config_button")
-            ) {
-                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Save Overrides", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Spacer(Modifier.height(16.dp))
     }
 }
 

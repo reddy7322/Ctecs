@@ -1808,6 +1808,7 @@ fun capturePhoto(
     isFrontCamera: Boolean = false,
     frontCameraMirror: Boolean = false,
     playShutterSound: Boolean = false,
+    playCaptureHaptic: Boolean = true,
     onSuccess: (Bitmap) -> Unit = {},
     onSuccessWithExif: ((Bitmap, Map<String, String>) -> Unit)? = null,
     onError: (Throwable) -> Unit
@@ -1927,6 +1928,10 @@ fun capturePhoto(
                                 normalizedBitmap
                             }
 
+                            com.example.camera.CameraCaptureHapticHelper.triggerPhotoCaptureSuccessHaptic(
+                                context = context,
+                                enabledInApp = playCaptureHaptic
+                            )
                             if (onSuccessWithExif != null) {
                                 onSuccessWithExif(finalBitmap, extractedExif)
                             } else {

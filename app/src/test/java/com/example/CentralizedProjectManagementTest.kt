@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.backup.ProjectImportConflictMode
 import com.example.backup.ProjectPackageBackupManager
@@ -614,8 +615,14 @@ class CentralizedProjectManagementTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("project_camera_config_section").assertIsDisplayed()
-        composeRule.onNodeWithTag("save_project_camera_config_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("reset_project_camera_config_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("unified_project_quick_settings_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_live_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_more_settings_content").assertDoesNotExist()
+        composeRule.onNodeWithTag("quick_settings_more_settings_toggle").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_settings_more_settings_content").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_use_defaults_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_done_button").assertIsDisplayed()
 
         // Navigate back to 5-category list and open QC Records under Records & Documents
         composeRule.onNodeWithTag("project_dashboard_back_button").performClick()
@@ -1067,7 +1074,7 @@ class CentralizedProjectManagementTest {
             showNatureOfWork = false
         )
 
-        // 4. UI check: Project Manager shows one small animated shortcut button & opens compact popup
+        // 4. Duplicate popup/button on Project List is removed
         composeRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
                 ProjectsHubScreen(
@@ -1079,16 +1086,92 @@ class CentralizedProjectManagementTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("timestamp_metadata_shortcut_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("smart_project_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("timestamp_metadata_shortcut_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("timestamp_metadata_popup").assertDoesNotExist()
+    }
+
+    @Test
+    fun test13_unifiedProjectQuickSettings_homeTapFlow_moreSettings_defaults_andDone(): Unit = runBlocking {
+        val prefs = com.example.data.PreferencesManager(app)
+        prefs.resetAllSettings()
+        com.example.data.PreferencesManager.clearMemoryCacheForProcessRestart()
+
+        val vm = MainViewModel(app)
+        vm.initializeCentralizedProjects()
+        vm.createManagedProjectSync(
+            ManagedProject(
+                id = "MH",
+                projectCode = "MH",
+                name = "Maharashtra Highway Corridor",
+                location = "Pune-Satara",
+                workType = "MM",
+                natureOfWork = "PMC",
+                cameraConfig = ProjectCameraConfig(
+                    defaultRoadSide = "RHS",
+                    defaultLane = "MCW",
+                    defaultWorkType = "MM",
+                    defaultActivity = "BC",
+                    defaultSubActivity = ""
+                )
+            ),
+            activateImmediately = true
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                com.example.ui.home.HomeScreen(
+                    viewModel = vm,
+                    onNavigateToCamera = {},
+                    onNavigateToPhotos = {},
+                    onNavigateToRoutes = {},
+                    onNavigateToSettings = {}
+                )
+            }
+        }
+
+        // Home -> Tap Active Project -> Opens Unified Project Quick Settings dialog
+        composeRule.onNodeWithTag("home_card_project").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("timestamp_metadata_popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_quick_settings_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("unified_project_quick_settings_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_project_name").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_status_badge").assertIsDisplayed()
         composeRule.onNodeWithText("MH | MM | 168+100 RHS MCW BC").assertIsDisplayed()
-        composeRule.onNodeWithTag("ts_meta_toggle_project_id").assertIsDisplayed()
-        composeRule.onNodeWithTag("ts_meta_toggle_work_type").assertIsDisplayed()
-        composeRule.onNodeWithTag("ts_meta_toggle_stretch_name").assertIsDisplayed().performClick()
+
+        // Toggle Stretch Name visible and verify live preview + ViewModel auto-save immediately
+        composeRule.onNodeWithTag("quick_settings_switch_stretch_name").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("ts_meta_toggle_nature_of_work").assertIsDisplayed()
         composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS MCW BC").assertIsDisplayed()
+        assertTrue(vm.overlayConfig.value.showTimestampStretchName)
+
+        // Expand More Settings inside the same panel and edit Lane Override + Custom Tag
+        composeRule.onNodeWithTag("quick_settings_more_settings_content").assertDoesNotExist()
+        composeRule.onNodeWithTag("quick_settings_more_settings_toggle").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_settings_more_settings_content").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_switch_show_project_info").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_switch_show_chainage").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_input_lane").performScrollTo().performTextReplacement("SR")
+        composeRule.onNodeWithTag("quick_settings_input_custom_tag").performScrollTo().performTextReplacement("NIGHT SHIFT")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS SR BC").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_settings_preview_custom_tag").assertIsDisplayed()
+        assertEquals("SR", vm.projectProfile.value.lane)
+        assertEquals("NIGHT SHIFT", vm.projectProfile.value.customDescription)
+
+        // Use Defaults restores global camera defaults while keeping project metadata intact
+        composeRule.onNodeWithTag("quick_settings_use_defaults_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("I/L", vm.projectProfile.value.lane)
+        assertEquals("DBM", vm.projectProfile.value.activity)
+        assertEquals("Pune-Satara", vm.projectProfile.value.packageSection)
+        assertEquals("PMC", vm.projectProfile.value.natureOfWork)
+
+        // Done saves and closes the Quick Settings dialog
+        composeRule.onNodeWithTag("quick_settings_done_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project_quick_settings_dialog").assertDoesNotExist()
     }
 
     private fun tamperZipEntry(zipBytes: ByteArray, entryToTamper: String): ByteArray {

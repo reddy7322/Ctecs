@@ -871,6 +871,7 @@ fun CameraScreen(
             isFrontCamera = isFrontCamera,
             frontCameraMirror = cameraSettings.frontCameraMirror,
             playShutterSound = cameraSettings.captureSound,
+            playCaptureHaptic = cameraSettings.captureHapticFeedback,
             onSuccessWithExif = { bitmap, cameraExif ->
                 viewModel.processCapture(bitmap, shutterSnapshot.copy(cameraExifMetadata = cameraExif))
             },
@@ -2093,9 +2094,6 @@ fun CameraScreen(
                                 .clip(CircleShape)
                                 .background(hudPillActiveBg)
                                 .clickable(enabled = !isCapturing) {
-                                    try {
-                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    } catch (ignored: Exception) {}
                                     viewModel.setCapturing(true)
                                     showQuickCaptureFlash = true
                                     val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
@@ -2116,6 +2114,7 @@ fun CameraScreen(
                                         isFrontCamera = isFrontCamera,
                                         frontCameraMirror = cameraSettings.frontCameraMirror,
                                         playShutterSound = cameraSettings.captureSound,
+                                        playCaptureHaptic = cameraSettings.captureHapticFeedback,
                                         onSuccessWithExif = { bitmap, cameraExif ->
                                             viewModel.processCapture(
                                                 bitmap,
@@ -3313,9 +3312,6 @@ fun CameraScreen(
                             borderWidth = 0.8.dp,
                             onClick = {
                                 if (!isCapturing) {
-                                    try {
-                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    } catch (ignored: Exception) {}
                                     viewModel.setCapturing(true)
                                     showQuickCaptureFlash = true
                                     val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
@@ -3336,6 +3332,7 @@ fun CameraScreen(
                                         isFrontCamera = isFrontCamera,
                                         frontCameraMirror = cameraSettings.frontCameraMirror,
                                         playShutterSound = cameraSettings.captureSound,
+                                        playCaptureHaptic = cameraSettings.captureHapticFeedback,
                                         onSuccessWithExif = { bitmap, cameraExif ->
                                             viewModel.processCapture(
                                                 bitmap,
@@ -4711,6 +4708,27 @@ fun CameraQuickSettingsDialog(
                     Switch(
                         checked = cameraSettings.captureSound,
                         onCheckedChange = { onUpdateCameraSettings(cameraSettings.copy(captureSound = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
+                    )
+                }
+
+                // Capture Haptic Feedback
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onUpdateCameraSettings(
+                            cameraSettings.copy(captureHapticFeedback = !cameraSettings.captureHapticFeedback)
+                        )
+                    },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Capture Haptic Feedback", color = dialogColors.textColor, fontSize = 13.sp)
+                    Switch(
+                        checked = cameraSettings.captureHapticFeedback,
+                        onCheckedChange = {
+                            onUpdateCameraSettings(cameraSettings.copy(captureHapticFeedback = it))
+                        },
+                        modifier = Modifier.testTag("camera_quick_haptic_switch"),
                         colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
                     )
                 }

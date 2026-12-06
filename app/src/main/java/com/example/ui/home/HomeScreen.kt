@@ -283,9 +283,11 @@ fun HomeScreen(
     val interruptedSession by viewModel.interruptedSurveySession.collectAsStateWithLifecycle()
     val isPageLoading by viewModel.isPageLoading.collectAsStateWithLifecycle()
 
+    val activeManagedProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
     var showChainageManagementDialog by remember { mutableStateOf(false) }
     var showNavigateToChainageDialog by remember { mutableStateOf(false) }
     var showExpandedCalibrationMap by remember { mutableStateOf(false) }
+    var showProjectQuickSettings by remember { mutableStateOf(false) }
     var activeChainageNavTarget by remember { mutableStateOf<ActiveChainageNavigationTarget?>(null) }
     val preferredExternalNavAppId by viewModel.preferredExternalNavAppId.collectAsStateWithLifecycle()
     var isScreensaverVisible by remember { mutableStateOf(false) }
@@ -322,6 +324,7 @@ fun HomeScreen(
     val isBlockingScreensaverModal = showChainageManagementDialog ||
         showNavigateToChainageDialog ||
         showExpandedCalibrationMap ||
+        showProjectQuickSettings ||
         availableUpdate != null ||
         showWhatsNewDialog ||
         interruptedSession != null ||
@@ -609,15 +612,60 @@ fun HomeScreen(
                 gpsPulseAlpha = gpsPulseAlpha,
                 satellitesCount = satCount,
                 speedKmh = speedKmh,
-                projectName = projectProfile.highwayId,
-                stretchName = projectProfile.packageSection,
-                onEditProjectStretch = onNavigateToProjects,
+                projectName = activeManagedProject?.projectCode?.ifBlank { activeManagedProject?.name } ?: projectProfile.highwayId,
+                stretchName = activeManagedProject?.location ?: projectProfile.packageSection,
+                onEditProjectStretch = {
+                    if (activeManagedProject != null) {
+                        showProjectQuickSettings = true
+                    } else {
+                        onNavigateToProjects()
+                    }
+                },
                 cardBgColor = cardBgColor,
                 mainTextColor = mainTextColor,
                 subTextColor = subTextColor,
                 isDark = isDark,
                 isCompact = isCompactHeight
             )
+
+            if (showProjectQuickSettings && activeManagedProject != null) {
+                val activeProj = activeManagedProject!!
+                com.example.ui.projects.ProjectQuickSettingsDialog(
+                    project = activeProj,
+                    liveChainageFormatted = matchResult.takeIf { it.chainage != null && !it.isUncertain }?.displayChainage,
+                    isProjectIdAvailable = { candidate ->
+                        viewModel.isProjectIdAvailable(candidate, excludeInternalId = activeProj.id)
+                    },
+                    onAutoSave = { updated, roadSideChanged ->
+                        viewModel.updateProjectQuickSettings(
+                            updated = updated,
+                            roadSideExplicitlyChanged = roadSideChanged,
+                            silent = true
+                        )
+                    },
+                    onUseDefaults = { defaultsApplied ->
+                        viewModel.updateProjectQuickSettings(
+                            updated = defaultsApplied,
+                            roadSideExplicitlyChanged = false,
+                            silent = false,
+                            toastMessage = "Restored global camera defaults"
+                        )
+                    },
+                    onDone = { finalProject ->
+                        viewModel.updateProjectQuickSettings(
+                            updated = finalProject,
+                            roadSideExplicitlyChanged = false,
+                            silent = true
+                        )
+                        showProjectQuickSettings = false
+                    },
+                    onOpenAllProjects = {
+                        showProjectQuickSettings = false
+                        onNavigateToProjects()
+                    },
+                    onDismiss = { showProjectQuickSettings = false }
+                )
+            }
 
             // 2. Dominant Central Chainage Display (Borderless Hero Focus)
             val displayChainageText = when {

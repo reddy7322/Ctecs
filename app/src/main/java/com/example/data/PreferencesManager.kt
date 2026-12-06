@@ -113,11 +113,14 @@ class PreferencesManager(context: Context) {
             }
         }
 
+        val KEY_PROJECT_ID = stringPreferencesKey("project_id")
         val KEY_HIGHWAY_ID = stringPreferencesKey("highway_id")
         val KEY_PACKAGE_SECTION = stringPreferencesKey("package_section")
         val KEY_PROJECT_START_CHAINAGE = stringPreferencesKey("project_start_chainage")
         val KEY_PROJECT_END_CHAINAGE = stringPreferencesKey("project_end_chainage")
         val KEY_WORK_TYPE = stringPreferencesKey("work_type")
+        val KEY_NATURE_OF_WORK = stringPreferencesKey("nature_of_work")
+        val KEY_LANE_CONFIGURATION = stringPreferencesKey("lane_configuration")
         val KEY_ROAD_SIDE = stringPreferencesKey("road_side")
         val KEY_LANE = stringPreferencesKey("lane")
         val KEY_ACTIVITY = stringPreferencesKey("activity")
@@ -243,6 +246,7 @@ class PreferencesManager(context: Context) {
         val KEY_SHOW_HORIZON_LEVEL = booleanPreferencesKey("camera_horizon_level")
         val KEY_PREVIEW_RATIO = stringPreferencesKey("camera_preview_ratio")
         val KEY_CAPTURE_SOUND = booleanPreferencesKey("camera_capture_sound")
+        val KEY_CAPTURE_HAPTIC_FEEDBACK = booleanPreferencesKey("camera_capture_haptic_feedback")
         val KEY_VOLUME_SHUTTER = booleanPreferencesKey("camera_volume_shutter")
         val KEY_FRONT_MIRROR = booleanPreferencesKey("camera_front_mirror")
         val KEY_JPEG_QUALITY = intPreferencesKey("camera_jpeg_quality")
@@ -813,6 +817,7 @@ class PreferencesManager(context: Context) {
             showHorizonLevel = prefs[KEY_SHOW_HORIZON_LEVEL] ?: true,
             previewRatio = PreviewRatio.fromString(prefs[KEY_PREVIEW_RATIO]),
             captureSound = prefs[KEY_CAPTURE_SOUND] ?: true,
+            captureHapticFeedback = prefs[KEY_CAPTURE_HAPTIC_FEEDBACK] ?: true,
             volumeButtonShutter = prefs[KEY_VOLUME_SHUTTER] ?: true,
             frontCameraMirror = prefs[KEY_FRONT_MIRROR] ?: false,
             jpegQuality = prefs[KEY_JPEG_QUALITY] ?: 92,
@@ -891,11 +896,14 @@ class PreferencesManager(context: Context) {
             else -> savedActivity
         }
         return ProjectProfile(
+            projectId = prefs[KEY_PROJECT_ID] ?: "",
             highwayId = prefs[KEY_HIGHWAY_ID] ?: "",
             packageSection = prefs[KEY_PACKAGE_SECTION] ?: "",
             startChainage = prefs[KEY_PROJECT_START_CHAINAGE] ?: "",
             endChainage = prefs[KEY_PROJECT_END_CHAINAGE] ?: "",
             workType = rawWorkType,
+            natureOfWork = prefs[KEY_NATURE_OF_WORK] ?: "",
+            laneConfiguration = prefs[KEY_LANE_CONFIGURATION] ?: "",
             roadSide = RoadSide.fromString(prefs[KEY_ROAD_SIDE]),
             lane = prefs[KEY_LANE] ?: "I/L",
             activity = rawActivity,
@@ -1084,11 +1092,14 @@ class PreferencesManager(context: Context) {
         prefs: MutablePreferences,
         profile: ProjectProfile
     ) {
+        prefs[KEY_PROJECT_ID] = profile.projectId
         prefs[KEY_HIGHWAY_ID] = profile.highwayId
         prefs[KEY_PACKAGE_SECTION] = profile.packageSection
         prefs[KEY_PROJECT_START_CHAINAGE] = profile.startChainage
         prefs[KEY_PROJECT_END_CHAINAGE] = profile.endChainage
         prefs[KEY_WORK_TYPE] = profile.workType
+        prefs[KEY_NATURE_OF_WORK] = profile.natureOfWork
+        prefs[KEY_LANE_CONFIGURATION] = profile.laneConfiguration
         prefs[KEY_ROAD_SIDE] = profile.roadSide.label
         prefs[KEY_LANE] = profile.lane
         prefs[KEY_ACTIVITY] = profile.activity
@@ -1282,6 +1293,7 @@ class PreferencesManager(context: Context) {
         prefs[KEY_SHOW_HORIZON_LEVEL] = settings.showHorizonLevel
         prefs[KEY_PREVIEW_RATIO] = settings.previewRatio.name
         prefs[KEY_CAPTURE_SOUND] = settings.captureSound
+        prefs[KEY_CAPTURE_HAPTIC_FEEDBACK] = settings.captureHapticFeedback
         prefs[KEY_VOLUME_SHUTTER] = settings.volumeButtonShutter
         prefs[KEY_FRONT_MIRROR] = settings.frontCameraMirror
         prefs[KEY_JPEG_QUALITY] = settings.jpegQuality

@@ -63,7 +63,7 @@ enum class SettingsDestination(
         id = "camera_video",
         title = "Camera & Video",
         sectionKey = "camera",
-        searchKeywords = "camera photo video lens zoom ultra-wide shutter sound grid horizon level autofocus touch mirror battery save original exif recording stabilization ois eis audio mic crop auto quality"
+        searchKeywords = "camera photo video lens zoom ultra-wide shutter sound haptic vibration feedback grid horizon level autofocus touch mirror battery save original exif recording stabilization ois eis audio mic crop auto quality"
     ),
     TIMESTAMP_WATERMARK(
         id = "timestamp_watermark",

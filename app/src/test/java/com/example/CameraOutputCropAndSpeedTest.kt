@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.camera.CameraOutputFormatEngine
@@ -414,8 +416,12 @@ class CameraOutputCropAndSpeedTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("settings_category_index")
+            .performScrollToNode(hasTestTag("settings_category_camera_media"))
         composeTestRule.onNodeWithTag("settings_category_camera_media").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_category_index")
+            .performScrollToNode(hasTestTag("settings_item_camera_video"))
         composeTestRule.onNodeWithTag("settings_item_camera_video").performClick()
         composeTestRule.waitForIdle()
 

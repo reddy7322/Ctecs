@@ -314,6 +314,7 @@ data class CameraSettings(
     val showHorizonLevel: Boolean = true,
     val previewRatio: PreviewRatio = PreviewRatio.RATIO_4_3,
     val captureSound: Boolean = true,
+    val captureHapticFeedback: Boolean = true,
     val volumeButtonShutter: Boolean = true,
     val frontCameraMirror: Boolean = false,
 
