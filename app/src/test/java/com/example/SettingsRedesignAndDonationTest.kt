@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.Intent
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
@@ -9,14 +10,15 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.MainViewModel
+import com.example.ui.settings.SettingsCategory
+import com.example.ui.settings.SettingsDestination
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.AmoledCtecsColorTokens
 import com.example.ui.theme.LightCtecsColorTokens
@@ -33,7 +35,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class SettingsRedesignAndDonationTest {
 
     @get:Rule
@@ -50,10 +52,6 @@ class SettingsRedesignAndDonationTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    // =========================================================================
-    // PART A: SETTINGS PAGE REDESIGN, TRUE BLACK DARK MODE & ALWAYS-VISIBLE APP INFO
-    // =========================================================================
-
     @Test
     fun themeTokens_darkModeIsTrueBlackAndLightModeIsCleanWhite() {
         assertEquals(Color(0xFF000000), AmoledCtecsColorTokens.background)
@@ -63,7 +61,16 @@ class SettingsRedesignAndDonationTest {
     }
 
     @Test
-    fun settingsScreen_appInfoIsAlwaysVisibleWithoutDropdownAndThemeSwitchesInstantly() {
+    fun settingsCategories_coverAllUniqueSettingsWithZeroDuplicates() {
+        assertEquals(5, SettingsCategory.entries.size)
+        val mapped = SettingsCategory.entries.flatMap { it.destinations }
+        assertEquals(14, SettingsDestination.entries.size)
+        assertEquals(SettingsDestination.entries.size, mapped.size)
+        assertEquals(SettingsDestination.entries.toSet(), mapped.toSet())
+    }
+
+    @Test
+    fun settingsScreen_simplifiedExpandableCategories_detailNavigation_andThemeSwitch() {
         val vm = MainViewModel(app)
         idleMain()
 
@@ -75,13 +82,22 @@ class SettingsRedesignAndDonationTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Dark & Light minimalist theme buttons exist at top without duplicate dropdown
-        composeRule.onNodeWithTag("settings_appearance_section").assertIsDisplayed()
-        composeRule.onNodeWithTag("theme_mode_dark").assertIsDisplayed()
-        composeRule.onNodeWithTag("theme_mode_light").assertIsDisplayed()
-        composeTestCheckNoDuplicateTitle()
+        // 1. Clean index renders 5 compact categories, no duplicate top-bar restore/preview clutter, items collapsed
+        composeRule.onNodeWithTag("settings_category_index").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore_defaults_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_timestamp_preview_button").assertDoesNotExist()
+        SettingsCategory.entries.forEach { cat ->
+            composeRule.onNodeWithTag("settings_category_${cat.name.lowercase()}").assertIsDisplayed()
+        }
+        composeRule.onNodeWithTag("settings_item_appearance").assertDoesNotExist()
 
-        // Instant theme switch & persistence
+        // 2. Open Display & Widgets -> Appearance -> verify instant AMOLED Dark / Light switching
+        composeRule.onNodeWithTag("settings_category_display_widgets").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_appearance").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_appearance_section").assertIsDisplayed()
         composeRule.onNodeWithTag("theme_mode_light").performClick()
         composeRule.waitUntil(3000L) { vm.themeMode.value == "light" }
         assertEquals("light", vm.themeMode.value)
@@ -90,26 +106,120 @@ class SettingsRedesignAndDonationTest {
         composeRule.waitUntil(3000L) { vm.themeMode.value == "dark" }
         assertEquals("dark", vm.themeMode.value)
 
-        // 2. Existing settings categories are preserved
-        composeRule.onNodeWithText("Project Settings").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Camera, Photo & Video Settings").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Backup & Restore").performScrollTo().assertIsDisplayed()
+        // Return to category list
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_category_index").assertIsDisplayed()
 
-        // 3. App Information is ALWAYS visible without any dropdown/expand click
-        composeRule.onAllNodesWithText("Permissions and App Information").assertCountEquals(0)
-        composeRule.onNodeWithTag("settings_app_info_section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_name").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
+        // 3. Open GPS & Mini-Map -> Mini-Map Overlay -> opens directly without nested collapse header
+        composeRule.onNodeWithTag("settings_category_gps_map").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_mini_map").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("mini_map_settings_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_map_settings_header").assertDoesNotExist()
+
+        // Return to category list and open Backup & System -> App Information
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_category_backup_system").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_app_info").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings_app_info_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_name").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_version").assertIsDisplayed()
         composeRule.onNodeWithTag("app_info_developer_credit")
             .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("Made with ❤️ madhureddyainala")
-
-        // 4. Buy Me a Coffee button is completely removed
         composeRule.onAllNodesWithTag("buy_me_a_coffee_button").assertCountEquals(0)
+
+        // 4. Instant Search filters and opens setting directly
+        composeRule.onNodeWithTag("settings_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_search_input").performTextInput("voice")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_voice_assistant").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_detail_voice_assistant").assertIsDisplayed()
     }
 
-    private fun composeTestCheckNoDuplicateTitle() {
-        composeRule.onAllNodesWithText("Appearance & Theme").assertCountEquals(0)
+    @Test
+    fun appInfo_shareAppButton_opensSinglePopup_dismissesAndLaunchesNativeShareSheet() {
+        val vm = MainViewModel(app)
+        idleMain()
+
+        composeRule.setContent {
+            val mode by vm.themeMode.collectAsStateWithLifecycle()
+            MyApplicationTheme(themeMode = mode) {
+                SettingsScreen(viewModel = vm, onNavigateBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Navigate to Settings -> Backup & System -> App Information
+        composeRule.onNodeWithTag("settings_category_backup_system").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_app_info").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Exactly one Share App button exists and popup does not auto-open
+        composeRule.onAllNodesWithTag("app_info_share_app_btn").assertCountEquals(1)
+        composeRule.onNodeWithTag("app_info_share_app_btn").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("share_app_popup").assertCountEquals(0)
+
+        // Open Share App popup
+        composeRule.onNodeWithTag("app_info_share_app_btn").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onAllNodesWithTag("share_app_popup").assertCountEquals(1)
+        composeRule.onNodeWithTag("share_app_popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("share_app_popup_logo").assertIsDisplayed()
+        composeRule.onNodeWithTag("share_app_popup_title")
+            .assertIsDisplayed()
+            .assertTextContains("Share CTECS with Friends")
+        composeRule.onNodeWithTag("share_app_popup_message")
+            .assertIsDisplayed()
+            .assertTextContains("Share the app with friends and colleagues.")
+        composeRule.onNodeWithTag("share_app_popup_url")
+            .assertIsDisplayed()
+            .assertTextContains("https://ctecs.tvtel.workers.dev/")
+        composeRule.onNodeWithTag("share_app_now_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("share_app_close_btn").assertIsDisplayed()
+
+        // Tapping Close (×) smoothly dismisses popup
+        composeRule.onNodeWithTag("share_app_close_btn").performClick()
+        composeRule.waitUntil(3000L) {
+            composeRule.onAllNodesWithTag("share_app_popup").fetchSemanticsNodes().isEmpty()
+        }
+
+        // Re-open in Light mode and verify Share Now closes popup & launches native Android Share Sheet
+        vm.setThemeMode("light")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_info_share_app_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("share_app_popup").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("share_app_now_btn").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onAllNodesWithTag("share_app_popup").assertCountEquals(0)
+
+        val startedIntent = shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, startedIntent?.action)
+        @Suppress("DEPRECATION")
+        val targetSendIntent = startedIntent?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertEquals(Intent.ACTION_SEND, targetSendIntent?.action)
+        assertEquals("text/plain", targetSendIntent?.type)
+        val sharedText = targetSendIntent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        assertTrue(sharedText.contains("CTECS – Highway Timestamp Camera Pro"))
+        assertTrue(sharedText.contains("Explore and download the official CTECS app:"))
+        assertTrue(sharedText.contains("https://ctecs.tvtel.workers.dev/"))
+        // Existing App Info elements remain intact
+        composeRule.onNodeWithTag("app_info_check_updates_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_reset_defaults_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_developer_credit").assertIsDisplayed()
     }
 }

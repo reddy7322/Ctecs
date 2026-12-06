@@ -6,8 +6,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Image
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -31,15 +37,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BrandingWatermark
@@ -47,17 +56,9 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.LinearScale
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
@@ -69,28 +70,22 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -109,20 +104,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -137,29 +131,18 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.BuildConfig
-import com.example.camera.CameraResolution
-import com.example.camera.CameraResolutionHelper
 import com.example.model.CameraGridMode
 import com.example.model.CameraSettings
-import com.example.model.CaptureTimer
 import com.example.model.CoordinateFormat
-import com.example.model.DefinedProject
 import com.example.model.LogoPosition
 import com.example.model.LogoShape
 import com.example.model.OverlayConfig
 import com.example.model.ProjectProfile
-import com.example.model.RoadSide
-import com.example.model.VideoQualityOption
-import com.example.geo.OfflineSyncStatus
-import com.example.overlay.LogoProvider
 import com.example.ui.MainViewModel
 import com.example.ui.ToastType
-import com.example.ui.map.OfflineMapSyncStatusStrip
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
@@ -175,14 +158,20 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var selectedDestination by remember { mutableStateOf<SettingsDestination?>(null) }
+    var expandedCategories by remember { mutableStateOf(emptySet<SettingsCategory>()) }
+
     BackHandler {
-        onNavigateBack()
+        if (selectedDestination != null) {
+            selectedDestination = null
+        } else {
+            onNavigateBack()
+        }
     }
 
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val coroutineScope = rememberCoroutineScope()
     val currentProject by viewModel.projectProfile.collectAsStateWithLifecycle()
     val currentOverlay by viewModel.overlayConfig.collectAsStateWithLifecycle()
     val currentLocationName by viewModel.currentLocationName.collectAsStateWithLifecycle()
@@ -262,21 +251,7 @@ fun SettingsScreen(
         )
     }
 
-    val allSectionKeys = remember {
-        listOf(
-            "camera", "timestamp", "mini_map", "gps",
-            "logo", "storage", "screensaver",
-            "navigation_notifications", "widgets", "km_stone_alerts",
-            "chainage_voice_assistant", "backup_restore"
-        )
-    }
-
-    // ALL UNIFIED SECTIONS ARE COLLAPSED INITIALLY
-    val expandedSections = remember {
-        mutableStateMapOf<String, Boolean>().apply {
-            allSectionKeys.forEach { put(it, false) }
-        }
-    }
+    // All 5 settings categories start collapsed cleanly; details appear only after opening a setting.
 
     // Photo picker launcher for custom logo
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -395,54 +370,58 @@ fun SettingsScreen(
     ) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.titleMedium.copy(
+            Column(modifier = Modifier.background(c.background)) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = selectedDestination?.title ?: "Settings",
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = primaryAccent
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("settings_screen_title")
                         )
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                if (selectedDestination != null) {
+                                    selectedDestination = null
+                                } else {
+                                    onNavigateBack()
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = c.textPrimary
+                            )
+                        }
+                    },
+                    actions = {
+                        if (selectedDestination == SettingsDestination.TIMESTAMP_WATERMARK) {
+                            IconButton(
+                                onClick = { showTimestampPreviewPopup = true },
+                                modifier = Modifier.testTag("top_timestamp_preview_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.BrandingWatermark,
+                                    contentDescription = "Timestamp Live Preview",
+                                    tint = primaryAccent
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = c.background,
+                        titleContentColor = c.textPrimary
                     )
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.testTag("settings_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { showTimestampPreviewPopup = true },
-                        modifier = Modifier.testTag("top_timestamp_preview_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.BrandingWatermark,
-                            contentDescription = "Smart Timestamp Live Preview",
-                            tint = timestampAccent
-                        )
-                    }
-                    IconButton(
-                        onClick = { showRestoreDialog = true },
-                        modifier = Modifier.testTag("restore_defaults_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Restore,
-                            contentDescription = "Restore Defaults",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.background
                 )
-            )
+                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+            }
         },
         containerColor = c.background,
         modifier = modifier
@@ -450,122 +429,61 @@ fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(c.background)
                 .padding(innerPadding)
                 .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 720.dp)
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = {
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
-                    })
-                }
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            // Instant Search Bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_search_input"),
-                placeholder = { Text("Search settings...", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), fontSize = 13.sp) },
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = "Search", tint = primaryAccent, modifier = Modifier.size(18.dp))
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            val activeDestination = selectedDestination
+            if (activeDestination == null) {
+                SettingsCategoryIndex(
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    expandedCategories = expandedCategories,
+                    onToggleCategory = { category ->
+                        expandedCategories = if (category in expandedCategories) {
+                            expandedCategories - category
+                        } else {
+                            expandedCategories + category
                         }
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = ctecsBorderlessInputColors(
-                    containerColor = c.surface,
-                    accentColor = primaryAccent
-                ),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    imeAction = ImeAction.Search
-                ),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
+                    },
+                    onOpenDestination = { dest ->
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        selectedDestination = dest
+                    },
+                    onSearchDone = {
                         keyboardController?.hide()
                         focusManager.clearFocus()
-                    }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 720.dp)
                 )
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Sleek Dark / Light Theme Selector (always accessible, borderless, instant switch)
-            if (matchesSearch("display appearance theme mode dark light amoled charcoal black system", searchQuery)) {
-                MinimalistThemeSelectorBar(
-                    themeMode = themeMode,
-                    isCurrentlyDark = isDark,
-                    onSelectThemeMode = { mode -> viewModel.setThemeMode(mode) }
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                SmartFadeDivider(color = c.subtleSeparator)
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-
-            // Expand / Collapse All Controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "CATEGORIES",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row {
-                    TextButton(
-                        onClick = {
-                            allSectionKeys.forEach { expandedSections[it] = true }
-                        },
-                        modifier = Modifier.testTag("settings_expand_all_button")
-                    ) {
-                        Text("Expand All", fontSize = 11.sp, color = primaryAccent, fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(
-                        onClick = {
-                            allSectionKeys.forEach { expandedSections[it] = false }
-                        },
-                        modifier = Modifier.testTag("settings_collapse_all_button")
-                    ) {
-                        Text("Collapse All", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Project Settings, Alignments, KMZ/KML, Routes, Calibration, and Project Export/Import
-            // are centralized inside Home -> Project -> Project Dashboard / Project Settings.
-
-            // ====================================================
-            // 2. CAMERA, PHOTO & VIDEO SETTINGS (AUTOMATIC, MINIMALIST & BORDERLESS)
-            // ====================================================
-            if (matchesSearch("camera lens zoom ultra-wide 0.6x shutter sound grid horizon level autofocus touch mirror battery save photo settings original exif video recording stabilization ois eis audio sound mic crop full semi rectangular square auto quality", searchQuery)) {
-                SmartDropdownSection(
-                    title = "Camera, Photo & Video Settings",
-                    subtitle = "Auto Max Quality • Frame: ${currentCameraSettings.cropMode.label} • Grid: ${currentCameraSettings.gridMode.label}",
-                    icon = Icons.Default.CameraAlt,
-                    accentColor = primaryAccent,
-                    sectionKey = "camera",
-                    isExpanded = expandedSections["camera"] ?: false,
-                    onToggleExpand = { expandedSections["camera"] = !(expandedSections["camera"] ?: false) }
+            } else {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalSettingsSectionKey provides activeDestination.sectionKey
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 720.dp)
+                            .background(c.background)
+                            .pointerInput(Unit) {
+                                detectTapGestures(onTap = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                })
+                            }
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("settings_detail_${activeDestination.name.lowercase()}")
+                    ) {
+                        when (activeDestination) {
+                            // ====================================================
+                            // CAMERA & VIDEO
+                            // ====================================================
+                            SettingsDestination.CAMERA_VIDEO -> {
                     // Borderless minimalist automatic quality notice (zero manual output/resolution/quality selectors)
                     Text(
                         text = "Automatic maximum native photo & video quality • Adapts to Portrait & Landscape",
@@ -746,120 +664,18 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(recordAudio = it)) },
                         tag = "switch_record_audio"
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 6. TIMESTAMP (MERGED WITH METADATA & WATERMARK)
-            // ====================================================
-            if (matchesSearch("photo video stamp mini map minimap map inset overlay orientation zoom top view distance smart auto 100m 250m 500m 1km 2km 5km 10km 20km custom distance alignment lhs rhs timestamp date time format precision 24-hour placement pattern metadata watermark font size color opacity shadow background spacing", searchQuery)) {
-                var isFormatDropdownOpen by remember { mutableStateOf(false) }
-                var isPositionDropdownOpen by remember { mutableStateOf(false) }
-                var isFontDropdownOpen by remember { mutableStateOf(false) }
-                var customFormatText by remember(currentOverlay.timestampFormat) { mutableStateOf(currentOverlay.timestampFormat) }
-                var customHexText by remember(currentOverlay.textColorHex) { mutableStateOf(currentOverlay.textColorHex) }
-                var showCustomFormatInput by remember { mutableStateOf(false) }
-
-                SmartDropdownSection(
-                    title = "Photo & Video Stamp",
-                    subtitle = "Mini Map ${if (currentOverlay.showMapInset) "ON" else "OFF"} • ${currentOverlay.timestampFormat} • ${currentOverlay.watermarkPosition} • ${currentOverlay.fontSizeSp.toInt()}sp",
-                    icon = Icons.Default.BrandingWatermark,
-                    accentColor = timestampAccent,
-                    sectionKey = "timestamp",
-                    isExpanded = expandedSections["timestamp"] ?: false,
-                    onToggleExpand = { expandedSections["timestamp"] = !(expandedSections["timestamp"] ?: false) }
-                ) {
-                    // Smart Timestamp Popup Trigger Card (Replaces duplicate inline previews)
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = timestampAccent.copy(alpha = if (isDark) 0.14f else 0.10f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp)
-                            .clickable { showTimestampPreviewPopup = true }
-                            .testTag("open_timestamp_preview_popup")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = timestampAccent.copy(alpha = 0.18f),
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.BrandingWatermark,
-                                            contentDescription = null,
-                                            tint = timestampAccent,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Column {
-                                    Text(
-                                        text = "Smart Timestamp Live Preview",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "${currentOverlay.watermarkPosition} • ${currentOverlay.fontFamily} ${currentOverlay.fontSizeSp.toInt()}sp • Tap for live popup",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = timestampAccent,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
                             }
-                            Button(
-                                onClick = { showTimestampPreviewPopup = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = timestampAccent,
-                                    contentColor = timestampAccentContent
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("Live Preview", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
 
-                    // ----------------------------------------------------
-                    // MINI MAP SETTINGS (PHOTO & VIDEO OVERLAYS)
-                    // ----------------------------------------------------
-                    MiniMapSettingsSection(
-                        savedOverlay = currentOverlay,
-                        liveLocation = locationState.point ?: lastValidLocation,
-                        liveBearing = locationState.bearing,
-                        activeRoute = activeRoute,
-                        currentChainage = liveMatchResult.displayChainage.takeIf { it != "---" } ?: "",
-                        currentSide = liveMatchResult.detectedSide,
-                        accentColor = timestampAccent,
-                        accentContentColor = timestampAccentContent,
-                        isExpanded = expandedSections["mini_map"] ?: false,
-                        onToggleExpand = { expandedSections["mini_map"] = !(expandedSections["mini_map"] ?: false) },
-                        onSaveConfig = { updated -> viewModel.saveOverlayConfig(updated) },
-                        onResetMiniMapDefaults = { viewModel.resetMiniMapDefaults() },
-                        onShowMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) },
-                        viewDistancePreference = miniMapViewDistance,
-                        onUpdateViewDistance = { pref -> viewModel.updateMiniMapViewDistance(pref) }
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SmartFadeDivider()
-                    Spacer(modifier = Modifier.height(8.dp))
+                            // ====================================================
+                            // TIMESTAMP & WATERMARK
+                            // ====================================================
+                            SettingsDestination.TIMESTAMP_WATERMARK -> {
+                                var isFormatDropdownOpen by remember { mutableStateOf(false) }
+                                var isPositionDropdownOpen by remember { mutableStateOf(false) }
+                                var isFontDropdownOpen by remember { mutableStateOf(false) }
+                                var customFormatText by remember(currentOverlay.timestampFormat) { mutableStateOf(currentOverlay.timestampFormat) }
+                                var customHexText by remember(currentOverlay.textColorHex) { mutableStateOf(currentOverlay.textColorHex) }
+                                var showCustomFormatInput by remember { mutableStateOf(false) }
 
                     // ----------------------------------------------------
                     // SUBSECTION 1: DISPLAY & OVERLAY TOGGLES
@@ -2243,24 +2059,12 @@ fun SettingsScreen(
                             Text("Reset Position", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                }
-            }
+                            }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 7. GPS COORDINATE DISPLAY (Global App Preferences)
-            // ====================================================
-            if (matchesSearch("gps location coordinates dms utm decimal precision", searchQuery)) {
-                SmartDropdownSection(
-                    title = "GPS and Location",
-                    subtitle = "${currentCameraSettings.coordinateFormat.label} • ${currentOverlay.coordinatePrecision} Decimals",
-                    icon = Icons.Default.MyLocation,
-                    accentColor = gpsAccent,
-                    sectionKey = "gps",
-                    isExpanded = expandedSections["gps"] ?: false,
-                    onToggleExpand = { expandedSections["gps"] = !(expandedSections["gps"] ?: false) }
-                ) {
+                            // ====================================================
+                            // GPS & COORDINATES
+                            // ====================================================
+                            SettingsDestination.GPS_COORDINATES -> {
                     CompactSwitchRow(
                         title = "Show GPS Coordinates",
                         checked = currentOverlay.showCoordinates,
@@ -2297,29 +2101,37 @@ fun SettingsScreen(
                         onValueChange = { viewModel.saveOverlayConfigSilent(currentOverlay.copy(coordinatePrecision = it.toInt())) },
                         valueText = "${currentOverlay.coordinatePrecision} Decimals"
                     )
-                }
-            }
+                            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                            // ====================================================
+                            // MINI-MAP OVERLAY (Promoted out of nested dropdown)
+                            // ====================================================
+                            SettingsDestination.MINI_MAP -> {
+                                MiniMapSettingsSection(
+                                    savedOverlay = currentOverlay,
+                                    liveLocation = locationState.point ?: lastValidLocation,
+                                    liveBearing = locationState.bearing,
+                                    activeRoute = activeRoute,
+                                    currentChainage = liveMatchResult.displayChainage.takeIf { it != "---" } ?: "",
+                                    currentSide = liveMatchResult.detectedSide,
+                                    accentColor = primaryAccent,
+                                    accentContentColor = primaryAccentContent,
+                                    isExpanded = true,
+                                    onToggleExpand = {},
+                                    onSaveConfig = { updated -> viewModel.saveOverlayConfig(updated) },
+                                    onResetMiniMapDefaults = { viewModel.resetMiniMapDefaults() },
+                                    onShowMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) },
+                                    viewDistancePreference = miniMapViewDistance,
+                                    onUpdateViewDistance = { pref -> viewModel.updateMiniMapViewDistance(pref) },
+                                    showCollapseHeader = false
+                                )
+                            }
 
-            // (Section 9 Metadata and Watermark is merged into Section 6. Timestamp)
-
-
-            // ====================================================
-            // 10. CUSTOM LOGO
-            // ====================================================
-            if (matchesSearch("custom logo size opacity position shape rotation stamp", searchQuery)) {
-                val hasCustomLogo = !currentOverlay.logoUri.isNullOrBlank() && File(currentOverlay.logoUri ?: "").exists()
-
-                SmartDropdownSection(
-                    title = "Custom Logo",
-                    subtitle = if (hasCustomLogo) "Custom Logo Active • ${currentOverlay.logoSizeDp}dp" else "No Logo Uploaded",
-                    icon = Icons.Default.AddPhotoAlternate,
-                    accentColor = primaryAccent,
-                    sectionKey = "logo",
-                    isExpanded = expandedSections["logo"] ?: false,
-                    onToggleExpand = { expandedSections["logo"] = !(expandedSections["logo"] ?: false) }
-                ) {
+                            // ====================================================
+                            // LOGO & PDF BRANDING
+                            // ====================================================
+                            SettingsDestination.LOGO_BRANDING -> {
+                                val hasCustomLogo = !currentOverlay.logoUri.isNullOrBlank() && File(currentOverlay.logoUri ?: "").exists()
                     if (!hasCustomLogo) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -2562,17 +2374,18 @@ fun SettingsScreen(
                                 valueText = "${currentOverlay.logoCornerRadiusDp} dp"
                             )
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-                        SmartFadeDivider()
-                        Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SmartFadeDivider()
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                        Text(
-                            text = "PDF DEFAULT LOGO & SIGNATURE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryAccent
-                        )
+                    Text(
+                        text = "PDF DEFAULT LOGO & SIGNATURE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryAccent
+                    )
 
                         Spacer(modifier = Modifier.height(6.dp))
 
@@ -2783,110 +2596,17 @@ fun SettingsScreen(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 12. STORAGE, FILENAMES AND GALLERY
-            // ====================================================
-            if (matchesSearch("storage filenames gallery prefix folder path dcim movies file name format save format photos videos", searchQuery)) {
-                val currentPresetOption = remember(currentCameraSettings.filenameFormatPreset) {
-                    com.example.model.FilenameFormats.findPreset(currentCameraSettings.filenameFormatPreset)
-                }
-                val dynamicPreview = remember(currentPresetOption, currentProject) {
-                    currentPresetOption.formatDynamicPreview(
-                        project = currentProject.highwayId,
-                        stretch = currentProject.packageSection,
-                        chainage = "189+320",
-                        side = currentProject.roadSide.label,
-                        lane = currentProject.lane,
-                        workType = currentProject.workType,
-                        activity = currentProject.activity
-                    )
-                }
-                var showInlineFormatDropdown by remember { mutableStateOf(false) }
-
-                SmartDropdownSection(
-                    title = "Storage, Filenames and Gallery",
-                    subtitle = "Format: $dynamicPreview",
-                    icon = Icons.Default.Storage,
-                    accentColor = primaryAccent,
-                    sectionKey = "storage",
-                    isExpanded = expandedSections["storage"] ?: false,
-                    onToggleExpand = { expandedSections["storage"] = !(expandedSections["storage"] ?: false) }
-                ) {
-                    // Smart Dynamic Option: File Name Save Format (Photos & Videos)
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .testTag("file_name_format_card"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = c.secondarySurface
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showFileNameFormatDialog = true },
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Info,
-                                        contentDescription = "File name format",
-                                        tint = primaryAccent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "File Name Save Format",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "$dynamicPreview (.jpg / .mp4)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = primaryAccent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { showInlineFormatDropdown = !showInlineFormatDropdown },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "Dropdown format selector",
-                                        tint = primaryAccent
-                                    )
-                                }
                             }
 
-                            // Smart Dropdown Menu for Quick Selection
-                            DropdownMenu(
-                                expanded = showInlineFormatDropdown,
-                                onDismissRequest = { showInlineFormatDropdown = false },
-                                modifier = Modifier.background(c.elevatedSurface)
-                            ) {
-                                com.example.model.FilenameFormats.PRESETS.forEach { opt ->
-                                    val isSel = opt.id.equals(currentCameraSettings.filenameFormatPreset, ignoreCase = true)
-                                    val preview = opt.formatDynamicPreview(
+                            // ====================================================
+                            // STORAGE & FILENAMES
+                            // ====================================================
+                            SettingsDestination.STORAGE_FILENAMES -> {
+                                val currentPresetOption = remember(currentCameraSettings.filenameFormatPreset) {
+                                    com.example.model.FilenameFormats.findPreset(currentCameraSettings.filenameFormatPreset)
+                                }
+                                val dynamicPreview = remember(currentPresetOption, currentProject) {
+                                    currentPresetOption.formatDynamicPreview(
                                         project = currentProject.highwayId,
                                         stretch = currentProject.packageSection,
                                         chainage = "189+320",
@@ -2895,41 +2615,48 @@ fun SettingsScreen(
                                         workType = currentProject.workType,
                                         activity = currentProject.activity
                                     )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = preview,
-                                                    color = if (isSel) primaryAccent else MaterialTheme.colorScheme.onSurface,
-                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                                    fontSize = 13.sp,
-                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                                )
-                                                RadioButton(
-                                                    selected = isSel,
-                                                    onClick = {
-                                                        viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(filenameFormatPreset = opt.id))
-                                                        showInlineFormatDropdown = false
-                                                    },
-                                                    colors = RadioButtonDefaults.colors(
-                                                        selectedColor = primaryAccent
-                                                    )
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(filenameFormatPreset = opt.id))
-                                            showInlineFormatDropdown = false
-                                        }
-                                    )
                                 }
-                            }
-                        }
-                    }
+
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showFileNameFormatDialog = true }
+                                        .testTag("file_name_format_card"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = c.secondarySurface
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "File Name Save Format",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.textPrimary
+                                            )
+                                            Text(
+                                                text = "$dynamicPreview (.jpg / .mp4)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = primaryAccent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Choose file name format",
+                                            tint = c.textSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
 
                     OutlinedTextField(
                         value = customFilenamePrefixInput,
@@ -2978,282 +2705,159 @@ fun SettingsScreen(
                             }
                         )
                     )
-                }
-            }
+                            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                            // ====================================================
+                            // APPEARANCE
+                            // ====================================================
+                            SettingsDestination.APPEARANCE -> {
+                                MinimalistThemeSelectorBar(
+                                    themeMode = themeMode,
+                                    isCurrentlyDark = isDark,
+                                    onSelectThemeMode = { mode -> viewModel.setThemeMode(mode) }
+                                )
+                            }
 
-            // ====================================================
-            // 13b. SCREENSAVER
-            // ====================================================
-            if (matchesSearch("screensaver hud mirror portrait landscape speedometer chainage direction mini map amoled always on display aod burn-in dim", searchQuery)) {
-                val screensaverSummary = buildString {
-                    append(if (screensaverSettings.masterEnabled) "ON" else "OFF")
-                    append(" • ")
-                    append(screensaverSettings.displayMode.label)
-                    if (screensaverSettings.aodEnabled) append(" • AOD")
-                    append(" • ")
-                    append("${screensaverSettings.inactivityTimeoutSeconds}s")
-                }
-                SmartDropdownSection(
-                    title = "Screensaver",
-                    subtitle = screensaverSummary,
-                    icon = Icons.Default.Bedtime,
-                    accentColor = primaryAccent,
-                    sectionKey = "screensaver",
-                    isExpanded = expandedSections["screensaver"] ?: false,
-                    onToggleExpand = { expandedSections["screensaver"] = !(expandedSections["screensaver"] ?: false) }
-                ) {
-                    ScreensaverSettingsSectionContent(
-                        settings = screensaverSettings,
-                        matchResult = liveMatchResult,
-                        locationState = locationState,
-                        activeRoute = activeRoute,
-                        projectProfile = currentProject,
-                        compassHeading = compassState.azimuthDegrees,
-                        currentLocationName = currentLocationName,
-                        mapThemePreference = mapThemePreference,
-                        mapTypePreference = mapTypePreference,
-                        accentColor = primaryAccent,
-                        secondaryColor = secondaryAccent,
-                        onUpdateSettings = { transform -> viewModel.updateScreensaverSettings(transform) },
-                        onSelectDisplayMode = { mode -> viewModel.setScreensaverDisplayMode(mode) },
-                        onToggleMirror = { enabled -> viewModel.setScreensaverMirrorEnabled(enabled) },
-                        onHudBrightnessChange = { brightness -> viewModel.setScreensaverHudBrightness(brightness) },
-                        onMiniMapOrientationChange = { orientation -> viewModel.setHomeMiniMapOrientation(orientation) },
-                        onMiniMapZoomIn = { viewModel.zoomInHomeMiniMap() },
-                        onMiniMapZoomOut = { viewModel.zoomOutHomeMiniMap() },
-                        onMiniMapRecenter = { viewModel.recenterHomeMiniMap() },
-                        onMiniMapStyleChange = { style -> viewModel.setHomeMiniMapStyle(style) },
-                        onResetDefaults = { viewModel.resetScreensaverSettings() }
-                    )
-                }
-            }
+                            // ====================================================
+                            // SCREENSAVER & HUD
+                            // ====================================================
+                            SettingsDestination.SCREENSAVER -> {
+                                ScreensaverSettingsSectionContent(
+                                    settings = screensaverSettings,
+                                    matchResult = liveMatchResult,
+                                    locationState = locationState,
+                                    activeRoute = activeRoute,
+                                    projectProfile = currentProject,
+                                    compassHeading = compassState.azimuthDegrees,
+                                    currentLocationName = currentLocationName,
+                                    mapThemePreference = mapThemePreference,
+                                    mapTypePreference = mapTypePreference,
+                                    accentColor = primaryAccent,
+                                    secondaryColor = secondaryAccent,
+                                    onUpdateSettings = { transform -> viewModel.updateScreensaverSettings(transform) },
+                                    onSelectDisplayMode = { mode -> viewModel.setScreensaverDisplayMode(mode) },
+                                    onToggleMirror = { enabled -> viewModel.setScreensaverMirrorEnabled(enabled) },
+                                    onHudBrightnessChange = { brightness -> viewModel.setScreensaverHudBrightness(brightness) },
+                                    onMiniMapOrientationChange = { orientation -> viewModel.setHomeMiniMapOrientation(orientation) },
+                                    onMiniMapZoomIn = { viewModel.zoomInHomeMiniMap() },
+                                    onMiniMapZoomOut = { viewModel.zoomOutHomeMiniMap() },
+                                    onMiniMapRecenter = { viewModel.recenterHomeMiniMap() },
+                                    onMiniMapStyleChange = { style -> viewModel.setHomeMiniMapStyle(style) },
+                                    onResetDefaults = { viewModel.resetScreensaverSettings() }
+                                )
+                            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                            // ====================================================
+                            // NAVIGATION NOTIFICATIONS
+                            // ====================================================
+                            SettingsDestination.NAVIGATION_NOTIFICATIONS -> {
+                                NavigationNotificationSettingsSectionContent(
+                                    notifSettings = navNotificationSettings,
+                                    matchResult = liveMatchResult,
+                                    locationState = locationState,
+                                    activeRoute = activeRoute,
+                                    projectProfile = currentProject,
+                                    currentLocationName = currentLocationName,
+                                    accentColor = primaryAccent,
+                                    onToggleNotificationEnabled = { enabled ->
+                                        viewModel.setNavigationNotificationEnabled(enabled)
+                                    },
+                                    onUpdateNotifSettings = { transform ->
+                                        viewModel.updateNavigationNotificationSettings(transform)
+                                    },
+                                    onResetDefaults = {
+                                        viewModel.resetNavigationNotificationSettings()
+                                    }
+                                )
+                            }
 
-            // ====================================================
-            // 13c. NAVIGATION NOTIFICATIONS (STATUS BAR / NOW BAR / LOCK SCREEN)
-            // ====================================================
-            if (matchesSearch("navigation notifications lock screen status bar now bar live update chainage speed location", searchQuery)) {
-                val navNotifActive = navNotificationSettings.enabled
-                val navNotifSummary = if (navNotifActive) {
-                    buildString {
-                        append("ON")
-                        if (navNotificationSettings.liveNotificationEnabled) append(" • Live Chip")
-                        if (navNotificationSettings.showOnLockScreen) append(" • Lock Screen")
-                    }
-                } else {
-                    "OFF • Status bar & lock-screen updates"
-                }
-                SmartDropdownSection(
-                    title = "Navigation Notifications",
-                    subtitle = navNotifSummary,
-                    icon = Icons.Default.NotificationsActive,
-                    accentColor = primaryAccent,
-                    sectionKey = "navigation_notifications",
-                    isExpanded = expandedSections["navigation_notifications"] ?: false,
-                    onToggleExpand = {
-                        expandedSections["navigation_notifications"] = !(expandedSections["navigation_notifications"] ?: false)
-                    }
-                ) {
-                    NavigationNotificationSettingsSectionContent(
-                        notifSettings = navNotificationSettings,
-                        matchResult = liveMatchResult,
-                        locationState = locationState,
-                        activeRoute = activeRoute,
-                        projectProfile = currentProject,
-                        currentLocationName = currentLocationName,
-                        accentColor = primaryAccent,
-                        onToggleNotificationEnabled = { enabled ->
-                            viewModel.setNavigationNotificationEnabled(enabled)
-                        },
-                        onUpdateNotifSettings = { transform ->
-                            viewModel.updateNavigationNotificationSettings(transform)
-                        },
-                        onResetDefaults = {
-                            viewModel.resetNavigationNotificationSettings()
+                            // ====================================================
+                            // HOME WIDGETS
+                            // ====================================================
+                            SettingsDestination.WIDGETS -> {
+                                WidgetSettingsSectionContent(
+                                    widgetSettings = widgetSettings,
+                                    matchResult = liveMatchResult,
+                                    locationState = locationState,
+                                    activeRoute = activeRoute,
+                                    projectProfile = currentProject,
+                                    currentLocationName = currentLocationName,
+                                    compassHeading = compassState.azimuthDegrees,
+                                    isTrackingActive = navNotificationSettings.enabled,
+                                    accentColor = primaryAccent,
+                                    onUpdateSettings = { transform -> viewModel.updateWidgetSettings(transform) },
+                                    onUpdateInstanceConfig = { cfg -> viewModel.updateWidgetInstanceConfig(cfg) },
+                                    onRemoveInstanceOverride = { id -> viewModel.removeWidgetInstanceOverride(id) },
+                                    onRefreshWidgetsNow = { viewModel.refreshHomeScreenWidgetsNow() },
+                                    onResetDefaults = { viewModel.resetWidgetSettings() }
+                                )
+                            }
+
+                            // ====================================================
+                            // KM STONE ALERTS
+                            // ====================================================
+                            SettingsDestination.KM_STONE_ALERTS -> {
+                                val isKmStoneServiceRunning by viewModel.isKmStoneServiceRunning.collectAsStateWithLifecycle()
+                                val kmStoneServiceStatusNote by viewModel.kmStoneServiceStatusNote.collectAsStateWithLifecycle()
+                                KmStoneAlertSettingsSectionContent(
+                                    settings = kmStoneAlertSettings,
+                                    accentColor = primaryAccent,
+                                    isMonitoringServiceRunning = isKmStoneServiceRunning,
+                                    serviceStatusNote = kmStoneServiceStatusNote,
+                                    hasActiveRoute = activeRoute != null,
+                                    onUpdateSettings = { transform -> viewModel.updateKmStoneAlertSettings(transform) },
+                                    onResetDefaults = { viewModel.resetKmStoneAlertSettings() },
+                                    onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
+                                )
+                            }
+
+                            // ====================================================
+                            // CHAINAGE VOICE ASSISTANT
+                            // ====================================================
+                            SettingsDestination.VOICE_ASSISTANT -> {
+                                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
+                                ChainageVoiceAssistantSettingsSectionContent(
+                                    settings = voiceAssistantSettings,
+                                    accentColor = primaryAccent,
+                                    onUpdateSettings = { transform -> viewModel.updateChainageVoiceAssistantSettings(transform) },
+                                    onResetDefaults = { viewModel.resetChainageVoiceAssistantSettings() },
+                                    onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
+                                )
+                            }
+
+                            // ====================================================
+                            // BACKUP & RESTORE
+                            // ====================================================
+                            SettingsDestination.BACKUP_RESTORE -> {
+                                LaunchedEffect(Unit) {
+                                    viewModel.refreshBackupHistory()
+                                }
+                                BackupRestoreContent(
+                                    viewModel = viewModel,
+                                    accentColor = primaryAccent,
+                                    accentContentColor = primaryAccentContent
+                                )
+                            }
+
+                            // ====================================================
+                            // APP INFORMATION
+                            // ====================================================
+                            SettingsDestination.APP_INFO -> {
+                                AlwaysVisibleAppInfoSection(
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    availableUpdate = availableUpdate,
+                                    isDownloadingUpdate = isDownloadingUpdate,
+                                    updateDownloadProgress = updateDownloadProgress,
+                                    onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
+                                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                                    onRequestResetDefaults = { showRestoreDialog = true }
+                                )
+                            }
                         }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 13d. WIDGETS (NATIVE ANDROID HOME-SCREEN WIDGETS)
-            // ====================================================
-            if (matchesSearch("widgets home screen compact navigation mini map dashboard flat theme accent chainage speed", searchQuery)) {
-                val widgetSummary = buildString {
-                    append(widgetSettings.themeMode.label)
-                    append(" • ")
-                    append(widgetSettings.backgroundStyle.label)
-                    append(" • ")
-                    append(widgetSettings.accentColor.label)
-                }
-                SmartDropdownSection(
-                    title = "Widgets",
-                    subtitle = widgetSummary,
-                    icon = Icons.Default.Widgets,
-                    accentColor = primaryAccent,
-                    sectionKey = "widgets",
-                    isExpanded = expandedSections["widgets"] ?: false,
-                    onToggleExpand = {
-                        expandedSections["widgets"] = !(expandedSections["widgets"] ?: false)
-                    }
-                ) {
-                    WidgetSettingsSectionContent(
-                        widgetSettings = widgetSettings,
-                        matchResult = liveMatchResult,
-                        locationState = locationState,
-                        activeRoute = activeRoute,
-                        projectProfile = currentProject,
-                        currentLocationName = currentLocationName,
-                        compassHeading = compassState.azimuthDegrees,
-                        isTrackingActive = navNotificationSettings.enabled,
-                        accentColor = primaryAccent,
-                        onUpdateSettings = { transform -> viewModel.updateWidgetSettings(transform) },
-                        onUpdateInstanceConfig = { cfg -> viewModel.updateWidgetInstanceConfig(cfg) },
-                        onRemoveInstanceOverride = { id -> viewModel.removeWidgetInstanceOverride(id) },
-                        onRefreshWidgetsNow = { viewModel.refreshHomeScreenWidgetsNow() },
-                        onResetDefaults = { viewModel.resetWidgetSettings() }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 13e. NAVIGATION ALERTS -> KM STONE MONITORING
-            // ====================================================
-            if (matchesSearch("navigation alerts km stone monitoring arrival foreground service background persistent notification lock screen haptic vibration sound beep chime advance warning proximity threshold voice announcement tts speech language speed style custom distance intervals", searchQuery)) {
-                val isKmStoneServiceRunning by viewModel.isKmStoneServiceRunning.collectAsStateWithLifecycle()
-                val kmStoneServiceStatusNote by viewModel.kmStoneServiceStatusNote.collectAsStateWithLifecycle()
-                val kmAlertSummary = buildString {
-                    append(if (kmStoneAlertSettings.enabled) "ON" else "OFF")
-                    if (isKmStoneServiceRunning) append(" • Service Running")
-                    append(" • ±${kmStoneAlertSettings.proximityThresholdMetres}m")
-                    if (kmStoneAlertSettings.voiceAnnouncementEnabled) append(" • Voice (${kmStoneAlertSettings.voiceStyle.label})")
-                    if (kmStoneAlertSettings.vibrationEnabled) append(" • ${kmStoneAlertSettings.vibrationPattern.label}")
-                    if (kmStoneAlertSettings.soundEnabled) append(" • ${kmStoneAlertSettings.soundOption.label}")
-                }
-                SmartDropdownSection(
-                    title = "Navigation Alerts • KM Stone Monitoring",
-                    subtitle = kmAlertSummary,
-                    icon = Icons.Default.Vibration,
-                    accentColor = primaryAccent,
-                    sectionKey = "km_stone_alerts",
-                    isExpanded = expandedSections["km_stone_alerts"] ?: false,
-                    onToggleExpand = {
-                        expandedSections["km_stone_alerts"] = !(expandedSections["km_stone_alerts"] ?: false)
-                    }
-                ) {
-                    KmStoneAlertSettingsSectionContent(
-                        settings = kmStoneAlertSettings,
-                        accentColor = primaryAccent,
-                        isMonitoringServiceRunning = isKmStoneServiceRunning,
-                        serviceStatusNote = kmStoneServiceStatusNote,
-                        hasActiveRoute = activeRoute != null,
-                        onUpdateSettings = { transform -> viewModel.updateKmStoneAlertSettings(transform) },
-                        onResetDefaults = { viewModel.resetKmStoneAlertSettings() },
-                        onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // ====================================================
-            // 13f. NAVIGATION -> CHAINAGE VOICE ASSISTANT
-            // ====================================================
-            if (matchesSearch("navigation chainage voice assistant speech recognition microphone search tts language english hindi telugu speed volume confirmation auto listen", searchQuery)) {
-                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
-                val voiceAssistantSummary = buildString {
-                    append(if (voiceAssistantSettings.voiceAssistantEnabled) "ON" else "OFF")
-                    append(" • ${voiceAssistantSettings.voiceLanguage.label}")
-                    if (voiceAssistantSettings.voiceOutputEnabled) {
-                        append(" • ${voiceAssistantSettings.speechSpeed.label}")
-                    }
-                    if (voiceAssistantSettings.voiceConfirmationBeforeNav) {
-                        append(" • Confirm")
+                        Spacer(modifier = Modifier.height(64.dp))
                     }
                 }
-                SmartDropdownSection(
-                    title = "Navigation • Chainage Voice Assistant",
-                    subtitle = voiceAssistantSummary,
-                    icon = Icons.Default.Mic,
-                    accentColor = primaryAccent,
-                    sectionKey = "chainage_voice_assistant",
-                    isExpanded = expandedSections["chainage_voice_assistant"] ?: false,
-                    onToggleExpand = {
-                        expandedSections["chainage_voice_assistant"] = !(expandedSections["chainage_voice_assistant"] ?: false)
-                    }
-                ) {
-                    ChainageVoiceAssistantSettingsSectionContent(
-                        settings = voiceAssistantSettings,
-                        accentColor = primaryAccent,
-                        onUpdateSettings = { transform -> viewModel.updateChainageVoiceAssistantSettings(transform) },
-                        onResetDefaults = { viewModel.resetChainageVoiceAssistantSettings() },
-                        onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
-                    )
-                }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Weather settings live exclusively inside the contextual animated Settings popup on the Weather Page.
-
-            // ====================================================
-            // BACKUP & RESTORE
-            // ====================================================
-            if (matchesSearch("backup restore export import zip transfer settings history calibration", searchQuery)) {
-                val backupHistoryCount by viewModel.backupHistory.collectAsStateWithLifecycle()
-                LaunchedEffect(Unit) {
-                    viewModel.refreshBackupHistory()
-                }
-                SmartDropdownSection(
-                    title = "Backup & Restore",
-                    subtitle = if (backupHistoryCount.isNotEmpty()) {
-                        "${backupHistoryCount.size} backup(s) • Export & restore all CTECS settings"
-                    } else {
-                        "Export, validate & restore all settings across devices"
-                    },
-                    icon = Icons.Default.Backup,
-                    accentColor = primaryAccent,
-                    sectionKey = "backup_restore",
-                    isExpanded = expandedSections["backup_restore"] ?: false,
-                    onToggleExpand = { expandedSections["backup_restore"] = !(expandedSections["backup_restore"] ?: false) }
-                ) {
-                    BackupRestoreContent(
-                        viewModel = viewModel,
-                        accentColor = primaryAccent,
-                        accentContentColor = primaryAccentContent
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            SmartFadeDivider(color = c.subtleSeparator)
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // ====================================================
-            // 14. ALWAYS-VISIBLE APP INFORMATION
-            // (NO dropdown, NO expand/collapse, permanently visible)
-            // ====================================================
-            if (matchesSearch("permissions app information version build update restore default developer madhureddyainala", searchQuery)) {
-                AlwaysVisibleAppInfoSection(
-                    isCheckingUpdate = isCheckingUpdate,
-                    availableUpdate = availableUpdate,
-                    isDownloadingUpdate = isDownloadingUpdate,
-                    updateDownloadProgress = updateDownloadProgress,
-                    onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
-                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                    onRequestResetDefaults = { showRestoreDialog = true }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(72.dp))
-        }
         }
     }
     }
@@ -3345,85 +2949,7 @@ fun SettingsScreen(
     }
 }
 
-/**
- * Clean, scrollable modal selection dialog for Photo or Video resolutions matching reference screenshot.
- */
-@Composable
-private fun ResolutionSelectionDialog(
-    title: String,
-    resolutions: List<CameraResolution>,
-    currentSelection: String,
-    onSelect: (CameraResolution) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val dialogColors = com.example.ui.theme.rememberDialogColors()
-    val accentColor = CtecsTheme.colors.accent
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = dialogColors.shape,
-        containerColor = dialogColors.containerColor,
-        tonalElevation = 0.dp,
-        title = {
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor
-                    )
-                )
-                Text(
-                    text = "${resolutions.size} supported hardware outputs detected",
-                    style = MaterialTheme.typography.labelSmall.copy(color = dialogColors.textSecondaryColor)
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                resolutions.forEach { res ->
-                    val isSelected = currentSelection.equals(res.label, ignoreCase = true) ||
-                            currentSelection.contains(res.key)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelect(res) }
-                            .padding(vertical = 10.dp, horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = res.displayTitle,
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.Black else FontWeight.Normal,
-                            color = if (isSelected) accentColor else dialogColors.textColor
-                        )
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = { onSelect(res) },
-                            colors = RadioButtonDefaults.colors(
-                                selectedColor = accentColor,
-                                unselectedColor = dialogColors.textSecondaryColor
-                            )
-                        )
-                    }
-                    SmartFadeDivider()
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = dialogColors.textColor, fontWeight = FontWeight.Bold)
-            }
-        }
-    )
-}
 
 /**
  * Clean, scrollable modal selection dialog for File Name Formats matching reference screenshot.
@@ -3688,99 +3214,250 @@ private fun SignatureDrawPadDialog(
 }
 
 @Composable
-private fun SmartDropdownSection(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    accentColor: Color,
-    isExpanded: Boolean,
-    onToggleExpand: () -> Unit,
-    sectionKey: String = "",
-    content: @Composable () -> Unit
+private fun SettingsCategoryIndex(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    expandedCategories: Set<SettingsCategory>,
+    onToggleCategory: (SettingsCategory) -> Unit,
+    onOpenDestination: (SettingsDestination) -> Unit,
+    onSearchDone: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalSettingsSectionKey provides sectionKey.takeIf { it.isNotBlank() }
+    val trimmedQuery = searchQuery.trim()
+    val filteredDestinations = remember(trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            emptyList()
+        } else {
+            SettingsDestination.entries.filter { dest ->
+                matchesSearch("${dest.title} ${dest.searchKeywords}", trimmedQuery)
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .background(c.background)
+            .testTag("settings_category_index"),
+        contentPadding = PaddingValues(bottom = 72.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = c.surface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize(tween(220))
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clickable { onToggleExpand() }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = accentColor.copy(alpha = 0.14f),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.textPrimary
+        item(key = "settings_search") {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("settings_search_input"),
+                placeholder = {
+                    Text(
+                        text = "Search settings",
+                        color = c.textMuted,
+                        fontSize = 13.5.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = c.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear search",
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(16.dp)
                             )
-                            if (subtitle.isNotBlank()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ctecsBorderlessInputColors(
+                    containerColor = c.surface,
+                    accentColor = c.accent
+                ),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearchDone() })
+            )
+            HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+        }
+
+        if (trimmedQuery.isNotEmpty()) {
+            if (filteredDestinations.isEmpty()) {
+                item(key = "search_empty") {
+                    Text(
+                        text = "No matching settings",
+                        fontSize = 13.5.sp,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp)
+                    )
+                }
+            } else {
+                items(filteredDestinations, key = { it.name }) { destination ->
+                    SettingsDestinationRow(
+                        destination = destination,
+                        indented = false,
+                        onClick = { onOpenDestination(destination) }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+                }
+            }
+        } else {
+            items(SettingsCategory.entries, key = { it.name }) { category ->
+                val isExpanded = category in expandedCategories
+                val arrowRotation by animateFloatAsState(
+                    targetValue = if (isExpanded) 180f else 0f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    label = "settings_category_arrow_${category.id}"
+                )
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .background(c.background)
+                            .clickable { onToggleCategory(category) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("settings_category_${category.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = settingsCategoryIcon(category),
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = category.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (isExpanded) "Collapse ${category.title}" else "Expand ${category.title}",
+                            tint = c.textSecondary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(arrowRotation)
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(150))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(c.background)
+                        ) {
+                            category.destinations.forEach { destination ->
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = c.subtleSeparator,
+                                    modifier = Modifier.padding(start = 48.dp, end = 16.dp)
+                                )
+                                SettingsDestinationRow(
+                                    destination = destination,
+                                    indented = true,
+                                    onClick = { onOpenDestination(destination) }
                                 )
                             }
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (sectionKey.isNotBlank()) {
-                            SectionSettingSaveBadge(sectionKey = sectionKey)
-                        }
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (isExpanded) "Collapse" else "Expand",
-                            tint = if (isExpanded) accentColor else c.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
 
-                AnimatedVisibility(visible = isExpanded) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
-                    ) {
-                        SmartFadeDivider(modifier = Modifier.padding(bottom = 10.dp))
-                        content()
-                    }
+                    HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
                 }
             }
         }
     }
 }
+
+@Composable
+private fun SettingsDestinationRow(
+    destination: SettingsDestination,
+    indented: Boolean,
+    onClick: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .clickable(onClick = onClick)
+            .padding(
+                start = if (indented) 48.dp else 16.dp,
+                end = 16.dp,
+                top = 10.dp,
+                bottom = 10.dp
+            )
+            .testTag("settings_item_${destination.name.lowercase()}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = settingsDestinationIcon(destination),
+            contentDescription = null,
+            tint = c.accent,
+            modifier = Modifier.size(17.dp)
+        )
+        Text(
+            text = destination.title,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = c.textMuted,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+private fun settingsCategoryIcon(category: SettingsCategory): androidx.compose.ui.graphics.vector.ImageVector =
+    when (category) {
+        SettingsCategory.CAMERA_MEDIA -> Icons.Default.CameraAlt
+        SettingsCategory.GPS_MAP -> Icons.Default.MyLocation
+        SettingsCategory.NAVIGATION_VOICE -> Icons.Default.NotificationsActive
+        SettingsCategory.DISPLAY_WIDGETS -> Icons.Default.Palette
+        SettingsCategory.BACKUP_SYSTEM -> Icons.Default.Backup
+    }
+
+private fun settingsDestinationIcon(destination: SettingsDestination): androidx.compose.ui.graphics.vector.ImageVector =
+    when (destination) {
+        SettingsDestination.CAMERA_VIDEO -> Icons.Default.PhotoCamera
+        SettingsDestination.TIMESTAMP_WATERMARK -> Icons.Default.BrandingWatermark
+        SettingsDestination.LOGO_BRANDING -> Icons.Default.AddPhotoAlternate
+        SettingsDestination.STORAGE_FILENAMES -> Icons.Default.Storage
+        SettingsDestination.GPS_COORDINATES -> Icons.Default.MyLocation
+        SettingsDestination.MINI_MAP -> Icons.Default.Map
+        SettingsDestination.NAVIGATION_NOTIFICATIONS -> Icons.Default.NotificationsActive
+        SettingsDestination.KM_STONE_ALERTS -> Icons.Default.Vibration
+        SettingsDestination.VOICE_ASSISTANT -> Icons.Default.Mic
+        SettingsDestination.APPEARANCE -> Icons.Default.Palette
+        SettingsDestination.SCREENSAVER -> Icons.Default.Bedtime
+        SettingsDestination.WIDGETS -> Icons.Default.Widgets
+        SettingsDestination.BACKUP_RESTORE -> Icons.Default.Backup
+        SettingsDestination.APP_INFO -> Icons.Default.Info
+    }
 
 @Composable
 private fun CompactSwitchRow(

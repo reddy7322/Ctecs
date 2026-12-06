@@ -414,7 +414,9 @@ class CameraOutputCropAndSpeedTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Camera, Photo & Video Settings").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_category_camera_media").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_item_camera_video").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("settings_auto_output_status").performScrollTo().assertIsDisplayed()

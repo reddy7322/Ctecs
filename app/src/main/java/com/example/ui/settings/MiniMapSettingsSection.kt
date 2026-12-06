@@ -101,7 +101,8 @@ fun MiniMapSettingsSection(
     onResetMiniMapDefaults: () -> Unit,
     onShowMessage: (String) -> Unit,
     viewDistancePreference: MiniMapViewDistancePreference = MiniMapViewDistancePreference(),
-    onUpdateViewDistance: (MiniMapViewDistancePreference) -> Unit = {}
+    onUpdateViewDistance: (MiniMapViewDistancePreference) -> Unit = {},
+    showCollapseHeader: Boolean = true
 ) {
     var draftOverlay by remember { mutableStateOf(savedOverlay) }
     var editingVideoMode by remember { mutableStateOf(false) }
@@ -129,78 +130,86 @@ fun MiniMapSettingsSection(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = CtecsTheme.colors.secondarySurface,
+        shape = RoundedCornerShape(if (showCollapseHeader) 14.dp else 0.dp),
+        color = if (showCollapseHeader) CtecsTheme.colors.secondarySurface else CtecsTheme.colors.background,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("mini_map_settings_section")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Expandable Header Row: Photo & Video Stamp -> Mini Map Settings
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clickable { onToggleExpand() }
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .testTag("mini_map_settings_header"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (showCollapseHeader) {
+                // Expandable Header Row: Photo & Video Stamp -> Mini Map Settings
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { onToggleExpand() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("mini_map_settings_header"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = accentColor.copy(alpha = 0.14f),
-                        modifier = Modifier.size(30.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Map,
-                                contentDescription = "Mini Map Settings",
-                                tint = accentColor,
-                                modifier = Modifier.size(16.dp)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = accentColor.copy(alpha = 0.14f),
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Map,
+                                    contentDescription = "Mini Map Settings",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Mini Map Settings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val modeLabel = if (draftOverlay.showMapInset) {
+                                "View: ${viewDistancePreference.summaryLabel()} • Photo: ${if (draftOverlay.photoMiniMap.enabled) draftOverlay.photoMiniMap.sizePreset.label else "OFF"}"
+                            } else {
+                                "View: ${viewDistancePreference.summaryLabel()} • Overlay Disabled"
+                            }
+                            Text(
+                                text = if (hasUnsavedChanges) "$modeLabel • Unsaved changes" else modeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasUnsavedChanges) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    Column {
-                        Text(
-                            text = "Mini Map Settings",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val modeLabel = if (draftOverlay.showMapInset) {
-                            "View: ${viewDistancePreference.summaryLabel()} • Photo: ${if (draftOverlay.photoMiniMap.enabled) draftOverlay.photoMiniMap.sizePreset.label else "OFF"}"
-                        } else {
-                            "View: ${viewDistancePreference.summaryLabel()} • Overlay Disabled"
-                        }
-                        Text(
-                            text = if (hasUnsavedChanges) "$modeLabel • Unsaved changes" else modeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (hasUnsavedChanges) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (isExpanded) "Collapse" else "Expand",
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-                Icon(
-                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (isExpanded) "Collapse" else "Expand",
-                    tint = accentColor,
-                    modifier = Modifier.size(20.dp)
-                )
             }
 
-            AnimatedVisibility(visible = isExpanded) {
+            AnimatedVisibility(visible = !showCollapseHeader || isExpanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        .padding(
+                            start = if (showCollapseHeader) 12.dp else 0.dp,
+                            end = if (showCollapseHeader) 12.dp else 0.dp,
+                            bottom = 12.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SmartFadeDivider()
+                    if (showCollapseHeader) {
+                        SmartFadeDivider()
+                    }
 
                     // A. ENABLE / DISABLE
                     MiniMapGroupTitle("A. ENABLE / DISABLE", accentColor)

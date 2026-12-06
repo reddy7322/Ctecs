@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.os.Looper
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import android.media.ExifInterface
 import androidx.compose.material3.MaterialTheme
 import androidx.test.core.app.ApplicationProvider
@@ -54,7 +56,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class CameraUltraWideAndSettingsAuditTest {
 
     @get:Rule
@@ -409,8 +411,10 @@ class CameraUltraWideAndSettingsAuditTest {
         }
         composeTestRule.waitForIdle()
 
-        // Expand Camera, Photo & Video section
-        composeTestRule.onNodeWithText("Camera, Photo & Video Settings").performScrollTo().performClick()
+        // Expand Camera & Media -> open Camera & Video
+        composeTestRule.onNodeWithTag("settings_category_camera_media").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_item_camera_video").performClick()
         composeTestRule.waitForIdle()
 
         // Verify simplified automatic borderless camera settings exist and manual output/resolution/quality controls are removed
@@ -428,22 +432,18 @@ class CameraUltraWideAndSettingsAuditTest {
         composeTestRule.onAllNodesWithTag("video_quality_preset_balanced").assertCountEquals(0)
         composeTestRule.onAllNodesWithText("JPEG Compression Quality").assertCountEquals(0)
 
-        // Collapse Camera section and expand Display and Appearance — Horizon level indicator must NOT be duplicated there
-        composeTestRule.onNodeWithText("Camera, Photo & Video Settings").performScrollTo().performClick()
+        // Return to Settings index and open Display & Widgets -> Appearance — Horizon level indicator must NOT be duplicated there
+        composeTestRule.onNodeWithTag("settings_back_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Display and Appearance").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_category_index")
+            .performScrollToNode(hasTestTag("settings_category_display_widgets"))
+        composeTestRule.onNodeWithTag("settings_category_display_widgets").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onAllNodesWithTag("switch_horizon_level").assertCountEquals(0)
-        composeTestRule.onNodeWithText("App Theme Mode").performScrollTo().assertIsDisplayed()
-
-        // Verify Expand All expands previously missed sections (e.g. Navigation Notifications & Widgets)
-        composeTestRule.onNodeWithTag("settings_expand_all_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("switch_horizon_level").performScrollTo().assertIsDisplayed()
-
-        // Collapse All collapses sections cleanly
-        composeTestRule.onNodeWithTag("settings_collapse_all_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_category_index")
+            .performScrollToNode(hasTestTag("settings_item_appearance"))
+        composeTestRule.onNodeWithTag("settings_item_appearance").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onAllNodesWithTag("switch_horizon_level").assertCountEquals(0)
+        composeTestRule.onNodeWithTag("settings_appearance_section").assertIsDisplayed()
     }
 }

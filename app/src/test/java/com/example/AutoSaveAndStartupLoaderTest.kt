@@ -312,6 +312,10 @@ class AutoSaveAndStartupLoaderTest {
             composeRule.onAllNodesWithText("Preferences saved automatically", substring = true, ignoreCase = true)
                 .fetchSemanticsNodes().isEmpty()
         )
+        composeRule.onNodeWithTag("settings_category_display_widgets").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_appearance").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_appearance_section").assertIsDisplayed()
     }
 
