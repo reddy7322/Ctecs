@@ -367,10 +367,9 @@ class HighwayTimestampCameraTest {
         assertEquals("Direct AutoCAD DXF alignment overlay export.", features[1].description)
         assertEquals("Bug fix", features[2].title)
 
-        // Empty notes fallback
+        // Empty notes fallback returns empty list (never hardcoded release notes)
         val emptyFeatures = com.example.update.WhatsNewManager.parseReleaseNotesToFeatures("")
-        assertTrue(emptyFeatures.isNotEmpty())
-        assertEquals("Automatic Highway Chainage", emptyFeatures[0].title)
+        assertTrue(emptyFeatures.isEmpty())
     }
 
     // 12. Testing Logo configuration enums and fallbacks

@@ -14,13 +14,11 @@ import com.example.ui.home.NextKmStoneTracker
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class KmStoneAlertKind {
     ADVANCE_WARNING,
-    ARRIVAL,
-    VOICE_DISTANCE
+    ARRIVAL
 }
 
 data class KmStoneAlertEvent(
@@ -33,22 +31,20 @@ data class KmStoneAlertEvent(
     val distanceMetres: Long,
     val routeId: String,
     val timestampMs: Long,
-    val announcedIntervalMetres: Int? = null,
     val speedKmh: Int? = null
 )
 
 /**
- * Pure, stateful KM Stone arrival, advance-warning, and dynamic voice-interval detector that
- * reuses CTECS's existing calibrated chainage, LHS/RHS side resolution, and KMZ/KML KM Stone
- * references.
+ * Pure, stateful KM Stone arrival and advance-warning detector that reuses CTECS's existing
+ * calibrated chainage, LHS/RHS side resolution, and KMZ/KML KM Stone references.
  *
  * Guarantees:
  * - Supports LHS (increasing) and RHS (decreasing) travel directions.
  * - Supports irregular KM Stone intervals from imported KMZ/KML markers and calibrated 1 km stones.
  * - Triggers arrival alert strictly once per KM Stone passage.
  * - Re-arms a stone only after the vehicle moves >= repeatAlertDistanceMetres away or progresses to another stone.
- * - Keeps Advance Warning, Dynamic Voice Distance Intervals, and Arrival alerts cleanly coordinated.
- * - Never announces markers behind the vehicle in the current travel direction.
+ * - Keeps Advance Warning and Arrival alerts cleanly coordinated.
+ * - Never alerts markers behind the vehicle in the current travel direction.
  * - Never triggers on manual override, missing/stale GPS, poor GPS accuracy, or unverified off-route states.
  */
 class KmStoneArrivalDetector {
@@ -64,14 +60,10 @@ class KmStoneArrivalDetector {
     private val disarmedArrivalStones = linkedSetOf<Long>()
     private val disarmedAdvanceStones = linkedSetOf<Long>()
 
-    // Tracks per-stone announced dynamic voice intervals (1000, 500, 200, 100, 50)
-    private val announcedVoiceIntervalsByStone = mutableMapOf<Long, MutableSet<Int>>()
-    private var lastVoiceDirectionSide: String? = null
-    private var lastVoiceTargetStoneMetres: Long? = null
+    private var lastAdvanceDirectionSide: String? = null
 
     private var lastArrivalEventMs: Long = 0L
     private var lastAdvanceEventMs: Long = 0L
-    private var lastVoiceDistanceEventMs: Long = 0L
 
     @Synchronized
     fun reset() {
@@ -82,12 +74,9 @@ class KmStoneArrivalDetector {
         lastConfirmedSide = null
         disarmedArrivalStones.clear()
         disarmedAdvanceStones.clear()
-        announcedVoiceIntervalsByStone.clear()
-        lastVoiceDirectionSide = null
-        lastVoiceTargetStoneMetres = null
+        lastAdvanceDirectionSide = null
         lastArrivalEventMs = 0L
         lastAdvanceEventMs = 0L
-        lastVoiceDistanceEventMs = 0L
     }
 
     @Synchronized
@@ -135,9 +124,7 @@ class KmStoneArrivalDetector {
             lastValidChainageMetres = null
             disarmedArrivalStones.clear()
             disarmedAdvanceStones.clear()
-            announcedVoiceIntervalsByStone.clear()
-            lastVoiceDirectionSide = null
-            lastVoiceTargetStoneMetres = null
+            lastAdvanceDirectionSide = null
         }
 
         if (cachedStones.isEmpty()) return emptyList()
@@ -157,7 +144,7 @@ class KmStoneArrivalDetector {
             val confirmedInc = smartDirectionState.isIncreasingChainage
             if (confirmedBinary == null || confirmedInc == null) {
                 // Authoritative engine reports uncertain / weak GPS / alignment unavailable:
-                // do not guess a travel direction or announce markers behind the vehicle.
+                // do not guess a travel direction or alert markers behind the vehicle.
                 lastValidChainageMetres = curM
                 return emptyList()
             }
@@ -186,14 +173,12 @@ class KmStoneArrivalDetector {
         }
         lastConfirmedSide = effectiveSide
 
-        // If vehicle reverses travel direction (LHS <-> RHS), reset voice interval & advance history so upcoming
-        // stones in the new direction announce cleanly without stale state or duplicate arrival alerts.
-        if (lastVoiceDirectionSide != null && lastVoiceDirectionSide != effectiveSide) {
-            announcedVoiceIntervalsByStone.clear()
+        // If vehicle reverses travel direction (LHS <-> RHS), reset advance history so upcoming
+        // stones in the new direction alert cleanly without stale state or duplicate arrival alerts.
+        if (lastAdvanceDirectionSide != null && lastAdvanceDirectionSide != effectiveSide) {
             disarmedAdvanceStones.clear()
-            lastVoiceTargetStoneMetres = null
         }
-        lastVoiceDirectionSide = effectiveSide
+        lastAdvanceDirectionSide = effectiveSide
 
         val proximityM = settings.proximityThresholdMetres.coerceIn(5, 100).toLong()
         val rearmDistanceM = if (settings.repeatAlertPreventionEnabled) {
@@ -239,10 +224,8 @@ class KmStoneArrivalDetector {
         if (arrivedStone != null && !disarmedArrivalStones.contains(arrivedStone.chainageMetres)) {
             if ((nowMs - lastArrivalEventMs) >= MIN_ALERT_COOLDOWN_MS) {
                 disarmedArrivalStones.add(arrivedStone.chainageMetres)
-                // Mark advance warning & all dynamic voice intervals for this stone as consumed
+                // Mark advance warning for this stone as consumed
                 disarmedAdvanceStones.add(arrivedStone.chainageMetres)
-                announcedVoiceIntervalsByStone[arrivedStone.chainageMetres] =
-                    KmStoneAlertSettings.VOICE_DISTANCE_INTERVAL_OPTIONS.toMutableSet()
                 lastArrivalEventMs = nowMs
                 triggeredEvents.add(
                     KmStoneAlertEvent(
@@ -255,7 +238,6 @@ class KmStoneArrivalDetector {
                         distanceMetres = abs(curM - arrivedStone.chainageMetres),
                         routeId = routeData.id,
                         timestampMs = nowMs,
-                        announcedIntervalMetres = null,
                         speedKmh = speedKmh
                     )
                 )
@@ -289,97 +271,9 @@ class KmStoneArrivalDetector {
                                 distanceMetres = distRemaining,
                                 routeId = routeData.id,
                                 timestampMs = nowMs,
-                                announcedIntervalMetres = null,
                                 speedKmh = speedKmh
                             )
                         )
-                    }
-                }
-            }
-        }
-
-        // 8. Smart Dynamic Multi-Interval Voice Announcements (road-alignment chainage distance)
-        // Strictly ahead in travel direction; arrival takes priority over distance callouts.
-        if (settings.isVoiceActiveForLiveAlerts() && !hasArrivalThisTick) {
-            val enabledIntervals = settings.enabledVoiceIntervalsDescending()
-                .filter { it.toLong() > proximityM }
-
-            if (enabledIntervals.isNotEmpty()) {
-                val upcomingStone = findUpcomingKmStone(
-                    curM = curM,
-                    isIncreasingTravel = isIncreasingTravel,
-                    proximityM = proximityM,
-                    stones = cachedStones
-                )
-
-                // Re-arm stones that are no longer the active target and have been left well behind
-                val targetStoneM = upcomingStone?.chainageMetres
-                val voiceIter = announcedVoiceIntervalsByStone.entries.iterator()
-                while (voiceIter.hasNext()) {
-                    val (stoneM, _) = voiceIter.next()
-                    val isBehindAndFar = if (isIncreasingTravel) {
-                        curM > stoneM + max(rearmDistanceM, 120L)
-                    } else {
-                        curM < stoneM - max(rearmDistanceM, 120L)
-                    }
-                    val isFarAhead = abs(curM - stoneM) > 1_300L
-                    if (stoneM != targetStoneM && (isBehindAndFar || isFarAhead)) {
-                        voiceIter.remove()
-                    }
-                }
-
-                if (upcomingStone != null) {
-                    val stoneM = upcomingStone.chainageMetres
-                    val distRemaining = abs(stoneM - curM)
-                    val prevOnApproachSide = prevM != null && if (isIncreasingTravel) {
-                        prevM < stoneM
-                    } else {
-                        prevM > stoneM
-                    }
-                    val prevDist = if (prevOnApproachSide && prevM != null) {
-                        abs(stoneM - prevM)
-                    } else {
-                        null
-                    }
-                    val isMovingCloser = prevDist == null || distRemaining < prevDist
-                    val alreadyAnnounced = announcedVoiceIntervalsByStone.getOrPut(stoneM) { mutableSetOf() }
-
-                    if (isMovingCloser && (nowMs - lastVoiceDistanceEventMs) >= MIN_VOICE_COOLDOWN_MS) {
-                        val newlyCrossed = enabledIntervals.filter { intervalM ->
-                            if (alreadyAnnounced.contains(intervalM)) return@filter false
-                            val threshold = intervalM.toLong()
-                            if (prevDist != null) {
-                                // Clean threshold crossing during forward movement (handles highway speeds)
-                                prevDist > threshold && distRemaining <= threshold
-                            } else {
-                                // Initial GPS lock: trigger only if inside a tight entry band below threshold
-                                val entryBand = min(35L, max(12L, threshold / 4L))
-                                distRemaining in (threshold - entryBand).coerceAtLeast(proximityM + 1L)..threshold
-                            }
-                        }
-
-                        val chosenInterval = newlyCrossed.minOrNull()
-                        if (chosenInterval != null) {
-                            // Consume chosen interval and any larger intervals so stale larger distances never fire late
-                            enabledIntervals.filter { it >= chosenInterval }.forEach { alreadyAnnounced.add(it) }
-                            lastVoiceDistanceEventMs = nowMs
-                            lastVoiceTargetStoneMetres = stoneM
-                            triggeredEvents.add(
-                                KmStoneAlertEvent(
-                                    kind = KmStoneAlertKind.VOICE_DISTANCE,
-                                    stoneChainageMetres = stoneM,
-                                    stoneFormattedChainage = upcomingStone.formattedChainage,
-                                    currentChainageMetres = curM,
-                                    currentFormattedChainage = chainageObj.format(),
-                                    directionSide = effectiveSide,
-                                    distanceMetres = distRemaining,
-                                    routeId = routeData.id,
-                                    timestampMs = nowMs,
-                                    announcedIntervalMetres = chosenInterval,
-                                    speedKmh = speedKmh
-                                )
-                            )
-                        }
                     }
                 }
             }
@@ -436,7 +330,6 @@ class KmStoneArrivalDetector {
     companion object {
         const val MAX_GPS_FIX_AGE_MS = 12_000L
         const val MIN_ALERT_COOLDOWN_MS = 900L
-        const val MIN_VOICE_COOLDOWN_MS = 650L
 
         /**
          * Extracts verified KM Stone references from [RouteData].

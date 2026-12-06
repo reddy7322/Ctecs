@@ -42,8 +42,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Restore
@@ -89,8 +91,10 @@ import com.example.R
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.rememberDialogColors
+import com.example.ui.update.ReleaseHistoryDialog
 import com.example.update.AppReleaseChannel
 import com.example.update.AppReleaseInfo
+import com.example.update.StableReleaseNoteEntry
 
 /**
  * Sleek, compact, borderless Dark / Light theme selector placed directly at the top
@@ -241,6 +245,10 @@ fun AlwaysVisibleAppInfoSection(
     onCheckForUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onRequestResetDefaults: () -> Unit,
+    releaseHistory: List<StableReleaseNoteEntry> = emptyList(),
+    isLoadingReleaseNotes: Boolean = false,
+    releaseNotesError: String? = null,
+    onRefreshReleaseNotes: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -262,6 +270,7 @@ fun AlwaysVisibleAppInfoSection(
     }
 
     var showSharePopup by rememberSaveable { mutableStateOf(false) }
+    var showReleaseHistoryDialog by rememberSaveable { mutableStateOf(false) }
 
     val appIconBitmap = remember(context) {
         try {
@@ -283,36 +292,14 @@ fun AlwaysVisibleAppInfoSection(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(c.surface)
-            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("settings_app_info_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Section label + tiny animated Share App button
+        // App Icon + CTECS Name + Channel Badge + Animated Share App + Version & Build
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "APP INFORMATION",
-                color = c.textMuted,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.9.sp
-            )
-            CompactAnimatedShareAppButton(
-                onClick = {
-                    if (!showSharePopup) {
-                        showSharePopup = true
-                    }
-                }
-            )
-        }
-
-        // App Icon + CTECS Name + Version & Build + Release Channel
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (appIconBitmap != null) {
@@ -342,33 +329,47 @@ fun AlwaysVisibleAppInfoSection(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = if (appName.equals("Ctecs", ignoreCase = true)) "CTECS" else appName,
-                        color = c.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("app_info_name")
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = channelColor.copy(alpha = 0.15f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
                         Text(
-                            text = if (isBetaApp) "BETA" else "STABLE",
-                            fontSize = 9.5.sp,
+                            text = if (appName.equals("Ctecs", ignoreCase = true)) "CTECS" else appName,
+                            color = c.textPrimary,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = channelColor,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("app_info_name")
                         )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = channelColor.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = if (isBetaApp) "BETA" else "STABLE",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = channelColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
+                    CompactAnimatedShareAppButton(
+                        onClick = {
+                            if (!showSharePopup) {
+                                showSharePopup = true
+                            }
+                        }
+                    )
                 }
                 Text(
                     text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
@@ -547,6 +548,66 @@ fun AlwaysVisibleAppInfoSection(
             }
         }
 
+        // What's New & Change Log History Entry
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.secondarySurface)
+                .clickable {
+                    showReleaseHistoryDialog = true
+                    onRefreshReleaseNotes()
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("app_info_changelog_btn"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = "What's New and Change Log",
+                    tint = c.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "What's New & Change Log",
+                    color = c.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val summaryLabel = when {
+                    releaseHistory.isNotEmpty() -> "v${releaseHistory.first().versionName}"
+                    isLoadingReleaseNotes -> "Syncing..."
+                    else -> "History"
+                }
+                Text(
+                    text = summaryLabel,
+                    color = c.textMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = c.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
         SmartFadeDivider(color = c.subtleSeparator)
 
         // Preserved exact Developer Credit
@@ -571,6 +632,16 @@ fun AlwaysVisibleAppInfoSection(
                 launchCtecsNativeShareSheet(context)
             },
             onDismiss = { showSharePopup = false }
+        )
+    }
+
+    if (showReleaseHistoryDialog) {
+        ReleaseHistoryDialog(
+            history = releaseHistory,
+            isLoading = isLoadingReleaseNotes,
+            errorMessage = releaseNotesError,
+            onRefresh = onRefreshReleaseNotes,
+            onDismiss = { showReleaseHistoryDialog = false }
         )
     }
 }

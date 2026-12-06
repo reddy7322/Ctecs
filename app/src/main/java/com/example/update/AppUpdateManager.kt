@@ -12,9 +12,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 enum class AppReleaseChannel(val key: String, val label: String) {
@@ -114,6 +121,155 @@ class AppUpdateManager(private val context: Context) {
             } catch (e: Exception) {
                 false
             }
+        }
+
+        fun normalizeVersion(raw: String): String {
+            return raw.trim().removePrefix("v").removePrefix("V").trim()
+        }
+
+        fun canonicalVersionKey(raw: String): String {
+            val cleaned = normalizeVersion(raw)
+            if (cleaned.isBlank()) return ""
+            return try {
+                val parsed = parseVersion(cleaned)
+                if (parsed.isBeta) {
+                    "${parsed.major}.${parsed.minor}.${parsed.patch}-beta.${parsed.betaRev}"
+                } else {
+                    "${parsed.major}.${parsed.minor}.${parsed.patch}"
+                }
+            } catch (_: Exception) {
+                cleaned.lowercase(Locale.ROOT)
+            }
+        }
+
+        fun versionsMatch(v1: String, v2: String): Boolean {
+            val k1 = canonicalVersionKey(v1)
+            val k2 = canonicalVersionKey(v2)
+            return k1.isNotBlank() && k1 == k2
+        }
+
+        fun formatReleaseDate(publishedAtIso: String): String {
+            val raw = publishedAtIso.trim()
+            if (raw.isBlank()) return ""
+            val formatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+            return try {
+                OffsetDateTime.parse(raw)
+                    .atZoneSameInstant(ZoneId.systemDefault())
+                    .toLocalDate()
+                    .format(formatter)
+            } catch (_: Exception) {
+                try {
+                    Instant.parse(raw)
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDate()
+                        .format(formatter)
+                } catch (_: Exception) {
+                    try {
+                        LocalDate.parse(raw.take(10)).format(formatter)
+                    } catch (_: Exception) {
+                        raw.take(10)
+                    }
+                }
+            }
+        }
+
+        fun isStableGitHubRelease(rel: JSONObject): Boolean {
+            val isDraft = rel.optBoolean("draft", false)
+            if (isDraft) return false
+            val isPrerelease = rel.optBoolean("prerelease", false)
+            if (isPrerelease) return false
+            val tag = rel.optString("tag_name", "")
+            val name = rel.optString("name", "")
+            if (tag.contains("beta", ignoreCase = true) || name.contains("beta", ignoreCase = true)) {
+                return false
+            }
+            return tag.isNotBlank() || name.isNotBlank()
+        }
+
+        fun parseSingleStableReleaseJsonObject(
+            rel: JSONObject,
+            fetchedAtMs: Long = System.currentTimeMillis()
+        ): StableReleaseNoteEntry? {
+            if (!isStableGitHubRelease(rel)) return null
+            val tagName = if (rel.isNull("tag_name")) "" else rel.optString("tag_name", "").trim()
+            val versionName = normalizeVersion(tagName)
+            if (versionName.isBlank()) return null
+            val rawName = if (rel.isNull("name")) "" else rel.optString("name", "").trim()
+            val releaseName = rawName.ifBlank { "CTECS v$versionName" }
+            val rawBody = if (rel.isNull("body")) "" else rel.optString("body", "").trim()
+            val publishedAt = if (rel.isNull("published_at")) "" else rel.optString("published_at", "").trim()
+            val htmlUrl = if (rel.isNull("html_url")) REPO_URL else rel.optString("html_url", REPO_URL).trim()
+            val structured = WhatsNewManager.parseStructuredReleaseNotes(rawBody)
+
+            return StableReleaseNoteEntry(
+                versionName = versionName,
+                tagName = tagName.ifBlank { "v$versionName" },
+                releaseName = releaseName,
+                publishedAt = publishedAt,
+                formattedDate = formatReleaseDate(publishedAt),
+                rawNotes = rawBody,
+                newFeatures = structured.newFeatures,
+                improvements = structured.improvements,
+                bugFixes = structured.bugFixes,
+                htmlUrl = htmlUrl,
+                fetchedAtMs = fetchedAtMs
+            )
+        }
+
+        fun parseStableReleasesJson(
+            bodyStr: String,
+            fetchedAtMs: Long = System.currentTimeMillis()
+        ): List<StableReleaseNoteEntry> {
+            val releasesArray = JSONArray(bodyStr)
+            val result = mutableListOf<StableReleaseNoteEntry>()
+            val seenKeys = mutableSetOf<String>()
+            for (i in 0 until releasesArray.length()) {
+                val rel = releasesArray.optJSONObject(i) ?: continue
+                val entry = parseSingleStableReleaseJsonObject(rel, fetchedAtMs) ?: continue
+                val key = canonicalVersionKey(entry.versionName).ifBlank { entry.versionName.lowercase(Locale.ROOT) }
+                if (seenKeys.add(key)) {
+                    result.add(entry)
+                }
+            }
+            return result.sortedWith { a, b ->
+                val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
+                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+            }
+        }
+
+        fun parseSingleStableReleaseJson(
+            bodyStr: String,
+            fetchedAtMs: Long = System.currentTimeMillis()
+        ): StableReleaseNoteEntry? {
+            return parseSingleStableReleaseJsonObject(JSONObject(bodyStr), fetchedAtMs)
+        }
+
+        fun toStableReleaseNoteEntry(
+            releaseInfo: AppReleaseInfo,
+            fetchedAtMs: Long = System.currentTimeMillis()
+        ): StableReleaseNoteEntry? {
+            if (releaseInfo.isBeta || !releaseInfo.channel.equals("stable", ignoreCase = true)) {
+                return null
+            }
+            val versionName = normalizeVersion(
+                releaseInfo.versionName.ifBlank { releaseInfo.tagName }
+            )
+            if (versionName.isBlank()) return null
+            val rawNotes = releaseInfo.releaseNotes.trim()
+            val structured = WhatsNewManager.parseStructuredReleaseNotes(rawNotes)
+            return StableReleaseNoteEntry(
+                versionName = versionName,
+                tagName = releaseInfo.tagName.ifBlank { "v$versionName" },
+                releaseName = releaseInfo.releaseName.ifBlank { "CTECS v$versionName" },
+                publishedAt = releaseInfo.publishedAt,
+                formattedDate = formatReleaseDate(releaseInfo.publishedAt),
+                rawNotes = rawNotes,
+                newFeatures = structured.newFeatures,
+                improvements = structured.improvements,
+                bugFixes = structured.bugFixes,
+                htmlUrl = releaseInfo.htmlUrl,
+                fetchedAtMs = fetchedAtMs
+            )
         }
     }
 
@@ -386,6 +542,114 @@ class AppUpdateManager(private val context: Context) {
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetches version-wise release notes for every Stable release from the official GitHub source.
+     * Supports paginated releases list with automatic fallback to the /releases/latest endpoint.
+     */
+    suspend fun fetchStableReleaseHistory(
+        maxPages: Int = 2,
+        releasesListBaseUrl: String = RELEASES_LIST_URL,
+        latestStableUrl: String = LATEST_STABLE_API_URL
+    ): Result<List<StableReleaseNoteEntry>> = withContext(Dispatchers.IO) {
+        try {
+            val collected = mutableListOf<StableReleaseNoteEntry>()
+            val seenKeys = mutableSetOf<String>()
+            val nowMs = System.currentTimeMillis()
+            var lastError: Exception? = null
+
+            val totalPages = maxPages.coerceIn(1, 5)
+            for (page in 1..totalPages) {
+                val pagedUrl = if (page == 1 && !releasesListBaseUrl.contains("page=")) {
+                    releasesListBaseUrl
+                } else {
+                    val separator = if (releasesListBaseUrl.contains("?")) "&" else "?"
+                    "${releasesListBaseUrl}${separator}page=$page"
+                }
+
+                val request = Request.Builder()
+                    .url(pagedUrl)
+                    .header("Accept", "application/vnd.github.v3+json")
+                    .header("User-Agent", "Ctecs-Android-App")
+                    .build()
+
+                var shouldStopPaging = false
+                try {
+                    httpClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            lastError = Exception("Release notes server error: HTTP ${response.code}")
+                            shouldStopPaging = true
+                            return@use
+                        }
+                        val bodyStr = response.body?.string().orEmpty()
+                        if (bodyStr.isBlank()) {
+                            shouldStopPaging = true
+                            return@use
+                        }
+
+                        val arr = JSONArray(bodyStr)
+                        if (arr.length() == 0) {
+                            shouldStopPaging = true
+                            return@use
+                        }
+                        val pageEntries = parseStableReleasesJson(bodyStr, fetchedAtMs = nowMs)
+                        for (entry in pageEntries) {
+                            val key = canonicalVersionKey(entry.versionName).ifBlank {
+                                entry.versionName.lowercase(Locale.ROOT)
+                            }
+                            if (seenKeys.add(key)) {
+                                collected.add(entry)
+                            }
+                        }
+                        if (arr.length() < 30) {
+                            shouldStopPaging = true
+                        }
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    break
+                }
+                if (shouldStopPaging) break
+            }
+
+            if (collected.isEmpty()) {
+                val latestFallback = fetchLatestStableEntryDirect(latestStableUrl, nowMs)
+                if (latestFallback != null) {
+                    collected.add(latestFallback)
+                } else if (lastError != null) {
+                    return@withContext Result.failure(lastError!!)
+                }
+            }
+
+            val sorted = collected.sortedWith { a, b ->
+                val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
+                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+            }
+            Result.success(sorted)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun fetchLatestStableEntryDirect(
+        latestStableUrl: String,
+        fetchedAtMs: Long = System.currentTimeMillis()
+    ): StableReleaseNoteEntry? {
+        return try {
+            val request = Request.Builder()
+                .url(latestStableUrl)
+                .header("Accept", "application/vnd.github.v3+json")
+                .header("User-Agent", "Ctecs-Android-App")
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val bodyStr = response.body?.string() ?: return null
+                parseSingleStableReleaseJson(bodyStr, fetchedAtMs)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -283,10 +283,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _showWhatsNewDialog = MutableStateFlow(false)
     val showWhatsNewDialog: StateFlow<Boolean> = _showWhatsNewDialog.asStateFlow()
 
-    private val _whatsNewFeatures = MutableStateFlow<List<com.example.update.WhatsNewFeature>>(
-        com.example.update.WhatsNewManager.DEFAULT_FEATURES
-    )
+    private val _whatsNewFeatures = MutableStateFlow<List<com.example.update.WhatsNewFeature>>(emptyList())
     val whatsNewFeatures: StateFlow<List<com.example.update.WhatsNewFeature>> = _whatsNewFeatures.asStateFlow()
+
+    private val _releaseHistory = MutableStateFlow<List<com.example.update.StableReleaseNoteEntry>>(emptyList())
+    val releaseHistory: StateFlow<List<com.example.update.StableReleaseNoteEntry>> = _releaseHistory.asStateFlow()
+
+    private val _currentWhatsNewEntry = MutableStateFlow<com.example.update.StableReleaseNoteEntry?>(null)
+    val currentWhatsNewEntry: StateFlow<com.example.update.StableReleaseNoteEntry?> = _currentWhatsNewEntry.asStateFlow()
+
+    private val _isLoadingReleaseNotes = MutableStateFlow(false)
+    val isLoadingReleaseNotes: StateFlow<Boolean> = _isLoadingReleaseNotes.asStateFlow()
+
+    private val _releaseNotesError = MutableStateFlow<String?>(null)
+    val releaseNotesError: StateFlow<String?> = _releaseNotesError.asStateFlow()
 
     private val _uiMessages = MutableSharedFlow<UiMessage>()
     val uiMessages: SharedFlow<UiMessage> = _uiMessages.asSharedFlow()
@@ -821,37 +831,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferencesManager.updatePreferredExternalNavAppId(appId)
             }
         }
-    }
-
-    private val _chainageVoiceAssistantSettings = MutableStateFlow(
-        preferencesManager.getInitialChainageVoiceAssistantSettings()
-    )
-    val chainageVoiceAssistantSettings: StateFlow<com.example.model.ChainageVoiceAssistantSettings> =
-        _chainageVoiceAssistantSettings.asStateFlow()
-
-    fun updateChainageVoiceAssistantSettings(
-        transform: (com.example.model.ChainageVoiceAssistantSettings) -> com.example.model.ChainageVoiceAssistantSettings
-    ) {
-        val updated = transform(_chainageVoiceAssistantSettings.value)
-        _chainageVoiceAssistantSettings.value = updated
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "chainage_voice_assistant",
-            sectionKey = "chainage_voice_assistant",
-            valueSignature = updated.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateChainageVoiceAssistantSettings(updated)
-            }
-        }
-    }
-
-    fun resetChainageVoiceAssistantSettings() {
-        val defaults = com.example.model.ChainageVoiceAssistantSettings.defaultSettings()
-        _chainageVoiceAssistantSettings.value = defaults
-        preferencesManager.launchSafeEdit {
-            preferencesManager.updateChainageVoiceAssistantSettings(defaults)
-        }
-        showToast("Chainage Voice Assistant settings reset to default", ToastType.SUCCESS)
     }
 
     val surveyShow200mLabels: StateFlow<Boolean> = preferencesManager.surveyShow200mLabelsFlow.stateIn(
@@ -1928,9 +1907,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Runs the single shared [com.example.navigation.SmartDirectionManager], publishes the result
-     * to [CtecsNavigationTelemetryHub], updates in-memory profile & active survey road side ONLY
-     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override),
-     * and announces confirmed AUTO direction changes via TTS.
+     * to [CtecsNavigationTelemetryHub], and updates in-memory profile & active survey road side ONLY
+     * when explicit AUTO mode is active (never overwriting a locked manual LHS/RHS override).
      */
     private fun evaluateAndPublishSmartDirection(
         loc: LocationState,
@@ -1971,17 +1949,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-        }
-
-        // Announce ONLY genuinely confirmed LHS <-> RHS direction transitions in explicit AUTO mode
-        if (dirState.directionChangedFrom != null && !isManualLocked) {
-            com.example.navigation.KmStoneVoiceAnnouncementManager.announceDirectionChange(
-                context = getApplication(),
-                directionState = dirState,
-                settings = _kmStoneAlertSettings.value,
-                voiceDirectionEnabled = prefs.voiceDirectionAnnouncementsEnabled,
-                isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
-            )
         }
 
         return dirState
@@ -2358,9 +2325,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (events.isNotEmpty()) {
                         events.forEach { evt ->
-                            if (evt.kind != com.example.navigation.KmStoneAlertKind.VOICE_DISTANCE) {
-                                _lastKmStoneAlertEvent.value = evt
-                            }
+                            _lastKmStoneAlertEvent.value = evt
                             com.example.navigation.KmStoneAlertFeedbackManager.dispatchAlert(
                                 context = getApplication(),
                                 event = evt,
@@ -2565,10 +2530,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Check if What's New should be shown for newly installed/updated version
+        // Observe persisted version-wise Stable release history and map the currently installed version
         viewModelScope.launch {
-            if (whatsNewManager.shouldShowWhatsNewOnLaunch()) {
+            whatsNewManager.releaseHistoryFlow.collect { history ->
+                _releaseHistory.value = history
+                val installedVersion = com.example.BuildConfig.VERSION_NAME
+                val matching = history.firstOrNull { entry ->
+                    com.example.update.AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
+                        com.example.update.AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
+                }
+                _currentWhatsNewEntry.value = matching
+                _whatsNewFeatures.value = matching?.allItems ?: emptyList()
+            }
+        }
+
+        // Show What's New once after each update and fetch dynamic Stable release notes automatically
+        viewModelScope.launch {
+            val shouldShowOnce = whatsNewManager.tryConsumeAutoPopupForVersion()
+            if (shouldShowOnce) {
                 _showWhatsNewDialog.value = true
+                refreshReleaseNotes(forceRefresh = true)
+            } else if (whatsNewManager.isHistoryStale()) {
+                refreshReleaseNotes(forceRefresh = false)
             }
         }
 
@@ -2608,7 +2591,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", _navigationNotificationSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", _widgetSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", _kmStoneAlertSettings.value.hashCode())
-        settingsAutoSaveCoordinator.seedPersistedSignature("chainage_voice_assistant", _chainageVoiceAssistantSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", offlineMapAutoPreload.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_wifi_only", offlineMapWifiOnly.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("map_theme", mapThemePreference.value.lowercase().hashCode())
@@ -2670,11 +2652,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (result.isSuccess) {
                 val info = result.getOrNull()
+                val isRealReleasePayload = info != null &&
+                    !info.isBeta &&
+                    info.tagName.isNotBlank() &&
+                    (info.publishedAt.isNotBlank() || info.apkDownloadUrl != null)
+                if (isRealReleasePayload && info != null) {
+                    whatsNewManager.recordStableReleaseInfo(info)
+                    val lastFetchedTag = whatsNewManager.lastFetchedLatestStableTagFlow.first()
+                    if (info.isUpdateAvailable ||
+                        lastFetchedTag.isNullOrBlank() ||
+                        !lastFetchedTag.equals(info.tagName, ignoreCase = true)
+                    ) {
+                        refreshReleaseNotes(forceRefresh = true)
+                    }
+                }
                 if (info != null && info.isUpdateAvailable) {
                     _availableUpdate.value = info
-                    // Also parse dynamic what's new from release notes
-                    val dynamicFeatures = whatsNewManager.parseReleaseNotesToFeatures(info.releaseNotes)
-                    _whatsNewFeatures.value = dynamicFeatures
                 } else if (isManual) {
                     val msg = "You are using the latest ${currentChannel.label} version of Ctecs (v${com.example.BuildConfig.VERSION_NAME})"
                     _uiMessages.emit(UiMessage.Info(msg))
@@ -2684,6 +2677,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val err = result.exceptionOrNull()?.message ?: "Check failed"
                 _uiMessages.emit(UiMessage.Error("Update check: $err"))
                 showToast("Update check: $err", ToastType.ERROR)
+            }
+        }
+    }
+
+    fun refreshReleaseNotes(forceRefresh: Boolean = true) {
+        if (_isLoadingReleaseNotes.value && !forceRefresh) return
+        viewModelScope.launch {
+            _isLoadingReleaseNotes.value = true
+            _releaseNotesError.value = null
+            val syncResult = whatsNewManager.syncStableReleaseHistory(forceRefresh = forceRefresh)
+            _isLoadingReleaseNotes.value = false
+            if (syncResult.isSuccess) {
+                val history = syncResult.getOrDefault(emptyList())
+                _releaseHistory.value = history
+                val installedVersion = com.example.BuildConfig.VERSION_NAME
+                val matching = history.firstOrNull { entry ->
+                    com.example.update.AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
+                        com.example.update.AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
+                }
+                _currentWhatsNewEntry.value = matching
+                _whatsNewFeatures.value = matching?.allItems ?: emptyList()
+                if (history.isEmpty()) {
+                    _releaseNotesError.value = com.example.update.WhatsNewManager.UNAVAILABLE_NOTES_FALLBACK_MESSAGE
+                }
+            } else if (_releaseHistory.value.isEmpty() || _currentWhatsNewEntry.value == null) {
+                _releaseNotesError.value = com.example.update.WhatsNewManager.UNAVAILABLE_NOTES_FALLBACK_MESSAGE
             }
         }
     }
@@ -2705,6 +2724,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (result.isSuccess) {
                 val apkFile = result.getOrNull()
                 if (apkFile != null) {
+                    if (!info.isBeta) {
+                        whatsNewManager.recordStableReleaseInfo(info)
+                    }
                     _availableUpdate.value = null
                     appUpdateManager.installApk(apkFile)
                     _uiMessages.emit(UiMessage.Success("Update downloaded. Starting installer..."))
@@ -2722,6 +2744,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openWhatsNew() {
         _showWhatsNewDialog.value = true
+        if (_currentWhatsNewEntry.value == null) {
+            refreshReleaseNotes(forceRefresh = true)
+        }
     }
 
     fun dismissWhatsNew() {
@@ -3822,21 +3847,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "alignment_direction_convention",
-            sectionKey = "chainage",
-            valueSignature = updatedPrefs.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                preferencesManager.updateSmartDirectionPreferences(updatedPrefs)
-            }
-        }
-    }
-
-    fun setVoiceDirectionAnnouncementsEnabled(enabled: Boolean) {
-        val updatedPrefs = _smartDirectionPreferences.value.copy(voiceDirectionAnnouncementsEnabled = enabled)
-        _smartDirectionPreferences.value = updatedPrefs
-        CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "voice_direction_announcements",
             sectionKey = "chainage",
             valueSignature = updatedPrefs.hashCode()
         ) {
@@ -5619,8 +5629,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeMatchingRadiusMeters = liveCam.routeMatchingRadiusMeters,
                 directionControlMode = liveDir.controlMode,
                 manualSide = liveDir.normalizedManualSide ?: current.gpsDirectionConfig.manualSide,
-                alignmentDirectionConvention = liveDir.alignmentConvention,
-                voiceDirectionAnnouncementsEnabled = liveDir.voiceDirectionAnnouncementsEnabled
+                alignmentDirectionConvention = liveDir.alignmentConvention
             ),
             cameraConfig = current.cameraConfig.copy(
                 showProjectInfo = liveOverlay.showProjectInfo,
@@ -5721,8 +5730,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nextDirPrefs = _smartDirectionPreferences.value.copy(
             controlMode = gpsCfg.directionControlMode,
             manualOverrideSide = gpsCfg.manualSide,
-            alignmentConvention = gpsCfg.alignmentDirectionConvention,
-            voiceDirectionAnnouncementsEnabled = gpsCfg.voiceDirectionAnnouncementsEnabled
+            alignmentConvention = gpsCfg.alignmentDirectionConvention
         )
         _smartDirectionPreferences.value = nextDirPrefs
         val nextOverlayConfig = _overlayConfig.value.copy(

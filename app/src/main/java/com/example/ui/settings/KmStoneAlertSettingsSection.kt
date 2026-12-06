@@ -109,8 +109,7 @@ fun KmStoneAlertSettingsSectionContent(
             "vibration" to true,
             "sound" to true,
             "detection" to false,
-            "advance" to false,
-            "voice" to true
+            "advance" to false
         )
     }
 
@@ -1027,23 +1026,7 @@ fun KmStoneAlertSettingsSectionContent(
         SmartFadeDivider()
 
         // ------------------------------------------------------------
-        // 6. SMART NEXT KM STONE VOICE ANNOUNCEMENT SUBSECTION
-        // ------------------------------------------------------------
-        KmStoneVoiceAnnouncementSettingsSubsection(
-            settings = settings,
-            expanded = expandedSubsections["voice"] == true,
-            accentColor = accentColor,
-            onToggleExpanded = {
-                expandedSubsections["voice"] = !(expandedSubsections["voice"] ?: false)
-            },
-            onUpdateSettings = onUpdateSettings,
-            onFeedbackMessage = onFeedbackMessage
-        )
-
-        SmartFadeDivider()
-
-        // ------------------------------------------------------------
-        // 7. RESET TO DEFAULT
+        // 6. RESET TO DEFAULT
         // ------------------------------------------------------------
         Button(
             onClick = { showResetConfirmDialog = true },
@@ -1073,7 +1056,7 @@ fun KmStoneAlertSettingsSectionContent(
             title = { Text("Reset KM Stone Arrival Settings?", color = dialogColors.titleColor) },
             text = {
                 Text(
-                    "This will restore default KM Stone arrival detection thresholds, vibration pattern, sound tone, voice announcements, and advance warning settings.",
+                    "This will restore default KM Stone arrival detection thresholds, vibration pattern, sound tone, and advance warning settings.",
                     color = dialogColors.textColor
                 )
             },

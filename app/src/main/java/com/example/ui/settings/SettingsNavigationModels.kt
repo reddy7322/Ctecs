@@ -27,13 +27,12 @@ enum class SettingsCategory(
             SettingsDestination.MINI_MAP
         )
     ),
-    NAVIGATION_VOICE(
-        id = "navigation_voice",
-        title = "Navigation & Voice",
+    NAVIGATION_ALERTS(
+        id = "navigation_alerts",
+        title = "Navigation & Alerts",
         destinations = listOf(
             SettingsDestination.NAVIGATION_NOTIFICATIONS,
-            SettingsDestination.KM_STONE_ALERTS,
-            SettingsDestination.VOICE_ASSISTANT
+            SettingsDestination.KM_STONE_ALERTS
         )
     ),
     DISPLAY_WIDGETS(
@@ -49,8 +48,7 @@ enum class SettingsCategory(
         id = "backup_system",
         title = "Backup & System",
         destinations = listOf(
-            SettingsDestination.BACKUP_RESTORE,
-            SettingsDestination.APP_INFO
+            SettingsDestination.BACKUP_RESTORE
         )
     )
 }
@@ -107,13 +105,7 @@ enum class SettingsDestination(
         id = "km_stone_alerts",
         title = "KM Stone Alerts",
         sectionKey = "km_stone_alerts",
-        searchKeywords = "navigation alerts km stone monitoring arrival foreground service background persistent notification lock screen haptic vibration sound beep chime advance warning proximity threshold voice announcement tts speech language speed style intervals"
-    ),
-    VOICE_ASSISTANT(
-        id = "voice_assistant",
-        title = "Chainage Voice Assistant",
-        sectionKey = "chainage_voice_assistant",
-        searchKeywords = "navigation chainage voice assistant speech recognition microphone search tts language english hindi telugu speed volume confirmation auto listen"
+        searchKeywords = "navigation alerts km stone monitoring arrival foreground service background persistent notification lock screen haptic vibration sound beep chime advance warning proximity threshold"
     ),
     APPEARANCE(
         id = "appearance",
@@ -138,11 +130,5 @@ enum class SettingsDestination(
         title = "Backup & Restore",
         sectionKey = "backup_restore",
         searchKeywords = "backup restore export import zip transfer settings history calibration"
-    ),
-    APP_INFO(
-        id = "app_info",
-        title = "App Information",
-        sectionKey = "app_info",
-        searchKeywords = "app information version build update channel release reset restore defaults factory developer madhureddyainala about"
     )
 }

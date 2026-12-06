@@ -10,9 +10,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -64,7 +67,7 @@ class SettingsRedesignAndDonationTest {
     fun settingsCategories_coverAllUniqueSettingsWithZeroDuplicates() {
         assertEquals(5, SettingsCategory.entries.size)
         val mapped = SettingsCategory.entries.flatMap { it.destinations }
-        assertEquals(14, SettingsDestination.entries.size)
+        assertEquals(12, SettingsDestination.entries.size)
         assertEquals(SettingsDestination.entries.size, mapped.size)
         assertEquals(SettingsDestination.entries.toSet(), mapped.toSet())
     }
@@ -119,31 +122,26 @@ class SettingsRedesignAndDonationTest {
         composeRule.onNodeWithTag("mini_map_settings_section").assertIsDisplayed()
         composeRule.onNodeWithTag("mini_map_settings_header").assertDoesNotExist()
 
-        // Return to category list and open Backup & System -> App Information
+        // Return to category list -> App Info is permanently visible directly on Settings page with no "App information" heading
         composeRule.onNodeWithTag("settings_back_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_category_backup_system").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_item_app_info").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("settings_app_info_section").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_name").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_version").assertIsDisplayed()
+        composeRule.onAllNodesWithText("App information", substring = true, ignoreCase = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("settings_app_info_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_name").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("app_info_developer_credit")
             .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("Made with ❤️ madhureddyainala")
         composeRule.onAllNodesWithTag("buy_me_a_coffee_button").assertCountEquals(0)
 
-        // 4. Instant Search filters and opens setting directly
-        composeRule.onNodeWithTag("settings_back_button").performClick()
+        // 4. Instant Search shows zero voice results and opens non-voice settings directly
+        composeRule.onNodeWithTag("settings_category_index").performScrollToIndex(0)
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_search_input").performTextInput("voice")
+        composeRule.onNodeWithTag("settings_search_input").assertIsDisplayed().performTextInput("voice")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_item_voice_assistant").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_detail_voice_assistant").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("settings_item_voice_assistant").assertCountEquals(0)
+        composeRule.onNodeWithText("No matching settings").assertIsDisplayed()
     }
 
     @Test
@@ -159,15 +157,10 @@ class SettingsRedesignAndDonationTest {
         }
         composeRule.waitForIdle()
 
-        // Navigate to Settings -> Backup & System -> App Information
-        composeRule.onNodeWithTag("settings_category_backup_system").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_item_app_info").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-
-        // Exactly one Share App button exists and popup does not auto-open
+        // App Info and Share App button are permanently visible on Settings page without opening any dropdown
+        composeRule.onAllNodesWithText("App information", substring = true, ignoreCase = true).assertCountEquals(0)
         composeRule.onAllNodesWithTag("app_info_share_app_btn").assertCountEquals(1)
-        composeRule.onNodeWithTag("app_info_share_app_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_share_app_btn").performScrollTo().assertIsDisplayed()
         composeRule.onAllNodesWithTag("share_app_popup").assertCountEquals(0)
 
         // Open Share App popup
@@ -198,7 +191,7 @@ class SettingsRedesignAndDonationTest {
         // Re-open in Light mode and verify Share Now closes popup & launches native Android Share Sheet
         vm.setThemeMode("light")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("app_info_share_app_btn").performClick()
+        composeRule.onNodeWithTag("app_info_share_app_btn").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("share_app_popup").assertIsDisplayed()
 
@@ -218,8 +211,8 @@ class SettingsRedesignAndDonationTest {
         assertTrue(sharedText.contains("Explore and download the official CTECS app:"))
         assertTrue(sharedText.contains("https://ctecs.tvtel.workers.dev/"))
         // Existing App Info elements remain intact
-        composeRule.onNodeWithTag("app_info_check_updates_btn").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_reset_defaults_btn").assertIsDisplayed()
-        composeRule.onNodeWithTag("app_info_developer_credit").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_check_updates_btn").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_reset_defaults_btn").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_developer_credit").performScrollTo().assertIsDisplayed()
     }
 }

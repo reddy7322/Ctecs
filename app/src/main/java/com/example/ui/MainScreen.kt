@@ -114,7 +114,6 @@ fun MainScreen(
         permissionsLauncher.launch(
             arrayOf(
                 Manifest.permission.CAMERA,
-                Manifest.permission.RECORD_AUDIO,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
             )
@@ -432,11 +431,18 @@ fun MainScreen(
     // Dynamic What's New Dialog
     val showWhatsNewDialog by viewModel.showWhatsNewDialog.collectAsStateWithLifecycle()
     val whatsNewFeatures by viewModel.whatsNewFeatures.collectAsStateWithLifecycle()
+    val currentWhatsNewEntry by viewModel.currentWhatsNewEntry.collectAsStateWithLifecycle()
+    val isLoadingReleaseNotes by viewModel.isLoadingReleaseNotes.collectAsStateWithLifecycle()
+    val releaseNotesError by viewModel.releaseNotesError.collectAsStateWithLifecycle()
 
     if (showWhatsNewDialog) {
         com.example.ui.update.WhatsNewDialog(
             versionName = com.example.BuildConfig.VERSION_NAME,
             features = whatsNewFeatures,
+            releaseEntry = currentWhatsNewEntry,
+            isLoading = isLoadingReleaseNotes,
+            unavailableMessage = releaseNotesError,
+            onRefresh = { viewModel.refreshReleaseNotes(forceRefresh = true) },
             onDismiss = { viewModel.dismissWhatsNew() }
         )
     }

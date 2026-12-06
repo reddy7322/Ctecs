@@ -910,7 +910,6 @@ fun HomeScreen(
             }
 
             if (showNavigateToChainageDialog) {
-                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
                 NavigateToChainageDialog(
                     matchResult = matchResult,
                     activeRoute = activeRoute,
@@ -921,7 +920,6 @@ fun HomeScreen(
                     nextKmStoneSuggestion = nextKmState.nextChainage.takeIf { nextKmState.isReliable },
                     activeTarget = activeChainageNavTarget?.takeIf { it.routeId == activeRoute?.id },
                     preferredExternalAppId = preferredExternalNavAppId,
-                    voiceAssistantSettings = voiceAssistantSettings,
                     onSavePreferredExternalAppId = { viewModel.setPreferredExternalNavAppId(it) },
                     onStartInAppTarget = { target ->
                         activeChainageNavTarget = target

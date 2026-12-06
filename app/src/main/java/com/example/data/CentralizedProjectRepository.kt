@@ -175,8 +175,7 @@ class CentralizedProjectRepository(private val storageFile: File) {
                     routeMatchingRadiusMeters = cameraSettings.routeMatchingRadiusMeters,
                     directionControlMode = smartDirectionPrefs.controlMode,
                     manualSide = smartDirectionPrefs.normalizedManualSide ?: "RHS",
-                    alignmentDirectionConvention = smartDirectionPrefs.alignmentConvention,
-                    voiceDirectionAnnouncementsEnabled = smartDirectionPrefs.voiceDirectionAnnouncementsEnabled
+                    alignmentDirectionConvention = smartDirectionPrefs.alignmentConvention
                 ),
                 cameraConfig = ProjectCameraConfig(
                     showProjectInfo = overlayConfig.showProjectInfo,

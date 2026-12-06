@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.PreferencesManager
 import com.example.settings.SettingSaveEntry
@@ -312,7 +313,9 @@ class AutoSaveAndStartupLoaderTest {
             composeRule.onAllNodesWithText("Preferences saved automatically", substring = true, ignoreCase = true)
                 .fetchSemanticsNodes().isEmpty()
         )
-        composeRule.onNodeWithTag("settings_category_display_widgets").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("settings_app_info_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_category_display_widgets").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_item_appearance").assertIsDisplayed().performClick()
         composeRule.waitForIdle()

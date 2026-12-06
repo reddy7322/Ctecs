@@ -60,7 +60,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
@@ -191,11 +190,14 @@ fun SettingsScreen(
     val mapTypePreference by viewModel.mapTypePreference.collectAsStateWithLifecycle()
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
 
-    // In-App Update States
+    // In-App Update & Dynamic Release Notes States
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val isDownloadingUpdate by viewModel.isDownloadingUpdate.collectAsStateWithLifecycle()
     val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsStateWithLifecycle()
+    val releaseHistory by viewModel.releaseHistory.collectAsStateWithLifecycle()
+    val isLoadingReleaseNotes by viewModel.isLoadingReleaseNotes.collectAsStateWithLifecycle()
+    val releaseNotesError by viewModel.releaseNotesError.collectAsStateWithLifecycle()
 
     // Theme State
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -455,6 +457,21 @@ fun SettingsScreen(
                     onSearchDone = {
                         keyboardController?.hide()
                         focusManager.clearFocus()
+                    },
+                    appInfoContent = {
+                        AlwaysVisibleAppInfoSection(
+                            isCheckingUpdate = isCheckingUpdate,
+                            availableUpdate = availableUpdate,
+                            isDownloadingUpdate = isDownloadingUpdate,
+                            updateDownloadProgress = updateDownloadProgress,
+                            onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
+                            onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                            onRequestResetDefaults = { showRestoreDialog = true },
+                            releaseHistory = releaseHistory,
+                            isLoadingReleaseNotes = isLoadingReleaseNotes,
+                            releaseNotesError = releaseNotesError,
+                            onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
+                        )
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -2812,20 +2829,6 @@ fun SettingsScreen(
                             }
 
                             // ====================================================
-                            // CHAINAGE VOICE ASSISTANT
-                            // ====================================================
-                            SettingsDestination.VOICE_ASSISTANT -> {
-                                val voiceAssistantSettings by viewModel.chainageVoiceAssistantSettings.collectAsStateWithLifecycle()
-                                ChainageVoiceAssistantSettingsSectionContent(
-                                    settings = voiceAssistantSettings,
-                                    accentColor = primaryAccent,
-                                    onUpdateSettings = { transform -> viewModel.updateChainageVoiceAssistantSettings(transform) },
-                                    onResetDefaults = { viewModel.resetChainageVoiceAssistantSettings() },
-                                    onFeedbackMessage = { msg -> viewModel.showToast(msg, ToastType.INFO) }
-                                )
-                            }
-
-                            // ====================================================
                             // BACKUP & RESTORE
                             // ====================================================
                             SettingsDestination.BACKUP_RESTORE -> {
@@ -2836,21 +2839,6 @@ fun SettingsScreen(
                                     viewModel = viewModel,
                                     accentColor = primaryAccent,
                                     accentContentColor = primaryAccentContent
-                                )
-                            }
-
-                            // ====================================================
-                            // APP INFORMATION
-                            // ====================================================
-                            SettingsDestination.APP_INFO -> {
-                                AlwaysVisibleAppInfoSection(
-                                    isCheckingUpdate = isCheckingUpdate,
-                                    availableUpdate = availableUpdate,
-                                    isDownloadingUpdate = isDownloadingUpdate,
-                                    updateDownloadProgress = updateDownloadProgress,
-                                    onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
-                                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                                    onRequestResetDefaults = { showRestoreDialog = true }
                                 )
                             }
                         }
@@ -3221,6 +3209,7 @@ private fun SettingsCategoryIndex(
     onToggleCategory: (SettingsCategory) -> Unit,
     onOpenDestination: (SettingsDestination) -> Unit,
     onSearchDone: () -> Unit,
+    appInfoContent: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -3382,6 +3371,16 @@ private fun SettingsCategoryIndex(
                     HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
                 }
             }
+
+            item(key = "settings_app_info_permanent") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    appInfoContent()
+                }
+            }
         }
     }
 }
@@ -3436,7 +3435,7 @@ private fun settingsCategoryIcon(category: SettingsCategory): androidx.compose.u
     when (category) {
         SettingsCategory.CAMERA_MEDIA -> Icons.Default.CameraAlt
         SettingsCategory.GPS_MAP -> Icons.Default.MyLocation
-        SettingsCategory.NAVIGATION_VOICE -> Icons.Default.NotificationsActive
+        SettingsCategory.NAVIGATION_ALERTS -> Icons.Default.NotificationsActive
         SettingsCategory.DISPLAY_WIDGETS -> Icons.Default.Palette
         SettingsCategory.BACKUP_SYSTEM -> Icons.Default.Backup
     }
@@ -3451,12 +3450,10 @@ private fun settingsDestinationIcon(destination: SettingsDestination): androidx.
         SettingsDestination.MINI_MAP -> Icons.Default.Map
         SettingsDestination.NAVIGATION_NOTIFICATIONS -> Icons.Default.NotificationsActive
         SettingsDestination.KM_STONE_ALERTS -> Icons.Default.Vibration
-        SettingsDestination.VOICE_ASSISTANT -> Icons.Default.Mic
         SettingsDestination.APPEARANCE -> Icons.Default.Palette
         SettingsDestination.SCREENSAVER -> Icons.Default.Bedtime
         SettingsDestination.WIDGETS -> Icons.Default.Widgets
         SettingsDestination.BACKUP_RESTORE -> Icons.Default.Backup
-        SettingsDestination.APP_INFO -> Icons.Default.Info
     }
 
 @Composable

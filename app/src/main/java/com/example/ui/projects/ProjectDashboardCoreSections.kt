@@ -1407,14 +1407,6 @@ fun ProjectGpsDirectionSection(
                         }
                     }
                 }
-
-                ProjectSwitchRow(
-                    title = "Voice Direction Announcements",
-                    subtitle = "Announce confirmed LHS/RHS changes for this project",
-                    checked = cfg.voiceDirectionAnnouncementsEnabled,
-                    onCheckedChange = { saveGpsConfig(cfg.copy(voiceDirectionAnnouncementsEnabled = it)) },
-                    testTag = "project_dir_voice_switch"
-                )
             }
         }
     }
