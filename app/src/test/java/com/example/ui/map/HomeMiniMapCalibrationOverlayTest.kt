@@ -7,9 +7,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.unit.dp
 import com.example.geo.GeoUtils
 import com.example.geo.KmzCalibrationEngine
@@ -193,6 +196,7 @@ class HomeMiniMapCalibrationOverlayTest {
             navSummary = activeSummary
         )
         assertEquals(HomeMiniMapCalibrationStatus.ACTIVE, activeSnap.status)
+        assertEquals(HomeMiniMapCalibrationBulbState.GREEN, activeSnap.bulbState)
         assertTrue(activeSnap.isCorrectedOutputActive)
         assertEquals("CAL-01", activeSnap.activeCalibrationCode)
         assertEquals("175+455", activeSnap.originalChainageText)
@@ -223,6 +227,7 @@ class HomeMiniMapCalibrationOverlayTest {
             navSummary = approachSummary
         )
         assertEquals(HomeMiniMapCalibrationStatus.APPROACHING, approachSnap.status)
+        assertEquals(HomeMiniMapCalibrationBulbState.AMBER, approachSnap.bulbState)
         assertFalse(approachSnap.isCorrectedOutputActive)
         assertEquals("CAL-02", approachSnap.approachingCalibration?.displayCode)
         assertEquals(800.0, approachSnap.distanceToApproachingBoundaryMetres ?: -1.0, 2.0)
@@ -246,6 +251,7 @@ class HomeMiniMapCalibrationOverlayTest {
             navSummary = cal2Summary
         )
         assertEquals(HomeMiniMapCalibrationStatus.ACTIVE, cal2Snap.status)
+        assertEquals(HomeMiniMapCalibrationBulbState.GREEN, cal2Snap.bulbState)
         assertEquals("CAL-02", cal2Snap.activeCalibrationCode)
         assertEquals("+30 m", cal2Snap.correctionOffsetText)
         assertEquals("182+000", cal2Snap.correctedChainageText)
@@ -270,9 +276,22 @@ class HomeMiniMapCalibrationOverlayTest {
             navSummary = outsideSummary
         )
         assertEquals(HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE, outsideSnap.status)
+        assertEquals(HomeMiniMapCalibrationBulbState.GREY, outsideSnap.bulbState)
         assertFalse(outsideSnap.isCorrectedOutputActive)
 
-        // 5. GPS Unavailable when location is null or accuracy > 35 m
+        // 5. Calibration unavailable on route when GPS is good -> RED bulb
+        val noCalSnap = HomeMiniMapCalibrationEngine.resolveSnapshot(
+            routeData = route,
+            matchResult = activeMatchRaw,
+            location = GeoPoint(29.4486, 77.7000),
+            gpsAccuracy = 3.0f,
+            calibrations = emptyList(),
+            activeCalibration = null,
+            navSummary = null
+        )
+        assertEquals(HomeMiniMapCalibrationBulbState.RED, noCalSnap.bulbState)
+
+        // 6. GPS Unavailable when location is null or accuracy > 35 m -> GREY bulb
         val noGpsSnap = HomeMiniMapCalibrationEngine.resolveSnapshot(
             routeData = route,
             matchResult = activeMatch,
@@ -283,6 +302,7 @@ class HomeMiniMapCalibrationOverlayTest {
             navSummary = activeSummary
         )
         assertEquals(HomeMiniMapCalibrationStatus.GPS_UNAVAILABLE, noGpsSnap.status)
+        assertEquals(HomeMiniMapCalibrationBulbState.GREY, noGpsSnap.bulbState)
         assertFalse(noGpsSnap.isCorrectedOutputActive)
         assertNotNull(noGpsSnap.gpsQualityNote)
     }
@@ -355,17 +375,25 @@ class HomeMiniMapCalibrationOverlayTest {
         }
         composeTestRule.waitForIdle()
 
-        // Compact indicator shows Active status, Corrected vs Original chainage, and progress bar
-        composeTestRule.onNodeWithTag("home_minimap_calibration_indicator").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("home_minimap_calibration_status_text", useUnmergedTree = true)
-            .assertTextContains("Active", substring = true)
-        composeTestRule.onNodeWithTag("home_minimap_corrected_chainage_text", useUnmergedTree = true)
-            .assertTextContains("175+400", substring = true)
-        composeTestRule.onNodeWithTag("home_minimap_original_chainage_text", useUnmergedTree = true)
-            .assertTextContains("175+455", substring = true)
-        composeTestRule.onNodeWithTag("home_minimap_coverage_progress", useUnmergedTree = true).assertIsDisplayed()
+        // LEVEL 1 (Initial): Only the animated calibration status bulb is shown; cards are collapsed
+        composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_mini_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertDoesNotExist()
 
-        // Existing mini-map controls & new Expand Map button are preserved
+        // Verify zero overlap between bulb and left/right map controls
+        val bulbBounds = composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").getUnclippedBoundsInRoot()
+        val mapTypeBounds = composeTestRule.onNodeWithTag("map_type_btn").getUnclippedBoundsInRoot()
+        val expandBounds = composeTestRule.onNodeWithTag("map_expand_btn").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Bulb (${bulbBounds.left}) must sit strictly right of left map buttons (${mapTypeBounds.right})",
+            bulbBounds.left >= mapTypeBounds.right
+        )
+        assertTrue(
+            "Bulb (${bulbBounds.right}) must sit strictly left of Expand button (${expandBounds.left})",
+            bulbBounds.right <= expandBounds.left
+        )
+
+        // Existing mini-map controls & Expand Map button remain intact
         composeTestRule.onNodeWithTag("map_type_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_theme_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("map_follow_button").assertIsDisplayed()
@@ -375,9 +403,44 @@ class HomeMiniMapCalibrationOverlayTest {
         composeTestRule.onNodeWithTag("map_expand_btn").assertIsDisplayed().performClick()
         assertTrue(expandClicked)
 
-        // Tapping indicator reveals full live telemetry card (Original, Corrected, Ref, Offset, Remaining, GPS, Centerline, Next chip)
-        composeTestRule.onNodeWithTag("home_minimap_calibration_indicator").performClick()
-        composeTestRule.onNodeWithTag("home_minimap_live_telemetry_panel").assertIsDisplayed()
+        // LEVEL 2 (1st tap on bulb): Compact mini card with Active ID, Corrected, Original, Offset & Progress
+        composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_mini_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_minimap_mini_id_text", useUnmergedTree = true)
+            .assertTextContains("CAL-01", substring = true)
+        composeTestRule.onNodeWithTag("home_minimap_mini_offset_text", useUnmergedTree = true)
+            .assertTextContains("-55 m", substring = true)
+        composeTestRule.onNodeWithTag("home_minimap_corrected_chainage_text", useUnmergedTree = true)
+            .assertTextContains("175+400", substring = true)
+        composeTestRule.onNodeWithTag("home_minimap_original_chainage_text", useUnmergedTree = true)
+            .assertTextContains("175+455", substring = true)
+        composeTestRule.onNodeWithTag("home_minimap_coverage_progress", useUnmergedTree = true).assertIsDisplayed()
+
+        // Verify Level 2 mini card stays clear of left map controls
+        val miniBounds = composeTestRule.onNodeWithTag("home_minimap_calibration_mini_card").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Mini card (${miniBounds.left}) must not overlap left map buttons (${mapTypeBounds.right})",
+            miniBounds.left >= mapTypeBounds.right
+        )
+
+        // Tap outside on scrim from Level 2 -> immediately collapses back to Level 1 (bulb only)
+        composeTestRule.onNodeWithTag("home_minimap_calibration_dismiss_scrim").performTouchInput {
+            click(Offset(width * 0.92f, height * 0.85f))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_mini_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertDoesNotExist()
+
+        // Re-open Level 2, then 2nd tap on bulb -> LEVEL 3 Detailed Card with all live telemetry
+        composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_mini_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("telemetry_original_chainage").assertTextContains("175+455", substring = true)
         composeTestRule.onNodeWithTag("telemetry_corrected_chainage").assertTextContains("175+400", substring = true)
         composeTestRule.onNodeWithTag("telemetry_active_ref").assertTextContains("CAL-01", substring = true)
@@ -386,8 +449,22 @@ class HomeMiniMapCalibrationOverlayTest {
         composeTestRule.onNodeWithTag("telemetry_gps_accuracy").assertTextContains("3.0", substring = true)
         composeTestRule.onNodeWithTag("telemetry_centerline_offset").assertTextContains("L 12.4 m", substring = true)
 
-        // Tapping Next Reference chip inspects CAL-02 and displays Marker Inspection Card
+        // Tap outside on scrim from Level 3 -> immediately collapses back to Level 1
+        composeTestRule.onNodeWithTag("home_minimap_calibration_dismiss_scrim").performTouchInput {
+            click(Offset(width * 0.92f, height * 0.85f))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertDoesNotExist()
+
+        // Tap bulb -> tap mini card directly -> Level 3 -> tap Next Reference chip inspects CAL-02 & collapses Level 3
+        composeTestRule.onNodeWithTag("home_minimap_calibration_bulb").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_mini_card").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("telemetry_next_ref_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_minimap_calibration_detail_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("home_minimap_inspected_marker_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("home_minimap_inspected_marker_close").performClick()
     }

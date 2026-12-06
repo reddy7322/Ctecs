@@ -33,6 +33,7 @@ import com.example.model.OverlayConfig
 import com.example.overlay.OverlayTextGenerator
 import com.example.overlay.SmartTimestampComposer
 import com.example.model.ProjectCameraConfig
+import com.example.model.ProjectDashboardCategory
 import com.example.model.ProjectDashboardSection
 import com.example.model.ProjectGpsDirectionConfig
 import com.example.model.ProjectProfile
@@ -67,7 +68,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class CentralizedProjectManagementTest {
 
     @get:Rule
@@ -554,7 +555,7 @@ class CentralizedProjectManagementTest {
     }
 
     @Test
-    fun test07_projectsHubScreen_opensDashboardWithAll12Sections() {
+    fun test07_projectsHubScreen_opensSimplified5CategoryDashboard() {
         val vm = MainViewModel(app)
         val activeProj = runBlocking {
             vm.initializeCentralizedProjects()
@@ -563,6 +564,13 @@ class CentralizedProjectManagementTest {
                 activateImmediately = true
             )
         }
+
+        // Verify exact 5 categories and 13 unique sections with zero duplicates
+        assertEquals(5, ProjectDashboardCategory.entries.size)
+        val allMappedSections = ProjectDashboardCategory.entries.flatMap { it.sections }
+        assertEquals(13, ProjectDashboardSection.entries.size)
+        assertEquals(ProjectDashboardSection.entries.size, allMappedSections.size)
+        assertEquals(ProjectDashboardSection.entries.toSet(), allMappedSections.toSet())
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
@@ -580,11 +588,74 @@ class CentralizedProjectManagementTest {
         composeRule.onNodeWithTag("project_card_${activeProj.id}").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // Dashboard index renders
+        // Simplified dashboard header, 4-count summary strip, and 5 compact categories render
         composeRule.onNodeWithTag("project_dashboard_index").assertIsDisplayed()
-        assertEquals(12, ProjectDashboardSection.entries.size)
+        composeRule.onNodeWithTag("project_dashboard_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashboard_project_status_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_dashboard_summary_strip").assertIsDisplayed()
+        composeRule.onNodeWithText("Alignments").assertIsDisplayed()
+        composeRule.onNodeWithText("Calibrations").assertIsDisplayed()
+        composeRule.onNodeWithText("Routes").assertIsDisplayed()
+        composeRule.onNodeWithText("Documents").assertIsDisplayed()
+
+        ProjectDashboardCategory.entries.forEach { category ->
+            composeRule.onNodeWithTag("project_category_${category.name.lowercase()}").assertIsDisplayed()
+        }
+        // Child sections start collapsed
+        composeRule.onNodeWithTag("project_section_project_info").assertDoesNotExist()
+
+        // Expand Project Setup and open Camera Configuration (project-specific overrides only)
+        composeRule.onNodeWithTag("project_category_project_setup").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("project_section_project_info").assertIsDisplayed()
         composeRule.onNodeWithTag("project_section_highway_alignment").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_section_kmz_kml_management").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_section_camera_config").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("project_camera_config_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_project_camera_config_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("reset_project_camera_config_button").assertIsDisplayed()
+
+        // Navigate back to 5-category list and open QC Records under Records & Documents
+        composeRule.onNodeWithTag("project_dashboard_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project_category_records_documents").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project_section_progress_records").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_section_qc_records").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project_qc_records_section").assertIsDisplayed()
+    }
+
+    @Test
+    fun test07b_projectDashboard_rendersInCleanLightMode() {
+        val vm = MainViewModel(app)
+        val activeProj = runBlocking {
+            vm.initializeCentralizedProjects()
+            vm.createManagedProjectSync(
+                ManagedProject(name = "NH-44 Light Theme", projectCode = "NH44-LT", highwayName = "NH-44"),
+                activateImmediately = true
+            )
+        }
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "light") {
+                ProjectsHubScreen(
+                    viewModel = vm,
+                    onNavigateBack = {},
+                    onNavigateToSurvey = {},
+                    onNavigateToNotes = {},
+                    onNavigateToPhotos = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("project_card_${activeProj.id}").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project_dashboard_summary_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_category_project_setup").assertIsDisplayed()
+        composeRule.onNodeWithTag("project_category_backup_restore").assertIsDisplayed()
     }
 
     @Test

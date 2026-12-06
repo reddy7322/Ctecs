@@ -5,23 +5,33 @@ import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
@@ -45,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -54,7 +66,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +82,7 @@ import com.example.model.CenterlineOffsetZone
 import com.example.model.ChainageMatchResult
 import com.example.model.ChainageSource
 import com.example.model.GeoPoint
+import com.example.model.KmzCalibrationCoverageStatus
 import com.example.model.KmzManualCalibration
 import com.example.model.MatchConfidence
 import com.example.model.ParallelCenterlineOffset
@@ -87,8 +103,34 @@ import kotlin.math.sin
 enum class HomeMiniMapCalibrationStatus(val label: String) {
     ACTIVE("Active"),
     APPROACHING("Approaching"),
-    OUTSIDE_COVERAGE("Outside Coverage"),
-    GPS_UNAVAILABLE("GPS Unavailable")
+    OUTSIDE_COVERAGE("Inactive"),
+    GPS_UNAVAILABLE("GPS Off")
+}
+
+/**
+ * Animated calibration status bulb color state on the Home Page Mini-Map:
+ * - GREEN: Active and valid calibration.
+ * - AMBER: Approaching calibration range or transition.
+ * - RED: Calibration unavailable or invalid.
+ * - GREY: GPS unavailable or calibration inactive.
+ */
+enum class HomeMiniMapCalibrationBulbState(val label: String) {
+    GREEN("Active"),
+    AMBER("Approaching"),
+    RED("Unavailable"),
+    GREY("Inactive")
+}
+
+/**
+ * 3-level tap interaction states for the Home Page Mini-Map Smart Calibration control:
+ * - COLLAPSED (Level 1): Animated status bulb only.
+ * - MINI (Level 2): Compact mini card (ID, corrected/original chainage, offset, progress).
+ * - DETAILED (Level 3): Compact detailed card with full live metrics and Prev/Next chips.
+ */
+enum class CalibrationMiniMapLevel {
+    COLLAPSED,
+    MINI,
+    DETAILED
 }
 
 /**
@@ -98,6 +140,7 @@ enum class HomeMiniMapCalibrationStatus(val label: String) {
  */
 data class HomeMiniMapCalibrationSnapshot(
     val status: HomeMiniMapCalibrationStatus = HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE,
+    val bulbState: HomeMiniMapCalibrationBulbState = HomeMiniMapCalibrationBulbState.GREY,
     val statusLabel: String = HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE.label,
     val gpsQualityNote: String? = null,
     val originalChainageText: String = "--+---",
@@ -292,6 +335,23 @@ object HomeMiniMapCalibrationEngine {
             else -> HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE
         }
 
+        val isAlignmentMismatch =
+            navSummary?.coverageStatus == KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH ||
+                matchResult?.calibrationValidationStatus == KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name
+        val isInvalidActiveCalibration =
+            activeCalibration != null &&
+                (!activeCalibration.isEnabled || activeCalibration.verificationStatus != CalibrationVerificationStatus.VERIFIED)
+        val isCalibrationUnavailableOnRoute = routeData != null && enabledVerifiedCals.isEmpty()
+
+        val bulbState = when {
+            isGpsUnavailable -> HomeMiniMapCalibrationBulbState.GREY
+            isAlignmentMismatch || isInvalidActiveCalibration || isCalibrationUnavailableOnRoute ->
+                HomeMiniMapCalibrationBulbState.RED
+            isCorrectedActive -> HomeMiniMapCalibrationBulbState.GREEN
+            approachingCal != null -> HomeMiniMapCalibrationBulbState.AMBER
+            else -> HomeMiniMapCalibrationBulbState.GREY
+        }
+
         // Previous & Next calibration references along route
         val prevCal = navSummary?.previousCalibration ?: resolveAdjacentCalibration(
             ordered = enabledVerifiedCals,
@@ -325,6 +385,7 @@ object HomeMiniMapCalibrationEngine {
 
         return HomeMiniMapCalibrationSnapshot(
             status = status,
+            bulbState = bulbState,
             statusLabel = status.label,
             gpsQualityNote = gpsQualityNote,
             originalChainageText = origText,
@@ -835,16 +896,34 @@ private fun DrawScope.drawCounterRotatedMapLabel(
 }
 
 /**
- * Compact Top-Left Calibration Coverage Indicator & Expandable Live Telemetry Card
- * overlaid cleanly on the Home Page Mini-Map without obstructing navigation controls.
+ * Resolves the crisp accent color for the Home Mini-Map animated calibration status bulb.
+ */
+fun resolveCalibrationBulbColor(
+    bulbState: HomeMiniMapCalibrationBulbState,
+    isDark: Boolean
+): Color = when (bulbState) {
+    HomeMiniMapCalibrationBulbState.GREEN -> Color(0xFF00E65E)
+    HomeMiniMapCalibrationBulbState.AMBER -> Color(0xFFF59E0B)
+    HomeMiniMapCalibrationBulbState.RED -> Color(0xFFEF4444)
+    HomeMiniMapCalibrationBulbState.GREY -> if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+}
+
+/**
+ * Smart 3-level Calibration Control for the Home Page Mini-Map:
+ * - Level 1 (COLLAPSED): Compact animated glowing calibration status bulb only (zero text/clutter).
+ * - Level 2 (MINI): 1st tap on bulb opens compact mini card (Active ID, Corrected/Original chainage, Offset, Progress).
+ * - Level 3 (DETAILED): 2nd tap on bulb (or tap on Level 2 card) expands compact detailed telemetry panel.
+ *
+ * Positioned clear of left/right map controls and center route overlay.
  */
 @Composable
-fun HomeMiniMapCalibrationIndicator(
+fun HomeMiniMapCalibrationBulbControl(
     snapshot: HomeMiniMapCalibrationSnapshot,
-    isDark: Boolean,
-    isDetailsExpanded: Boolean,
-    onToggleDetails: () -> Unit,
+    level: CalibrationMiniMapLevel,
+    onLevelChange: (CalibrationMiniMapLevel) -> Unit,
     onInspectCalibration: (KmzManualCalibration) -> Unit,
+    isDark: Boolean,
+    isAnimating: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val surfaceBg = if (isDark) Color(0xEB0D1320) else Color(0xF5FFFFFF)
@@ -852,172 +931,244 @@ fun HomeMiniMapCalibrationIndicator(
     val textPrimary = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val textSecondary = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
 
-    val statusColor by animateColorAsState(
-        targetValue = when (snapshot.status) {
-            HomeMiniMapCalibrationStatus.ACTIVE -> SmartCalibrationColors.ActiveGreen
-            HomeMiniMapCalibrationStatus.APPROACHING -> SmartCalibrationColors.UpcomingBlue
-            HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE -> if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
-            HomeMiniMapCalibrationStatus.GPS_UNAVAILABLE -> Color(0xFFF59E0B)
-        },
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "home_minimap_cal_status_color"
+    val bulbColor by animateColorAsState(
+        targetValue = resolveCalibrationBulbColor(snapshot.bulbState, isDark),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "home_minimap_bulb_color"
     )
+
+    // Subtle breathing glow active only when visible and state is active/approaching/alert
+    val shouldPulse = isAnimating && snapshot.bulbState != HomeMiniMapCalibrationBulbState.GREY
+    val breathFraction: Float = if (shouldPulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "cal_bulb_breath")
+        val anim by infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (snapshot.bulbState) {
+                        HomeMiniMapCalibrationBulbState.AMBER -> 950
+                        HomeMiniMapCalibrationBulbState.RED -> 1100
+                        else -> 1500
+                    },
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "cal_bulb_breath_fraction"
+        )
+        anim
+    } else {
+        0.55f
+    }
+
     val animatedProgress by animateFloatAsState(
         targetValue = snapshot.coverageProgressFraction.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-        label = "home_minimap_cal_progress"
+        label = "home_minimap_bulb_progress"
     )
 
     Column(
-        modifier = modifier.widthIn(max = 228.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = modifier.widthIn(max = 224.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalAlignment = Alignment.Start
     ) {
-        // Compact always-visible status + Corrected vs Original chainage pill
+        // Level 1: Compact Animated Calibration Status Bulb (always visible anchor)
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = CircleShape,
             color = surfaceBg,
             border = BorderStroke(
-                1.dp,
-                if (snapshot.status == HomeMiniMapCalibrationStatus.ACTIVE ||
-                    snapshot.status == HomeMiniMapCalibrationStatus.APPROACHING
-                ) statusColor.copy(alpha = 0.55f) else borderBase
+                width = if (level != CalibrationMiniMapLevel.COLLAPSED) 1.4.dp else 1.dp,
+                color = bulbColor.copy(alpha = if (level != CalibrationMiniMapLevel.COLLAPSED) 0.85f else 0.45f)
             ),
             shadowElevation = 0.dp,
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onToggleDetails)
-                .testTag("home_minimap_calibration_indicator")
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
-                    )
-                    Text(
-                        text = snapshot.statusLabel,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = statusColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.testTag("home_minimap_calibration_status_text")
-                    )
-
-                    val headlineCode = when (snapshot.status) {
-                        HomeMiniMapCalibrationStatus.ACTIVE ->
-                            "${snapshot.activeCalibrationCode.orEmpty()} ${snapshot.correctionOffsetText.orEmpty()}".trim()
-                        HomeMiniMapCalibrationStatus.APPROACHING ->
-                            "${snapshot.approachingCalibration?.displayCode.orEmpty()} · ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceToApproachingBoundaryMetres)}"
-                        else -> if (snapshot.enabledRouteCalibrationsCount > 0) {
-                            "${snapshot.enabledRouteCalibrationsCount} saved"
-                        } else ""
+                .size(34.dp)
+                .clip(CircleShape)
+                .semantics {
+                    contentDescription = "Calibration status: ${snapshot.bulbState.label}"
+                }
+                .clickable {
+                    val next = when (level) {
+                        CalibrationMiniMapLevel.COLLAPSED -> CalibrationMiniMapLevel.MINI
+                        CalibrationMiniMapLevel.MINI -> CalibrationMiniMapLevel.DETAILED
+                        CalibrationMiniMapLevel.DETAILED -> CalibrationMiniMapLevel.COLLAPSED
                     }
-                    if (headlineCode.isNotEmpty()) {
+                    onLevelChange(next)
+                }
+                .testTag("home_minimap_calibration_bulb")
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val haloRadius = (10.5.dp + (4.2.dp * breathFraction)).toPx()
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            bulbColor.copy(alpha = (0.42f * breathFraction).coerceIn(0.10f, 0.50f)),
+                            bulbColor.copy(alpha = 0f)
+                        ),
+                        center = center,
+                        radius = haloRadius
+                    ),
+                    radius = haloRadius,
+                    center = center
+                )
+                drawCircle(
+                    color = bulbColor.copy(alpha = 0.22f + 0.14f * breathFraction),
+                    radius = 7.8.dp.toPx(),
+                    center = center
+                )
+                drawCircle(
+                    color = bulbColor,
+                    radius = 5.4.dp.toPx(),
+                    center = center
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.72f),
+                    radius = 1.6.dp.toPx(),
+                    center = Offset(center.x - 1.7.dp.toPx(), center.y - 1.7.dp.toPx())
+                )
+            }
+        }
+
+        // Level 2: Compact Mini Card (Active ID, Corrected, Original, Offset, Progress)
+        AnimatedVisibility(
+            visible = level == CalibrationMiniMapLevel.MINI,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.94f, animationSpec = tween(160)) + expandVertically(tween(170)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.95f, animationSpec = tween(120)) + shrinkVertically(tween(140))
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = surfaceBg,
+                border = BorderStroke(1.dp, bulbColor.copy(alpha = 0.50f)),
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onLevelChange(CalibrationMiniMapLevel.DETAILED) }
+                    .testTag("home_minimap_calibration_mini_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.5.dp)
+                ) {
+                    // Row 1: Active Calibration ID + Correction Offset
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(bulbColor)
+                            )
+                            val miniTitle = when {
+                                snapshot.activeCalibrationCode != null -> snapshot.activeCalibrationCode
+                                snapshot.approachingCalibration != null -> snapshot.approachingCalibration.displayCode
+                                else -> snapshot.bulbState.label
+                            }
+                            Text(
+                                text = miniTitle,
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home_minimap_mini_id_text")
+                            )
+                        }
+                        val miniOffset = snapshot.correctionOffsetText
+                            ?: snapshot.approachingCalibration?.formattedOffset
+                            ?: "--"
                         Text(
-                            text = headlineCode,
-                            fontSize = 9.5.sp,
+                            text = miniOffset,
+                            fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = textPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = bulbColor,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            softWrap = false,
+                            modifier = Modifier.testTag("home_minimap_mini_offset_text")
                         )
                     }
 
-                    Icon(
-                        imageVector = if (isDetailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isDetailsExpanded) "Collapse calibration telemetry" else "Expand calibration telemetry",
-                        tint = textSecondary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-
-                // Clearly distinguished Corrected vs Original chainage line
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (snapshot.isCorrectedOutputActive) {
-                            "Corr ${snapshot.correctedChainageText}"
-                        } else {
-                            "KMZ ${snapshot.originalChainageText}"
-                        },
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (snapshot.isCorrectedOutputActive) statusColor else textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.testTag("home_minimap_corrected_chainage_text")
-                    )
-                    if (snapshot.isCorrectedOutputActive) {
+                    // Row 2: Corrected Chainage + Original KMZ/KML Chainage
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = snapshot.correctedChainageText,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (snapshot.isCorrectedOutputActive) bulbColor else textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.testTag("home_minimap_corrected_chainage_text")
+                        )
                         Text(
                             text = "Orig ${snapshot.originalChainageText}",
-                            fontSize = 9.sp,
+                            fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = textSecondary,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.testTag("home_minimap_original_chainage_text")
                         )
-                    } else if (snapshot.gpsQualityNote != null) {
-                        Text(
-                            text = snapshot.gpsQualityNote,
-                            fontSize = 8.5.sp,
-                            color = statusColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
-                }
 
-                // Moving progress bar within active ±2.5 km coverage
-                if (snapshot.status == HomeMiniMapCalibrationStatus.ACTIVE) {
+                    // Row 3: Small animated coverage progress indicator
                     LinearProgressIndicator(
-                        progress = { animatedProgress },
+                        progress = { if (snapshot.isCorrectedOutputActive) animatedProgress else 0f },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .testTag("home_minimap_coverage_progress"),
-                        color = statusColor,
+                        color = bulbColor,
                         trackColor = borderBase
                     )
                 }
             }
         }
 
-        // Expandable Live Telemetry Card with all 10 live metrics + Prev / Next quick-inspect
+        // Level 3: Compact Detailed Calibration Card (scrollable safely on compact map heights)
         AnimatedVisibility(
-            visible = isDetailsExpanded,
-            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+            visible = level == CalibrationMiniMapLevel.DETAILED,
+            enter = fadeIn(tween(160)) + expandVertically(tween(190)),
+            exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
         ) {
             HomeMiniMapLiveTelemetryPanel(
                 snapshot = snapshot,
                 isDark = isDark,
                 compact = true,
                 onInspectCalibration = onInspectCalibration,
-                modifier = Modifier.testTag("home_minimap_live_telemetry_panel")
+                modifier = Modifier
+                    .heightIn(max = 178.dp)
+                    .verticalScroll(rememberScrollState())
+                    .pointerInput(Unit) {
+                        // Absorb taps on panel background so they do not trigger the outside dismiss scrim
+                        detectTapGestures { }
+                    }
+                    .testTag("home_minimap_calibration_detail_card")
             )
         }
     }
 }
 
 /**
- * Full Live Chainage Correction Telemetry Panel shared by the Home Mini-Map expandable drawer
- * and the Full-Screen Expanded Calibration Map Dialog.
+ * Compact Live Chainage Correction Telemetry Panel shared by Level 3 of the Home Mini-Map
+ * calibration bulb control and the Full-Screen Expanded Calibration Map Dialog.
  */
 @Composable
 fun HomeMiniMapLiveTelemetryPanel(
@@ -1033,12 +1184,7 @@ fun HomeMiniMapLiveTelemetryPanel(
     val textSecondary = if (isDark) Color(0xFF94A3B8) else Color(0xFF475569)
 
     val statusColor by animateColorAsState(
-        targetValue = when (snapshot.status) {
-            HomeMiniMapCalibrationStatus.ACTIVE -> SmartCalibrationColors.ActiveGreen
-            HomeMiniMapCalibrationStatus.APPROACHING -> SmartCalibrationColors.UpcomingBlue
-            HomeMiniMapCalibrationStatus.OUTSIDE_COVERAGE -> if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
-            HomeMiniMapCalibrationStatus.GPS_UNAVAILABLE -> Color(0xFFF59E0B)
-        },
+        targetValue = resolveCalibrationBulbColor(snapshot.bulbState, isDark),
         animationSpec = tween(220),
         label = "telemetry_panel_status_color"
     )
@@ -1051,15 +1197,15 @@ fun HomeMiniMapLiveTelemetryPanel(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = surfaceBg,
-        border = BorderStroke(1.dp, borderCol),
+        border = BorderStroke(1.dp, if (snapshot.isCorrectedOutputActive) statusColor.copy(alpha = 0.45f) else borderCol),
         shadowElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(horizontal = if (compact) 8.dp else 11.dp, vertical = if (compact) 6.dp else 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compact) 3.5.dp else 4.5.dp)
         ) {
-            // Row 1: Original KMZ/KML vs Corrected Chainage side-by-side
+            // Row 1: Original vs Corrected Chainage side-by-side
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1067,7 +1213,7 @@ fun HomeMiniMapLiveTelemetryPanel(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Original KMZ/KML",
+                        text = "Orig",
                         fontSize = 8.5.sp,
                         color = textSecondary,
                         maxLines = 1
@@ -1088,7 +1234,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                     horizontalAlignment = Alignment.End
                 ) {
                     Text(
-                        text = if (snapshot.isCorrectedOutputActive) "Corrected Chainage" else "Active Output",
+                        text = if (snapshot.isCorrectedOutputActive) "Corrected" else "KMZ",
                         fontSize = 8.5.sp,
                         color = if (snapshot.isCorrectedOutputActive) statusColor else textSecondary,
                         maxLines = 1
@@ -1106,7 +1252,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                 }
             }
 
-            // Row 2: Active Calibration ID, Verified Reference & Correction Offset
+            // Row 2: Active Calibration ID, Reference Chainage & Correction Offset
             if (snapshot.activeCalibration != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1114,7 +1260,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${snapshot.activeCalibrationCode} · Ref ${snapshot.verifiedReferenceText}",
+                        text = "${snapshot.activeCalibrationCode} · ${snapshot.verifiedReferenceText}",
                         fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
@@ -1127,7 +1273,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Offset ${snapshot.correctionOffsetText}",
+                        text = snapshot.correctionOffsetText.orEmpty(),
                         fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.ExtraBold,
@@ -1145,7 +1291,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Ref dist: ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceFromReferenceMetres)}",
+                        text = "Ref ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceFromReferenceMetres)}",
                         fontSize = 9.sp,
                         color = textSecondary,
                         maxLines = 1,
@@ -1153,7 +1299,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                         modifier = Modifier.testTag("telemetry_dist_from_ref")
                     )
                     Text(
-                        text = "Remaining: ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.remainingCoverageMetres)}",
+                        text = "Rem ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.remainingCoverageMetres)}",
                         fontSize = 9.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = statusColor,
@@ -1167,24 +1313,26 @@ fun HomeMiniMapLiveTelemetryPanel(
                     progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
+                        .height(3.5.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .testTag("home_minimap_detail_coverage_progress"),
                     color = statusColor,
                     trackColor = borderCol
                 )
             } else if (snapshot.approachingCalibration != null) {
                 Text(
-                    text = "Approaching ${snapshot.approachingCalibration.displayCode} (Ref ${snapshot.approachingCalibration.manualReferenceChainage.format()}) in ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceToApproachingBoundaryMetres)}",
+                    text = "${snapshot.approachingCalibration.displayCode} (${snapshot.approachingCalibration.manualReferenceChainage.format()}) in ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceToApproachingBoundaryMetres)}",
                     fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
                     color = statusColor,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             } else if (snapshot.gpsQualityNote != null) {
                 Text(
                     text = snapshot.gpsQualityNote,
-                    fontSize = 9.5.sp,
+                    fontSize = 9.sp,
                     color = statusColor,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1192,7 +1340,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                 )
             }
 
-            // Row 4: GPS Accuracy & Left/Right Centerline Offset
+            // Row 4: GPS Accuracy & Centerline Lateral Offset
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1213,7 +1361,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                     modifier = Modifier.testTag("telemetry_gps_accuracy")
                 )
                 Text(
-                    text = "Centerline: ${snapshot.lateralOffsetBadge}",
+                    text = "CL ${snapshot.lateralOffsetBadge}",
                     fontSize = 9.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,

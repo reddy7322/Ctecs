@@ -153,6 +153,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -220,8 +222,9 @@ import com.example.ui.dialogs.ChainageManagementDialog
 import com.example.ui.dialogs.ChainageSourceBadge
 import com.example.ui.dialogs.NavigateToChainageDialog
 import com.example.ui.dialogs.NavigateToChainageQuickButton
+import com.example.ui.map.CalibrationMiniMapLevel
+import com.example.ui.map.HomeMiniMapCalibrationBulbControl
 import com.example.ui.map.HomeMiniMapCalibrationEngine
-import com.example.ui.map.HomeMiniMapCalibrationIndicator
 import com.example.ui.map.HomeMiniMapCalibrationSnapshot
 import com.example.ui.map.HomeMiniMapCalibrationStatus
 import com.example.ui.map.HomeMiniMapLiveTelemetryPanel
@@ -468,6 +471,17 @@ fun HomeScreen(
         }
     }
 
+    var calibrationMiniMapLevel by remember { mutableStateOf(CalibrationMiniMapLevel.COLLAPSED) }
+    var miniMapBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var homeRootTopLeft by remember { mutableStateOf(Offset.Zero) }
+    val latestCalibrationMiniMapLevel by rememberUpdatedState(calibrationMiniMapLevel)
+
+    LaunchedEffect(isScreensaverVisible, showExpandedCalibrationMap) {
+        if (isScreensaverVisible || showExpandedCalibrationMap) {
+            calibrationMiniMapLevel = CalibrationMiniMapLevel.COLLAPSED
+        }
+    }
+
     HomeScreensaverCoordinator(
         isBlockingUiOpen = isBlockingScreensaverModal,
         inactivityTimeoutMs = screensaverSettings.effectiveTimeoutMs(),
@@ -535,6 +549,26 @@ fun HomeScreen(
                 .then(interactionModifier)
                 .fillMaxSize()
                 .background(pageBgColor)
+                .onGloballyPositioned { coords ->
+                    homeRootTopLeft = coords.boundsInRoot().topLeft
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (latestCalibrationMiniMapLevel != CalibrationMiniMapLevel.COLLAPSED) {
+                                val down = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+                                if (down != null) {
+                                    val rootTap = homeRootTopLeft + down.position
+                                    val mapBounds = miniMapBoundsInRoot
+                                    if (mapBounds == null || !mapBounds.contains(rootTap)) {
+                                        calibrationMiniMapLevel = CalibrationMiniMapLevel.COLLAPSED
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
         ) {
             val maxH = maxHeight
             val isUltraCompact = maxH < 570.dp
@@ -693,6 +727,9 @@ fun HomeScreen(
                         )
                         .clip(RoundedCornerShape(16.dp))
                         .smartMapEdgeFade(fadeToColor = pageBgColor, edgeSize = 12.dp, cornerRadius = 16.dp)
+                        .onGloballyPositioned { coords ->
+                            miniMapBoundsInRoot = coords.boundsInRoot()
+                        }
                         .testTag("home_interactive_map_container")
                 ) {
                     InteractiveSmartMap(
@@ -751,6 +788,8 @@ fun HomeScreen(
                         calibrations = routeCalibrations,
                         activeCalibration = activeCalibration,
                         smartCalibrationNavSummary = smartCalibrationNavSummary,
+                        calibrationCardLevel = calibrationMiniMapLevel,
+                        onCalibrationCardLevelChange = { calibrationMiniMapLevel = it },
                         onExpandMapClick = { showExpandedCalibrationMap = true },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -941,9 +980,9 @@ fun TopTelemetryHeaderRow(
 
     val (targetGpsColor, gpsValueText, gpsStatusSub) = when {
         !hasFix -> Triple(c.accentSecondary, "--", "GPS")
-        accuracy <= 5f -> Triple(c.success, String.format(Locale.US, "±%.0fm", accuracy), "Good")
-        accuracy <= 15f -> Triple(c.accent, String.format(Locale.US, "±%.0fm", accuracy), "Fair")
-        else -> Triple(c.error, String.format(Locale.US, "±%.0fm", accuracy), "Weak")
+        accuracy <= 5f -> Triple(c.success, String.format(Locale.US, "±%.0fm", accuracy), "")
+        accuracy <= 15f -> Triple(c.accent, String.format(Locale.US, "±%.0fm", accuracy), "")
+        else -> Triple(c.error, String.format(Locale.US, "±%.0fm", accuracy), "")
     }
 
     val gpsAccentColor by animateColorAsState(
@@ -992,7 +1031,7 @@ fun TopTelemetryHeaderRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // GPS Accuracy
+            // GPS Accuracy (color dot encodes quality; no redundant text word)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1012,14 +1051,16 @@ fun TopTelemetryHeaderRow(
                     maxLines = 1,
                     softWrap = false
                 )
-                Text(
-                    text = gpsStatusSub,
-                    color = gpsAccentColor,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                if (gpsStatusSub.isNotEmpty()) {
+                    Text(
+                        text = gpsStatusSub,
+                        color = gpsAccentColor,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             // Satellites
@@ -1421,23 +1462,18 @@ fun CentralChainageDisplay(
 
                 Spacer(modifier = Modifier.height(if (isCompact) 3.dp else 5.dp))
 
-                // Responsive Telemetry Metadata Strip
+                // Concise Telemetry Metadata Strip (zero duplicate labels)
                 val calValStatus = calibrationValidationStatus
-                val sourceLabel = when (source) {
-                    ChainageSource.MANUAL -> "MANUAL"
-                    ChainageSource.CUSTOM_CORRECTION -> if (rawChainage != null) {
-                        "CALIBRATED ($rawChainage)"
-                    } else {
-                        "CALIBRATED"
-                    }
+                val sourceDetail = when (source) {
+                    ChainageSource.CUSTOM_CORRECTION -> rawChainage?.let { "Orig $it" }.orEmpty()
                     ChainageSource.KMZ -> when (calValStatus) {
                         com.example.model.KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE.name ->
-                            "KMZ (OUTSIDE 2 KM)"
+                            "Outside"
                         com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ->
-                            "KMZ (ALIGN CHANGED)"
-                        else -> "KMZ"
+                            "Align Changed"
+                        else -> ""
                     }
-                    ChainageSource.GPS -> "GPS"
+                    else -> ""
                 }
 
                 val (confText, confCol) = when {
@@ -1450,23 +1486,26 @@ fun CentralChainageDisplay(
                     else -> "No Fix" to subTextColor
                 }
 
+                val compactOffsetText = String.format(Locale.US, "%.1fm", offsetMetres)
+
                 if (containerWidth < 350.dp || fontScale > 1.25f) {
-                    // 2-line compact metadata strip
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         ChainageSourceBadge(source = source, isDark = isDark)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = sourceLabel,
-                            color = subTextColor,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (sourceDetail.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = sourceDetail,
+                                color = subTextColor,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(2.dp))
                     Row(
@@ -1475,7 +1514,7 @@ fun CentralChainageDisplay(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = String.format(Locale.US, "Offset: %.1fm", offsetMetres),
+                            text = compactOffsetText,
                             color = mainTextColor,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1495,29 +1534,30 @@ fun CentralChainageDisplay(
                         )
                     }
                 } else {
-                    // 1-line standard metadata strip
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         ChainageSourceBadge(source = source, isDark = isDark)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = sourceLabel,
-                            color = subTextColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (sourceDetail.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = sourceDetail,
+                                color = subTextColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
                             text = "  •  ",
                             color = subTextColor.copy(alpha = 0.6f),
                             fontSize = 11.sp
                         )
                         Text(
-                            text = String.format(Locale.US, "Offset: %.1fm", offsetMetres),
+                            text = compactOffsetText,
                             color = mainTextColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -2420,11 +2460,11 @@ fun NextChainageCard(
     )
     val animatedDistanceLabel = remember(isReliable, distanceMetres, animatedMetres, cleanDistance) {
         if (!isReliable || distanceMetres == null) {
-            cleanDistance
+            cleanDistance.removeSuffix(" Away").trim()
         } else if (distanceMetres <= 1000L) {
-            "$animatedMetres m Away"
+            "$animatedMetres m"
         } else {
-            NextKmStoneTracker.formatDistanceAway(distanceMetres)
+            NextKmStoneTracker.formatDistanceAway(distanceMetres).removeSuffix(" Away").trim()
         }
     }
 
@@ -2508,7 +2548,7 @@ fun NextChainageCard(
 
                     Column(verticalArrangement = Arrangement.Center) {
                         Text(
-                            text = "NEXT KM STONE",
+                            text = "NEXT KM",
                             color = labelColor,
                             fontSize = 9.sp,
                             lineHeight = 10.sp,
@@ -2747,6 +2787,8 @@ fun InteractiveSmartMap(
     isExpandedDialogMode: Boolean = false,
     focusedCalibrationRequest: KmzManualCalibration? = null,
     focusedCalibrationEpoch: Long = 0L,
+    calibrationCardLevel: CalibrationMiniMapLevel? = null,
+    onCalibrationCardLevelChange: ((CalibrationMiniMapLevel) -> Unit)? = null,
     onExpandMapClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -2859,7 +2901,12 @@ fun InteractiveSmartMap(
     }
 
     var inspectedCalibration by remember(routeData?.id) { mutableStateOf<KmzManualCalibration?>(null) }
-    var isCalibrationTelemetryExpanded by remember { mutableStateOf(false) }
+    var internalCalibrationLevel by remember { mutableStateOf(CalibrationMiniMapLevel.COLLAPSED) }
+    val effectiveCalibrationLevel = calibrationCardLevel ?: internalCalibrationLevel
+    val updateCalibrationLevel: (CalibrationMiniMapLevel) -> Unit = { next ->
+        internalCalibrationLevel = next
+        onCalibrationCardLevelChange?.invoke(next)
+    }
     val calibrationMarkerHits = remember { mutableListOf<Pair<KmzManualCalibration, Offset>>() }
 
     var previousSmartRangeM by remember(viewDistancePreference.mode) { mutableStateOf<Double?>(null) }
@@ -3361,42 +3408,19 @@ fun InteractiveSmartMap(
             }
         }
 
-        // Top-Left Stacked HUD: Compact Live Calibration Coverage Indicator + Heading Unavailable Badge
-        val showCalibrationIndicator = !isExpandedDialogMode &&
-            (calibrations.isNotEmpty() || (matchResult != null && routeData != null))
+        val showCalibrationBulb = !isExpandedDialogMode
         val showHeadingUnavailable = mapHeadingState?.isDirectionUnavailable == true &&
             effectiveMapBearing == null &&
             location != null &&
             screensaverSettings.miniMapOrientation != MiniMapOrientationMode.NORTH_UP
 
-        if (showCalibrationIndicator || showHeadingUnavailable) {
-            Column(
+        if (showHeadingUnavailable) {
+            MiniMapHeadingUnavailableBadge(
+                isDark = mapTheme.isDark,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(top = 8.dp, start = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (showCalibrationIndicator) {
-                    HomeMiniMapCalibrationIndicator(
-                        snapshot = calibrationSnapshot,
-                        isDark = mapTheme.isDark,
-                        isDetailsExpanded = isCalibrationTelemetryExpanded,
-                        onToggleDetails = {
-                            isCalibrationTelemetryExpanded = !isCalibrationTelemetryExpanded
-                        },
-                        onInspectCalibration = { targetCal ->
-                            inspectedCalibration = targetCal
-                            isCalibrationTelemetryExpanded = false
-                            focusOnCalibrationRange(targetCal)
-                        }
-                    )
-                }
-                if (showHeadingUnavailable) {
-                    MiniMapHeadingUnavailableBadge(
-                        isDark = mapTheme.isDark
-                    )
-                }
-            }
+                    .padding(top = 12.dp, start = if (showCalibrationBulb) 96.dp else 54.dp)
+            )
         }
 
         // Expand Map Action Button (compact circular button next to Top-Right Compass)
@@ -3851,6 +3875,45 @@ fun InteractiveSmartMap(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 8.dp)
+            )
+        }
+
+        // Tap-outside dismiss scrim (highest Z-order below the bulb/card so dismissing never triggers map gestures or buttons)
+        if (showCalibrationBulb && effectiveCalibrationLevel != CalibrationMiniMapLevel.COLLAPSED) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            updateCalibrationLevel(CalibrationMiniMapLevel.COLLAPSED)
+                        }
+                    }
+                    .testTag("home_minimap_calibration_dismiss_scrim")
+            )
+        }
+
+        // Animated Calibration Status Bulb + 3-Level Expandable Card
+        // Positioned clear of left buttons (10..46dp), right controls, expand button & compass.
+        if (showCalibrationBulb) {
+            HomeMiniMapCalibrationBulbControl(
+                snapshot = calibrationSnapshot,
+                level = effectiveCalibrationLevel,
+                onLevelChange = { nextLevel ->
+                    if (nextLevel != CalibrationMiniMapLevel.COLLAPSED) {
+                        inspectedCalibration = null
+                    }
+                    updateCalibrationLevel(nextLevel)
+                },
+                onInspectCalibration = { targetCal ->
+                    inspectedCalibration = targetCal
+                    updateCalibrationLevel(CalibrationMiniMapLevel.COLLAPSED)
+                    focusOnCalibrationRange(targetCal)
+                },
+                isDark = mapTheme.isDark,
+                isAnimating = isVisible,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 10.dp, start = 54.dp, end = 56.dp)
             )
         }
     }

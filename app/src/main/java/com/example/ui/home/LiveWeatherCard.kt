@@ -305,28 +305,15 @@ fun HomeLiveWeatherCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "Updated $updatedTimeStr",
-                                    color = subTextColor.copy(alpha = 0.85f),
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    modifier = Modifier.testTag("weather_updated_text")
-                                )
-                                Text(
-                                    text = if (showHourlyStrip) {
-                                        if (isHourlyExpanded) "Tap to hide • 2x full" else "Tap hourly • 2x full"
-                                    } else if (isWide) {
-                                        "${obs.source} • 2x tap for full"
-                                    } else {
-                                        "2x tap for forecast"
-                                    },
-                                    color = subTextColor.copy(alpha = 0.62f),
-                                    fontSize = 8.sp,
-                                    maxLines = 1
-                                )
-                            }
+                            Text(
+                                text = updatedTimeStr,
+                                color = subTextColor.copy(alpha = 0.80f),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.testTag("weather_updated_text")
+                            )
                             if (showHourlyStrip) {
                                 val chevronRotation by animateFloatAsState(
                                     targetValue = if (isHourlyExpanded) 180f else 0f,
@@ -349,12 +336,12 @@ fun HomeLiveWeatherCard(
                             IconButton(
                                 onClick = onRefresh,
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(36.dp)
                                     .testTag("weather_refresh_button")
                             ) {
                                 if (isRefreshing) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                         strokeWidth = 2.dp,
                                         color = glowColor
                                     )
@@ -363,14 +350,14 @@ fun HomeLiveWeatherCard(
                                         imageVector = Icons.Rounded.Refresh,
                                         contentDescription = "Refresh live weather",
                                         tint = subTextColor,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    // Middle Telemetry Row: Feels Like | Rain Prob (if available) | Humidity | Wind Speed & Direction
+                    // Middle Telemetry Row: Icon-led concise values (no redundant words, zero truncation)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -378,9 +365,9 @@ fun HomeLiveWeatherCard(
                     ) {
                         WeatherMetricChip(
                             icon = Icons.Rounded.Thermostat,
-                            label = "Feels ${obs.formatFeelsLike(temperatureUnit)}",
+                            label = obs.formatFeelsLike(temperatureUnit),
                             tint = glowColor,
-                            textColor = mainTextColor.copy(alpha = 0.86f),
+                            textColor = mainTextColor.copy(alpha = 0.88f),
                             isDark = isDark,
                             isCompact = isCompact,
                             tag = "weather_feels_like_text"
@@ -388,9 +375,9 @@ fun HomeLiveWeatherCard(
                         if (showRainProbability && currentHourRainProb != null) {
                             WeatherMetricChip(
                                 icon = Icons.Rounded.Umbrella,
-                                label = "Rain $currentHourRainProb%",
+                                label = "$currentHourRainProb%",
                                 tint = if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB),
-                                textColor = mainTextColor.copy(alpha = 0.86f),
+                                textColor = mainTextColor.copy(alpha = 0.88f),
                                 isDark = isDark,
                                 isCompact = isCompact,
                                 tag = "weather_rain_prob_text"
@@ -398,18 +385,18 @@ fun HomeLiveWeatherCard(
                         }
                         WeatherMetricChip(
                             icon = Icons.Rounded.WaterDrop,
-                            label = "Humidity ${obs.formatHumidity()}",
+                            label = obs.formatHumidity(),
                             tint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7),
-                            textColor = mainTextColor.copy(alpha = 0.86f),
+                            textColor = mainTextColor.copy(alpha = 0.88f),
                             isDark = isDark,
                             isCompact = isCompact,
                             tag = "weather_humidity_text"
                         )
                         WeatherMetricChip(
                             icon = Icons.Rounded.Air,
-                            label = "${obs.formatWindSpeed()} ${obs.windDirectionCompass}",
+                            label = "${obs.formatWindSpeed()} ${obs.windDirectionCompass}".trim(),
                             tint = if (isDark) Color(0xFF34D399) else Color(0xFF059669),
-                            textColor = mainTextColor.copy(alpha = 0.86f),
+                            textColor = mainTextColor.copy(alpha = 0.88f),
                             isDark = isDark,
                             isCompact = isCompact,
                             tag = "weather_wind_text"
@@ -475,7 +462,7 @@ fun HomeLiveWeatherCard(
                             }
                             else -> {
                                 Text(
-                                    text = "Hourly forecast unavailable • Tap refresh to update",
+                                    text = "Hourly forecast unavailable",
                                     color = subTextColor.copy(alpha = 0.82f),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
@@ -492,15 +479,15 @@ fun HomeLiveWeatherCard(
                 }
             } else {
                 val statusTitle = when (weatherUiState) {
-                    WeatherUiState.WaitingForGps -> "Live Weather"
-                    is WeatherUiState.Loading -> "Updating Live Weather…"
+                    WeatherUiState.WaitingForGps -> "Weather"
+                    is WeatherUiState.Loading -> "Updating…"
                     is WeatherUiState.Unavailable -> weatherUiState.reason
-                    is WeatherUiState.Available -> "Live Weather"
+                    is WeatherUiState.Available -> "Weather"
                 }
                 val statusSubtitle = when (weatherUiState) {
-                    WeatherUiState.WaitingForGps -> "Waiting for GPS location • Double-tap for Weather Dashboard"
-                    is WeatherUiState.Loading -> resolvedLocationName.ifBlank { "Fetching current conditions…" }
-                    is WeatherUiState.Unavailable -> "Tap refresh or double-tap for cached Weather Dashboard"
+                    WeatherUiState.WaitingForGps -> "Waiting for GPS"
+                    is WeatherUiState.Loading -> resolvedLocationName.ifBlank { "Fetching…" }
+                    is WeatherUiState.Unavailable -> "Offline"
                     is WeatherUiState.Available -> ""
                 }
                 Row(

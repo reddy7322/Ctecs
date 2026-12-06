@@ -354,7 +354,7 @@ fun HighwayAlignmentSystemSection(
         if (projectRoutes.isEmpty()) {
             item {
                 Text(
-                    text = "No alignments attached to this project yet. Open '3. KMZ / KML Management' to upload or import a URL.",
+                    text = "No alignments attached to this project yet. Open KMZ / KML Management to upload or import a URL.",
                     fontSize = 12.5.sp,
                     color = c.textSecondary
                 )
@@ -515,45 +515,30 @@ fun KmzKmlManagementSection(
                             enabled = !isImporting,
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .weight(1.3f)
+                                .height(46.dp)
                                 .testTag("project_upload_kmz_button")
                         ) {
                             Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (isImporting) "Importing..." else "KMZ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { uploadLauncher.launch(arrayOf("*/*")) },
-                            enabled = !isImporting,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, c.accent.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("project_upload_kml_button")
-                        ) {
-                            Icon(Icons.Default.UploadFile, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("KML", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.accent)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isImporting) "Importing..." else "Upload KMZ / KML", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = { showUrlDialog = true },
                             enabled = !isImporting,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, c.subtleSeparator),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(46.dp)
                                 .testTag("project_import_url_button")
                         ) {
-                            Icon(Icons.Default.Link, contentDescription = null, tint = c.textPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("URL", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
+                            Icon(Icons.Default.Link, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Import URL", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
                         }
                     }
 
@@ -761,19 +746,19 @@ fun ProjectChainageCalibrationSection(
         if (!project.isActive) {
             item {
                 InactiveProjectBanner(
-                    message = "Activate '${project.name}' to calibrate live against its KMZ/KML alignment with ±2 km coverage.",
+                    message = "Activate '${project.name}' to calibrate live against its selected alignment.",
                     onActivate = { viewModel.activateManagedProject(project.id) }
                 )
             }
         } else if (activeRoute == null) {
             item {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = c.surface),
                     border = BorderStroke(1.dp, c.subtleSeparator)
                 ) {
                     Text(
-                        text = "No KMZ/KML alignment is loaded for '${project.name}'. Upload an alignment in '3. KMZ / KML Management' first to calibrate chainage.",
+                        text = "No KMZ/KML alignment is loaded for '${project.name}'. Upload an alignment in KMZ / KML Management first.",
                         fontSize = 12.5.sp,
                         color = c.textSecondary,
                         modifier = Modifier.padding(14.dp)
@@ -782,18 +767,46 @@ fun ProjectChainageCalibrationSection(
             }
         } else {
             item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.subtleSeparator),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Map, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "${activeRoute!!.name} • ${activeRoute!!.activeAlignment?.name ?: "Primary Alignment"}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            item {
                 Button(
                     onClick = { showCalibrationDialog = true },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(46.dp)
                         .testTag("project_add_calibration_button")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Add Manual Reference Calibration (±2 km)", fontWeight = FontWeight.Bold)
+                    Text("Add Reference Calibration (±2.5 km)", fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -860,7 +873,7 @@ fun ProjectChainageCalibrationSection(
                             color = c.textPrimary
                         )
                         Text(
-                            text = "Offset: ${cal.formattedOffset} • ±2 km coverage • GPS ±%.1fm".format(cal.gpsAccuracyAtCalibrationMetres),
+                            text = "Offset: ${cal.formattedOffset} • ±2.5 km coverage • GPS ±%.1fm".format(cal.gpsAccuracyAtCalibrationMetres),
                             fontSize = 11.5.sp,
                             color = c.textSecondary
                         )
@@ -925,10 +938,6 @@ fun ProjectRoutesSection(
 ) {
     val c = CtecsTheme.colors
     val activeRoute by viewModel.activeRouteData.collectAsStateWithLifecycle()
-    val locationState by viewModel.locationState.collectAsStateWithLifecycle()
-    val mapHeadingState by viewModel.mapHeadingState.collectAsStateWithLifecycle()
-    val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
-    val offlineSyncState by viewModel.offlineMapSyncState.collectAsStateWithLifecycle()
 
     var showCreateEditRouteDialog by remember { mutableStateOf(false) }
     var editingRoute by remember { mutableStateOf<ProjectRouteRecord?>(null) }
@@ -947,21 +956,45 @@ fun ProjectRoutesSection(
     ) {
         if (project.isActive && activeRoute != null) {
             item {
-                ActiveRouteCard(
-                    activeRoute = activeRoute,
-                    liveLocation = locationState.point,
-                    liveBearing = mapHeadingState.headingDegrees ?: locationState.bearing,
-                    gpsAccuracy = locationState.accuracy,
-                    mapHeadingState = mapHeadingState,
-                    viewDistancePreference = miniMapViewDistance,
-                    speedMps = locationState.speed,
-                    offlineSyncState = offlineSyncState,
-                    onPauseOfflineSync = { viewModel.pauseOfflineMapSync() },
-                    onResumeOfflineSync = { viewModel.resumeOfflineMapSync() },
-                    onRetryOfflineSync = { viewModel.retryOfflineMapSync() },
-                    onInspectMarkers = { showMarkerInspector = true },
-                    onCalibrate = { viewModel.selectProjectDashboardSection(com.example.model.ProjectDashboardSection.CHAINAGE_CALIBRATION) }
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = c.surface,
+                    border = BorderStroke(1.dp, c.subtleSeparator),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Map, contentDescription = null, tint = c.accent, modifier = Modifier.size(17.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeRoute!!.name,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${activeRoute!!.markers.size} markers • ${activeRoute!!.activeAlignment?.name ?: "Primary Alignment"}",
+                                fontSize = 11.sp,
+                                color = c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { showMarkerInspector = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Markers", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
+                        }
+                    }
+                }
             }
         }
 

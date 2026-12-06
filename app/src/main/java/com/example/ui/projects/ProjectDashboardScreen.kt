@@ -1,7 +1,14 @@
 package com.example.ui.projects
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,26 +27,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AltRoute
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,10 +55,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.backup.ProjectPackageRecordCodec
 import com.example.model.ManagedProject
+import com.example.model.ProjectDashboardCategory
 import com.example.model.ProjectDashboardSection
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CtecsTheme
@@ -117,6 +124,10 @@ fun ProjectDashboardScreen(
         }
     }
 
+    var expandedCategories by remember(project.id) {
+        mutableStateOf(emptySet<ProjectDashboardCategory>())
+    }
+
     BackHandler {
         if (selectedSection != null) {
             viewModel.selectProjectDashboardSection(null)
@@ -128,110 +139,105 @@ fun ProjectDashboardScreen(
     Scaffold(
         containerColor = c.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
+            Column(modifier = Modifier.background(c.background)) {
+                TopAppBar(
+                    title = {
                         Text(
                             text = selectedSection?.title ?: project.name,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = c.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("project_dashboard_title")
                         )
-                        Text(
-                            text = if (selectedSection != null) {
-                                "${project.projectCode.ifBlank { project.id }} • ${project.name}"
-                            } else {
-                                listOfNotNull(
-                                    project.projectCode.ifBlank { project.id }.takeIf { it.isNotBlank() },
-                                    project.location.ifBlank { project.highwayName }.takeIf { it.isNotBlank() && !it.equals(project.name, ignoreCase = true) },
-                                    if (project.startChainage.isNotBlank() && project.endChainage.isNotBlank()) {
-                                        "Ch. ${project.startChainage} – ${project.endChainage}"
-                                    } else {
-                                        null
-                                    }
-                                ).joinToString(" • ")
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                if (selectedSection != null) {
+                                    viewModel.selectProjectDashboardSection(null)
+                                } else {
+                                    onNavigateBackToList()
+                                }
                             },
-                            fontSize = 11.sp,
-                            color = c.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (selectedSection != null) {
-                                viewModel.selectProjectDashboardSection(null)
-                            } else {
-                                onNavigateBackToList()
-                            }
-                        },
-                        modifier = Modifier.testTag("project_dashboard_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = c.textPrimary
-                        )
-                    }
-                },
-                actions = {
-                    if (project.isActive) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = c.success.copy(alpha = 0.16f),
-                            modifier = Modifier.padding(end = 12.dp)
+                            modifier = Modifier.testTag("project_dashboard_back_button")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = c.textPrimary
+                            )
+                        }
+                    },
+                    actions = {
+                        if (project.isActive) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = c.success.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .padding(end = 14.dp)
+                                    .testTag("dashboard_project_status_badge")
                             ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(13.dp))
-                                Text("ACTIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = c.success)
+                                Text(
+                                    text = "ACTIVE",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = c.success,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = c.secondarySurface,
+                                modifier = Modifier
+                                    .padding(end = 14.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.activateManagedProject(project.id) }
+                                    .testTag("dashboard_activate_project_button")
+                            ) {
+                                Text(
+                                    text = "INACTIVE",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = c.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
-                    } else {
-                        Button(
-                            onClick = { viewModel.activateManagedProject(project.id) },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                            modifier = Modifier
-                                .padding(end = 10.dp)
-                                .defaultMinSize(minHeight = 36.dp)
-                                .testTag("dashboard_activate_project_button")
-                        ) {
-                            Text("Activate", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.background,
-                    titleContentColor = c.textPrimary
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = c.background,
+                        titleContentColor = c.textPrimary
+                    )
                 )
-            )
+                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+            }
         },
         modifier = modifier
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(c.background)
                 .padding(innerPadding)
         ) {
             when (selectedSection) {
                 null -> {
-                    ProjectDashboardIndexList(
-                        project = project,
-                        kmzCount = projectKmzRoutes.size,
-                        primaryKmzName = projectKmzRoutes.firstOrNull { it.id == project.primaryRouteId }?.name
-                            ?: projectKmzRoutes.firstOrNull()?.name,
-                        surveysCount = projectSurveysCount,
-                        dprCount = projectReportsCount,
-                        recordsCount = projectActivitiesCount + projectQcCount + projectPhotosCount,
+                    ProjectDashboardCategoryIndex(
+                        alignmentsCount = projectKmzRoutes.size,
+                        calibrationsCount = project.calibrations.size,
+                        routesCount = project.savedRoutes.size,
+                        documentsCount = project.relatedLinks.size,
+                        expandedCategories = expandedCategories,
+                        onToggleCategory = { category ->
+                            expandedCategories = if (category in expandedCategories) {
+                                expandedCategories - category
+                            } else {
+                                expandedCategories + category
+                            }
+                        },
                         onSelectSection = { viewModel.selectProjectDashboardSection(it) }
                     )
                 }
@@ -246,14 +252,24 @@ fun ProjectDashboardScreen(
                     viewModel = viewModel,
                     project = project,
                     projectRoutes = projectKmzRoutes,
-                    onOpenCalibration = { viewModel.selectProjectDashboardSection(ProjectDashboardSection.CHAINAGE_CALIBRATION) }
+                    onOpenCalibration = {
+                        viewModel.selectProjectDashboardSection(ProjectDashboardSection.CHAINAGE_CALIBRATION)
+                    }
                 )
                 ProjectDashboardSection.KMZ_KML_MANAGEMENT -> KmzKmlManagementSection(
                     viewModel = viewModel,
                     project = project,
                     projectRoutes = projectKmzRoutes
                 )
+                ProjectDashboardSection.CAMERA_CONFIG -> ProjectCameraConfigSection(
+                    project = project,
+                    onSave = { updated -> viewModel.updateManagedProject(updated) }
+                )
                 ProjectDashboardSection.CHAINAGE_CALIBRATION -> ProjectChainageCalibrationSection(
+                    viewModel = viewModel,
+                    project = project
+                )
+                ProjectDashboardSection.GPS_DIRECTION -> ProjectGpsDirectionSection(
                     viewModel = viewModel,
                     project = project
                 )
@@ -265,14 +281,6 @@ fun ProjectDashboardScreen(
                         if (!project.isActive) viewModel.activateManagedProject(project.id)
                         onNavigateToSurvey()
                     }
-                )
-                ProjectDashboardSection.GPS_DIRECTION -> ProjectGpsDirectionSection(
-                    viewModel = viewModel,
-                    project = project
-                )
-                ProjectDashboardSection.CAMERA_CONFIG -> ProjectCameraConfigSection(
-                    project = project,
-                    onSave = { updated -> viewModel.updateManagedProject(updated) }
                 )
                 ProjectDashboardSection.SURVEY_DPR -> ProjectSurveyDprSection(
                     viewModel = viewModel,
@@ -290,6 +298,14 @@ fun ProjectDashboardScreen(
                     viewModel = viewModel,
                     project = project,
                     onOpenGallery = onNavigateToPhotos,
+                    onOpenNotes = {
+                        if (!project.isActive) viewModel.activateManagedProject(project.id)
+                        onNavigateToNotes()
+                    }
+                )
+                ProjectDashboardSection.QC_RECORDS -> ProjectQcRecordsSection(
+                    viewModel = viewModel,
+                    project = project,
                     onOpenNotes = {
                         if (!project.isActive) viewModel.activateManagedProject(project.id)
                         onNavigateToNotes()
@@ -314,188 +330,210 @@ fun ProjectDashboardScreen(
 }
 
 @Composable
-private fun ProjectDashboardIndexList(
-    project: ManagedProject,
-    kmzCount: Int,
-    primaryKmzName: String?,
-    surveysCount: Int,
-    dprCount: Int,
-    recordsCount: Int,
+private fun ProjectDashboardCategoryIndex(
+    alignmentsCount: Int,
+    calibrationsCount: Int,
+    routesCount: Int,
+    documentsCount: Int,
+    expandedCategories: Set<ProjectDashboardCategory>,
+    onToggleCategory: (ProjectDashboardCategory) -> Unit,
     onSelectSection: (ProjectDashboardSection) -> Unit
 ) {
     val c = CtecsTheme.colors
-    val metaTags = remember(project) {
-        listOfNotNull(
-            project.workType.ifBlank { project.cameraConfig.defaultWorkType }.takeIf { it.isNotBlank() },
-            project.natureOfWork.takeIf { it.isNotBlank() },
-            project.laneConfiguration.takeIf { it.isNotBlank() }
-        ).joinToString("  •  ")
-    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(c.background)
             .testTag("project_dashboard_index"),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = 20.dp)
     ) {
-        // Compact Borderless Project Metadata & Counts Strip
-        item {
-            Column(
+        // Compact 4-count Summary Strip: Alignments | Calibrations | Routes | Documents
+        item(key = "summary_strip") {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(c.surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .background(c.background)
+                    .padding(horizontal = 8.dp, vertical = 12.dp)
+                    .testTag("project_dashboard_summary_strip"),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (metaTags.isNotBlank()) {
+                SummaryStatCell("Alignments", alignmentsCount, Modifier.weight(1f))
+                SummaryVerticalDivider()
+                SummaryStatCell("Calibrations", calibrationsCount, Modifier.weight(1f))
+                SummaryVerticalDivider()
+                SummaryStatCell("Routes", routesCount, Modifier.weight(1f))
+                SummaryVerticalDivider()
+                SummaryStatCell("Documents", documentsCount, Modifier.weight(1f))
+            }
+            HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+        }
+
+        // Exactly 5 Compact Expandable Category Rows
+        items(ProjectDashboardCategory.entries, key = { it.name }) { category ->
+            val isExpanded = category in expandedCategories
+            val arrowRotation by animateFloatAsState(
+                targetValue = if (isExpanded) 180f else 0f,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                label = "category_arrow_${category.id}"
+            )
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 52.dp)
+                        .background(c.background)
+                        .clickable { onToggleCategory(category) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("project_category_${category.name.lowercase()}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = categoryIcon(category),
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(
-                        text = metaTags,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = c.accent,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        text = category.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "Collapse ${category.title}" else "Expand ${category.title}",
+                        tint = c.textSecondary,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(arrowRotation)
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+
+                AnimatedVisibility(
+                    visible = isExpanded,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150))
                 ) {
-                    OverviewStat("Alignments", kmzCount.toString())
-                    OverviewStat("Calibrations", project.calibrations.size.toString())
-                    OverviewStat("Routes", project.savedRoutes.size.toString())
-                    OverviewStat("Links", project.relatedLinks.size.toString())
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.background)
+                    ) {
+                        category.sections.forEach { section ->
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = c.subtleSeparator,
+                                modifier = Modifier.padding(start = 48.dp, end = 16.dp)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 46.dp)
+                                    .clickable { onSelectSection(section) }
+                                    .padding(start = 48.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)
+                                    .testTag("project_section_${section.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = sectionIcon(section),
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = section.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = c.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
+
+                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
             }
-            HorizontalDivider(color = c.subtleSeparator)
-        }
-
-        items(ProjectDashboardSection.entries, key = { it.name }) { section ->
-            val (icon, subtitle) = sectionMeta(
-                section = section,
-                project = project,
-                kmzCount = kmzCount,
-                primaryKmzName = primaryKmzName,
-                surveysCount = surveysCount,
-                dprCount = dprCount,
-                recordsCount = recordsCount
-            )
-            ProjectSectionRowCard(
-                number = section.ordinal + 1,
-                title = section.title,
-                subtitle = subtitle,
-                icon = icon,
-                testTag = "project_section_${section.name.lowercase()}",
-                onClick = { onSelectSection(section) }
-            )
-            HorizontalDivider(
-                color = c.subtleSeparator,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
         }
     }
 }
 
 @Composable
-private fun OverviewStat(label: String, value: String) {
-    val c = CtecsTheme.colors
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.accent)
-        Text(label, fontSize = 10.5.sp, color = c.textSecondary)
-    }
-}
-
-@Composable
-private fun ProjectSectionRowCard(
-    number: Int,
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    testTag: String,
-    onClick: () -> Unit
+private fun SummaryStatCell(
+    label: String,
+    count: Int,
+    modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(c.accent.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "$number. $title",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = c.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                fontSize = 11.5.sp,
-                color = c.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = c.textMuted,
-            modifier = Modifier.size(20.dp)
+        Text(
+            text = count.toString(),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = c.accent,
+            maxLines = 1
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
-private fun sectionMeta(
-    section: ProjectDashboardSection,
-    project: ManagedProject,
-    kmzCount: Int,
-    primaryKmzName: String?,
-    surveysCount: Int,
-    dprCount: Int,
-    recordsCount: Int
-): Pair<ImageVector, String> = when (section) {
-    ProjectDashboardSection.PROJECT_INFO ->
-        Icons.Default.Info to listOfNotNull(
-            project.projectCode.ifBlank { project.id }.takeIf { it.isNotBlank() },
-            project.location.ifBlank { project.highwayName }.takeIf { it.isNotBlank() },
-            project.workType.ifBlank { project.cameraConfig.defaultWorkType }.takeIf { it.isNotBlank() }
-        ).joinToString(" • ").ifBlank { "Details, classification & chainage range" }
-    ProjectDashboardSection.HIGHWAY_ALIGNMENT ->
-        Icons.Default.Map to (primaryKmzName?.let { "Primary: $it • Offline corridor cache" } ?: "Select alignment, preview & offline cache")
-    ProjectDashboardSection.KMZ_KML_MANAGEMENT ->
-        Icons.Default.LinearScale to "$kmzCount file(s) • Upload KMZ/KML, URL, preview & replace"
-    ProjectDashboardSection.CHAINAGE_CALIBRATION ->
-        Icons.Default.Tune to "${project.calibrations.size} reference(s) • ±2 km manual calibration"
-    ProjectDashboardSection.ROUTES ->
-        Icons.Default.AltRoute to "${project.savedRoutes.size} saved route(s) • Map & alignment survey"
-    ProjectDashboardSection.GPS_DIRECTION ->
-        Icons.Default.MyLocation to "±${project.gpsDirectionConfig.gpsAccuracyThresholdMeters.toInt()}m • ${project.gpsDirectionConfig.routeMatchingRadiusMeters.toInt()}m radius • ${project.gpsDirectionConfig.directionControlMode.name}"
-    ProjectDashboardSection.CAMERA_CONFIG ->
-        Icons.Default.CameraAlt to "Side: ${project.cameraConfig.defaultRoadSide} • Work: ${project.workType.ifBlank { project.cameraConfig.defaultWorkType }.ifBlank { "None" }}"
-    ProjectDashboardSection.SURVEY_DPR ->
-        Icons.Default.Engineering to "$surveysCount survey(s) • $dprCount DPR report(s)"
-    ProjectDashboardSection.PROGRESS_RECORDS ->
-        Icons.Default.Assessment to "$recordsCount site progress, QC & photo records"
-    ProjectDashboardSection.DOCUMENTS_LINKS ->
-        Icons.Default.Link to "${project.relatedLinks.size} link(s) • Drawings, DPR, QC & Contract"
-    ProjectDashboardSection.EXPORT_PROJECT ->
-        Icons.Default.FolderZip to "Export complete ZIP with KMZ, records & checksums"
-    ProjectDashboardSection.IMPORT_PROJECT ->
-        Icons.Default.Download to "Validate & restore project package (.zip)"
+@Composable
+private fun SummaryVerticalDivider() {
+    val c = CtecsTheme.colors
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(24.dp)
+            .background(c.subtleSeparator)
+    )
+}
+
+private fun categoryIcon(category: ProjectDashboardCategory): ImageVector = when (category) {
+    ProjectDashboardCategory.PROJECT_SETUP -> Icons.Default.Tune
+    ProjectDashboardCategory.CHAINAGE_GPS -> Icons.Default.MyLocation
+    ProjectDashboardCategory.FIELD_OPERATIONS -> Icons.Default.Engineering
+    ProjectDashboardCategory.RECORDS_DOCUMENTS -> Icons.Default.Description
+    ProjectDashboardCategory.BACKUP_RESTORE -> Icons.Default.FolderZip
+}
+
+private fun sectionIcon(section: ProjectDashboardSection): ImageVector = when (section) {
+    ProjectDashboardSection.PROJECT_INFO -> Icons.Default.Info
+    ProjectDashboardSection.HIGHWAY_ALIGNMENT -> Icons.Default.Map
+    ProjectDashboardSection.KMZ_KML_MANAGEMENT -> Icons.Default.LinearScale
+    ProjectDashboardSection.CAMERA_CONFIG -> Icons.Default.CameraAlt
+    ProjectDashboardSection.CHAINAGE_CALIBRATION -> Icons.Default.Tune
+    ProjectDashboardSection.GPS_DIRECTION -> Icons.Default.MyLocation
+    ProjectDashboardSection.ROUTES -> Icons.AutoMirrored.Filled.AltRoute
+    ProjectDashboardSection.SURVEY_DPR -> Icons.Default.Engineering
+    ProjectDashboardSection.PROGRESS_RECORDS -> Icons.Default.Assessment
+    ProjectDashboardSection.QC_RECORDS -> Icons.AutoMirrored.Filled.FactCheck
+    ProjectDashboardSection.DOCUMENTS_LINKS -> Icons.Default.Link
+    ProjectDashboardSection.EXPORT_PROJECT -> Icons.Default.FolderZip
+    ProjectDashboardSection.IMPORT_PROJECT -> Icons.Default.Download
 }
