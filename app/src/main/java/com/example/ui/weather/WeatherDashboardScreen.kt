@@ -297,34 +297,35 @@ fun WeatherDashboardScreen(
         Column(
             modifier = Modifier.fillMaxSize()
         ) {
-            // Minimal Top Bar: Back + Status indicator + Refresh
+            // Compact Top Bar: Back + Status indicator + Refresh + Settings
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     IconButton(
                         onClick = onNavigateBack,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("weather_dashboard_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back to Home",
-                            tint = c.textPrimary
+                            tint = c.textPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Text(
                         text = "Weather",
                         color = c.textPrimary,
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
@@ -332,28 +333,28 @@ fun WeatherDashboardScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(statusBadgeColor.copy(alpha = if (isDark) 0.16f else 0.11f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
                             .semantics(mergeDescendants = true) {}
                             .testTag("weather_provider_status_bar")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
                                 .background(statusBadgeColor)
                         )
                         Text(
                             text = if (updatedLabel.isNotBlank()) "$statusBadgeText · $updatedLabel" else statusBadgeText,
                             color = statusBadgeColor,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
@@ -362,12 +363,12 @@ fun WeatherDashboardScreen(
                     IconButton(
                         onClick = onRefreshWeather,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(38.dp)
                             .testTag("weather_dashboard_refresh_button")
                     ) {
                         if (isRefreshing) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = atmosphereColor
                             )
@@ -375,7 +376,8 @@ fun WeatherDashboardScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Refresh weather",
-                                tint = c.textPrimary
+                                tint = c.textPrimary,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -383,14 +385,16 @@ fun WeatherDashboardScreen(
                     IconButton(
                         onClick = { showWeatherSettingsPopup = true },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(38.dp)
                             .testTag("weather_settings_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
                             contentDescription = "Weather Settings",
                             tint = c.textPrimary,
-                            modifier = Modifier.rotate(settingsGearRotation)
+                            modifier = Modifier
+                                .size(19.dp)
+                                .rotate(settingsGearRotation)
                         )
                     }
                 }
@@ -413,16 +417,16 @@ fun WeatherDashboardScreen(
                             .widthIn(max = 1040.dp)
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         LazyColumn(
                             modifier = Modifier
                                 .weight(0.92f)
                                 .fillMaxHeight()
                                 .testTag("weather_left_column_list"),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item(key = "hero") {
                                 CurrentWeatherMainSection(
@@ -457,8 +461,8 @@ fun WeatherDashboardScreen(
                                 .weight(1.08f)
                                 .fillMaxHeight()
                                 .testTag("weather_forecast_tab_list"),
-                            contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (activeSettings.activityPredictionEnabled) {
                                 item(key = "smart_hourly_prediction") {
@@ -506,12 +510,7 @@ fun WeatherDashboardScreen(
                         }
                     }
                 } else {
-                    // Clean Portrait Single-Column Layout in Exact Minimal Section Order:
-                    // 1. Main Weather Card (with inline alert if applicable)
-                    // 2. Smart Hourly Highway Activity Prediction & Best Available Working Window
-                    // 3. Essential Weather Details
-                    // 4. Compact General Hourly Forecast
-                    // 5. Seven-Day Forecast
+                    // Compact Portrait Single-Column Layout: More weather info in less space
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -519,8 +518,8 @@ fun WeatherDashboardScreen(
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.navigationBars)
                             .testTag("weather_forecast_tab_list"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         item(key = "hero") {
                             CurrentWeatherMainSection(
@@ -597,7 +596,7 @@ fun WeatherDashboardScreen(
                         }
 
                         item(key = "bottom_space") {
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(6.dp))
                         }
                     }
                 }
@@ -618,9 +617,7 @@ fun WeatherDashboardScreen(
 }
 
 /**
- * Section 1: Main Weather Card.
- * Displays: Current temperature, weather condition & icon, feels-like temperature,
- * current location / chainage, and one important weather alert inline if applicable.
+ * Section 1: Compact Main Weather Card with Google-Weather-inspired live atmosphere animation.
  */
 @Composable
 private fun CurrentWeatherMainSection(
@@ -641,41 +638,42 @@ private fun CurrentWeatherMainSection(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(c.surface)
-            .drawBehind {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            atmosphereColor.copy(alpha = if (isDark) 0.18f else 0.11f),
-                            atmosphereColor.copy(alpha = if (isDark) 0.04f else 0.02f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.85f, size.height * 0.35f),
-                        radius = size.width * 0.65f
-                    )
-                )
-            }
-            .padding(horizontal = 16.dp, vertical = 16.dp)
             .testTag("weather_dashboard_hero_card")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Location & optional Live Chainage line
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Dynamic fluid sky & weather animation layer (sunshine, clouds, rain, storm, snow, fog, night)
+        WeatherAtmosphereCanvas(
+            condition = observation?.visualCondition ?: WeatherConditionType.PARTLY_CLOUDY,
+            isDay = observation?.isDay ?: true,
+            isDark = isDark,
+            isAnimating = shouldAnimate,
+            isHeavyRain = observation?.isHeavyRain ?: false,
+            modifier = Modifier.matchParentSize()
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // Compact Location + optional Highway Chainage
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.LocationOn,
                         contentDescription = null,
                         tint = atmosphereColor,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = locationLabel,
                         color = c.textPrimary,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -686,19 +684,19 @@ private fun CurrentWeatherMainSection(
                 if (liveHighwayLocation.hasHighwayLine) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.testTag("weather_live_highway_location_banner")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Route,
                             contentDescription = null,
                             tint = if (liveHighwayLocation.isChainageStale) c.warning else c.textMuted,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                         Text(
                             text = liveHighwayLocation.formattedHighwayLine,
                             color = c.textSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
@@ -711,12 +709,12 @@ private fun CurrentWeatherMainSection(
                             Text(
                                 text = "STALE",
                                 color = c.warning,
-                                fontSize = 9.sp,
+                                fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(c.warning.copy(alpha = 0.14f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
                                     .testTag("weather_live_chainage_status_badge")
                             )
                         }
@@ -730,32 +728,38 @@ private fun CurrentWeatherMainSection(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text(
                             text = observation.formatTemperature(temperatureUnit),
                             color = c.textPrimary,
-                            fontSize = 52.sp,
+                            fontSize = 40.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-2.0).sp,
-                            lineHeight = 56.sp,
+                            letterSpacing = (-1.6).sp,
+                            lineHeight = 42.sp,
                             modifier = Modifier.testTag("weather_dashboard_temp")
                         )
-                        Text(
-                            text = observation.conditionLabel,
-                            color = c.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("weather_condition_label")
-                        )
-                        Text(
-                            text = "Feels like ${observation.formatFeelsLike(temperatureUnit)}",
-                            color = c.textSecondary,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            modifier = Modifier.testTag("weather_feels_like")
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = observation.conditionLabel,
+                                color = c.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("weather_condition_label")
+                            )
+                            Text(
+                                text = "Feels like ${observation.formatFeelsLike(temperatureUnit)}",
+                                color = c.textSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("weather_feels_like")
+                            )
+                        }
                     }
 
                     AnimatedWeatherIcon(
@@ -763,24 +767,24 @@ private fun CurrentWeatherMainSection(
                         isDark = isDark,
                         isAnimating = shouldAnimate,
                         isHeavyRain = observation.isHeavyRain,
-                        size = 72.dp
+                        size = 54.dp
                     )
                 }
             } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AnimatedWeatherIcon(
                         condition = WeatherConditionType.PARTLY_CLOUDY,
                         isDark = isDark,
                         isAnimating = shouldAnimate,
-                        size = 48.dp
+                        size = 40.dp
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         val headline = when (weatherUiState) {
                             WeatherUiState.WaitingForGps -> "Waiting for GPS"
                             is WeatherUiState.Loading -> "Updating weather…"
@@ -788,20 +792,20 @@ private fun CurrentWeatherMainSection(
                             is WeatherUiState.Available -> "Loading weather…"
                         }
                         val subline = when (weatherUiState) {
-                            WeatherUiState.WaitingForGps -> "Move to open sky or tap refresh once GPS locks."
+                            WeatherUiState.WaitingForGps -> "Move to open sky or refresh once GPS locks."
                             is WeatherUiState.Unavailable -> weatherUiState.reason.ifBlank { "Check network and refresh." }
-                            else -> "Fetching live forecast for your location."
+                            else -> "Fetching live forecast."
                         }
                         Text(
                             text = headline,
                             color = c.textPrimary,
-                            fontSize = 15.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = subline,
                             color = c.textMuted,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -819,7 +823,7 @@ private fun CurrentWeatherMainSection(
 }
 
 /**
- * Section B: Essential Weather Details in ONE compact layout (no oversized cards, no duplicate Temp/Feels Like).
+ * Section 3: Compact 3-Column Essential Weather Strip (Rain, Wind, Humidity, UV, Visibility, Sun).
  * Displays only metrics backed by reliable non-null data.
  */
 @Composable
@@ -868,7 +872,7 @@ private fun EssentialWeatherDetailsGrid(
                 add(
                     EssentialWeatherMetric(
                         key = "uv",
-                        label = "UV Index",
+                        label = "UV",
                         value = String.format(Locale.US, "%.1f", uv)
                     )
                 )
@@ -894,7 +898,7 @@ private fun EssentialWeatherDetailsGrid(
                 add(
                     EssentialWeatherMetric(
                         key = "sun",
-                        label = "Sunrise / Sunset",
+                        label = "Sun",
                         value = sunTiming
                     )
                 )
@@ -904,49 +908,56 @@ private fun EssentialWeatherDetailsGrid(
 
     if (metrics.isEmpty()) return
 
-    val rows = remember(metrics) { metrics.chunked(2) }
+    val rows = remember(metrics) { metrics.chunked(3) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.surface)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("weather_details_grid_card")
     ) {
         rows.forEachIndexed { rowIndex, rowItems ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 rowItems.forEach { metric ->
+                    val colWeight = when (metric.key) {
+                        "sun" -> 1.45f
+                        "uv" -> 0.70f
+                        else -> 1f
+                    }
                     Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(colWeight)
                             .testTag("weather_detail_${metric.key}"),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         Text(
                             text = metric.label,
                             color = c.textMuted,
-                            fontSize = 11.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1
                         )
                         Text(
                             text = metric.value,
                             color = metric.accent ?: c.textPrimary,
-                            fontSize = 14.sp,
+                            fontSize = if (metric.key == "sun") 11.sp else 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                if (rowItems.size == 1) {
-                    Spacer(Modifier.weight(1f))
+                if (rowItems.size < 3) {
+                    repeat(3 - rowItems.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
             if (rowIndex < rows.lastIndex) {
@@ -959,8 +970,7 @@ private fun EssentialWeatherDetailsGrid(
 }
 
 /**
- * Single inline important weather alert inside the Main Weather Card.
- * Rendered ONLY when meaningful active warnings exist; completely hidden when empty.
+ * Compact inline weather alert inside the Main Weather Card (hidden when empty).
  */
 @Composable
 private fun InlineMainWeatherAlertStrip(
@@ -986,42 +996,42 @@ private fun InlineMainWeatherAlertStrip(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(accentColor.copy(alpha = if (c.isDark) 0.14f else 0.09f))
+            .clip(RoundedCornerShape(10.dp))
+            .background(accentColor.copy(alpha = if (c.isDark) 0.14f else 0.10f))
             .then(
                 if (hasExpandableDetail) Modifier.clickable(onClick = onToggle) else Modifier
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("weather_severe_alerts_section"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 32.dp),
+                .defaultMinSize(minHeight = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Warning,
                 contentDescription = topAlert.severity.label,
                 tint = accentColor,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(14.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = topAlert.title,
                     color = c.textPrimary,
-                    fontSize = 13.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (alerts.size > 1 && !isExpanded) {
                     Text(
-                        text = "+${alerts.size - 1} more alert${if (alerts.size > 2) "s" else ""}",
+                        text = "+${alerts.size - 1} more",
                         color = accentColor,
-                        fontSize = 10.5.sp,
+                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -1032,7 +1042,7 @@ private fun InlineMainWeatherAlertStrip(
                     contentDescription = if (isExpanded) "Hide alert details" else "Show alert details",
                     tint = accentColor,
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(16.dp)
                         .rotate(chevronRotation)
                 )
             }
@@ -1044,19 +1054,19 @@ private fun InlineMainWeatherAlertStrip(
             exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.testTag("weather_alerts_expanded_body")
             ) {
                 alerts.forEachIndexed { idx, alert ->
                     if (idx > 0) {
                         SmartFadeDivider(color = accentColor.copy(alpha = 0.22f))
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         if (idx > 0) {
                             Text(
                                 text = alert.title,
                                 color = c.textPrimary,
-                                fontSize = 12.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -1064,8 +1074,8 @@ private fun InlineMainWeatherAlertStrip(
                             Text(
                                 text = alert.description,
                                 color = c.textSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp
                             )
                         }
                     }
@@ -1076,9 +1086,7 @@ private fun InlineMainWeatherAlertStrip(
 }
 
 /**
- * Section C: Compact Hourly Forecast.
- * Horizontally scrollable strip showing Time, Weather Icon, Temperature,
- * and Rain Probability only when relevant (>= 15%).
+ * Section 4: Tiny Compact Horizontally Scrollable Hourly Forecast.
  */
 @Composable
 private fun CompactHourlyForecastSection(
@@ -1094,42 +1102,43 @@ private fun CompactHourlyForecastSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.surface)
-            .padding(vertical = 12.dp)
+            .padding(vertical = 8.dp)
             .testTag("weather_dashboard_24h_section"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             text = "HOURLY",
             color = c.textMuted,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.padding(horizontal = 14.dp)
+            letterSpacing = 0.7.sp,
+            modifier = Modifier.padding(horizontal = 12.dp)
         )
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             itemsIndexed(hours, key = { _, pt -> pt.epochMs }) { idx, pt ->
                 Column(
                     modifier = Modifier
-                        .widthIn(min = 56.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .width(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(
                             if (idx == 0) c.secondarySurface else Color.Transparent
                         )
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 3.dp, vertical = 5.dp)
+                        .testTag("weather_hourly_card_$idx"),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = formatHourlyTimeLabel(pt.localHourOfDay, is24HourFormat),
                         color = if (idx == 0) c.textPrimary else c.textMuted,
-                        fontSize = 11.sp,
+                        fontSize = 9.5.sp,
                         fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
                     )
@@ -1138,12 +1147,12 @@ private fun CompactHourlyForecastSection(
                         isDark = isDark,
                         isAnimating = shouldAnimate && idx == 0,
                         isHeavyRain = pt.isHeavyRain,
-                        size = 24.dp
+                        size = 18.dp
                     )
                     Text(
                         text = temperatureUnit.format(pt.temperatureC),
                         color = c.textPrimary,
-                        fontSize = 13.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
@@ -1151,12 +1160,12 @@ private fun CompactHourlyForecastSection(
                         Text(
                             text = "${pt.rainProbabilityPercent}%",
                             color = rainTint,
-                            fontSize = 10.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1
                         )
                     } else {
-                        Spacer(Modifier.height(13.dp))
+                        Spacer(Modifier.height(11.dp))
                     }
                 }
             }
@@ -1165,9 +1174,7 @@ private fun CompactHourlyForecastSection(
 }
 
 /**
- * Section D: Seven-Day Forecast.
- * One compact row per day with Day & Date, Weather Icon, relevant Rain Probability,
- * and Minimum / Maximum temperatures. Does not repeat current weather details.
+ * Section 5: Ultra-Compact 7-Day Forecast Rows with subtle temperature range bars.
  */
 @Composable
 private fun CompactSevenDayForecastSection(
@@ -1179,69 +1186,76 @@ private fun CompactSevenDayForecastSection(
     val rainTint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
     val dayDateFmt = remember { SimpleDateFormat("EEE, d MMM", Locale.US) }
 
+    val weekMinC = remember(days) { days.minOfOrNull { it.minTempC } ?: 0.0 }
+    val weekMaxC = remember(days) { days.maxOfOrNull { it.maxTempC } ?: 40.0 }
+    val weekSpanC = (weekMaxC - weekMinC).coerceAtLeast(1.0)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.surface)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("weather_dashboard_7day_section"),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         Text(
             text = "7-DAY FORECAST",
             color = c.textMuted,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp,
-            modifier = Modifier.padding(bottom = 4.dp)
+            letterSpacing = 0.7.sp,
+            modifier = Modifier.padding(bottom = 3.dp)
         )
 
         days.forEachIndexed { index, day ->
+            val startFrac = ((day.minTempC - weekMinC) / weekSpanC).toFloat().coerceIn(0f, 0.85f)
+            val endFrac = ((day.maxTempC - weekMinC) / weekSpanC).toFloat().coerceIn(startFrac + 0.12f, 1f)
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp)
+                    .padding(vertical = 4.5.dp)
                     .testTag("weather_daily_row_${day.dayIndexFromToday}"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = dayDateFmt.format(Date(day.dateEpochMs)),
+                    text = if (day.dayIndexFromToday == 0) "Today" else dayDateFmt.format(Date(day.dateEpochMs)),
                     color = c.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    fontWeight = if (day.dayIndexFromToday == 0) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1.25f)
+                    modifier = Modifier.weight(1.05f)
                 )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(0.95f)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(0.75f)
                 ) {
                     AnimatedWeatherIcon(
                         condition = day.condition,
                         isDark = isDark,
                         isAnimating = false,
-                        size = 22.dp
+                        size = 18.dp
                     )
                     if (day.rainProbabilityPercent >= 15) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.WaterDrop,
                                 contentDescription = null,
                                 tint = rainTint,
-                                modifier = Modifier.size(11.dp)
+                                modifier = Modifier.size(10.dp)
                             )
                             Text(
                                 text = "${day.rainProbabilityPercent}%",
                                 color = rainTint,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1
                             )
@@ -1251,19 +1265,39 @@ private fun CompactSevenDayForecastSection(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = temperatureUnit.format(day.minTempC),
                         color = c.textMuted,
-                        fontSize = 13.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(if (isDark) c.elevatedSurface else c.subtleSeparator)
+                            .drawBehind {
+                                val left = size.width * startFrac
+                                val right = size.width * endFrac
+                                drawLine(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color(0xFF38BDF8), Color(0xFFF59E0B))
+                                    ),
+                                    start = Offset(left, size.height * 0.5f),
+                                    end = Offset(right, size.height * 0.5f),
+                                    strokeWidth = size.height,
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                )
+                            }
                     )
                     Text(
                         text = temperatureUnit.format(day.maxTempC),
                         color = c.textPrimary,
-                        fontSize = 13.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )

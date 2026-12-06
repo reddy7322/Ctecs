@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,7 +56,6 @@ import com.example.model.WindSpeedUnit
 import com.example.model.WorkSuitabilityStatus
 import com.example.ui.home.AnimatedWeatherIcon
 import com.example.ui.theme.CtecsTheme
-import com.example.ui.theme.SmartFadeDivider
 import com.example.weather.IrcMorthWeatherRuleEngine
 import java.util.Locale
 
@@ -239,35 +237,39 @@ fun SmartHourlyHighwayPredictionSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.surface)
-            .padding(vertical = 12.dp)
+            .padding(vertical = 8.dp)
             .testTag("highway_work_suitability_section"),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Section Header + Active Binder / Cached-Stale Badge
+        // Single-line Compact Header: Activity Name + Binder/Spec Badge + Cached Badge
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
+            Row(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "HIGHWAY WORK PREDICTION",
-                    color = c.textMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp
-                )
+                val activeStatus = hourlyWorkTimeline.firstOrNull()?.status
+                if (activeStatus != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(suitabilityColor(activeStatus))
+                    )
+                }
                 Text(
                     text = activityLabel,
                     color = c.textPrimary,
-                    fontSize = 14.5.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -275,26 +277,30 @@ fun SmartHourlyHighwayPredictionSection(
                 )
             }
 
+            Spacer(Modifier.width(6.dp))
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 if (binderHint != null) {
                     val isSpecNeeded = binderHint.contains("Spec Needed")
                     Text(
                         text = binderHint,
                         color = if (isSpecNeeded) c.warning else c.textSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .testTag("weather_prediction_binder_badge")
+                            .clip(RoundedCornerShape(6.dp))
                             .background(
                                 if (isSpecNeeded) c.warning.copy(alpha = if (isDark) 0.16f else 0.11f)
                                 else c.secondarySurface
                             )
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                            .testTag("weather_prediction_binder_badge")
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
                 if (isCachedForecast || isStaleForecast) {
@@ -307,11 +313,11 @@ fun SmartHourlyHighwayPredictionSection(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(c.warning.copy(alpha = if (isDark) 0.16f else 0.12f))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                             .semantics(mergeDescendants = true) {}
                             .testTag("hourly_prediction_cache_badge")
                     ) {
@@ -319,12 +325,12 @@ fun SmartHourlyHighwayPredictionSection(
                             imageVector = Icons.Rounded.History,
                             contentDescription = "Cached forecast timestamp",
                             tint = c.warning,
-                            modifier = Modifier.size(11.dp)
+                            modifier = Modifier.size(10.dp)
                         )
                         Text(
                             text = badgeLabel,
                             color = c.warning,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
@@ -333,10 +339,10 @@ fun SmartHourlyHighwayPredictionSection(
             }
         }
 
-        // Smart Horizontally Scrollable Activity Selector
+        // Compact Horizontally Scrollable Activity Selector (BC / DBM / Tack Coat first)
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("smart_activity_selector_row")
@@ -345,18 +351,18 @@ fun SmartHourlyHighwayPredictionSection(
                 item(key = "configured_extended_bituminous") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.accent.copy(alpha = if (isDark) 0.24f else 0.15f))
-                            .border(1.dp, c.accent.copy(alpha = 0.70f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                            .defaultMinSize(minHeight = 28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.accent.copy(alpha = if (isDark) 0.24f else 0.14f))
+                            .border(1.dp, c.accent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                             .testTag("activity_chip_configured_bituminous")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
                                 .background(
                                     hourlyWorkTimeline.firstOrNull()?.status?.let { suitabilityColor(it) } ?: c.accent
@@ -365,7 +371,7 @@ fun SmartHourlyHighwayPredictionSection(
                         Text(
                             text = bituminousConfig.resolvedWorkCategoryShortLabel,
                             color = c.accent,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
@@ -385,26 +391,26 @@ fun SmartHourlyHighwayPredictionSection(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .defaultMinSize(minHeight = 28.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(chipBg)
-                        .border(1.dp, chipBorder, RoundedCornerShape(10.dp))
+                        .border(1.dp, chipBorder, RoundedCornerShape(8.dp))
                         .clickable { onSelectActivity(activity) }
-                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag("activity_chip_${activity.name.lowercase()}")
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(5.dp)
                             .clip(CircleShape)
                             .background(dotColor)
                     )
                     Text(
                         text = smartActivityLabel(activity),
                         color = if (isSelected) c.accent else c.textPrimary,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1
                     )
@@ -412,7 +418,7 @@ fun SmartHourlyHighwayPredictionSection(
             }
         }
 
-        // Compact Best Available Working Window Recommendation
+        // Highlighted Compact Work Recommendation Strip
         if (showBestWorkingWindow) {
             val windowAccent = when (bestWindow.state) {
                 IrcMorthWeatherRuleEngine.BestWindowState.SUITABLE_WINDOW -> c.success
@@ -423,27 +429,27 @@ fun SmartHourlyHighwayPredictionSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(windowAccent.copy(alpha = if (isDark) 0.13f else 0.08f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(windowAccent.copy(alpha = if (isDark) 0.14f else 0.09f))
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
                     .semantics(mergeDescendants = true) {}
                     .testTag("weather_best_working_window"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Schedule,
                     contentDescription = "Best working window",
                     tint = windowAccent,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
                     text = bestWindow.summaryText,
                     color = c.textPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 16.sp,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 14.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -451,31 +457,31 @@ fun SmartHourlyHighwayPredictionSection(
             }
         }
 
-        // Hourly Activity Prediction Cards (Next 12–24 Hours) or Clean Unavailable State
+        // Tiny Horizontally Scrollable Hourly Work Cards
         if (hourlyWorkTimeline.isEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(c.secondarySurface)
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .semantics(mergeDescendants = true) {}
                     .testTag("hourly_prediction_unavailable"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CloudOff,
                     contentDescription = "Forecast unavailable",
                     tint = c.textMuted,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = "Hourly forecast unavailable. Predictions are not generated without weather data — verify site conditions.",
+                    text = "Hourly forecast unavailable — verify site conditions.",
                     color = c.textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
                 )
             }
         } else {
@@ -483,8 +489,8 @@ fun SmartHourlyHighwayPredictionSection(
                 hourlyWorkTimeline.take(24)
             }
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("smart_hourly_prediction_row")
@@ -495,10 +501,15 @@ fun SmartHourlyHighwayPredictionSection(
                 ) { index, window ->
                     val cardSurfaceTemp = window.measuredSurfaceTempC
                         ?: if (index == 0) siteMeasurements.pavementSurfaceTempC else null
+                    val compactActivityText = if (isExtendedBituminous) {
+                        window.workCategoryLabel.ifBlank { activityLabel }
+                    } else {
+                        activityLabel
+                    }
                     SmartHourlyPredictionCard(
                         index = index,
                         window = window,
-                        activityLabel = window.workCategoryLabel.ifBlank { activityLabel },
+                        activityLabel = compactActivityText,
                         binderGradeLabel = window.binderGradeLabel.ifBlank { activeBinderDisplay },
                         measuredSurfaceTempC = cardSurfaceTemp,
                         temperatureUnit = temperatureUnit,
@@ -514,14 +525,16 @@ fun SmartHourlyHighwayPredictionSection(
             }
         }
 
-        // Concise Advisory Disclaimer
+        // Minimal Single-Line Advisory Note
         Text(
-            text = "Advisory only (MoRTH / IRC guidance) — verify actual site conditions, pavement temperature, approved JMF & Engineer-in-Charge instructions.",
+            text = "Advisory (MoRTH / IRC) — verify site conditions & JMF.",
             color = c.textMuted,
-            fontSize = 10.5.sp,
-            lineHeight = 14.sp,
+            fontSize = 9.5.sp,
+            lineHeight = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = 12.dp)
                 .testTag("weather_engineer_disclaimer")
         )
     }
@@ -549,23 +562,23 @@ private fun SmartHourlyPredictionCard(
     val rainTint = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = c.secondarySurface,
         border = BorderStroke(
-            width = 1.dp,
+            width = 0.85.dp,
             color = statusColor.copy(alpha = if (isDark) 0.34f else 0.28f)
         ),
         modifier = Modifier
-            .width(198.dp)
+            .width(138.dp)
             .testTag("hourly_prediction_card_$index")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(3.5.dp)
         ) {
-            // Row 1: Hour/Time + Status Badge
+            // Row 1: Time + Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -574,7 +587,7 @@ private fun SmartHourlyPredictionCard(
                 Text(
                     text = formatHourlyTimeLabel(pt.localHourOfDay, is24HourFormat),
                     color = c.textPrimary,
-                    fontSize = 13.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     modifier = Modifier.testTag("hourly_prediction_time_$index")
@@ -583,32 +596,33 @@ private fun SmartHourlyPredictionCard(
                 if (showSuitabilityBadge) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(statusColor.copy(alpha = if (isDark) 0.18f else 0.12f))
-                            .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
                             .semantics(mergeDescendants = true) {}
                             .testTag("hourly_prediction_status_$index")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(5.dp)
+                                .size(4.5.dp)
                                 .clip(CircleShape)
                                 .background(statusColor)
                         )
                         Text(
                             text = statusLabel,
                             color = statusColor,
-                            fontSize = 9.5.sp,
+                            fontSize = 8.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
-            // Row 2: Selected Work Category + Selected Binder Grade
+            // Row 2: Compact Activity + Binder Tag
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -617,33 +631,33 @@ private fun SmartHourlyPredictionCard(
                 Text(
                     text = activityLabel,
                     color = c.accent,
-                    fontSize = 11.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 4.dp)
+                        .padding(end = 3.dp)
                         .testTag("hourly_prediction_activity_$index")
                 )
                 if (binderGradeLabel.isNotBlank()) {
                     Text(
                         text = binderGradeLabel,
                         color = c.textPrimary,
-                        fontSize = 9.5.sp,
+                        fontSize = 8.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(5.dp))
                             .background(c.surface.copy(alpha = 0.85f))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
                             .testTag("hourly_prediction_binder_$index")
                     )
                 }
             }
 
-            // Row 3: Weather Icon + Condition + Ambient Temperature
+            // Row 3: Tiny Weather Icon + Temp + optional Surface Temp / Best Tag
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -651,82 +665,96 @@ private fun SmartHourlyPredictionCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     AnimatedWeatherIcon(
                         condition = pt.visualCondition,
                         isDark = isDark,
                         isAnimating = shouldAnimate,
                         isHeavyRain = pt.isHeavyRain,
-                        size = 20.dp
+                        size = 16.dp
                     )
                     Text(
-                        text = pt.conditionLabel,
+                        text = if (pt.temperatureC.isFinite()) temperatureUnit.format(pt.temperatureC) else "—",
                         color = c.textPrimary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.testTag("hourly_prediction_temp_$index")
                     )
                 }
-                Text(
-                    text = if (pt.temperatureC.isFinite()) temperatureUnit.format(pt.temperatureC) else "—",
-                    color = c.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.testTag("hourly_prediction_temp_$index")
-                )
-            }
 
-            // Optional Row 3b: Measured Surface Temperature (displayed ONLY when actually available)
-            if (measuredSurfaceTempC != null && measuredSurfaceTempC.isFinite()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(c.surface.copy(alpha = 0.75f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                        .testTag("hourly_prediction_surface_temp_$index")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Thermostat,
-                        contentDescription = "Measured pavement surface temperature",
-                        tint = c.accent,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = "Surface ${temperatureUnit.format(measuredSurfaceTempC)}",
-                        color = c.textSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
+                if (measuredSurfaceTempC != null && measuredSurfaceTempC.isFinite()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(c.surface.copy(alpha = 0.75f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .testTag("hourly_prediction_surface_temp_$index")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Thermostat,
+                            contentDescription = "Measured pavement surface temperature",
+                            tint = c.accent,
+                            modifier = Modifier.size(9.5.dp)
+                        )
+                        Text(
+                            text = temperatureUnit.format(measuredSurfaceTempC),
+                            color = c.textSecondary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                } else if (isInRecommendedWindow) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(statusColor.copy(alpha = if (isDark) 0.14f else 0.09f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .testTag("hourly_prediction_best_window_badge_$index")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Recommended working window",
+                            tint = statusColor,
+                            modifier = Modifier.size(9.5.dp)
+                        )
+                        Text(
+                            text = "Best",
+                            color = statusColor,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
-            // Row 4: Compact Weather Indicators (Rain %, Wind speed, Humidity % when available)
+            // Row 4: Ultra-Compact Rain %, Wind & Humidity
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.WaterDrop,
                         contentDescription = "Rain probability",
                         tint = if (pt.rainProbabilityPercent >= 35) rainTint else c.textMuted,
-                        modifier = Modifier.size(11.dp)
+                        modifier = Modifier.size(9.5.dp)
                     )
                     Text(
                         text = if (pt.rainProbabilityPercent in 0..100) "${pt.rainProbabilityPercent}%" else "—",
                         color = if (pt.rainProbabilityPercent >= 35) rainTint else c.textSecondary,
-                        fontSize = 10.5.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1
                     )
@@ -734,13 +762,13 @@ private fun SmartHourlyPredictionCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Air,
                         contentDescription = "Wind speed",
                         tint = if (pt.windSpeedKmh > 35.0) c.warning else c.textMuted,
-                        modifier = Modifier.size(11.dp)
+                        modifier = Modifier.size(9.5.dp)
                     )
                     Text(
                         text = if (pt.windSpeedKmh.isFinite() && pt.windSpeedKmh >= 0.0) {
@@ -749,7 +777,7 @@ private fun SmartHourlyPredictionCard(
                             "—"
                         },
                         color = if (pt.windSpeedKmh > 35.0) c.warning else c.textSecondary,
-                        fontSize = 10.5.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1
                     )
@@ -759,55 +787,25 @@ private fun SmartHourlyPredictionCard(
                     Text(
                         text = "${pt.humidityPercent}% RH",
                         color = if (pt.humidityPercent >= 88) c.warning else c.textMuted,
-                        fontSize = 10.sp,
+                        fontSize = 8.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("hourly_prediction_humidity_$index")
                     )
                 }
             }
 
-            if (isInRecommendedWindow) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(statusColor.copy(alpha = if (isDark) 0.14f else 0.09f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                        .testTag("hourly_prediction_best_window_badge_$index")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Recommended working window",
-                        tint = statusColor,
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = "Recommended Window",
-                        color = statusColor,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            SmartFadeDivider(
-                color = if (isDark) c.elevatedSurface else c.subtleSeparator
-            )
-
-            // Row 5: Concise Technical Explanation directly inside the card
+            // Row 5: Concise 2-line work condition reason
             Text(
                 text = window.primaryReason,
                 color = c.textSecondary,
-                fontSize = 11.sp,
-                lineHeight = 14.5.sp,
-                maxLines = 3,
+                fontSize = 9.5.sp,
+                lineHeight = 12.sp,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
                     .testTag("hourly_prediction_reason_$index")
             )
         }
