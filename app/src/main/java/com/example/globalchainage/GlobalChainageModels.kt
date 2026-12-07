@@ -179,6 +179,25 @@ enum class ReferenceLocationSource(val label: String) {
     MAP_SELECTION("Map Selection")
 }
 
+enum class ConverterPrimaryMode(val label: String) {
+    DIRECT_EXPORT("Export KMZ – Direct Conversion"),
+    CHAINAGE_CORRECTION("Chainage Correction & Calibration")
+}
+
+enum class ChainageCorrectionMethod(val label: String) {
+    MANUAL_GLOBAL("Manual Global Correction"),
+    LOCATION_BASED("Location-Based Correction")
+}
+
+data class AlignmentPreviewStation(
+    val label: String,
+    val existingChainage: Chainage,
+    val correctedChainage: Chainage,
+    val offsetMetres: Long,
+    val isReferencePoint: Boolean = false,
+    val statusLabel: String = "Calculated"
+)
+
 data class CorrectionReferencePoint(
     val id: String,
     val label: String,
@@ -196,7 +215,9 @@ data class CorrectionReferencePoint(
     val timestampMs: Long = System.currentTimeMillis(),
     val status: ReferenceValidationStatus = ReferenceValidationStatus.GPS_MATCH_PENDING,
     val validationMessages: List<String> = emptyList(),
-    val isIncludedInModel: Boolean = true
+    val isIncludedInModel: Boolean = true,
+    val isConsensusOutlier: Boolean = false,
+    val deviationFromConsensusMetres: Long? = null
 ) {
     /** Dynamic signed offset: Offset = Actual Verified Chainage - Existing File Chainage */
     val offsetMetres: Long
@@ -291,7 +312,11 @@ data class GlobalCorrectionModel(
     val requiresUserApproval: Boolean,
     val isApprovedByUser: Boolean = false,
     val manualOffsetOverrideMetres: Long? = null,
-    val summaryMessage: String
+    val summaryMessage: String,
+    val isManualGlobalModel: Boolean = false,
+    val consensusOffsetMetres: Long? = null,
+    val outlierReferenceIds: List<String> = emptyList(),
+    val hasConsensusWithOutliers: Boolean = false
 )
 
 data class ChainageComparisonRow(

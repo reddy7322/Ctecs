@@ -27,10 +27,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -78,16 +79,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.example.globalchainage.AlignmentPreviewStation
 import com.example.globalchainage.AlignmentSampleInspection
 import com.example.globalchainage.CentrelineGenerator
 import com.example.globalchainage.CentrelineResult
+import com.example.globalchainage.ChainageCorrectionMethod
 import com.example.globalchainage.ConversionHistoryRecord
 import com.example.globalchainage.ConvertedAlignmentResult
+import com.example.globalchainage.ConverterPrimaryMode
 import com.example.globalchainage.CorrectionReferencePoint
 import com.example.globalchainage.ExportedAlignmentArtifact
 import com.example.globalchainage.ExtrapolationRule
@@ -129,8 +132,16 @@ import kotlin.math.roundToLong
 /**
  * Independent Screen: "Global Chainage Correction & KMZ Converter".
  *
- * Completely isolated from existing KMZ/KML Management and Local Chainage Calibration workflows.
- * Uses AMOLED True Black dark theme & clean Light theme via [CtecsTheme.colors].
+ * Simple 2-Step Workflow:
+ *  Step 1: Upload KMZ / KML (safe streaming parser + metadata summary)
+ *  Step 2: Convert ->
+ *      Option 1: Export KMZ – Direct Conversion (Standard KMZ & CTECS-Compatible KMZ, no chainage change)
+ *      Option 2: Chainage Correction & Calibration ->
+ *          - Method A: Manual Global Correction (Existing -> Actual, dynamic +/- offset, preview, apply, export)
+ *          - Method B: Location-Based Global Correction (GPS/Map centreline match, multi-point comparison table,
+ *                      outlier review / consistent confirmation / variable correction, map preview, apply, export)
+ *
+ * Completely isolated from existing Project Management, KMZ/KML Management, and Local Chainage Calibration.
  */
 @Composable
 fun GlobalChainageCorrectionScreen(
@@ -150,16 +161,30 @@ fun GlobalChainageCorrectionScreen(
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Converter, 1 = History
     var importedPackage by remember { mutableStateOf(initialPackage) }
+    var primaryMode by remember { mutableStateOf(ConverterPrimaryMode.CHAINAGE_CORRECTION) }
+    var correctionMethod by remember { mutableStateOf(ChainageCorrectionMethod.LOCATION_BASED) }
+
     var centreline by remember { mutableStateOf<CentrelineResult?>(null) }
+
+    // Option 1: Direct Export state
+    var directStandardArtifact by remember { mutableStateOf<ExportedAlignmentArtifact?>(null) }
+    var directCtecsArtifact by remember { mutableStateOf<ExportedAlignmentArtifact?>(null) }
+
+    // Method A: Manual Global Correction state
+    var manualExistingInput by remember { mutableStateOf("") }
+    var manualActualInput by remember { mutableStateOf("") }
+    var manualCalculatedExistingMetres by remember { mutableStateOf<Long?>(null) }
+    var manualCalculatedActualMetres by remember { mutableStateOf<Long?>(null) }
+
+    // Method B: Location-Based Correction state
     var references by remember { mutableStateOf<List<CorrectionReferencePoint>>(emptyList()) }
     var consistencyToleranceMetres by remember { mutableDoubleStateOf(GlobalChainageCorrectionEngine.DEFAULT_CONSISTENCY_TOLERANCE_METRES) }
-    var extrapolationRule by remember { mutableStateOf(ExtrapolationRule.HOLD_NEAREST_ENDPOINT) }
+    var extrapolationRule by remember { mutableStateOf(ExtrapolationRule.LEAVE_UNVERIFIED_OUTSIDE_RANGE) }
     var rangeConfig by remember { mutableStateOf(ValidationRangeConfig(preset = ValidationRangePreset.ENTIRE_ALIGNMENT)) }
     var customStartInput by remember { mutableStateOf("") }
     var customEndInput by remember { mutableStateOf("") }
-    var manualOffsetOverrideInput by remember { mutableStateOf("") }
+    var showAdvancedRange by remember { mutableStateOf(false) }
 
-    // Reference input state (GPS or Map selected)
     var pendingLat by remember { mutableStateOf<Double?>(null) }
     var pendingLon by remember { mutableStateOf<Double?>(null) }
     var pendingGpsAccuracy by remember { mutableStateOf<Float?>(null) }
@@ -174,11 +199,11 @@ fun GlobalChainageCorrectionScreen(
     var showCorrectedLabelsOnMap by remember { mutableStateOf(true) }
     var selectedInspection by remember { mutableStateOf<AlignmentSampleInspection?>(null) }
 
-    // Conversion, confirmation, export, history & status state
+    // Conversion, undo, export, history & status state
     var convertedResult by remember { mutableStateOf<ConvertedAlignmentResult?>(null) }
     var exportedArtifacts by remember { mutableStateOf<Map<GlobalExportFormat, ExportedAlignmentArtifact>>(emptyMap()) }
     var historyRecords by remember { mutableStateOf<List<ConversionHistoryRecord>>(emptyList()) }
-    var statusBanner by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // message, isError
+    var statusBanner by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var isBusy by remember { mutableStateOf(false) }
     var loadProgressFileName by remember { mutableStateOf<String?>(null) }
     var loadProgressStage by remember { mutableStateOf<String?>(null) }
@@ -189,28 +214,43 @@ fun GlobalChainageCorrectionScreen(
     var showGeometryPickerDialog by remember { mutableStateOf(false) }
     var showApplyConfirmDialog by remember { mutableStateOf(false) }
     var showProjectImportDialog by remember { mutableStateOf(false) }
+    var projectImportDirectMode by remember { mutableStateOf(false) }
     var showRangeValidationFeedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         historyRecords = withContext(Dispatchers.IO) { historyRepo.loadHistory() }
     }
 
-    // Derived validated references, global model & range summary
+    // Auto-prepare centreline when user switches to Manual Global Correction so manual flow is instant & simple
+    LaunchedEffect(importedPackage, primaryMode, correctionMethod) {
+        val pkg = importedPackage
+        if (pkg != null && primaryMode == ConverterPrimaryMode.CHAINAGE_CORRECTION &&
+            correctionMethod == ChainageCorrectionMethod.MANUAL_GLOBAL && centreline == null
+        ) {
+            val autoCl = withContext(Dispatchers.Default) {
+                CentrelineGenerator.approveCentreline(CentrelineGenerator.generateCentreline(pkg))
+            }
+            if (centreline == null) {
+                centreline = autoCl
+            }
+            if (manualExistingInput.isBlank() && pkg.existingStartChainage != null) {
+                manualExistingInput = pkg.existingStartChainage.format()
+            }
+        }
+    }
+
+    // Derived validated references for Location-Based mode
     val validatedReferences = remember(references, consistencyToleranceMetres) {
         GlobalChainageCorrectionEngine.validateReferences(references, consistencyToleranceMetres)
     }
 
-    val manualOverrideMetres = remember(manualOffsetOverrideInput) {
-        manualOffsetOverrideInput.trim().takeIf { it.isNotEmpty() }?.toLongOrNull()
-    }
-
-    val currentModel: GlobalCorrectionModel? = remember(
+    // Active correction model depending on selected method (Method A Manual vs Method B Location-Based)
+    val locationModel: GlobalCorrectionModel? = remember(
         importedPackage,
         centreline,
         validatedReferences,
         consistencyToleranceMetres,
-        extrapolationRule,
-        manualOverrideMetres
+        extrapolationRule
     ) {
         val pkg = importedPackage
         val cl = centreline
@@ -220,17 +260,50 @@ fun GlobalChainageCorrectionScreen(
                 centreline = cl,
                 references = validatedReferences,
                 consistencyToleranceMetres = consistencyToleranceMetres,
-                extrapolationRule = extrapolationRule,
-                manualOffsetOverrideMetres = manualOverrideMetres
+                extrapolationRule = extrapolationRule
             )
         } else null
+    }
+
+    val manualModel: GlobalCorrectionModel? = remember(
+        importedPackage,
+        centreline,
+        manualCalculatedExistingMetres,
+        manualCalculatedActualMetres
+    ) {
+        val pkg = importedPackage
+        val cl = centreline
+        val ex = manualCalculatedExistingMetres
+        val act = manualCalculatedActualMetres
+        if (pkg != null && cl != null && ex != null && act != null) {
+            GlobalChainageCorrectionEngine.buildManualGlobalModel(
+                pkg = pkg,
+                centreline = cl,
+                existingChainageMetres = ex,
+                actualChainageMetres = act
+            )
+        } else null
+    }
+
+    val activeModel: GlobalCorrectionModel? = when (correctionMethod) {
+        ChainageCorrectionMethod.MANUAL_GLOBAL -> manualModel
+        ChainageCorrectionMethod.LOCATION_BASED -> locationModel
+    }
+
+    val previewStations: List<AlignmentPreviewStation> = remember(importedPackage, centreline, activeModel) {
+        val pkg = importedPackage
+        val cl = centreline
+        val mdl = activeModel
+        if (pkg != null && cl != null && mdl != null && cl.points.size >= 2) {
+            GlobalChainageCorrectionEngine.buildAlignmentPreviewStations(pkg, cl, mdl, maxStations = 8)
+        } else emptyList()
     }
 
     val validationRangeSummary: ValidationRangeSummary? = remember(
         importedPackage,
         centreline,
         validatedReferences,
-        currentModel,
+        locationModel,
         rangeConfig
     ) {
         val pkg = importedPackage
@@ -240,7 +313,7 @@ fun GlobalChainageCorrectionScreen(
                 pkg = pkg,
                 centreline = cl,
                 references = validatedReferences,
-                model = currentModel,
+                model = locationModel,
                 config = rangeConfig
             )
         } else null
@@ -255,6 +328,27 @@ fun GlobalChainageCorrectionScreen(
         loadProgressStage = null
         loadProgressPercent = 0
         statusBanner = "File loading cancelled." to false
+    }
+
+    fun resetSessionToOriginal() {
+        references = emptyList()
+        convertedResult = null
+        exportedArtifacts = emptyMap()
+        directStandardArtifact = null
+        directCtecsArtifact = null
+        manualExistingInput = importedPackage?.existingStartChainage?.format().orEmpty()
+        manualActualInput = ""
+        manualCalculatedExistingMetres = null
+        manualCalculatedActualMetres = null
+        pendingLat = null
+        pendingLon = null
+        pendingMatchResult = null
+        actualChainageInput = ""
+        referenceLabelInput = ""
+        editingReferenceId = null
+        selectedInspection = null
+        showRangeValidationFeedback = null
+        statusBanner = "Reset to original uploaded file." to false
     }
 
     fun loadAlignmentFileStreaming(
@@ -313,24 +407,29 @@ fun GlobalChainageCorrectionScreen(
                 references = emptyList()
                 convertedResult = null
                 exportedArtifacts = emptyMap()
+                directStandardArtifact = null
+                directCtecsArtifact = null
+                manualExistingInput = loadedPkg.existingStartChainage?.format().orEmpty()
+                manualActualInput = ""
+                manualCalculatedExistingMetres = null
+                manualCalculatedActualMetres = null
                 pendingLat = null
                 pendingLon = null
                 pendingMatchResult = null
                 selectedInspection = null
                 showRangeValidationFeedback = null
                 statusBanner = if (isRedirectedFromImport) {
-                    "Loaded '${loadedPkg.fileName}' into KMZ/KML Converter. Generate centreline and review before converting." to false
+                    "Loaded '${loadedPkg.fileName}' into KMZ Converter. Choose Direct Export or Chainage Correction." to false
                 } else {
-                    "Imported '${loadedPkg.fileName}' successfully. Generate centreline to begin." to false
+                    "Uploaded '${loadedPkg.fileName}'. Choose Direct Export or Chainage Correction." to false
                 }
             } else {
                 if (deleteFileAfterLoadFailureOrCancel) runCatching { file.delete() }
-                statusBanner = (result.exceptionOrNull()?.message ?: "Failed to import KML/KMZ file.") to true
+                statusBanner = (result.exceptionOrNull()?.message ?: "Failed to upload KML/KMZ file.") to true
             }
         }
     }
 
-    // Automatically pre-load a redirected large/complex file handed off from normal CTECS import
     LaunchedEffect(pendingFile, pendingFileName) {
         val file = pendingFile
         if (file != null && file.exists()) {
@@ -345,7 +444,6 @@ fun GlobalChainageCorrectionScreen(
         }
     }
 
-    // File picker for Android device storage (KML / KMZ) — streams to temp file without readBytes() OOM
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -369,9 +467,7 @@ fun GlobalChainageCorrectionScreen(
                         FileOutputStream(staged).use { output ->
                             val buf = ByteArray(32 * 1024)
                             while (true) {
-                                if (loadCancelled.get()) {
-                                    throw CancellationException("Import cancelled.")
-                                }
+                                if (loadCancelled.get()) throw CancellationException("Import cancelled.")
                                 val r = input.read(buf)
                                 if (r <= 0) break
                                 output.write(buf, 0, r)
@@ -411,6 +507,56 @@ fun GlobalChainageCorrectionScreen(
         }
     }
 
+    fun exportDirectKmz(ctecsOptimized: Boolean) {
+        val pkg = importedPackage ?: return
+        isBusy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GlobalKmlKmzExporter.exportDirectKmzToDirectory(
+                    pkg = pkg,
+                    centreline = centreline,
+                    ctecsOptimized = ctecsOptimized,
+                    outputDirectory = historyRepo.exportsDirectory
+                )
+            }
+            isBusy = false
+            if (result.isSuccess) {
+                val art = result.getOrThrow()
+                if (ctecsOptimized) {
+                    directCtecsArtifact = art
+                } else {
+                    directStandardArtifact = art
+                }
+                statusBanner = "Direct KMZ exported: ${art.fileName} (${formatFileSizeReadable(art.fileSizeBytes)})" to false
+            } else {
+                statusBanner = "Direct KMZ export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}" to true
+            }
+        }
+    }
+
+    fun calculateManualOffset() {
+        val pkg = importedPackage ?: return
+        val exParsed = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(manualExistingInput)
+        val actParsed = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(manualActualInput)
+        if (exParsed == null) {
+            statusBanner = "Enter a valid Existing Chainage (e.g. 28+000, 28000, or 28.000)." to true
+            return
+        }
+        if (actParsed == null) {
+            statusBanner = "Enter a valid Actual Site Chainage (e.g. 42+000, 42000, or 42.000)." to true
+            return
+        }
+        if (centreline == null) {
+            centreline = CentrelineGenerator.approveCentreline(CentrelineGenerator.generateCentreline(pkg))
+        }
+        manualCalculatedExistingMetres = exParsed.metres
+        manualCalculatedActualMetres = actParsed.metres
+        convertedResult = null
+        exportedArtifacts = emptyMap()
+        val offset = actParsed.metres - exParsed.metres
+        statusBanner = "Calculated Manual Offset: ${formatSignedMetres(offset)} (${exParsed.format()} → ${actParsed.format()}). Review preview below." to false
+    }
+
     fun captureCurrentGpsLocation() {
         val pkg = importedPackage
         val cl = centreline
@@ -420,7 +566,7 @@ fun GlobalChainageCorrectionScreen(
         }
         val pt = locationState.point
         if (pt == null) {
-            statusBanner = "Waiting for live GPS fix. Ensure Location is enabled or use 'Pick on Map'." to true
+            statusBanner = "Waiting for live GPS fix. Enable Location or tap 'Pick on Map'." to true
             return
         }
         pendingLat = pt.latitude
@@ -429,7 +575,7 @@ fun GlobalChainageCorrectionScreen(
         pendingLocationSource = ReferenceLocationSource.LIVE_GPS
         pendingMatchResult = GlobalChainageCorrectionEngine.matchCoordinateToAlignment(pkg, cl, pt)
         mapPickMode = false
-        statusBanner = "GPS locked (±${String.format(Locale.US, "%.1f", locationState.accuracy)} m). Enter actual site chainage." to false
+        statusBanner = "GPS matched (±${String.format(Locale.US, "%.1f", locationState.accuracy)} m). Enter Actual Site Chainage." to false
     }
 
     fun addOrUpdateReferencePoint() {
@@ -441,9 +587,9 @@ fun GlobalChainageCorrectionScreen(
             statusBanner = "Tap 'Get Current Location' or select a point on the map first." to true
             return
         }
-        val parsedActual = Chainage.parse(actualChainageInput)
+        val parsedActual = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(actualChainageInput)
         if (parsedActual == null) {
-            statusBanner = "Enter a valid actual site chainage (e.g. 0+060, 2+000, or 196+400)." to true
+            statusBanner = "Enter a valid Actual Site Chainage (e.g. 41+000, 41000, or 41.000)." to true
             return
         }
 
@@ -469,7 +615,7 @@ fun GlobalChainageCorrectionScreen(
                 } else existing
             }
             editingReferenceId = null
-            statusBanner = "Updated correction reference point." to false
+            statusBanner = "Updated reference point." to false
         } else {
             val newRef = GlobalChainageCorrectionEngine.createReferencePoint(
                 pkg = pkg,
@@ -479,14 +625,13 @@ fun GlobalChainageCorrectionScreen(
                 gpsAccuracyMetres = pendingGpsAccuracy,
                 locationSource = pendingLocationSource,
                 actualSiteChainageMetres = parsedActual.metres,
-                label = referenceLabelInput.trim().takeIf { it.isNotBlank() },
+                label = referenceLabelInput.trim().takeIf { it.isNotBlank() } ?: "Point ${references.size + 1}",
                 existingReferenceCount = references.size
             )
             references = references + newRef
             statusBanner = "Added ${newRef.label}: ${newRef.existingChainage.format()} → ${newRef.actualChainage.format()} (${newRef.formattedOffset})" to false
         }
 
-        // Invalidate previous conversion so user re-applies cleanly
         convertedResult = null
         exportedArtifacts = emptyMap()
         actualChainageInput = ""
@@ -496,7 +641,7 @@ fun GlobalChainageCorrectionScreen(
     fun executeApplyGlobalCorrection() {
         val pkg = importedPackage ?: return
         val cl = centreline ?: return
-        val mdl = currentModel ?: return
+        val mdl = activeModel ?: return
         val approvedModel = mdl.copy(isApprovedByUser = true)
         val res = GlobalChainageCorrectionEngine.applyGlobalCorrection(
             pkg = pkg,
@@ -508,9 +653,8 @@ fun GlobalChainageCorrectionScreen(
             val converted = res.getOrThrow()
             convertedResult = converted
             exportedArtifacts = emptyMap()
-            statusBanner = "Global chainage correction applied (${converted.correctedStartChainage.format()} → ${converted.correctedEndChainage.format()}). Ready to export." to false
+            statusBanner = "Global correction applied (${converted.correctedStartChainage.format()} → ${converted.correctedEndChainage.format()}). Ready to export." to false
 
-            // Save conversion record to independent local history
             val gpsAccValues = approvedModel.sortedVerifiedReferences.mapNotNull { it.gpsAccuracyMetres }
             val avgAcc = if (gpsAccValues.isNotEmpty()) gpsAccValues.average().toFloat() else null
             val offsetSummary = when (approvedModel.modelType) {
@@ -519,21 +663,33 @@ fun GlobalChainageCorrectionScreen(
                 GlobalCorrectionModelType.VARIABLE_GLOBAL_INTERPOLATED ->
                     "${formatSignedMetres(approvedModel.minOffsetMetres)} to ${formatSignedMetres(approvedModel.maxOffsetMetres)}"
             }
+            val methodLabel = if (approvedModel.isManualGlobalModel) {
+                "Manual Global Correction"
+            } else {
+                approvedModel.modelType.label
+            }
+            val refSummaries = if (approvedModel.isManualGlobalModel) {
+                val ex = manualCalculatedExistingMetres ?: 0L
+                val act = manualCalculatedActualMetres ?: 0L
+                listOf("Manual: ${Chainage(ex).format()} → ${Chainage(act).format()} (${formatSignedMetres(act - ex)})")
+            } else {
+                approvedModel.sortedVerifiedReferences.map {
+                    "${it.label}: ${it.existingChainage.format()} → ${it.actualChainage.format()} (${it.formattedOffset})"
+                }
+            }
             val record = ConversionHistoryRecord(
                 id = converted.id,
                 originalFileName = pkg.fileName,
                 convertedFileName = GlobalKmlKmzExporter.buildExportFileName(converted.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ),
                 existingRangeLabel = "${converted.originalStartChainage.format()} – ${converted.originalEndChainage.format()}",
                 correctedRangeLabel = "${converted.correctedStartChainage.format()} – ${converted.correctedEndChainage.format()}",
-                modelTypeLabel = approvedModel.modelType.label,
+                modelTypeLabel = methodLabel,
                 offsetSummary = offsetSummary,
-                validationRangeLabel = validationRangeSummary?.preset?.label ?: ValidationRangePreset.ENTIRE_ALIGNMENT.label,
+                validationRangeLabel = if (approvedModel.isManualGlobalModel) "Entire Alignment" else (validationRangeSummary?.preset?.label ?: ValidationRangePreset.ENTIRE_ALIGNMENT.label),
                 centrelineStatus = cl.sourceType.label,
                 averageGpsAccuracyMetres = avgAcc,
-                referenceCount = approvedModel.sortedVerifiedReferences.size,
-                referenceSummaries = approvedModel.sortedVerifiedReferences.map {
-                    "${it.label}: ${it.existingChainage.format()} → ${it.actualChainage.format()} (${it.formattedOffset})"
-                },
+                referenceCount = if (approvedModel.isManualGlobalModel) 1 else approvedModel.sortedVerifiedReferences.size,
+                referenceSummaries = refSummaries,
                 exportFormats = emptyList(),
                 validationStatus = if (converted.chainageProgressionValid) "Validated" else "Review Required",
                 createdAtMs = converted.appliedAtMs
@@ -632,7 +788,7 @@ fun GlobalChainageCorrectionScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Independent KML/KMZ Alignment Converter",
+                    text = "Direct KMZ • Manual & Location-Based Calibration",
                     color = colors.textMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -641,17 +797,7 @@ fun GlobalChainageCorrectionScreen(
             }
             if (importedPackage != null) {
                 IconButton(
-                    onClick = {
-                        references = emptyList()
-                        convertedResult = null
-                        exportedArtifacts = emptyMap()
-                        pendingLat = null
-                        pendingLon = null
-                        pendingMatchResult = null
-                        selectedInspection = null
-                        manualOffsetOverrideInput = ""
-                        statusBanner = "Reset calibration session to original imported file." to false
-                    },
+                    onClick = { resetSessionToOriginal() },
                     modifier = Modifier.size(38.dp)
                 ) {
                     Icon(
@@ -690,7 +836,7 @@ fun GlobalChainageCorrectionScreen(
             )
         }
 
-        // Status feedback banner
+        // Compact Status Banner
         if (statusBanner != null) {
             val (msg, isErr) = statusBanner!!
             val tint = if (isErr) colors.error else colors.success
@@ -701,7 +847,7 @@ fun GlobalChainageCorrectionScreen(
                     .clip(RoundedCornerShape(10.dp))
                     .background(tint.copy(alpha = 0.14f))
                     .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -720,7 +866,7 @@ fun GlobalChainageCorrectionScreen(
             }
         }
 
-        // Streaming file load progress bar with instant Cancel control
+        // Background Streaming Progress Card with Cancel
         val activeLoadStage = loadProgressStage
         if (activeLoadStage != null) {
             Column(
@@ -774,7 +920,6 @@ fun GlobalChainageCorrectionScreen(
         }
 
         if (activeTab == 1) {
-            // Independent History Tab
             HistoryListContent(
                 records = historyRecords,
                 onShareFile = { path, name -> shareExportedFile(path, name) },
@@ -785,7 +930,6 @@ fun GlobalChainageCorrectionScreen(
                 }
             )
         } else {
-            // Main Converter Workflow
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -795,34 +939,29 @@ fun GlobalChainageCorrectionScreen(
             ) {
                 item { Spacer(modifier = Modifier.height(2.dp)) }
 
-                // STEP 1: Import Existing KML/KMZ Alignment
+                // =============================================================
+                // STEP 1: UPLOAD KMZ / KML
+                // =============================================================
                 item {
                     SectionCard(
                         stepNumber = "1",
-                        title = "Import KML / KMZ Alignment",
-                        subtitle = "Original file & geographic coordinates are always preserved"
+                        title = "Upload KMZ / KML",
+                        subtitle = "Select from device storage — original coordinates stay untouched"
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Button(
+                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("gcc_import_button")
                         ) {
-                            Button(
-                                onClick = {
-                                    filePickerLauncher.launch(arrayOf("*/*"))
-                                },
-                                enabled = !isBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).testTag("gcc_import_button")
-                            ) {
-                                Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (importedPackage == null) "Select KML / KMZ" else "Change File",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (importedPackage == null) "Select KML / KMZ" else "Change File",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
 
                         val pkg = importedPackage
@@ -832,18 +971,14 @@ fun GlobalChainageCorrectionScreen(
                                 items = listOf(
                                     "File" to "${pkg.fileName} (${formatFileSizeReadable(pkg.fileSizeBytes)})",
                                     "Existing Range" to "${pkg.existingStartChainage?.format() ?: "N/A"} → ${pkg.existingEndChainage?.format() ?: "N/A"}",
-                                    "Chainage Refs" to "${pkg.chainagePlacemarks.size} placemarks",
-                                    "Length" to formatLengthKmReadable(pkg.estimatedLengthMetres),
-                                    "Centreline" to if (pkg.hasExistingCentreline) "Available" else "Not Found (Auto-Generate)",
-                                    "Carriageways" to pkg.carriagewaySummary,
-                                    "CRS" to pkg.coordinateSystem,
-                                    "Direction" to pkg.alignmentDirection.label
+                                    "Alignment Length" to "${formatLengthKmReadable(pkg.estimatedLengthMetres)} (${pkg.chainagePlacemarks.size} pts)",
+                                    "Centreline" to if (pkg.hasExistingCentreline) "Detected" else "Auto-Generate Ready"
                                 )
                             )
                             if (pkg.alreadyGlobalCorrected) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 WarningInlineBox(
-                                    text = "Previously corrected file detected (${pkg.previousCorrectionNote ?: "CTECS Global Correction"}). Re-importing original source is recommended to avoid double offsets."
+                                    text = "Previously corrected file detected (${pkg.previousCorrectionNote ?: "CTECS Global Correction"}). Use the original source file to avoid duplicate offsets."
                                 )
                             }
                             pkg.parseWarnings.forEach { warn ->
@@ -854,14 +989,312 @@ fun GlobalChainageCorrectionScreen(
                     }
                 }
 
-                // STEP 2: Automatic Centreline Generation
+                // =============================================================
+                // STEP 2: CONVERT — TWO CLEAR OPTIONS
+                // =============================================================
                 val pkg = importedPackage
                 if (pkg != null) {
                     item {
                         SectionCard(
                             stepNumber = "2",
-                            title = "Centreline Generation",
-                            subtitle = "Detects existing centreline or builds one from LHS/RHS boundaries"
+                            title = "Convert",
+                            subtitle = "Choose Direct KMZ Conversion or Chainage Correction & Calibration"
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ModeOptionCard(
+                                    title = "Export KMZ",
+                                    subtitle = "Direct Conversion",
+                                    selected = primaryMode == ConverterPrimaryMode.DIRECT_EXPORT,
+                                    modifier = Modifier.weight(1f).testTag("gcc_mode_direct"),
+                                    onClick = { primaryMode = ConverterPrimaryMode.DIRECT_EXPORT }
+                                )
+                                ModeOptionCard(
+                                    title = "Chainage Correction",
+                                    subtitle = "Manual or Location",
+                                    selected = primaryMode == ConverterPrimaryMode.CHAINAGE_CORRECTION,
+                                    modifier = Modifier.weight(1f).testTag("gcc_mode_correction"),
+                                    onClick = { primaryMode = ConverterPrimaryMode.CHAINAGE_CORRECTION }
+                                )
+                            }
+
+                            // Option 1: Direct KMZ Conversion (No chainage modification)
+                            if (primaryMode == ConverterPrimaryMode.DIRECT_EXPORT) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "Converts KML to KMZ or repackages KMZ preserving original chainages, coordinates, folders, and placemarks without modifying chainages.",
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ExportActionRow(
+                                        format = GlobalExportFormat.STANDARD_KMZ,
+                                        titleOverride = "Standard KMZ (Direct)",
+                                        suggestedName = GlobalKmlKmzExporter.buildDirectExportFileName(pkg.baseName, ctecsOptimized = false),
+                                        artifact = directStandardArtifact,
+                                        enabled = !isBusy,
+                                        testTag = "gcc_direct_export_kmz_button",
+                                        onExport = { exportDirectKmz(ctecsOptimized = false) },
+                                        onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                    )
+                                    ExportActionRow(
+                                        format = GlobalExportFormat.CTECS_COMPATIBLE_KMZ,
+                                        titleOverride = "CTECS-Compatible KMZ (Direct)",
+                                        suggestedName = GlobalKmlKmzExporter.buildDirectExportFileName(pkg.baseName, ctecsOptimized = true),
+                                        artifact = directCtecsArtifact,
+                                        enabled = !isBusy,
+                                        highlight = true,
+                                        testTag = "gcc_direct_export_ctecs_button",
+                                        onExport = { exportDirectKmz(ctecsOptimized = true) },
+                                        onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                    )
+                                }
+
+                                if (onImportIntoActiveProject != null && activeProject != null) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            projectImportDirectMode = true
+                                            showProjectImportDialog = true
+                                        },
+                                        enabled = !isBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Import Direct KMZ into ${activeProject.name}", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            } else {
+                                // Option 2: Two Correction Method Selector Pills
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.secondarySurface)
+                                        .padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    MethodSegmentButton(
+                                        label = "Manual Global",
+                                        selected = correctionMethod == ChainageCorrectionMethod.MANUAL_GLOBAL,
+                                        modifier = Modifier.weight(1f).testTag("gcc_method_manual"),
+                                        onClick = {
+                                            correctionMethod = ChainageCorrectionMethod.MANUAL_GLOBAL
+                                            convertedResult = null
+                                            exportedArtifacts = emptyMap()
+                                        }
+                                    )
+                                    MethodSegmentButton(
+                                        label = "Location-Based",
+                                        selected = correctionMethod == ChainageCorrectionMethod.LOCATION_BASED,
+                                        modifier = Modifier.weight(1f).testTag("gcc_method_location"),
+                                        onClick = {
+                                            correctionMethod = ChainageCorrectionMethod.LOCATION_BASED
+                                            convertedResult = null
+                                            exportedArtifacts = emptyMap()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // OPTION 2 — METHOD A: MANUAL GLOBAL CORRECTION
+                // =============================================================
+                if (pkg != null && primaryMode == ConverterPrimaryMode.CHAINAGE_CORRECTION &&
+                    correctionMethod == ChainageCorrectionMethod.MANUAL_GLOBAL
+                ) {
+                    item {
+                        SectionCard(
+                            stepNumber = "A",
+                            title = "Manual Global Correction",
+                            subtitle = "Enter Existing & Actual chainage (28+000, 28000, or 28.000)"
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = manualExistingInput,
+                                    onValueChange = {
+                                        manualExistingInput = it
+                                        val ex = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(it)
+                                        val act = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(manualActualInput)
+                                        if (ex != null && act != null) {
+                                            manualCalculatedExistingMetres = ex.metres
+                                            manualCalculatedActualMetres = act.metres
+                                        } else {
+                                            manualCalculatedExistingMetres = null
+                                        }
+                                        convertedResult = null
+                                        exportedArtifacts = emptyMap()
+                                    },
+                                    label = { Text("Existing Chainage", fontSize = 11.sp) },
+                                    placeholder = { Text("28+000", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("gcc_manual_existing_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.accent,
+                                        unfocusedBorderColor = colors.subtleSeparator,
+                                        focusedTextColor = colors.textPrimary,
+                                        unfocusedTextColor = colors.textPrimary
+                                    )
+                                )
+                                OutlinedTextField(
+                                    value = manualActualInput,
+                                    onValueChange = {
+                                        manualActualInput = it
+                                        val ex = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(manualExistingInput)
+                                        val act = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(it)
+                                        if (ex != null && act != null) {
+                                            manualCalculatedExistingMetres = ex.metres
+                                            manualCalculatedActualMetres = act.metres
+                                        } else {
+                                            manualCalculatedActualMetres = null
+                                        }
+                                        convertedResult = null
+                                        exportedArtifacts = emptyMap()
+                                    },
+                                    label = { Text("Actual Site Chainage", fontSize = 11.sp) },
+                                    placeholder = { Text("42+000", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("gcc_manual_actual_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.accent,
+                                        unfocusedBorderColor = colors.subtleSeparator,
+                                        focusedTextColor = colors.textPrimary,
+                                        unfocusedTextColor = colors.textPrimary
+                                    )
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { calculateManualOffset() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).testTag("gcc_manual_calculate_button")
+                                ) {
+                                    Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Calculate Offset", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = { resetSessionToOriginal() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("gcc_manual_reset_button")
+                                ) {
+                                    Text("Reset", fontSize = 12.sp, color = colors.textSecondary)
+                                }
+                            }
+
+                            val mdl = manualModel
+                            if (mdl != null) {
+                                val off = mdl.constantOffsetMetres ?: 0L
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    color = (if (off >= 0L) colors.success else colors.warning).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            (if (off >= 0L) colors.success else colors.warning).copy(alpha = 0.35f),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "Calculated Offset: ${formatSignedMetres(off)}",
+                                            color = colors.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = mdl.summaryMessage,
+                                            color = colors.textSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+
+                                if (previewStations.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Preview Correction (Before → After)",
+                                        color = colors.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    StationPreviewTable(stations = previewStations)
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (convertedResult != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                convertedResult = null
+                                                exportedArtifacts = emptyMap()
+                                                statusBanner = "Correction undone. Review values and re-apply when ready." to false
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.testTag("gcc_undo_correction_button")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Undo", fontSize = 12.sp)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { showApplyConfirmDialog = true },
+                                        enabled = centreline != null,
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.success),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).testTag("gcc_manual_apply_button")
+                                    ) {
+                                        Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (convertedResult != null) "Re-Apply Globally" else "Apply Globally",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // OPTION 2 — METHOD B: LOCATION-BASED GLOBAL CORRECTION
+                // =============================================================
+                if (pkg != null && primaryMode == ConverterPrimaryMode.CHAINAGE_CORRECTION &&
+                    correctionMethod == ChainageCorrectionMethod.LOCATION_BASED
+                ) {
+                    // Compact Centreline Preparation Card
+                    item {
+                        SectionCard(
+                            stepNumber = "3",
+                            title = "Alignment Centreline",
+                            subtitle = "Required for accurate GPS chainage matching"
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -890,14 +1323,13 @@ fun GlobalChainageCorrectionScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = if (centreline == null) "Generate Centreline" else "Regenerate",
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = { showGeometryPickerDialog = true },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.height(40.dp)
+                                    shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Text("Select Manual", fontSize = 12.sp, color = colors.textPrimary)
                                 }
@@ -905,36 +1337,17 @@ fun GlobalChainageCorrectionScreen(
 
                             val cl = centreline
                             if (cl != null) {
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 InfoGrid(
                                     items = listOf(
                                         "Source" to cl.sourceType.label,
-                                        "Length" to "${formatLengthKmReadable(cl.totalLengthMetres)} (${cl.points.size} pts)",
-                                        "Direction" to cl.direction.label,
-                                        "Status" to if (cl.isApproved) "Approved" else "Pending Review"
+                                        "Length" to "${formatLengthKmReadable(cl.totalLengthMetres)} (${if (cl.isApproved) "Approved" else "Review"})"
                                     )
                                 )
-                                if (cl.averageCorridorWidthMetres != null) {
-                                    Text(
-                                        text = "Avg carriageway separation: ${String.format(Locale.US, "%.1f", cl.averageCorridorWidthMetres)} m",
-                                        color = colors.textMuted,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
-                                }
-                                if (cl.excludedGeometryNames.isNotEmpty()) {
-                                    Text(
-                                        text = "Excluded service/unrelated: ${cl.excludedGeometryNames.take(3).joinToString(", ")}",
-                                        color = colors.textMuted,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(top = 2.dp)
-                                    )
-                                }
                                 cl.warnings.forEach { w ->
                                     Spacer(modifier = Modifier.height(6.dp))
                                     WarningInlineBox(text = w)
                                 }
-
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -970,537 +1383,536 @@ fun GlobalChainageCorrectionScreen(
                             }
                         }
                     }
-                }
 
-                // STEP 3: GPS Location & Multiple Correction Reference Points (2-5+)
-                val cl = centreline
-                if (pkg != null && cl != null && cl.points.size >= 2) {
-                    item {
-                        SectionCard(
-                            stepNumber = "3",
-                            title = "GPS & Site Chainage References",
-                            subtitle = "Add 1–5 verified points to calculate dynamic (+) or (−) offsets"
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Reference Point Collection + Dedicated Comparison Table
+                    val cl = centreline
+                    if (cl != null && cl.points.size >= 2) {
+                        item {
+                            SectionCard(
+                                stepNumber = "4",
+                                title = "Location Reference Points",
+                                subtitle = "Capture GPS, enter Actual Site Chainage, add 2–5 points to validate"
                             ) {
-                                Button(
-                                    onClick = { captureCurrentGpsLocation() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f).testTag("gcc_get_gps_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Get Current Location", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Button(
+                                        onClick = { captureCurrentGpsLocation() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).testTag("gcc_get_gps_button")
+                                    ) {
+                                        Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Get Current Location", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { mapPickMode = !mapPickMode },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("gcc_pick_on_map_button")
+                                    ) {
+                                        Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(if (mapPickMode) "Picking..." else "Pick on Map", fontSize = 12.sp)
+                                    }
                                 }
-                                OutlinedButton(
-                                    onClick = { mapPickMode = !mapPickMode },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("gcc_pick_on_map_button")
-                                ) {
-                                    Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (mapPickMode) "Picking..." else "Pick on Map", fontSize = 12.sp)
-                                }
-                            }
 
-                            // Pending matched location readout
-                            val match = pendingMatchResult
-                            if (match != null && pendingLat != null && pendingLon != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Surface(
-                                    color = colors.secondarySurface,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = "${pendingLocationSource.label} • ${match.matchedCarriageway.label}",
-                                                color = colors.accent,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            pendingGpsAccuracy?.let { acc ->
+                                val match = pendingMatchResult
+                                if (match != null && pendingLat != null && pendingLon != null) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Surface(
+                                        color = colors.secondarySurface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
                                                 Text(
-                                                    text = "GPS ±${String.format(Locale.US, "%.1f", acc)} m",
-                                                    color = if (acc > 25f) colors.warning else colors.textSecondary,
-                                                    fontSize = 11.sp
+                                                    text = "${pendingLocationSource.label} • ${match.matchedCarriageway.label}",
+                                                    color = colors.accent,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
+                                                pendingGpsAccuracy?.let { acc ->
+                                                    Text(
+                                                        text = "GPS ±${String.format(Locale.US, "%.1f", acc)} m",
+                                                        color = if (acc > 25f) colors.warning else colors.textSecondary,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
                                             }
-                                        }
-                                        Text(
-                                            text = String.format(Locale.US, "%.6f, %.6f  (%.1f m lateral)", pendingLat, pendingLon, match.lateralDistanceMetres),
-                                            color = colors.textMuted,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "Existing KML/KMZ Chainage: ${Chainage(match.existingFileChainageMetres).format()}",
-                                            color = colors.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        // Live preview of dynamic signed offset as user types Actual Site Chainage
-                                        val previewActual = Chainage.parse(actualChainageInput)
-                                        if (previewActual != null) {
-                                            val previewOffset = previewActual.metres - match.existingFileChainageMetres
+                                            Spacer(modifier = Modifier.height(3.dp))
                                             Text(
-                                                text = "Dynamic Offset: ${formatSignedMetres(previewOffset)}  (Actual − Existing)",
-                                                color = if (previewOffset >= 0L) colors.success else colors.warning,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                text = "Existing KML/KMZ Chainage (Auto): ${Chainage(match.existingFileChainageMetres).format()}",
+                                                color = colors.textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = actualChainageInput,
-                                    onValueChange = { actualChainageInput = it },
-                                    label = { Text("Actual Site Chainage", fontSize = 12.sp) },
-                                    placeholder = { Text("e.g. 0+060 or 2+000", fontSize = 12.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1.2f).testTag("gcc_actual_chainage_input"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = colors.accent,
-                                        unfocusedBorderColor = colors.subtleSeparator,
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary
-                                    )
-                                )
-                                OutlinedTextField(
-                                    value = referenceLabelInput,
-                                    onValueChange = { referenceLabelInput = it },
-                                    label = { Text("Label", fontSize = 12.sp) },
-                                    placeholder = { Text("Ref #${references.size + 1}", fontSize = 12.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(0.8f),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = colors.accent,
-                                        unfocusedBorderColor = colors.subtleSeparator,
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary
-                                    )
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = { addOrUpdateReferencePoint() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.success),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f).testTag("gcc_add_reference_button")
-                                ) {
-                                    Icon(Icons.Default.AddLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (editingReferenceId != null) "Update Correction Point" else "Add Correction Point",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                if (editingReferenceId != null) {
-                                    TextButton(onClick = {
-                                        editingReferenceId = null
-                                        actualChainageInput = ""
-                                        referenceLabelInput = ""
-                                    }) {
-                                        Text("Cancel", color = colors.textSecondary)
-                                    }
-                                }
-                            }
-
-                            // Configurable consistency tolerance chips
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Consistency Tolerance", color = colors.textSecondary, fontSize = 11.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(5.0, 10.0, 15.0, 25.0).forEach { tol ->
-                                        val selected = consistencyToleranceMetres == tol
-                                        SmallFilterChip(
-                                            label = "±${tol.toInt()} m",
-                                            selected = selected,
-                                            onClick = { consistencyToleranceMetres = tol }
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Added References List
-                            if (validatedReferences.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                HorizontalDivider(color = colors.subtleSeparator)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "Calibration Points (${validatedReferences.size})",
-                                    color = colors.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    validatedReferences.forEach { ref ->
-                                        ReferencePointRow(
-                                            ref = ref,
-                                            onEdit = {
-                                                editingReferenceId = ref.id
-                                                pendingLat = ref.latitude
-                                                pendingLon = ref.longitude
-                                                pendingGpsAccuracy = ref.gpsAccuracyMetres
-                                                pendingLocationSource = ref.locationSource
-                                                pendingMatchResult = GlobalChainageCorrectionEngine.matchCoordinateToAlignment(
-                                                    pkg, cl, GeoPoint(ref.latitude, ref.longitude)
+                                            val previewActual = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(actualChainageInput)
+                                            if (previewActual != null) {
+                                                val previewOffset = previewActual.metres - match.existingFileChainageMetres
+                                                Text(
+                                                    text = "Calculated Offset: ${formatSignedMetres(previewOffset)}  (Actual − Existing)",
+                                                    color = if (previewOffset >= 0L) colors.success else colors.warning,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
-                                                actualChainageInput = ref.actualChainage.format()
-                                                referenceLabelInput = ref.label
-                                            },
-                                            onDelete = {
-                                                references = references.filterNot { it.id == ref.id }
-                                                convertedResult = null
-                                                exportedArtifacts = emptyMap()
                                             }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // STEP 4: Interactive Map Preview (Always visible once centreline exists)
-                    item {
-                        SectionCard(
-                            stepNumber = "4",
-                            title = "Interactive Alignment Preview",
-                            subtitle = "Tap any point on the alignment to inspect existing vs corrected chainage"
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SmallFilterChip(
-                                        label = "Corrected Labels",
-                                        selected = showCorrectedLabelsOnMap,
-                                        onClick = { showCorrectedLabelsOnMap = true }
-                                    )
-                                    SmallFilterChip(
-                                        label = "Original Labels",
-                                        selected = !showCorrectedLabelsOnMap,
-                                        onClick = { showCorrectedLabelsOnMap = false }
-                                    )
-                                }
-                                if (mapPickMode) {
-                                    SmallFilterChip(
-                                        label = "Exit Pick",
-                                        selected = true,
-                                        onClick = { mapPickMode = false }
-                                    )
-                                }
-                            }
-
-                            GlobalAlignmentMapCanvas(
-                                pkg = pkg,
-                                centreline = cl,
-                                references = validatedReferences,
-                                model = currentModel,
-                                validationRange = validationRangeSummary,
-                                liveGpsPoint = locationState.point,
-                                selectedInspection = selectedInspection,
-                                mapPickMode = mapPickMode,
-                                showCorrectedLabels = showCorrectedLabelsOnMap,
-                                onMapTapped = { tappedGeo ->
-                                    if (mapPickMode) {
-                                        pendingLat = tappedGeo.latitude
-                                        pendingLon = tappedGeo.longitude
-                                        pendingGpsAccuracy = null
-                                        pendingLocationSource = ReferenceLocationSource.MAP_SELECTION
-                                        pendingMatchResult = GlobalChainageCorrectionEngine.matchCoordinateToAlignment(pkg, cl, tappedGeo)
-                                        mapPickMode = false
-                                        statusBanner = "Map point selected. Enter actual site chainage and tap 'Add Correction Point'." to false
-                                    } else {
-                                        selectedInspection = GlobalChainageCorrectionEngine.inspectPoint(
-                                            pkg = pkg,
-                                            centreline = cl,
-                                            model = currentModel,
-                                            tapPoint = tappedGeo
-                                        )
-                                    }
-                                }
-                            )
-
-                            val insp = selectedInspection
-                            if (insp != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Surface(
-                                    color = colors.secondarySurface,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(
-                                            text = "Inspected Alignment Point • ${insp.matchStatus}",
-                                            color = colors.accent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        InfoGrid(
-                                            items = listOf(
-                                                "GPS" to String.format(Locale.US, "%.6f, %.6f", insp.point.latitude, insp.point.longitude),
-                                                "Along CL" to formatLengthKmReadable(insp.distanceAlongCentrelineMetres),
-                                                "Existing Ch" to insp.existingChainage.format(),
-                                                "Corrected Ch" to insp.correctedChainage.format(),
-                                                "Offset" to formatSignedMetres(insp.calculatedOffsetMetres),
-                                                "Lateral" to "${String.format(Locale.US, "%.1f", insp.lateralDistanceMetres)} m"
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // STEP 5: Validation Range & Global Correction Model
-                    item {
-                        SectionCard(
-                            stepNumber = "5",
-                            title = "Validation Range & Global Model",
-                            subtitle = "Validate a section or apply the approved model across the entire alignment"
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                ValidationRangePreset.entries.forEach { preset ->
-                                    SmallFilterChip(
-                                        label = preset.label,
-                                        selected = rangeConfig.preset == preset,
-                                        onClick = {
-                                            rangeConfig = rangeConfig.copy(preset = preset)
-                                            showRangeValidationFeedback = null
                                         }
-                                    )
+                                    }
                                 }
-                            }
 
-                            if (rangeConfig.preset == ValidationRangePreset.CUSTOM) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedTextField(
-                                        value = customStartInput,
-                                        onValueChange = {
-                                            customStartInput = it
-                                            rangeConfig = rangeConfig.copy(customStartExistingMetres = Chainage.parse(it)?.metres)
-                                        },
-                                        label = { Text("Start Ch", fontSize = 11.sp) },
-                                        placeholder = { Text(pkg.existingStartChainage?.format() ?: "0+000", fontSize = 11.sp) },
+                                        value = actualChainageInput,
+                                        onValueChange = { actualChainageInput = it },
+                                        label = { Text("Actual Known Site Chainage", fontSize = 11.sp) },
+                                        placeholder = { Text("41+000 / 41000 / 41.000", fontSize = 11.sp) },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1.3f).testTag("gcc_actual_chainage_input"),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = colors.accent,
+                                            unfocusedBorderColor = colors.subtleSeparator,
+                                            focusedTextColor = colors.textPrimary,
+                                            unfocusedTextColor = colors.textPrimary
+                                        )
                                     )
                                     OutlinedTextField(
-                                        value = customEndInput,
-                                        onValueChange = {
-                                            customEndInput = it
-                                            rangeConfig = rangeConfig.copy(customEndExistingMetres = Chainage.parse(it)?.metres)
-                                        },
-                                        label = { Text("End Ch", fontSize = 11.sp) },
-                                        placeholder = { Text(pkg.existingEndChainage?.format() ?: "5+000", fontSize = 11.sp) },
+                                        value = referenceLabelInput,
+                                        onValueChange = { referenceLabelInput = it },
+                                        label = { Text("Label", fontSize = 11.sp) },
+                                        placeholder = { Text("Point ${references.size + 1}", fontSize = 11.sp) },
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(0.7f),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = colors.accent,
+                                            unfocusedBorderColor = colors.subtleSeparator,
+                                            focusedTextColor = colors.textPrimary,
+                                            unfocusedTextColor = colors.textPrimary
+                                        )
                                     )
                                 }
-                            }
 
-                            validationRangeSummary?.let { summary ->
                                 Spacer(modifier = Modifier.height(8.dp))
-                                InfoGrid(
-                                    items = listOf(
-                                        "Existing Range" to "${summary.existingStartChainage.format()} → ${summary.existingEndChainage.format()}",
-                                        "Corrected Range" to "${summary.correctedStartChainage.format()} → ${summary.correctedEndChainage.format()}",
-                                        "Refs in Range" to "${summary.verifiedReferencesInRangeCount} verified / ${summary.referencesInRangeCount} total",
-                                        "Coverage" to formatLengthKmReadable(summary.coverageLengthMetres),
-                                        "GPS Status" to summary.gpsMatchStatusLabel,
-                                        "Unverified" to if (summary.unverifiedSectionsCount == 0) "None" else "${summary.unverifiedSectionsCount} section(s)"
-                                    )
-                                )
-                            }
-
-                            if (showRangeValidationFeedback != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Surface(
-                                    color = colors.accent.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = showRangeValidationFeedback!!,
-                                        color = colors.textPrimary,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(8.dp)
+                                    Button(
+                                        onClick = { addOrUpdateReferencePoint() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.success),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).testTag("gcc_add_reference_button")
+                                    ) {
+                                        Icon(Icons.Default.AddLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = when {
+                                                editingReferenceId != null -> "Update Reference Point"
+                                                references.isEmpty() -> "Add Reference Point"
+                                                else -> "+ Add Another Correction Point"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (editingReferenceId != null) {
+                                        TextButton(onClick = {
+                                            editingReferenceId = null
+                                            actualChainageInput = ""
+                                            referenceLabelInput = ""
+                                        }) {
+                                            Text("Cancel", color = colors.textSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+
+                                // Dedicated Reference Comparison Table (Before Global Approval)
+                                if (validatedReferences.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    HorizontalDivider(color = colors.subtleSeparator)
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Reference Comparison (${validatedReferences.size})",
+                                            color = colors.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            listOf(5.0, 10.0, 15.0, 25.0).forEach { tol ->
+                                                SmallFilterChip(
+                                                    label = "±${tol.toInt()}m",
+                                                    selected = consistencyToleranceMetres == tol,
+                                                    onClick = { consistencyToleranceMetres = tol }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    ReferenceComparisonTable(
+                                        references = validatedReferences,
+                                        onEdit = { ref ->
+                                            editingReferenceId = ref.id
+                                            pendingLat = ref.latitude
+                                            pendingLon = ref.longitude
+                                            pendingGpsAccuracy = ref.gpsAccuracyMetres
+                                            pendingLocationSource = ref.locationSource
+                                            pendingMatchResult = GlobalChainageCorrectionEngine.matchCoordinateToAlignment(
+                                                pkg, cl, GeoPoint(ref.latitude, ref.longitude)
+                                            )
+                                            actualChainageInput = ref.actualChainage.format()
+                                            referenceLabelInput = ref.label
+                                        },
+                                        onDelete = { ref ->
+                                            references = references.filterNot { it.id == ref.id }
+                                            convertedResult = null
+                                            exportedArtifacts = emptyMap()
+                                        }
+                                    )
+
+                                    // Comparison Verdict Banner (Case A Consistent vs Case B Outlier Review vs Variable)
+                                    locationModel?.let { mdl ->
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        val avgAcc = validatedReferences.mapNotNull { it.gpsAccuracyMetres }
+                                            .takeIf { it.isNotEmpty() }?.average()
+                                        InfoGrid(
+                                            items = listOf(
+                                                "Offset Spread" to "${mdl.offsetSpreadMetres} m (${formatSignedMetres(mdl.minOffsetMetres)} .. ${formatSignedMetres(mdl.maxOffsetMetres)})",
+                                                "Recommended Model" to mdl.modelType.label,
+                                                "Avg GPS Accuracy" to (avgAcc?.let { "±${String.format(Locale.US, "%.1f", it)} m" } ?: "Map Selected"),
+                                                "Unverified Span" to if (mdl.unverifiedSections.isEmpty()) "None" else "${mdl.unverifiedSections.size} section(s)"
+                                            )
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        when {
+                                            mdl.hasConsensusWithOutliers -> {
+                                                WarningInlineBox(
+                                                    text = mdl.summaryMessage,
+                                                    isError = false
+                                                )
+                                            }
+                                            mdl.overallStatus == ReferenceValidationStatus.OFFSET_CONSISTENT -> {
+                                                Surface(
+                                                    color = colors.success.copy(alpha = 0.14f),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .border(1.dp, colors.success.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(Icons.Default.Verified, contentDescription = null, tint = colors.success, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(mdl.summaryMessage, color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                                    }
+                                                }
+                                            }
+                                            else -> {
+                                                Text(mdl.summaryMessage, color = colors.textSecondary, fontSize = 11.sp)
+                                            }
+                                        }
+
+                                        if (mdl.modelType == GlobalCorrectionModelType.VARIABLE_GLOBAL_INTERPOLATED || mdl.unverifiedSections.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Text("Outside Verified Reference Coverage:", color = colors.textSecondary, fontSize = 11.sp)
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                ExtrapolationRule.entries.forEach { rule ->
+                                                    SmallFilterChip(
+                                                        label = if (rule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT) "Hold Endpoint Offset" else "Leave Unverified",
+                                                        selected = extrapolationRule == rule,
+                                                        onClick = {
+                                                            extrapolationRule = rule
+                                                            convertedResult = null
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        mdl.geometryOrOrderErrors.forEach { err ->
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            WarningInlineBox(text = err, isError = true)
+                                        }
+                                        mdl.largeGapWarnings.forEach { gap ->
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            WarningInlineBox(text = gap)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Interactive Alignment Map Preview
+                        item {
+                            SectionCard(
+                                stepNumber = "5",
+                                title = "Interactive Alignment Map",
+                                subtitle = "Tap alignment to inspect Existing vs Corrected chainage"
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SmallFilterChip(
+                                            label = "Corrected Labels",
+                                            selected = showCorrectedLabelsOnMap,
+                                            onClick = { showCorrectedLabelsOnMap = true }
+                                        )
+                                        SmallFilterChip(
+                                            label = "Original Labels",
+                                            selected = !showCorrectedLabelsOnMap,
+                                            onClick = { showCorrectedLabelsOnMap = false }
+                                        )
+                                    }
+                                    if (mapPickMode) {
+                                        SmallFilterChip(
+                                            label = "Exit Pick",
+                                            selected = true,
+                                            onClick = { mapPickMode = false }
+                                        )
+                                    }
+                                }
+
+                                GlobalAlignmentMapCanvas(
+                                    pkg = pkg,
+                                    centreline = cl,
+                                    references = validatedReferences,
+                                    model = locationModel,
+                                    validationRange = validationRangeSummary,
+                                    liveGpsPoint = locationState.point,
+                                    selectedInspection = selectedInspection,
+                                    mapPickMode = mapPickMode,
+                                    showCorrectedLabels = showCorrectedLabelsOnMap,
+                                    onMapTapped = { tappedGeo ->
+                                        if (mapPickMode) {
+                                            pendingLat = tappedGeo.latitude
+                                            pendingLon = tappedGeo.longitude
+                                            pendingGpsAccuracy = null
+                                            pendingLocationSource = ReferenceLocationSource.MAP_SELECTION
+                                            pendingMatchResult = GlobalChainageCorrectionEngine.matchCoordinateToAlignment(pkg, cl, tappedGeo)
+                                            mapPickMode = false
+                                            statusBanner = "Map point selected. Enter Actual Site Chainage and add reference." to false
+                                        } else {
+                                            selectedInspection = GlobalChainageCorrectionEngine.inspectPoint(
+                                                pkg = pkg,
+                                                centreline = cl,
+                                                model = locationModel,
+                                                tapPoint = tappedGeo
+                                            )
+                                        }
+                                    }
+                                )
+
+                                val insp = selectedInspection
+                                if (insp != null) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    InfoGrid(
+                                        items = listOf(
+                                            "Existing Ch" to insp.existingChainage.format(),
+                                            "Corrected Ch" to insp.correctedChainage.format(),
+                                            "Offset" to formatSignedMetres(insp.calculatedOffsetMetres),
+                                            "Status" to insp.matchStatus
+                                        )
                                     )
                                 }
                             }
+                        }
 
-                            // Global Correction Model Details
-                            val mdl = currentModel
-                            if (mdl != null) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                HorizontalDivider(color = colors.subtleSeparator)
-                                Spacer(modifier = Modifier.height(8.dp))
+                        // Final Correction Preview & Apply Card
+                        item {
+                            SectionCard(
+                                stepNumber = "6",
+                                title = "Preview & Apply Global Correction",
+                                subtitle = "Review before-and-after alignment stations before confirming"
+                            ) {
+                                if (previewStations.isNotEmpty()) {
+                                    StationPreviewTable(stations = previewStations)
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                } else {
+                                    Text(
+                                        text = "Add at least 1 location reference point above to preview the global correction.",
+                                        color = colors.textMuted,
+                                        fontSize = 12.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+
+                                // Optional Compact Range Check Toggle
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = mdl.modelType.label,
-                                        color = colors.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = "Section Check: ${rangeConfig.preset.label}",
+                                        color = colors.textSecondary,
+                                        fontSize = 11.sp
                                     )
-                                    StatusBadge(mdl.overallStatus)
+                                    TextButton(onClick = { showAdvancedRange = !showAdvancedRange }) {
+                                        Text(
+                                            text = if (showAdvancedRange) "Hide Range Options" else "Check Section Range",
+                                            color = colors.accent,
+                                            fontSize = 11.sp
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = mdl.summaryMessage,
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
 
-                                // Extrapolation rule selector for Variable model or partial coverage
-                                if (mdl.modelType == GlobalCorrectionModelType.VARIABLE_GLOBAL_INTERPOLATED || mdl.unverifiedSections.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text("Outside Verified Reference Coverage:", color = colors.textSecondary, fontSize = 11.sp)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        ExtrapolationRule.entries.forEach { rule ->
+                                if (showAdvancedRange) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        ValidationRangePreset.entries.forEach { preset ->
                                             SmallFilterChip(
-                                                label = if (rule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT) "Hold Endpoint Offset" else "Leave Unverified",
-                                                selected = extrapolationRule == rule,
+                                                label = preset.label,
+                                                selected = rangeConfig.preset == preset,
                                                 onClick = {
-                                                    extrapolationRule = rule
-                                                    convertedResult = null
+                                                    rangeConfig = rangeConfig.copy(preset = preset)
+                                                    showRangeValidationFeedback = null
                                                 }
                                             )
                                         }
                                     }
-                                }
-
-                                // Optional manual global offset override
-                                Spacer(modifier = Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = manualOffsetOverrideInput,
-                                    onValueChange = { manualOffsetOverrideInput = it },
-                                    label = { Text("Optional Manual Offset Override (metres, e.g. -990 or 2000)", fontSize = 11.sp) },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = colors.accent,
-                                        unfocusedBorderColor = colors.subtleSeparator,
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary
-                                    )
-                                )
-
-                                mdl.geometryOrOrderErrors.forEach { err ->
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    WarningInlineBox(text = err, isError = true)
-                                }
-                                mdl.largeGapWarnings.forEach { gap ->
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    WarningInlineBox(text = gap)
-                                }
-                                mdl.unverifiedSections.forEach { unv ->
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    WarningInlineBox(text = "${unv.existingStartChainage.format()}–${unv.existingEndChainage.format()}: ${unv.reason}")
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "Add at least 1 verified calibration point above to generate the global correction model.",
-                                    color = colors.textMuted,
-                                    fontSize = 12.sp
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val s = validationRangeSummary
-                                        showRangeValidationFeedback = if (s == null) {
-                                            "No alignment range available."
-                                        } else if (s.isValidated) {
-                                            "Validated ${s.preset.label} (${s.existingStartChainage.format()}–${s.existingEndChainage.format()} → ${s.correctedStartChainage.format()}–${s.correctedEndChainage.format()}). ${s.gpsMatchStatusLabel}."
-                                        } else {
-                                            "Range needs verification: ${s.gpsMatchStatusLabel}. ${s.unverifiedSummary}"
+                                    if (rangeConfig.preset == ValidationRangePreset.CUSTOM) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = customStartInput,
+                                                onValueChange = {
+                                                    customStartInput = it
+                                                    rangeConfig = rangeConfig.copy(
+                                                        customStartExistingMetres = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(it)?.metres
+                                                    )
+                                                },
+                                                label = { Text("Start Ch", fontSize = 11.sp) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedTextField(
+                                                value = customEndInput,
+                                                onValueChange = {
+                                                    customEndInput = it
+                                                    rangeConfig = rangeConfig.copy(
+                                                        customEndExistingMetres = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(it)?.metres
+                                                    )
+                                                },
+                                                label = { Text("End Ch", fontSize = 11.sp) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
-                                    },
-                                    enabled = validationRangeSummary != null,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f).testTag("gcc_validate_range_button")
-                                ) {
-                                    Text("Validate Range", fontSize = 12.sp, maxLines = 1)
+                                    }
+                                    validationRangeSummary?.let { summary ->
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        InfoGrid(
+                                            items = listOf(
+                                                "Section" to "${summary.existingStartChainage.format()} → ${summary.existingEndChainage.format()}",
+                                                "Corrected" to "${summary.correctedStartChainage.format()} → ${summary.correctedEndChainage.format()}",
+                                                "GPS Status" to summary.gpsMatchStatusLabel,
+                                                "Coverage" to formatLengthKmReadable(summary.coverageLengthMetres)
+                                            )
+                                        )
+                                    }
+                                    if (showRangeValidationFeedback != null) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(showRangeValidationFeedback!!, color = colors.accent, fontSize = 11.sp)
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
                                 }
-                                Button(
-                                    onClick = { showApplyConfirmDialog = true },
-                                    enabled = currentModel != null,
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1.2f).testTag("gcc_correct_entire_button")
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Correct Entire Alignment", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (convertedResult != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                convertedResult = null
+                                                exportedArtifacts = emptyMap()
+                                                statusBanner = "Correction undone. Adjust references or re-apply." to false
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.testTag("gcc_undo_correction_button")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Undo", fontSize = 12.sp)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val s = validationRangeSummary
+                                                showAdvancedRange = true
+                                                showRangeValidationFeedback = if (s == null) {
+                                                    "No alignment range available."
+                                                } else if (s.isValidated) {
+                                                    "Validated ${s.preset.label}: ${s.correctedStartChainage.format()} → ${s.correctedEndChainage.format()} (${s.gpsMatchStatusLabel})."
+                                                } else {
+                                                    "Needs review: ${s.gpsMatchStatusLabel}."
+                                                }
+                                            },
+                                            enabled = validationRangeSummary != null,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.testTag("gcc_validate_range_button")
+                                        ) {
+                                            Text("Validate Range", fontSize = 12.sp, maxLines = 1)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { showApplyConfirmDialog = true },
+                                        enabled = locationModel != null,
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).testTag("gcc_correct_entire_button")
+                                    ) {
+                                        Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Correct Entire Alignment", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // STEP 6: Before & After Comparison Table + Exports + Optional Project Import
+                // =============================================================
+                // APPLIED SUMMARY + 3 FINAL EXPORTS (Shared by Manual & Location)
+                // =============================================================
                 val converted = convertedResult
-                if (pkg != null && converted != null) {
+                if (pkg != null && primaryMode == ConverterPrimaryMode.CHAINAGE_CORRECTION && converted != null) {
                     item {
                         SectionCard(
-                            stepNumber = "6",
-                            title = "Before & After Comparison",
+                            stepNumber = "✓",
+                            title = "Before & After Summary",
                             subtitle = "Original geographic coordinates and geometry preserved untouched"
                         ) {
                             ComparisonTable(rows = converted.comparisonRows)
                             converted.validationNotes.forEach { note ->
-                                Spacer(modifier = Modifier.height(5.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = "• $note",
                                     color = if (converted.chainageProgressionValid) colors.textSecondary else colors.warning,
@@ -1512,9 +1924,9 @@ fun GlobalChainageCorrectionScreen(
 
                     item {
                         SectionCard(
-                            stepNumber = "7",
-                            title = "Export Converted Alignment",
-                            subtitle = "Generate standard KML/KMZ or CTECS-Compatible KMZ"
+                            stepNumber = "↓",
+                            title = "Export Corrected Alignment",
+                            subtitle = "Save or share Standard KML, Standard KMZ, or CTECS-Compatible KMZ"
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ExportActionRow(
@@ -1547,36 +1959,31 @@ fun GlobalChainageCorrectionScreen(
                                 )
                             }
 
-                            // Optional Import into Existing CTECS Project (Never automatic!)
                             if (onImportIntoActiveProject != null) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                                HorizontalDivider(color = colors.subtleSeparator)
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "Optional CTECS Project Import",
-                                    color = colors.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (activeProject != null) {
-                                        "Active project: ${activeProject.name} (${activeProject.projectCode.ifBlank { activeProject.id }}). Existing alignments will not be replaced automatically."
-                                    } else {
-                                        "No active CTECS project selected. Activate a project in Project Management to import directly."
-                                    },
-                                    color = colors.textMuted,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
-                                )
+                                HorizontalDivider(color = colors.subtleSeparator)
+                                Spacer(modifier = Modifier.height(8.dp))
                                 OutlinedButton(
-                                    onClick = { showProjectImportDialog = true },
+                                    onClick = {
+                                        projectImportDirectMode = false
+                                        showProjectImportDialog = true
+                                    },
                                     enabled = activeProject != null && !isBusy,
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().testTag("gcc_import_into_project_button")
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Import Corrected Alignment into Project", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = if (activeProject != null) {
+                                            "Import into Active Project (${activeProject.name})"
+                                        } else {
+                                            "Select Active Project in Project Management to Import"
+                                        },
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -1588,7 +1995,7 @@ fun GlobalChainageCorrectionScreen(
         }
     }
 
-    // Manual Centreline Source Picker Dialog
+    // Manual Centreline Geometry Picker Dialog
     if (showGeometryPickerDialog && importedPackage != null) {
         val candidates = importedPackage!!.geometries.filter { it.linePaths.isNotEmpty() || it.polygonRings.isNotEmpty() }
         AlertDialog(
@@ -1615,7 +2022,7 @@ fun GlobalChainageCorrectionScreen(
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(geom.name, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "${geom.carriagewayClass.label} • ${geom.geometryType.label} • ${formatLengthKmReadable(geom.lengthMetres)}",
+                                        "${geom.carriagewayClass.label} • ${formatLengthKmReadable(geom.lengthMetres)}",
                                         color = colors.textMuted,
                                         fontSize = 11.sp
                                     )
@@ -1633,11 +2040,11 @@ fun GlobalChainageCorrectionScreen(
         )
     }
 
-    // Explicit Confirmation Dialog before Applying Global Correction
-    if (showApplyConfirmDialog && importedPackage != null && centreline != null && currentModel != null) {
+    // Confirmation Dialog before Applying Global Correction (Method A or Method B)
+    if (showApplyConfirmDialog && importedPackage != null && centreline != null && activeModel != null) {
         val pkg = importedPackage!!
         val cl = centreline!!
-        val mdl = currentModel
+        val mdl = activeModel
         val previewStart = Chainage(
             GlobalChainageCorrectionEngine.existingChainageAtDistance(pkg, cl, 0.0) +
                 GlobalChainageCorrectionEngine.computeOffsetAtDistance(mdl, 0.0).first
@@ -1652,15 +2059,13 @@ fun GlobalChainageCorrectionScreen(
             title = { Text("Confirm Global Chainage Correction", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Model: ${mdl.modelType.label}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Verified References: ${mdl.sortedVerifiedReferences.size}", color = colors.textSecondary, fontSize = 12.sp)
-                    mdl.sortedVerifiedReferences.forEach { ref ->
-                        Text(
-                            "• ${ref.label}: ${ref.existingChainage.format()} → ${ref.actualChainage.format()} (${ref.formattedOffset})",
-                            color = colors.textSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
+                    Text(
+                        text = if (mdl.isManualGlobalModel) "Method: Manual Global Correction" else "Model: ${mdl.modelType.label}",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(mdl.summaryMessage, color = colors.textSecondary, fontSize = 12.sp)
                     HorizontalDivider(color = colors.subtleSeparator)
                     Text(
                         "Range: ${pkg.existingStartChainage?.format() ?: "0+000"}–${pkg.existingEndChainage?.format() ?: "N/A"} → ${previewStart.format()}–${previewEnd.format()}",
@@ -1668,15 +2073,15 @@ fun GlobalChainageCorrectionScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (mdl.unverifiedSections.isNotEmpty()) {
+                    if (mdl.hasConsensusWithOutliers) {
                         Text(
-                            "Extrapolation / Unverified: ${mdl.unverifiedSections.size} section(s) using '${mdl.extrapolationRule.label}'.",
+                            "Warning: One or more reference points are marked for Review. You may cancel to edit/delete them first.",
                             color = colors.warning,
                             fontSize = 11.sp
                         )
                     }
                     Text(
-                        "Original file & geographic coordinates will remain completely untouched.",
+                        "Original file & geographic coordinates will remain untouched.",
                         color = colors.textMuted,
                         fontSize = 11.sp
                     )
@@ -1702,26 +2107,26 @@ fun GlobalChainageCorrectionScreen(
         )
     }
 
-    // Optional Explicit Confirmation Dialog for Importing Converted KMZ into Active CTECS Project
-    if (showProjectImportDialog && activeProject != null && importedPackage != null && convertedResult != null) {
-        val converted = convertedResult!!
-        val ctecsFileName = GlobalKmlKmzExporter.buildExportFileName(converted.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ)
+    // Optional Project Import Confirmation Dialog (Direct or Corrected)
+    if (showProjectImportDialog && activeProject != null && importedPackage != null) {
+        val pkg = importedPackage!!
+        val converted = convertedResult
+        val targetFileName = if (projectImportDirectMode) {
+            GlobalKmlKmzExporter.buildDirectExportFileName(pkg.baseName, ctecsOptimized = true)
+        } else {
+            converted?.let { GlobalKmlKmzExporter.buildExportFileName(it.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ) }
+                ?: "${pkg.baseName}_Chainage_Corrected_CTECS.kmz"
+        }
         AlertDialog(
             onDismissRequest = { showProjectImportDialog = false },
             containerColor = colors.surface,
-            title = { Text("Import Corrected Alignment into Project?", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = { Text("Import KMZ into Active Project?", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Active Project: ${activeProject.name} (${activeProject.projectCode.ifBlank { activeProject.id }})", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Converted File: $ctecsFileName", color = colors.textSecondary, fontSize = 12.sp)
-                    Text(
-                        "Corrected Chainage Range: ${converted.correctedStartChainage.format()} → ${converted.correctedEndChainage.format()}",
-                        color = colors.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("Project: ${activeProject.name}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("File: $targetFileName", color = colors.textSecondary, fontSize = 12.sp)
                     WarningInlineBox(
-                        text = "Conflict Notice: Importing sets this CTECS-Compatible KMZ as the project's primary alignment. Existing local chainage calibrations linked to previous alignments will remain separate — review calibrations after importing."
+                        text = "Existing local chainage calibrations remain separate. Review calibrations after importing."
                     )
                 }
             },
@@ -1732,23 +2137,45 @@ fun GlobalChainageCorrectionScreen(
                         isBusy = true
                         scope.launch {
                             val exportRes = withContext(Dispatchers.IO) {
-                                val existingArt = exportedArtifacts[GlobalExportFormat.CTECS_COMPATIBLE_KMZ]
-                                if (existingArt != null && File(existingArt.filePath).exists()) {
-                                    Result.success(existingArt)
+                                if (projectImportDirectMode) {
+                                    val existing = directCtecsArtifact
+                                    if (existing != null && File(existing.filePath).exists()) {
+                                        Result.success(existing)
+                                    } else {
+                                        GlobalKmlKmzExporter.exportDirectKmzToDirectory(
+                                            pkg = pkg,
+                                            centreline = centreline,
+                                            ctecsOptimized = true,
+                                            outputDirectory = historyRepo.exportsDirectory
+                                        )
+                                    }
+                                } else if (converted != null) {
+                                    val existing = exportedArtifacts[GlobalExportFormat.CTECS_COMPATIBLE_KMZ]
+                                    if (existing != null && File(existing.filePath).exists()) {
+                                        Result.success(existing)
+                                    } else {
+                                        GlobalKmlKmzExporter.exportToDirectory(
+                                            pkg = pkg,
+                                            converted = converted,
+                                            format = GlobalExportFormat.CTECS_COMPATIBLE_KMZ,
+                                            outputDirectory = historyRepo.exportsDirectory
+                                        )
+                                    }
                                 } else {
-                                    GlobalKmlKmzExporter.exportToDirectory(
-                                        pkg = importedPackage!!,
-                                        converted = converted,
-                                        format = GlobalExportFormat.CTECS_COMPATIBLE_KMZ,
-                                        outputDirectory = historyRepo.exportsDirectory
-                                    )
+                                    Result.failure(IllegalStateException("No converted alignment ready."))
                                 }
                             }
                             if (exportRes.isSuccess) {
                                 val art = exportRes.getOrThrow()
-                                exportedArtifacts = exportedArtifacts + (GlobalExportFormat.CTECS_COMPATIBLE_KMZ to art)
-                                historyRecords = withContext(Dispatchers.IO) {
-                                    historyRepo.recordExportArtifact(converted.id, art)
+                                if (projectImportDirectMode) {
+                                    directCtecsArtifact = art
+                                } else {
+                                    exportedArtifacts = exportedArtifacts + (GlobalExportFormat.CTECS_COMPATIBLE_KMZ to art)
+                                    converted?.let {
+                                        historyRecords = withContext(Dispatchers.IO) {
+                                            historyRepo.recordExportArtifact(it.id, art)
+                                        }
+                                    }
                                 }
                                 onImportIntoActiveProject?.invoke(File(art.filePath), art.fileName) { ok, msg ->
                                     isBusy = false
@@ -1756,7 +2183,7 @@ fun GlobalChainageCorrectionScreen(
                                 }
                             } else {
                                 isBusy = false
-                                statusBanner = "Could not prepare CTECS-Compatible KMZ: ${exportRes.exceptionOrNull()?.message}" to true
+                                statusBanner = "Could not prepare KMZ: ${exportRes.exceptionOrNull()?.message}" to true
                             }
                         }
                     },
@@ -1771,6 +2198,257 @@ fun GlobalChainageCorrectionScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ModeOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = CtecsTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) colors.accent.copy(alpha = 0.14f) else colors.secondarySurface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) colors.accent else colors.subtleSeparator,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = title,
+            color = if (selected) colors.accent else colors.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = subtitle,
+            color = colors.textMuted,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MethodSegmentButton(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = CtecsTheme.colors
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) colors.accent else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) colors.onAccent else colors.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun ReferenceComparisonTable(
+    references: List<CorrectionReferencePoint>,
+    onEdit: (CorrectionReferencePoint) -> Unit,
+    onDelete: (CorrectionReferencePoint) -> Unit
+) {
+    val colors = CtecsTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, colors.subtleSeparator, RoundedCornerShape(10.dp))
+            .testTag("gcc_reference_comparison_table")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.secondarySurface)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Ref", color = colors.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.75f))
+            Text("Existing", color = colors.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f))
+            Text("Actual", color = colors.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f))
+            Text("Offset", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f))
+            Text("Status", color = colors.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.85f))
+            Spacer(modifier = Modifier.width(52.dp))
+        }
+        references.forEachIndexed { idx, ref ->
+            if (idx > 0) HorizontalDivider(color = colors.subtleSeparator)
+            val isReview = ref.isConsensusOutlier ||
+                ref.status == ReferenceValidationStatus.REVIEW_REQUIRED ||
+                ref.status == ReferenceValidationStatus.LOW_GPS_ACCURACY ||
+                ref.status == ReferenceValidationStatus.INVALID_REFERENCE
+            val rowBg = if (isReview) colors.warning.copy(alpha = 0.08f) else Color.Transparent
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(rowBg)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = ref.label,
+                        color = colors.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    Text(
+                        text = ref.existingChainage.format(),
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    Text(
+                        text = ref.actualChainage.format(),
+                        color = colors.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    Text(
+                        text = ref.formattedOffset,
+                        color = if (isReview) colors.warning else colors.success,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                    Box(modifier = Modifier.weight(0.85f)) {
+                        CompactStatusPill(ref.status, ref.isConsensusOutlier)
+                    }
+                    Row(modifier = Modifier.width(52.dp), horizontalArrangement = Arrangement.End) {
+                        IconButton(onClick = { onEdit(ref) }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit ${ref.label}", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                        }
+                        IconButton(onClick = { onDelete(ref) }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete ${ref.label}", tint = colors.error, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+                if (isReview && ref.validationMessages.isNotEmpty()) {
+                    Text(
+                        text = ref.validationMessages.last(),
+                        color = colors.warning,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactStatusPill(status: ReferenceValidationStatus, isOutlier: Boolean) {
+    val colors = CtecsTheme.colors
+    val (label, tint) = when {
+        isOutlier || status == ReferenceValidationStatus.REVIEW_REQUIRED -> "Review" to colors.warning
+        status == ReferenceValidationStatus.VERIFIED || status == ReferenceValidationStatus.OFFSET_CONSISTENT -> "Verified" to colors.success
+        status == ReferenceValidationStatus.OFFSET_VARIATION_DETECTED -> "Variable" to colors.accent
+        status == ReferenceValidationStatus.LOW_GPS_ACCURACY -> "Low GPS" to colors.warning
+        status == ReferenceValidationStatus.INVALID_REFERENCE -> "Invalid" to colors.error
+        else -> "Pending" to colors.textMuted
+    }
+    Surface(
+        color = tint.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(5.dp)
+    ) {
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun StationPreviewTable(stations: List<AlignmentPreviewStation>) {
+    val colors = CtecsTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, colors.subtleSeparator, RoundedCornerShape(10.dp))
+            .testTag("gcc_preview_station_table")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.secondarySurface)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Text("Existing Chainage", color = colors.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("Corrected Chainage", color = colors.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("Offset", color = colors.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+        }
+        stations.forEachIndexed { idx, row ->
+            if (idx > 0) HorizontalDivider(color = colors.subtleSeparator)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = row.existingChainage.format(),
+                    color = colors.textPrimary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = row.correctedChainage.format(),
+                    color = colors.success,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = formatSignedMetres(row.offsetMetres),
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+        }
     }
 }
 
@@ -1941,95 +2619,8 @@ private fun SmallFilterChip(
             color = if (selected) colors.onAccent else colors.textPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
-    }
-}
-
-@Composable
-private fun StatusBadge(status: ReferenceValidationStatus) {
-    val colors = CtecsTheme.colors
-    val tint = when (status) {
-        ReferenceValidationStatus.VERIFIED,
-        ReferenceValidationStatus.OFFSET_CONSISTENT -> colors.success
-        ReferenceValidationStatus.OFFSET_VARIATION_DETECTED -> colors.accent
-        ReferenceValidationStatus.LOW_GPS_ACCURACY,
-        ReferenceValidationStatus.REVIEW_REQUIRED -> colors.warning
-        ReferenceValidationStatus.INVALID_REFERENCE -> colors.error
-        ReferenceValidationStatus.GPS_MATCH_PENDING -> colors.textMuted
-    }
-    Surface(
-        color = tint.copy(alpha = 0.15f),
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Text(
-            text = status.label,
-            color = tint,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-        )
-    }
-}
-
-@Composable
-private fun ReferencePointRow(
-    ref: CorrectionReferencePoint,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val colors = CtecsTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.secondarySurface)
-            .padding(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(ref.label, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                StatusBadge(ref.status)
-            }
-            Row {
-                IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit reference", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete reference", tint = colors.error, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-        Text(
-            text = "Existing ${ref.existingChainage.format()}  →  Actual ${ref.actualChainage.format()}   (${ref.formattedOffset})",
-            color = colors.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace
-        )
-        Text(
-            text = buildString {
-                append(ref.matchedCarriageway.label)
-                append(" • ")
-                append(ref.locationSource.label)
-                ref.gpsAccuracyMetres?.let { append(" ±${String.format(Locale.US, "%.1f", it)} m") }
-                append(" • Lat ${String.format(Locale.US, "%.5f", ref.latitude)}, Lon ${String.format(Locale.US, "%.5f", ref.longitude)}")
-            },
-            color = colors.textMuted,
-            fontSize = 10.sp
-        )
-        ref.validationMessages.firstOrNull()?.let { msg ->
-            Text(
-                text = msg,
-                color = colors.textSecondary,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 3.dp)
-            )
-        }
     }
 }
 
@@ -2080,6 +2671,7 @@ private fun ExportActionRow(
     artifact: ExportedAlignmentArtifact?,
     enabled: Boolean,
     highlight: Boolean = false,
+    titleOverride: String? = null,
     testTag: String,
     onExport: () -> Unit,
     onShare: (ExportedAlignmentArtifact) -> Unit
@@ -2103,7 +2695,7 @@ private fun ExportActionRow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(format.label, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(titleOverride ?: format.label, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text(
                     suggestedName,
                     color = colors.textMuted,
@@ -2159,9 +2751,9 @@ private fun HistoryListContent(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Default.History, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(36.dp))
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("No Global Conversions Yet", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("No Conversions Yet", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Converted KML/KMZ alignments and verification metadata will appear here separately from Local Chainage Calibration.",
+                    "Converted KML/KMZ files and calibration summaries appear here separately from Local Chainage Calibration.",
                     color = colors.textMuted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 4.dp)
@@ -2203,10 +2795,8 @@ private fun HistoryListContent(
                     items = listOf(
                         "Existing Range" to rec.existingRangeLabel,
                         "Corrected Range" to rec.correctedRangeLabel,
-                        "Model" to "${rec.modelTypeLabel} (${rec.offsetSummary})",
-                        "Validation" to "${rec.validationRangeLabel} • ${rec.validationStatus}",
-                        "Centreline" to rec.centrelineStatus,
-                        "References" to "${rec.referenceCount} pts" + (rec.averageGpsAccuracyMetres?.let { " (avg ±${String.format(Locale.US, "%.1f", it)} m)" } ?: "")
+                        "Method / Model" to "${rec.modelTypeLabel} (${rec.offsetSummary})",
+                        "Status" to "${rec.validationStatus} • ${rec.referenceCount} pts"
                     )
                 )
                 if (rec.referenceSummaries.isNotEmpty()) {

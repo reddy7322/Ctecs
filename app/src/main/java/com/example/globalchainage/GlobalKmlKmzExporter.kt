@@ -105,6 +105,229 @@ object GlobalKmlKmzExporter {
     }
 
     /**
+     * Option 1: Direct KMZ Conversion filename (no chainage correction applied).
+     */
+    fun buildDirectExportFileName(baseName: String, ctecsOptimized: Boolean): String {
+        val clean = baseName
+            .replace(Regex("_Direct(_CTECS)?$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^A-Za-z0-9_\\-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .ifBlank { "Highway_Alignment" }
+        return if (ctecsOptimized) "${clean}_Direct_CTECS.kmz" else "${clean}_Direct.kmz"
+    }
+
+    /**
+     * Option 1: Generates Direct KMZ bytes converting KML -> KMZ or repackaging KMZ
+     * WITHOUT applying any chainage correction. Preserves original chainages, coordinates,
+     * geometry, folders, placemarks, and embedded resources.
+     */
+    fun generateDirectExportBytes(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult?,
+        ctecsOptimized: Boolean
+    ): ByteArray {
+        val kmlXml = if (!ctecsOptimized && pkg.originalKmlXml.isNotBlank()) {
+            // Lossless direct repackaging of original KML XML
+            pkg.originalKmlXml
+        } else {
+            buildDirectUnmodifiedKmlXml(pkg, centreline, ctecsOptimized)
+        }
+        return packageKmzBytes(
+            primaryKmlXml = kmlXml,
+            embeddedAssets = pkg.embeddedAssets,
+            sourceFilePath = if (pkg.embeddedAssets.isEmpty() && pkg.isKmz) pkg.sourceFilePath else null
+        )
+    }
+
+    /**
+     * Option 1: Writes a Direct KMZ conversion (no chainage changes) to [outputDirectory]
+     * and checks CTECS compatibility via [KmzParser].
+     */
+    fun exportDirectKmzToDirectory(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult?,
+        ctecsOptimized: Boolean,
+        outputDirectory: File
+    ): Result<ExportedAlignmentArtifact> {
+        return try {
+            if (!outputDirectory.exists()) outputDirectory.mkdirs()
+            val fileName = buildDirectExportFileName(pkg.baseName, ctecsOptimized)
+            val targetFile = File(outputDirectory, fileName)
+            val bytes = generateDirectExportBytes(pkg, centreline, ctecsOptimized)
+            targetFile.writeBytes(bytes)
+            val format = if (ctecsOptimized) GlobalExportFormat.CTECS_COMPATIBLE_KMZ else GlobalExportFormat.STANDARD_KMZ
+            val (validated, summary) = verifyDirectBytesWithKmzParser(bytes, fileName)
+            Result.success(
+                ExportedAlignmentArtifact(
+                    format = format,
+                    fileName = fileName,
+                    filePath = targetFile.absolutePath,
+                    fileSizeBytes = bytes.size.toLong(),
+                    exportedAtMs = System.currentTimeMillis(),
+                    ctecsParserValidated = validated,
+                    validationSummary = summary
+                )
+            )
+        } catch (_: OutOfMemoryError) {
+            Result.failure(
+                IllegalStateException("Not enough memory to package this file directly. Try CTECS-Compatible Direct KMZ.")
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun verifyDirectBytesWithKmzParser(
+        bytes: ByteArray,
+        fileName: String
+    ): Pair<Boolean, String> {
+        return try {
+            val parsed = KmzParser.parse(ByteArrayInputStream(bytes), fileName)
+            val hasAlign = parsed.alignments.isNotEmpty()
+            val ok = hasAlign || parsed.markers.isNotEmpty()
+            val rangeStr = if (parsed.startChainage != null && parsed.endChainage != null) {
+                "${parsed.startChainage!!.format()} to ${parsed.endChainage!!.format()} • "
+            } else ""
+            val summary = if (ok) {
+                "Direct KMZ ready (original chainages preserved): $rangeStr${parsed.markers.size} markers, ${parsed.alignments.size} alignment(s)"
+            } else {
+                "Direct KMZ saved (${parsed.markers.size} markers, ${parsed.alignments.size} alignments)"
+            }
+            ok to summary
+        } catch (e: Exception) {
+            false to "Direct KMZ saved (parser note: ${e.message ?: "unknown"})"
+        }
+    }
+
+    private fun buildDirectUnmodifiedKmlXml(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult?,
+        ctecsOptimized: Boolean
+    ): String {
+        val sb = StringBuilder(16_384)
+        val effectiveCl = centreline ?: CentrelineGenerator.generateCentreline(pkg).takeIf { it.points.size >= 2 }
+
+        sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+        sb.appendLine("""<kml xmlns="http://www.opengis.net/kml/2.2">""")
+        sb.appendLine("""  <Document>""")
+        sb.appendLine("""    <name>${escapeXml(pkg.documentName)}</name>""")
+        sb.appendLine(
+            """    <description>${
+                escapeXml(
+                    "Direct KMZ Conversion (Original Chainages & Coordinates Unchanged) | Source: ${pkg.fileName}"
+                )
+            }</description>"""
+        )
+
+        appendLineStyle(sb, "ctecs_style_centreline", "ff00e5ff", 3.5f)
+        appendLineStyle(sb, "ctecs_style_lhs", "ffff9933", 2.5f)
+        appendLineStyle(sb, "ctecs_style_rhs", "ff3399ff", 2.5f)
+        appendLineStyle(sb, "ctecs_style_boundary", "ffb0bec5", 2.0f)
+        appendPolyStyle(sb, "ctecs_style_polygon", "4080cbc4", "ffb0bec5")
+        appendPointStyle(sb, "ctecs_style_marker", "ff5ee600", 1.0f)
+
+        // 1. Primary Centreline (so CTECS KmzParser loads cleanly without modifying coordinates or chainage)
+        if (effectiveCl != null && effectiveCl.points.size >= 2) {
+            sb.appendLine("""    <Folder>""")
+            sb.appendLine("""      <name>Alignment Centreline</name>""")
+            sb.appendLine("""      <Placemark>""")
+            sb.appendLine("""        <name>${escapeXml("${pkg.documentName} Centreline")}</name>""")
+            sb.appendLine("""        <styleUrl>#ctecs_style_centreline</styleUrl>""")
+            sb.appendLine("""        <LineString>""")
+            sb.appendLine("""          <tessellate>1</tessellate>""")
+            sb.appendLine("""          <coordinates>${formatCoordinates(effectiveCl.points)}</coordinates>""")
+            sb.appendLine("""        </LineString>""")
+            sb.appendLine("""      </Placemark>""")
+            sb.appendLine("""    </Folder>""")
+        }
+
+        // 2. Original Chainage Markers (100% unchanged!)
+        if (pkg.chainagePlacemarks.isNotEmpty()) {
+            sb.appendLine("""    <Folder>""")
+            sb.appendLine("""      <name>Chainage Markers</name>""")
+            for (pm in pkg.chainagePlacemarks) {
+                sb.appendLine("""      <Placemark>""")
+                sb.appendLine("""        <name>${escapeXml(pm.originalLabel.ifBlank { pm.originalChainage.format() })}</name>""")
+                if (pm.description.isNotBlank()) {
+                    sb.appendLine("""        <description>${escapeXml(pm.description)}</description>""")
+                }
+                sb.appendLine("""        <styleUrl>#ctecs_style_marker</styleUrl>""")
+                sb.appendLine("""        <Point>""")
+                sb.appendLine("""          <coordinates>${formatSingleCoordinate(pm.point)}</coordinates>""")
+                sb.appendLine("""        </Point>""")
+                sb.appendLine("""      </Placemark>""")
+            }
+            sb.appendLine("""    </Folder>""")
+        }
+
+        // 3. Original Road Geometries (untouched coordinates & folders)
+        val nonPointGeoms = if (ctecsOptimized && pkg.isLargeFileStreamedMode) {
+            pkg.geometries
+                .filter { it.linePaths.isNotEmpty() }
+                .sortedWith(
+                    compareByDescending<ImportedGeometryItem> {
+                        it.carriagewayClass == CarriagewayClass.CENTRELINE ||
+                            it.carriagewayClass == CarriagewayClass.LHS ||
+                            it.carriagewayClass == CarriagewayClass.RHS ||
+                            it.carriagewayClass == CarriagewayClass.MAIN
+                    }.thenByDescending { it.lengthMetres }
+                )
+                .take(250)
+        } else {
+            pkg.geometries.filter { it.linePaths.isNotEmpty() || it.polygonRings.isNotEmpty() }
+        }
+        if (nonPointGeoms.isNotEmpty()) {
+            val groupedByFolder = nonPointGeoms.groupBy { it.folderDisplay }
+            sb.appendLine("""    <Folder>""")
+            sb.appendLine("""      <name>Original Geometry</name>""")
+            for ((folderName, items) in groupedByFolder) {
+                sb.appendLine("""      <Folder>""")
+                sb.appendLine("""        <name>${escapeXml(folderName)}</name>""")
+                for (item in items) {
+                    val styleId = when {
+                        item.polygonRings.isNotEmpty() -> "ctecs_style_polygon"
+                        item.carriagewayClass == CarriagewayClass.LHS -> "ctecs_style_lhs"
+                        item.carriagewayClass == CarriagewayClass.RHS -> "ctecs_style_rhs"
+                        item.carriagewayClass == CarriagewayClass.CENTRELINE -> "ctecs_style_centreline"
+                        else -> "ctecs_style_boundary"
+                    }
+                    sb.appendLine("""        <Placemark>""")
+                    sb.appendLine("""          <name>${escapeXml(item.name)}</name>""")
+                    if (item.description.isNotBlank()) {
+                        sb.appendLine("""          <description>${escapeXml(item.description)}</description>""")
+                    }
+                    sb.appendLine("""          <styleUrl>#$styleId</styleUrl>""")
+                    val totalGeomParts = item.linePaths.size + item.polygonRings.size
+                    if (totalGeomParts > 1) sb.appendLine("""          <MultiGeometry>""")
+                    for (line in item.linePaths) {
+                        sb.appendLine("""            <LineString>""")
+                        sb.appendLine("""              <tessellate>1</tessellate>""")
+                        sb.appendLine("""              <coordinates>${formatCoordinates(line)}</coordinates>""")
+                        sb.appendLine("""            </LineString>""")
+                    }
+                    for (ring in item.polygonRings) {
+                        val closed = if (ring.size >= 3 && ring.first() != ring.last()) ring + ring.first() else ring
+                        sb.appendLine("""            <Polygon>""")
+                        sb.appendLine("""              <outerBoundaryIs><LinearRing>""")
+                        sb.appendLine("""                <coordinates>${formatCoordinates(closed)}</coordinates>""")
+                        sb.appendLine("""              </LinearRing></outerBoundaryIs>""")
+                        sb.appendLine("""            </Polygon>""")
+                    }
+                    if (totalGeomParts > 1) sb.appendLine("""          </MultiGeometry>""")
+                    sb.appendLine("""        </Placemark>""")
+                }
+                sb.appendLine("""      </Folder>""")
+            }
+            sb.appendLine("""    </Folder>""")
+        }
+
+        sb.appendLine("""  </Document>""")
+        sb.appendLine("""</kml>""")
+        return sb.toString()
+    }
+
+    /**
      * Round-trip checks exported bytes through the unmodified existing CTECS [KmzParser].
      */
     fun verifyWithExistingKmzParser(

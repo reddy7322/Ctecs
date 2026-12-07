@@ -43,6 +43,48 @@ object GlobalChainageCorrectionEngine {
     )
 
     /**
+     * Parses flexible highway chainage inputs into numeric metres internally:
+     * - "28+000" / "23+081" / "0+060" -> km * 1000 + metres
+     * - "28.000" / "23.081" / "41.5"  -> decimal kilometres * 1000
+     * - "28000"  / "42000"  / "60"    -> numeric metres directly
+     * Optional prefixes like "CH", "KM", "RD" are ignored.
+     */
+    fun parseFlexibleChainageMetres(raw: String): Chainage? {
+        val cleaned = raw.trim()
+            .replace(",", "")
+            .replace(Regex("^(?i)(ch\\.?|km\\.?|rd\\.?)\\s*[:=]?\\s*"), "")
+            .trim()
+        if (cleaned.isEmpty()) return null
+
+        // Format 1: km+mmm (e.g., 28+000, 23+081, 0+060, 28+125.5)
+        val plusMatch = Regex("^(\\d+)\\s*\\+\\s*(\\d+(?:\\.\\d+)?)$").matchEntire(cleaned)
+        if (plusMatch != null) {
+            val km = plusMatch.groupValues[1].toLongOrNull() ?: return null
+            val m = plusMatch.groupValues[2].toDoubleOrNull() ?: return null
+            if (m < 0.0 || m >= 1000.0) return null
+            return Chainage(km * 1_000L + m.roundToLong())
+        }
+
+        // Format 2: Decimal km (e.g., 28.000, 23.081, 41.5)
+        val decKmMatch = Regex("^(\\d+\\.\\d+)$").matchEntire(cleaned)
+        if (decKmMatch != null) {
+            val kmDouble = decKmMatch.groupValues[1].toDoubleOrNull() ?: return null
+            if (kmDouble < 0.0) return null
+            return Chainage((kmDouble * 1_000.0).roundToLong())
+        }
+
+        // Format 3: Pure integer metres (e.g., 28000, 42000, 60)
+        val metresMatch = Regex("^(\\d+)$").matchEntire(cleaned)
+        if (metresMatch != null) {
+            val metres = metresMatch.groupValues[1].toLongOrNull() ?: return null
+            if (metres < 0L) return null
+            return Chainage(metres)
+        }
+
+        return null
+    }
+
+    /**
      * Matches a GPS or map-selected coordinate onto the approved centreline, detects carriageway
      * (LHS/RHS/Centreline/Service), and retrieves the existing KML/KMZ chainage at that location.
      */
@@ -244,7 +286,9 @@ object GlobalChainageCorrectionEngine {
             }
         }
 
-        // Pass 3: Offset consistency across all usable verified references
+        // Pass 3: Offset consistency & consensus outlier detection across usable verified references
+        val outlierIds = HashSet<String>()
+        val deviationById = HashMap<String, Long>()
         val usable = sortedByDist.filter {
             it.isIncludedInModel &&
                 statusById[it.id] != ReferenceValidationStatus.INVALID_REFERENCE &&
@@ -256,24 +300,63 @@ object GlobalChainageCorrectionEngine {
             val minOff = usable.minOf { it.offsetMetres }
             val maxOff = usable.maxOf { it.offsetMetres }
             val spread = (maxOff - minOff).toDouble()
-            for (ref in usable) {
-                if (spread <= consistencyToleranceMetres) {
+            if (spread <= consistencyToleranceMetres) {
+                for (ref in usable) {
                     statusById[ref.id] = ReferenceValidationStatus.OFFSET_CONSISTENT
-                    msgsById[ref.id]!!.add("Consistent within ±${consistencyToleranceMetres.roundToLong()} m tolerance (spread ${spread.roundToLong()} m).")
+                    msgsById[ref.id]!!.add("Verified — consistent within ±${consistencyToleranceMetres.roundToLong()} m tolerance (spread ${spread.roundToLong()} m).")
+                }
+            } else {
+                // Detect if a clear majority cluster agrees within tolerance while 1+ points deviate (e.g. typo / GPS mismatch)
+                var bestCluster: List<CorrectionReferencePoint> = emptyList()
+                if (usable.size >= 3) {
+                    for (anchor in usable) {
+                        val cluster = usable.filter {
+                            abs(it.offsetMetres - anchor.offsetMetres).toDouble() <= consistencyToleranceMetres
+                        }
+                        if (cluster.size > bestCluster.size) {
+                            bestCluster = cluster
+                        }
+                    }
+                }
+                val hasMajorityConsensus = bestCluster.size >= 2 &&
+                    bestCluster.size > usable.size / 2 &&
+                    bestCluster.size < usable.size
+
+                if (hasMajorityConsensus) {
+                    val consensusOffset = bestCluster.map { it.offsetMetres.toDouble() }.average().roundToLong()
+                    val consensusIdSet = bestCluster.map { it.id }.toSet()
+                    for (ref in usable) {
+                        val dev = ref.offsetMetres - consensusOffset
+                        deviationById[ref.id] = dev
+                        if (ref.id in consensusIdSet) {
+                            statusById[ref.id] = ReferenceValidationStatus.OFFSET_CONSISTENT
+                            msgsById[ref.id]!!.add("Verified — matches ${bestCluster.size} consistent references (${formatSignedMetres(consensusOffset)}).")
+                        } else {
+                            outlierIds.add(ref.id)
+                            statusById[ref.id] = ReferenceValidationStatus.REVIEW_REQUIRED
+                            msgsById[ref.id]!!.add(
+                                "Review required — differs by ${formatSignedMetres(dev)} from consistent offset ${formatSignedMetres(consensusOffset)}. Verify manual entry/GPS match, edit/delete this point, or switch to Variable Correction."
+                            )
+                        }
+                    }
                 } else {
-                    statusById[ref.id] = ReferenceValidationStatus.OFFSET_VARIATION_DETECTED
-                    msgsById[ref.id]!!.add("Offset varies by ${spread.roundToLong()} m across references — Variable Global Correction recommended.")
+                    for (ref in usable) {
+                        statusById[ref.id] = ReferenceValidationStatus.OFFSET_VARIATION_DETECTED
+                        msgsById[ref.id]!!.add("Offset varies by ${spread.roundToLong()} m across references — Variable Global Correction recommended.")
+                    }
                 }
             }
         } else if (usable.size == 1) {
             val single = usable.first()
-            msgsById[single.id]!!.add("Verified reference (${single.formattedOffset}). Add 2–5 references along the highway to validate global consistency.")
+            msgsById[single.id]!!.add("Verified reference (${single.formattedOffset}). Add 1–4 more points along the highway to confirm global consistency.")
         }
 
         return references.map { ref ->
             ref.copy(
                 status = statusById[ref.id] ?: ReferenceValidationStatus.GPS_MATCH_PENDING,
-                validationMessages = msgsById[ref.id]?.distinct().orEmpty()
+                validationMessages = msgsById[ref.id]?.distinct().orEmpty(),
+                isConsensusOutlier = ref.id in outlierIds,
+                deviationFromConsensusMetres = deviationById[ref.id]
             )
         }
     }
@@ -406,16 +489,31 @@ object GlobalChainageCorrectionEngine {
             else -> ReferenceValidationStatus.VERIFIED
         }
 
-        val summary = when (modelType) {
-            GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET -> {
+        val outliers = usable.filter { it.isConsensusOutlier }
+        val consensusRefs = usable.filterNot { it.isConsensusOutlier }
+        val hasConsensusWithOutliers = outliers.isNotEmpty() && consensusRefs.size >= 2
+        val consensusOffset = if (hasConsensusWithOutliers) {
+            consensusRefs.map { it.offsetMetres.toDouble() }.average().roundToLong()
+        } else if (isConstant) {
+            constantOffset
+        } else {
+            null
+        }
+
+        val summary = when {
+            hasConsensusWithOutliers -> {
+                val outlierLabels = outliers.joinToString(", ") { "${it.label} (${it.formattedOffset})" }
+                "${consensusRefs.size} points agree on ${formatSignedMetres(consensusOffset ?: 0L)}, but $outlierLabels differs. Review/edit/remove flagged point or explicitly approve Variable Global Correction."
+            }
+            modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET -> {
                 val off = constantOffset ?: 0L
                 if (usable.size >= 2) {
-                    "Constant Global Offset ${formatSignedMetres(off)} verified across ${usable.size} references (spread ${spread} m ≤ ±${consistencyToleranceMetres.roundToLong()} m)."
+                    "Global Correction Confirmed — Constant Global Offset ${formatSignedMetres(off)} verified across ${usable.size} references (spread ${spread} m ≤ ±${consistencyToleranceMetres.roundToLong()} m)."
                 } else {
                     "Constant Global Offset ${formatSignedMetres(off)} from 1 verified reference. Add 1–4 more points to confirm consistency."
                 }
             }
-            GlobalCorrectionModelType.VARIABLE_GLOBAL_INTERPOLATED ->
+            else ->
                 "Variable Global Chainage Correction (${formatSignedMetres(minOff)} to ${formatSignedMetres(maxOff)}) interpolated smoothly across ${usable.size} references."
         }
 
@@ -437,13 +535,138 @@ object GlobalChainageCorrectionEngine {
             requiresUserApproval = true,
             isApprovedByUser = isApprovedByUser,
             manualOffsetOverrideMetres = manualOffsetOverrideMetres,
-            summaryMessage = summary
+            summaryMessage = summary,
+            isManualGlobalModel = false,
+            consensusOffsetMetres = consensusOffset,
+            outlierReferenceIds = outliers.map { it.id },
+            hasConsensusWithOutliers = hasConsensusWithOutliers
         )
     }
 
     /**
+     * Method A: Manual Global Chainage Correction model.
+     * Dynamically calculates signed offset = Actual Site Chainage - Existing File Chainage
+     * and applies it uniformly across the entire alignment without altering coordinates.
+     */
+    fun buildManualGlobalModel(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult,
+        existingChainageMetres: Long,
+        actualChainageMetres: Long,
+        isApprovedByUser: Boolean = false
+    ): GlobalCorrectionModel? {
+        if (centreline.points.size < 2) return null
+        val offset = actualChainageMetres - existingChainageMetres
+        val exCh = Chainage(existingChainageMetres)
+        val actCh = Chainage(actualChainageMetres)
+        return GlobalCorrectionModel(
+            modelType = GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET,
+            consistencyToleranceMetres = DEFAULT_CONSISTENCY_TOLERANCE_METRES,
+            extrapolationRule = ExtrapolationRule.HOLD_NEAREST_ENDPOINT,
+            constantOffsetMetres = offset,
+            minOffsetMetres = offset,
+            maxOffsetMetres = offset,
+            offsetSpreadMetres = 0L,
+            sortedVerifiedReferences = emptyList(),
+            verifiedCoverageStartDistMetres = 0.0,
+            verifiedCoverageEndDistMetres = centreline.totalLengthMetres,
+            unverifiedSections = emptyList(),
+            largeGapWarnings = emptyList(),
+            geometryOrOrderErrors = emptyList(),
+            overallStatus = ReferenceValidationStatus.VERIFIED,
+            requiresUserApproval = true,
+            isApprovedByUser = isApprovedByUser,
+            manualOffsetOverrideMetres = offset,
+            summaryMessage = "Manual Global Offset ${formatSignedMetres(offset)} (${exCh.format()} → ${actCh.format()}). Applied uniformly across entire alignment.",
+            isManualGlobalModel = true,
+            consensusOffsetMetres = offset,
+            outlierReferenceIds = emptyList(),
+            hasConsensusWithOutliers = false
+        )
+    }
+
+    /**
+     * Builds a clean before-vs-after preview table across the complete alignment so the user can
+     * inspect Existing Chainage → Corrected Chainage stations before final approval.
+     */
+    fun buildAlignmentPreviewStations(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult,
+        model: GlobalCorrectionModel,
+        maxStations: Int = 10
+    ): List<AlignmentPreviewStation> {
+        if (centreline.points.size < 2) return emptyList()
+        val rows = mutableListOf<AlignmentPreviewStation>()
+        val seenExisting = HashSet<Long>()
+
+        if (pkg.chainagePlacemarks.isNotEmpty()) {
+            val projected = pkg.chainagePlacemarks.map { pm ->
+                val proj = CentrelineGenerator.projectOntoPolyline(
+                    pm.point,
+                    centreline.points,
+                    centreline.cumulativeDistancesMetres
+                )
+                proj.distanceAlongMetres to pm
+            }.sortedBy { it.first }
+
+            val step = max(1, (projected.size - 1) / max(1, maxStations - 1))
+            val sampledIndices = linkedSetOf<Int>()
+            var idx = 0
+            while (idx < projected.size) {
+                sampledIndices.add(idx)
+                idx += step
+            }
+            sampledIndices.add(projected.lastIndex)
+
+            for (i in sampledIndices) {
+                val (dist, pm) = projected[i]
+                if (!seenExisting.add(pm.originalChainage.metres)) continue
+                val (off, isOutside) = computeOffsetAtDistance(model, dist)
+                val statusLabel = when {
+                    model.isManualGlobalModel -> "Manual Global"
+                    !isOutside -> "Verified"
+                    model.modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET ||
+                        model.extrapolationRule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT -> "Extrapolated"
+                    else -> "Unverified"
+                }
+                rows.add(
+                    AlignmentPreviewStation(
+                        label = pm.originalLabel.ifBlank { pm.originalChainage.format() },
+                        existingChainage = pm.originalChainage,
+                        correctedChainage = Chainage(pm.originalChainage.metres + off),
+                        offsetMetres = off,
+                        isReferencePoint = false,
+                        statusLabel = statusLabel
+                    )
+                )
+            }
+        } else {
+            val total = centreline.totalLengthMetres.coerceAtLeast(1.0)
+            val count = max(2, min(maxStations, 8))
+            for (i in 0 until count) {
+                val dist = total * i.toDouble() / (count - 1).toDouble()
+                val exMetres = existingChainageAtDistance(pkg, centreline, dist)
+                if (!seenExisting.add(exMetres)) continue
+                val (off, isOutside) = computeOffsetAtDistance(model, dist)
+                val exCh = Chainage(exMetres)
+                rows.add(
+                    AlignmentPreviewStation(
+                        label = exCh.format(),
+                        existingChainage = exCh,
+                        correctedChainage = Chainage(exMetres + off),
+                        offsetMetres = off,
+                        isReferencePoint = false,
+                        statusLabel = if (model.isManualGlobalModel || !isOutside) "Verified" else "Extrapolated"
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    /**
      * Evaluates the dynamic signed offset in metres at any distance along the approved centreline.
-     * - Constant model: returns constant offset everywhere.
+     * - Constant model: returns constant offset everywhere (including Manual Global mode with 0 GPS refs).
      * - Variable model: smooth continuous piecewise-linear interpolation between consecutive
      *   verified references; outside verified span follows the explicit [ExtrapolationRule].
      */
@@ -452,13 +675,19 @@ object GlobalChainageCorrectionEngine {
         distanceAlongMetres: Double
     ): Pair<Long, Boolean> {
         val refs = model.sortedVerifiedReferences
-        if (refs.isEmpty()) return 0L to false
 
         if (model.modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET) {
-            val isOutside = distanceAlongMetres < model.verifiedCoverageStartDistMetres - 1.0 ||
-                distanceAlongMetres > model.verifiedCoverageEndDistMetres + 1.0
-            return (model.constantOffsetMetres ?: refs.first().offsetMetres) to isOutside
+            val constOff = model.constantOffsetMetres ?: refs.firstOrNull()?.offsetMetres ?: return 0L to false
+            val isOutside = if (model.isManualGlobalModel) {
+                false
+            } else {
+                distanceAlongMetres < model.verifiedCoverageStartDistMetres - 1.0 ||
+                    distanceAlongMetres > model.verifiedCoverageEndDistMetres + 1.0
+            }
+            return constOff to isOutside
         }
+
+        if (refs.isEmpty()) return 0L to false
 
         // Variable piecewise-linear interpolation
         val first = refs.first()
