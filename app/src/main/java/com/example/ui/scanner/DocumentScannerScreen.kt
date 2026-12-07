@@ -56,8 +56,10 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
@@ -71,6 +73,7 @@ import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -109,6 +112,8 @@ import com.example.scanner.DocumentEdgeDetector
 import com.example.scanner.DocumentImageProcessor
 import com.example.scanner.DocumentOcrEngine
 import com.example.scanner.DocumentQuad
+import com.example.scanner.OcrLanguage
+import com.example.scanner.ScanAlignmentGuidance
 import com.example.scanner.ScanFilterMode
 import com.example.scanner.ScanMode
 import com.example.scanner.ScannedDocument
@@ -144,7 +149,8 @@ fun DocumentScannerScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     initialStage: ScannerStage = ScannerStage.CAPTURE,
-    enableLiveCamera: Boolean = true
+    enableLiveCamera: Boolean = true,
+    initialPages: List<ScannedPage> = emptyList()
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -162,19 +168,23 @@ fun DocumentScannerScreen(
     // Active document draft state
     var activeDocId by remember { mutableStateOf(UUID.randomUUID().toString()) }
     var activeDocTitle by remember { mutableStateOf(repository.defaultTitleForMode(ScanMode.DOCUMENT)) }
-    var activePages by remember { mutableStateOf<List<ScannedPage>>(emptyList()) }
+    var activePages by remember { mutableStateOf(initialPages) }
     var selectedPageIndex by remember { mutableIntStateOf(0) }
     var savedDocuments by remember { mutableStateOf<List<ScannedDocument>>(emptyList()) }
+    var recapturePageIndex by remember { mutableStateOf<Int?>(null) }
+    var preferredOcrLanguage by remember { mutableStateOf(OcrLanguage.AUTO_LATIN) }
 
     // Editor tool toggles
     var isCroppingMode by remember { mutableStateOf(false) }
     var cropDraftQuad by remember { mutableStateOf(DocumentQuad.DEFAULT_MARGIN) }
+    var showBeforeAfter by remember { mutableStateOf(false) }
+    var showQualityDetails by remember { mutableStateOf(false) }
     var showOcrDialog by remember { mutableStateOf(false) }
     var isRunningOcr by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameTargetDocId by remember { mutableStateOf<String?>(null) }
 
-    // Live edge detection state
+    // Live edge detection & guidance state
     var liveDetection by remember {
         mutableStateOf(
             DocumentEdgeDetectionResult(
@@ -184,6 +194,7 @@ fun DocumentScannerScreen(
             )
         )
     }
+    var liveGuidance by remember { mutableStateOf(ScanAlignmentGuidance.FIND_DOCUMENT) }
     var stabilityProgress by remember { mutableFloatStateOf(0f) }
     val stabilityTracker = remember { AutoCaptureStabilityTracker() }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -206,6 +217,7 @@ fun DocumentScannerScreen(
                     LifecycleCameraController.IMAGE_CAPTURE or LifecycleCameraController.IMAGE_ANALYSIS
                 )
                 imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                isTapToFocusEnabled = true
             }
         } catch (_: Exception) {
             null
@@ -215,8 +227,9 @@ fun DocumentScannerScreen(
     // Ingest a captured or imported bitmap cleanly through edge detection, book split/dewarp, filter & OCR
     fun ingestBitmap(rawBitmap: Bitmap, detectedResult: DocumentEdgeDetectionResult? = null) {
         if (isBusy) return
+        val replacingIdx = recapturePageIndex
         isBusy = true
-        busyLabel = if (scanMode == ScanMode.BOOK) "Flattening book pages..." else "Enhancing scan..."
+        busyLabel = if (scanMode == ScanMode.BOOK && replacingIdx == null) "Flattening book pages..." else "Enhancing scan..."
         scope.launch {
             try {
                 val newPages = withContext(Dispatchers.Default) {
@@ -227,7 +240,7 @@ fun DocumentScannerScreen(
                         else -> ScanFilterMode.AUTO_ENHANCE
                     }
 
-                    if (scanMode == ScanMode.BOOK && rawBitmap.width >= rawBitmap.height) {
+                    if (scanMode == ScanMode.BOOK && replacingIdx == null && rawBitmap.width >= rawBitmap.height) {
                         // 2-page book spread: perspective-straighten spread -> split left/right -> curved dewarp both
                         val straightened = DocumentImageProcessor.applyPerspectiveCrop(rawBitmap, edge.quad, 0)
                         val (leftBmp, rightBmp) = DocumentImageProcessor.splitBookSpread(
@@ -242,7 +255,9 @@ fun DocumentScannerScreen(
                             filterMode = defaultFilter,
                             bookDewarpEnabled = true,
                             isLeftBookPage = true,
-                            runOcr = true
+                            runOcr = true,
+                            ocrLanguage = preferredOcrLanguage,
+                            autoDetectOrientation = true
                         )
                         val rightPage = repository.createProcessedPage(
                             documentId = activeDocId,
@@ -251,7 +266,9 @@ fun DocumentScannerScreen(
                             filterMode = defaultFilter,
                             bookDewarpEnabled = true,
                             isLeftBookPage = false,
-                            runOcr = true
+                            runOcr = true,
+                            ocrLanguage = preferredOcrLanguage,
+                            autoDetectOrientation = true
                         )
                         leftBmp.recycle()
                         rightBmp.recycle()
@@ -264,22 +281,38 @@ fun DocumentScannerScreen(
                             filterMode = defaultFilter,
                             bookDewarpEnabled = scanMode == ScanMode.BOOK,
                             isLeftBookPage = true,
-                            runOcr = true
+                            runOcr = true,
+                            ocrLanguage = preferredOcrLanguage,
+                            autoDetectOrientation = true,
+                            qualityOverride = edge.quality.takeIf { edge.isDetected }
                         )
                         listOf(page)
                     }
                 }
                 rawBitmap.recycle()
-                activePages = activePages + newPages
-                selectedPageIndex = (activePages.size - 1).coerceAtLeast(0)
-                if (scanMode != ScanMode.MULTI_PAGE) {
+
+                if (replacingIdx != null && replacingIdx in activePages.indices && newPages.isNotEmpty()) {
+                    activePages = activePages.toMutableList().apply { set(replacingIdx, newPages.first()) }
+                    selectedPageIndex = replacingIdx
+                    recapturePageIndex = null
+                    showBeforeAfter = false
+                    showQualityDetails = false
                     stage = ScannerStage.REVIEW
+                    Toast.makeText(context, "Replaced page ${replacingIdx + 1}", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(
-                        context,
-                        "Added ${newPages.size} page${if (newPages.size == 1) "" else "s"} (${activePages.size} total)",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    activePages = activePages + newPages
+                    selectedPageIndex = (activePages.size - 1).coerceAtLeast(0)
+                    showBeforeAfter = false
+                    showQualityDetails = false
+                    if (scanMode != ScanMode.MULTI_PAGE) {
+                        stage = ScannerStage.REVIEW
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Added ${newPages.size} page${if (newPages.size == 1) "" else "s"} (${activePages.size} total)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             } catch (_: Exception) {
                 Toast.makeText(context, "Could not process scan page", Toast.LENGTH_SHORT).show()
@@ -287,17 +320,20 @@ fun DocumentScannerScreen(
                 isBusy = false
                 busyLabel = ""
                 stabilityProgress = 0f
-                stabilityTracker.reset()
+                stabilityTracker.reset(clearDuplicateGuard = false)
             }
         }
     }
 
-    fun triggerScannerCapture() {
+    fun triggerScannerCapture(isManual: Boolean = true) {
         val ctrl = scannerController ?: return
         if (isBusy) return
         isBusy = true
         busyLabel = "Capturing..."
         val capturedEdge = liveDetection
+        if (isManual) {
+            stabilityTracker.markManualCapture(capturedEdge.frameSignature)
+        }
         try {
             ctrl.takePicture(
                 ContextCompat.getMainExecutor(context),
@@ -333,20 +369,26 @@ fun DocumentScannerScreen(
                 scannerController.bindToLifecycle(lifecycleOwner)
                 scannerController.enableTorch(isFlashOn)
                 var lastAnalysisMs = 0L
+                // Adaptive throttling keeps low-end Android devices cool & battery-friendly
+                var dynamicIntervalMs = 170L
                 scannerController.setImageAnalysisAnalyzer(analysisExecutor) { proxy ->
                     val now = System.currentTimeMillis()
-                    if (now - lastAnalysisMs >= 160L && !isBusy) {
+                    if (now - lastAnalysisMs >= dynamicIntervalMs && !isBusy) {
                         lastAnalysisMs = now
+                        val startNs = System.nanoTime()
                         val detected = try {
                             DocumentEdgeDetector.detectFromImageProxy(proxy, scanMode)
                         } catch (_: Exception) {
                             null
                         }
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        dynamicIntervalMs = if (elapsedMs > 32L) 270L else 170L
+
                         if (detected != null) {
                             val stability = if (autoCaptureEnabled) {
                                 stabilityTracker.update(detected, now)
                             } else {
-                                AutoCaptureStabilityTracker.StabilityUpdate(0f, false)
+                                AutoCaptureStabilityTracker.StabilityUpdate(0f, false, detected.guidance)
                             }
                             ContextCompat.getMainExecutor(context).execute {
                                 liveDetection = if (detected.isDetected && liveDetection.isDetected) {
@@ -354,9 +396,10 @@ fun DocumentScannerScreen(
                                 } else {
                                     detected
                                 }
+                                liveGuidance = stability.guidance
                                 stabilityProgress = stability.progress
                                 if (stability.shouldAutoCapture && stage == ScannerStage.CAPTURE && !isBusy) {
-                                    triggerScannerCapture()
+                                    triggerScannerCapture(isManual = false)
                                 }
                             }
                         }
@@ -412,8 +455,11 @@ fun DocumentScannerScreen(
         activeDocTitle = repository.defaultTitleForMode(mode)
         activePages = emptyList()
         selectedPageIndex = 0
+        recapturePageIndex = null
         isCroppingMode = false
-        stabilityTracker.reset()
+        showBeforeAfter = false
+        showQualityDetails = false
+        stabilityTracker.reset(clearDuplicateGuard = true)
         stage = ScannerStage.CAPTURE
     }
 
@@ -449,7 +495,8 @@ fun DocumentScannerScreen(
         rotateDelta: Int = 0,
         filterMode: ScanFilterMode? = null,
         bookDewarpEnabled: Boolean? = null,
-        reRunOcr: Boolean = false
+        reRunOcr: Boolean = false,
+        ocrLanguage: OcrLanguage? = null
     ) {
         val current = activePages.getOrNull(selectedPageIndex) ?: return
         if (isBusy) return
@@ -464,7 +511,8 @@ fun DocumentScannerScreen(
                     rotationDegrees = (current.rotationDegrees + rotateDelta + 360) % 360,
                     filterMode = filterMode ?: current.filterMode,
                     bookDewarpEnabled = bookDewarpEnabled ?: current.bookDewarpEnabled,
-                    reRunOcr = reRunOcr
+                    reRunOcr = reRunOcr,
+                    ocrLanguage = ocrLanguage ?: current.ocrLanguage
                 )
             }
             activePages = activePages.toMutableList().apply {
@@ -475,10 +523,33 @@ fun DocumentScannerScreen(
         }
     }
 
+    fun restoreSelectedPageOriginal() {
+        val current = activePages.getOrNull(selectedPageIndex) ?: return
+        if (isBusy) return
+        isBusy = true
+        busyLabel = "Restoring original..."
+        scope.launch {
+            val restored = withContext(Dispatchers.Default) {
+                repository.restoreOriginalPage(activeDocId, current)
+            }
+            activePages = activePages.toMutableList().apply {
+                if (selectedPageIndex in indices) set(selectedPageIndex, restored)
+            }
+            showBeforeAfter = false
+            isBusy = false
+            busyLabel = ""
+            Toast.makeText(context, "Restored untouched original scan", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     BackHandler {
         when {
             isCroppingMode -> isCroppingMode = false
-            stage == ScannerStage.REVIEW -> stage = ScannerStage.CAPTURE
+            showBeforeAfter -> showBeforeAfter = false
+            stage == ScannerStage.REVIEW -> {
+                recapturePageIndex = null
+                stage = ScannerStage.CAPTURE
+            }
             stage == ScannerStage.LIBRARY -> stage = if (activePages.isNotEmpty()) ScannerStage.REVIEW else ScannerStage.CAPTURE
             else -> onClose()
         }
@@ -498,28 +569,38 @@ fun DocumentScannerScreen(
                     autoCaptureEnabled = autoCaptureEnabled,
                     isFlashOn = isFlashOn,
                     liveDetection = liveDetection,
+                    liveGuidance = liveGuidance,
                     stabilityProgress = stabilityProgress,
                     activePages = activePages,
+                    recapturePageNumber = recapturePageIndex?.plus(1),
                     savedCount = savedDocuments.size,
                     isBusy = isBusy,
-                    onClose = onClose,
+                    onClose = {
+                        if (recapturePageIndex != null && activePages.isNotEmpty()) {
+                            recapturePageIndex = null
+                            stage = ScannerStage.REVIEW
+                        } else {
+                            onClose()
+                        }
+                    },
                     onSelectMode = { newMode ->
                         scanMode = newMode
                         if (activePages.isEmpty()) {
                             activeDocTitle = repository.defaultTitleForMode(newMode)
                         }
-                        stabilityTracker.reset()
+                        stabilityTracker.reset(clearDuplicateGuard = true)
                     },
                     onToggleAutoCapture = {
                         autoCaptureEnabled = !autoCaptureEnabled
                         stabilityProgress = 0f
-                        stabilityTracker.reset()
+                        stabilityTracker.reset(clearDuplicateGuard = true)
                     },
                     onToggleFlash = { isFlashOn = !isFlashOn },
-                    onCapture = { triggerScannerCapture() },
+                    onCapture = { triggerScannerCapture(isManual = true) },
                     onImportPhoto = { importLauncher.launch("image/*") },
                     onOpenReview = {
                         if (activePages.isNotEmpty()) {
+                            recapturePageIndex = null
                             selectedPageIndex = (activePages.size - 1).coerceAtLeast(0)
                             stage = ScannerStage.REVIEW
                         }
@@ -536,9 +617,13 @@ fun DocumentScannerScreen(
                     selectedIndex = selectedPageIndex,
                     isCroppingMode = isCroppingMode,
                     cropDraftQuad = cropDraftQuad,
+                    showBeforeAfter = showBeforeAfter,
+                    showQualityDetails = showQualityDetails,
                     isBusy = isBusy,
                     onBackToCapture = {
                         isCroppingMode = false
+                        showBeforeAfter = false
+                        recapturePageIndex = null
                         stage = ScannerStage.CAPTURE
                     },
                     onRenameClick = {
@@ -549,6 +634,8 @@ fun DocumentScannerScreen(
                     onSharePdf = { saveActiveDocument(andShare = true) },
                     onSelectPage = { idx ->
                         isCroppingMode = false
+                        showBeforeAfter = false
+                        showQualityDetails = false
                         selectedPageIndex = idx.coerceIn(0, (activePages.size - 1).coerceAtLeast(0))
                     },
                     onMovePage = { from, to ->
@@ -565,6 +652,8 @@ fun DocumentScannerScreen(
                             val list = activePages.toMutableList()
                             list.removeAt(idx)
                             activePages = list
+                            showBeforeAfter = false
+                            showQualityDetails = false
                             if (list.isEmpty()) {
                                 stage = ScannerStage.CAPTURE
                             } else {
@@ -574,10 +663,27 @@ fun DocumentScannerScreen(
                     },
                     onAddMorePages = {
                         isCroppingMode = false
+                        showBeforeAfter = false
+                        recapturePageIndex = null
                         stage = ScannerStage.CAPTURE
                     },
+                    onRecapturePage = {
+                        isCroppingMode = false
+                        showBeforeAfter = false
+                        showQualityDetails = false
+                        recapturePageIndex = selectedPageIndex
+                        stabilityTracker.reset(clearDuplicateGuard = true)
+                        stage = ScannerStage.CAPTURE
+                    },
+                    onToggleBeforeAfter = {
+                        isCroppingMode = false
+                        showBeforeAfter = !showBeforeAfter
+                    },
+                    onToggleQualityDetails = { showQualityDetails = !showQualityDetails },
+                    onRestoreOriginal = { restoreSelectedPageOriginal() },
                     onToggleCrop = {
                         if (activePage != null) {
+                            showBeforeAfter = false
                             if (!isCroppingMode) {
                                 cropDraftQuad = activePage.cropQuad
                                 isCroppingMode = true
@@ -589,7 +695,23 @@ fun DocumentScannerScreen(
                     },
                     onCropQuadChange = { cropDraftQuad = it },
                     onAutoFitCrop = {
-                        cropDraftQuad = DocumentQuad.DEFAULT_MARGIN
+                        if (activePage != null) {
+                            scope.launch {
+                                val detectedQuad = withContext(Dispatchers.Default) {
+                                    val bmp = BitmapFactory.decodeFile(activePage.rawImagePath)
+                                    if (bmp != null) {
+                                        val res = DocumentEdgeDetector.detectFromBitmap(bmp, scanMode)
+                                        bmp.recycle()
+                                        if (res.isDetected) res.quad else DocumentQuad.DEFAULT_MARGIN
+                                    } else {
+                                        DocumentQuad.DEFAULT_MARGIN
+                                    }
+                                }
+                                cropDraftQuad = detectedQuad
+                            }
+                        } else {
+                            cropDraftQuad = DocumentQuad.DEFAULT_MARGIN
+                        }
                     },
                     onRotate90 = { updateSelectedPage(rotateDelta = 90) },
                     onSelectFilter = { filter -> updateSelectedPage(filterMode = filter) },
@@ -676,33 +798,55 @@ fun DocumentScannerScreen(
             }
         }
 
-        // OCR inspection & edit dialog
+        // OCR inspection, multi-language re-scan & manual edit dialog
         if (showOcrDialog) {
             val activePage = activePages.getOrNull(selectedPageIndex)
             if (activePage != null) {
                 ScannerOcrTextDialog(
                     initialText = activePage.ocrText,
                     pageNumber = selectedPageIndex + 1,
+                    selectedLanguage = activePage.ocrLanguage,
+                    ocrConfidence = activePage.ocrConfidence,
                     isRunningOcr = isRunningOcr,
-                    onRunOcr = {
+                    onSelectLanguage = { lang ->
+                        preferredOcrLanguage = lang
+                        activePages = activePages.toMutableList().apply {
+                            if (selectedPageIndex in indices) {
+                                set(selectedPageIndex, activePage.copy(ocrLanguage = lang))
+                            }
+                        }
+                    },
+                    onRunOcr = { lang ->
+                        preferredOcrLanguage = lang
                         isRunningOcr = true
                         scope.launch {
                             val ocrRes = withContext(Dispatchers.Default) {
                                 val bmp = BitmapFactory.decodeFile(activePage.processedImagePath)
                                     ?: BitmapFactory.decodeFile(activePage.rawImagePath)
                                 if (bmp != null) {
-                                    val r = DocumentOcrEngine.extractText(bmp)
+                                    val r = DocumentOcrEngine.extractText(
+                                        bitmap = bmp,
+                                        language = lang,
+                                        autoDetectOrientation = true
+                                    )
                                     bmp.recycle()
                                     r
                                 } else {
-                                    DocumentOcrEngine.OcrPageResult("", emptyList())
+                                    DocumentOcrEngine.OcrPageResult("", emptyList(), 0f, 0, lang)
                                 }
                             }
                             activePages = activePages.toMutableList().apply {
                                 if (selectedPageIndex in indices) {
                                     set(
                                         selectedPageIndex,
-                                        activePage.copy(ocrText = ocrRes.fullText, ocrBlocks = ocrRes.blocks)
+                                        activePage.copy(
+                                            ocrText = ocrRes.fullText,
+                                            ocrBlocks = ocrRes.blocks,
+                                            ocrLanguage = lang,
+                                            ocrConfidence = ocrRes.confidence,
+                                            ocrOrientationDegrees = ocrRes.detectedOrientationDegrees,
+                                            ocrManuallyEdited = false
+                                        )
                                     )
                                 }
                             }
@@ -717,7 +861,13 @@ fun DocumentScannerScreen(
                     onSaveText = { edited ->
                         activePages = activePages.toMutableList().apply {
                             if (selectedPageIndex in indices) {
-                                set(selectedPageIndex, activePage.copy(ocrText = edited))
+                                set(
+                                    selectedPageIndex,
+                                    activePage.copy(
+                                        ocrText = edited,
+                                        ocrManuallyEdited = true
+                                    )
+                                )
                             }
                         }
                     },
@@ -756,8 +906,10 @@ private fun ScannerCaptureStage(
     autoCaptureEnabled: Boolean,
     isFlashOn: Boolean,
     liveDetection: DocumentEdgeDetectionResult,
+    liveGuidance: ScanAlignmentGuidance,
     stabilityProgress: Float,
     activePages: List<ScannedPage>,
+    recapturePageNumber: Int?,
     savedCount: Int,
     isBusy: Boolean,
     onClose: () -> Unit,
@@ -801,7 +953,8 @@ private fun ScannerCaptureStage(
         LiveDocumentEdgeOverlay(
             detection = liveDetection,
             mode = scanMode,
-            stabilityProgress = stabilityProgress
+            stabilityProgress = stabilityProgress,
+            guidance = liveGuidance
         )
 
         // Top Scanner Control Bar
@@ -910,28 +1063,52 @@ private fun ScannerCaptureStage(
             }
         }
 
-        // Live Hint Pill
+        // Live Alignment & Quality Guidance Pill
         val hintText = when {
-            stabilityProgress >= 0.45f -> "Hold steady · Capturing..."
-            liveDetection.isDetected && scanMode == ScanMode.BOOK -> "Book spread detected · Ready"
-            liveDetection.isDetected -> "${scanMode.displayName} detected · Ready"
+            recapturePageNumber != null && !liveDetection.isDetected -> "Recapturing Page $recapturePageNumber · Align edges"
+            liveGuidance.isWarning -> liveGuidance.message
+            stabilityProgress >= 0.40f -> ScanAlignmentGuidance.HOLD_STEADY.message
+            liveGuidance == ScanAlignmentGuidance.DUPLICATE_PAGE -> liveGuidance.message
+            liveDetection.isDetected && scanMode == ScanMode.BOOK ->
+                if (liveDetection.detectedPageCount >= 2) "2-page book spread detected · Ready" else "Book page detected · Ready"
+            liveDetection.isDetected -> "${scanMode.displayName} detected · ${liveDetection.quality.grade.label}"
             else -> scanMode.shortHint
+        }
+        val pillBg = when {
+            liveGuidance.isWarning -> Color(0xCC78350F)
+            stabilityProgress >= 0.40f -> Color(0xCC065F46)
+            else -> Color(0x990B101B)
         }
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = Color(0x990B101B),
+            color = pillBg,
+            border = if (liveGuidance.isWarning) BorderStroke(0.8.dp, Color(0xFFF59E0B)) else null,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(top = 58.dp)
+                .testTag("scanner_guidance_pill")
         ) {
-            Text(
-                text = hintText,
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (liveGuidance.isWarning) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = Color(0xFFFDE68A),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Text(
+                    text = hintText,
+                    color = Color.White.copy(alpha = 0.95f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         // Bottom Scanner Dock: Mode Strip + Import / Capture / Multi-Page Review
@@ -1083,6 +1260,8 @@ private fun ScannerReviewStage(
     selectedIndex: Int,
     isCroppingMode: Boolean,
     cropDraftQuad: DocumentQuad,
+    showBeforeAfter: Boolean,
+    showQualityDetails: Boolean,
     isBusy: Boolean,
     onBackToCapture: () -> Unit,
     onRenameClick: () -> Unit,
@@ -1092,6 +1271,10 @@ private fun ScannerReviewStage(
     onMovePage: (Int, Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onAddMorePages: () -> Unit,
+    onRecapturePage: () -> Unit,
+    onToggleBeforeAfter: () -> Unit,
+    onToggleQualityDetails: () -> Unit,
+    onRestoreOriginal: () -> Unit,
     onToggleCrop: () -> Unit,
     onCropQuadChange: (DocumentQuad) -> Unit,
     onAutoFitCrop: () -> Unit,
@@ -1181,7 +1364,7 @@ private fun ScannerReviewStage(
             }
         }
 
-        // Main Preview Canvas (shows raw image + interactive 4-corner crop when cropping, or processed image)
+        // Main Preview Canvas (Processed, Interactive 4-Corner Crop, OR Before/After Split Comparison)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1192,35 +1375,47 @@ private fun ScannerReviewStage(
             contentAlignment = Alignment.Center
         ) {
             if (activePage != null) {
-                val displayPath = if (isCroppingMode) activePage.rawImagePath else activePage.processedImagePath
-                val previewBitmap = remember(displayPath) {
-                    val f = File(displayPath)
+                val rawBitmap = remember(activePage.rawImagePath) {
+                    val f = File(activePage.rawImagePath)
                     if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
                 }
-                if (previewBitmap != null) {
-                    val imgAspect = (previewBitmap.width.toFloat() / previewBitmap.height.toFloat().coerceAtLeast(1f))
+                val procBitmap = remember(activePage.processedImagePath) {
+                    val f = File(activePage.processedImagePath)
+                    if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+                }
+                val primaryBitmap = if (isCroppingMode) rawBitmap ?: procBitmap else procBitmap ?: rawBitmap
+
+                if (primaryBitmap != null) {
+                    val imgAspect = (primaryBitmap.width.toFloat() / primaryBitmap.height.toFloat().coerceAtLeast(1f))
                         .coerceIn(0.4f, 2.2f)
                     Box(
                         modifier = Modifier
                             .aspectRatio(imgAspect)
                             .fillMaxSize()
                     ) {
-                        Image(
-                            bitmap = previewBitmap.asImageBitmap(),
-                            contentDescription = "Scanned page ${selectedIndex + 1}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (isCroppingMode) {
-                            InteractiveCropQuadOverlay(
-                                quad = cropDraftQuad,
-                                onQuadChange = onCropQuadChange
+                        if (showBeforeAfter && !isCroppingMode && (rawBitmap != null || procBitmap != null)) {
+                            BeforeAfterComparisonPreview(
+                                beforeBitmap = rawBitmap ?: procBitmap!!,
+                                afterBitmap = procBitmap ?: rawBitmap!!
                             )
+                        } else {
+                            Image(
+                                bitmap = primaryBitmap.asImageBitmap(),
+                                contentDescription = "Scanned page ${selectedIndex + 1}",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isCroppingMode) {
+                                InteractiveCropQuadOverlay(
+                                    quad = cropDraftQuad,
+                                    onQuadChange = onCropQuadChange
+                                )
+                            }
                         }
                     }
                 }
 
-                // Page badge & OCR indicator
+                // Top-left Page badge
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xAA0B101B),
@@ -1238,6 +1433,90 @@ private fun ScannerReviewStage(
                     )
                 }
 
+                // Top-right Scan Quality Indicator Badge & Breakdown
+                if (!isCroppingMode) {
+                    ScanQualityIndicatorChip(
+                        quality = activePage.qualityMetrics,
+                        expanded = showQualityDetails,
+                        onToggleExpand = onToggleQualityDetails,
+                        onRecapture = onRecapturePage,
+                        onRestoreOriginal = onRestoreOriginal,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                    )
+                }
+
+                // Bottom-left Before / After Toggle + Unclear Recapture quick pill
+                if (!isCroppingMode) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (showBeforeAfter) c.accent else Color(0xBA0B101B),
+                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onToggleBeforeAfter)
+                                .testTag("scanner_before_after_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Compare,
+                                    contentDescription = "Before and After comparison",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (showBeforeAfter) "Comparing" else "Before / After",
+                                    color = Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        if (activePage.qualityMetrics.needsRecapture && !showBeforeAfter) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xD9B45309),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onRecapturePage)
+                                    .testTag("scanner_recapture_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Unclear · Recapture",
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (isCroppingMode) {
                     Row(
                         modifier = Modifier
@@ -1253,7 +1532,7 @@ private fun ScannerReviewStage(
                                 .clickable(onClick = onAutoFitCrop)
                         ) {
                             Text(
-                                text = "Reset Corners",
+                                text = "Auto Edges",
                                 color = Color.White,
                                 fontSize = 11.5.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1408,13 +1687,13 @@ private fun ScannerReviewStage(
             }
         }
 
-        // Bottom Compact Tool Bar: Crop | Rotate | Book Flatten | OCR | Delete
+        // Bottom Compact Tool Bar: Crop | Rotate | Flatten | OCR | Recapture | Delete
         if (activePage != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(c.surface)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1445,6 +1724,13 @@ private fun ScannerReviewStage(
                     isActive = activePage.ocrText.isNotBlank(),
                     tag = "scanner_tool_ocr",
                     onClick = onOpenOcr
+                )
+                ScannerToolAction(
+                    icon = Icons.Rounded.CameraAlt,
+                    label = "Retake",
+                    isActive = activePage.qualityMetrics.needsRecapture,
+                    tag = "scanner_tool_recapture",
+                    onClick = onRecapturePage
                 )
                 ScannerToolAction(
                     icon = Icons.Rounded.DeleteOutline,

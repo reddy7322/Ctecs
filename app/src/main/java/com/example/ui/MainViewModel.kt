@@ -117,6 +117,23 @@ data class PendingMediaDeleteRequest(
     val alreadyDeletedPaths: List<String> = emptyList()
 )
 
+data class RouteImportProgress(
+    val fileName: String,
+    val stage: String,
+    val percent: Int
+)
+
+data class UnsupportedKmlRedirectRequest(
+    val fileName: String,
+    val stagedFile: java.io.File,
+    val report: com.example.parser.KmlValidationReport
+)
+
+data class PendingConverterHandoff(
+    val file: java.io.File,
+    val fileName: String
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
@@ -4783,9 +4800,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _routeImportError = MutableStateFlow<String?>(null)
     val routeImportError: StateFlow<String?> = _routeImportError.asStateFlow()
 
+    private val _routeImportProgress = MutableStateFlow<RouteImportProgress?>(null)
+    val routeImportProgress: StateFlow<RouteImportProgress?> = _routeImportProgress.asStateFlow()
+
+    private val _unsupportedImportPrompt = MutableStateFlow<UnsupportedKmlRedirectRequest?>(null)
+    val unsupportedImportPrompt: StateFlow<UnsupportedKmlRedirectRequest?> = _unsupportedImportPrompt.asStateFlow()
+
+    private val _pendingConverterHandoff = MutableStateFlow<PendingConverterHandoff?>(null)
+    val pendingConverterHandoff: StateFlow<PendingConverterHandoff?> = _pendingConverterHandoff.asStateFlow()
+
+    private var activeRouteImportJob: Job? = null
+    private val activeRouteImportCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun clearRouteImportMessages() {
         _routeImportStatus.value = null
         _routeImportError.value = null
+    }
+
+    fun cancelActiveRouteImport() {
+        activeRouteImportCancelled.set(true)
+        activeRouteImportJob?.cancel()
+        activeRouteImportJob = null
+        _routeImportProgress.value = null
+        _isImportingRoute.value = false
+        _routeImportStatus.value = null
+        _routeImportError.value = null
+        showToast("Import cancelled", ToastType.INFO)
+    }
+
+    fun dismissUnsupportedImportPrompt() {
+        val current = _unsupportedImportPrompt.value
+        _unsupportedImportPrompt.value = null
+        if (current != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                routeRepository.cleanupPendingHandoffFile(current.stagedFile)
+            }
+        }
+    }
+
+    fun acceptConvertUnsupportedFile() {
+        val current = _unsupportedImportPrompt.value ?: return
+        _unsupportedImportPrompt.value = null
+        _routeImportStatus.value = null
+        _routeImportError.value = null
+        _pendingConverterHandoff.value = PendingConverterHandoff(
+            file = current.stagedFile,
+            fileName = current.fileName
+        )
+        closeProjectDashboard()
+        setTab(AppTab.PROJECTS)
+    }
+
+    fun consumePendingConverterHandoff() {
+        _pendingConverterHandoff.value = null
+    }
+
+    fun cleanupConverterHandoffFile(file: java.io.File?) {
+        if (file == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            routeRepository.cleanupPendingHandoffFile(file)
+        }
+    }
+
+    private suspend fun handleRouteImportFailure(
+        throwable: Throwable?,
+        failurePrefix: String,
+        emitUiMessage: Boolean = false
+    ) {
+        when (throwable) {
+            is com.example.parser.UnsupportedKmlRouteException -> {
+                _routeImportStatus.value = null
+                _routeImportError.value = null
+                _unsupportedImportPrompt.value = UnsupportedKmlRedirectRequest(
+                    fileName = throwable.originalFileName,
+                    stagedFile = throwable.stagedFile,
+                    report = throwable.report
+                )
+            }
+            is kotlinx.coroutines.CancellationException -> {
+                _routeImportStatus.value = null
+                _routeImportError.value = null
+            }
+            else -> {
+                val err = throwable?.message?.takeIf { it.isNotBlank() } ?: "Unable to process selected KML/KMZ file."
+                _routeImportStatus.value = null
+                _routeImportError.value = err
+                if (emitUiMessage) {
+                    _uiMessages.emit(UiMessage.Error("$failurePrefix: $err"))
+                }
+                showToast("$failurePrefix: $err", ToastType.ERROR)
+            }
+        }
     }
 
     fun importRoute(
@@ -4797,12 +4902,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Import already in progress...", ToastType.INFO)
             return
         }
-        viewModelScope.launch {
+        activeRouteImportCancelled.set(false)
+        activeRouteImportJob = viewModelScope.launch {
             _isImportingRoute.value = true
             _routeImportError.value = null
             _routeImportStatus.value = "Importing & parsing $displayName..."
+            _routeImportProgress.value = RouteImportProgress(displayName, "Reading file...", 5)
             try {
-                val result = routeRepository.importRouteFromUri(uri, displayName)
+                val result = routeRepository.importRouteFromUri(
+                    uri = uri,
+                    displayName = displayName,
+                    onProgress = { stage, pct ->
+                        if (!activeRouteImportCancelled.get()) {
+                            _routeImportProgress.value = RouteImportProgress(displayName, stage, pct)
+                            _routeImportStatus.value = stage
+                        }
+                    },
+                    isCancelled = { activeRouteImportCancelled.get() }
+                )
                 if (result.isSuccess) {
                     val data = result.getOrNull()
                     if (data != null) {
@@ -4833,15 +4950,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiMessages.emit(UiMessage.Success(msg))
                     showToast(msg, ToastType.SUCCESS)
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Import failed"
-                    _routeImportStatus.value = null
-                    _routeImportError.value = err
-                    _uiMessages.emit(UiMessage.Error("Failed to import: $err"))
-                    showToast("Import failed: $err", ToastType.ERROR)
+                    handleRouteImportFailure(result.exceptionOrNull(), "Import failed", emitUiMessage = true)
                 }
                 onComplete?.invoke(result)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                handleRouteImportFailure(ce, "Import cancelled")
+                onComplete?.invoke(Result.failure(ce))
             } finally {
+                _routeImportProgress.value = null
                 _isImportingRoute.value = false
+                activeRouteImportJob = null
             }
         }
     }
@@ -5805,27 +5923,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         displayName: String,
         onComplete: (Result<RouteData>) -> Unit
     ) {
-        viewModelScope.launch {
+        if (_isImportingRoute.value) {
+            showToast("Import already in progress...", ToastType.INFO)
+            return
+        }
+        activeRouteImportCancelled.set(false)
+        activeRouteImportJob = viewModelScope.launch {
             _isImportingRoute.value = true
             _routeImportError.value = null
             _routeImportStatus.value = "Validating & parsing $displayName..."
+            _routeImportProgress.value = RouteImportProgress(displayName, "Reading file...", 5)
             try {
                 val result = routeRepository.importRouteFromUri(
                     uri = uri,
                     displayName = displayName,
                     activateImmediately = false,
-                    forceNewId = true
+                    forceNewId = true,
+                    onProgress = { stage, pct ->
+                        if (!activeRouteImportCancelled.get()) {
+                            _routeImportProgress.value = RouteImportProgress(displayName, stage, pct)
+                            _routeImportStatus.value = stage
+                        }
+                    },
+                    isCancelled = { activeRouteImportCancelled.get() }
                 )
                 if (result.isSuccess) {
                     val data = result.getOrThrow()
                     _routeImportStatus.value = "Validated '${data.fileName}' (${data.markers.size} markers)"
                 } else {
-                    _routeImportStatus.value = null
-                    _routeImportError.value = result.exceptionOrNull()?.message ?: "Invalid KMZ/KML file"
+                    handleRouteImportFailure(result.exceptionOrNull(), "Validation failed")
                 }
                 onComplete(result)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                handleRouteImportFailure(ce, "Import cancelled")
+                onComplete(Result.failure(ce))
             } finally {
+                _routeImportProgress.value = null
                 _isImportingRoute.value = false
+                activeRouteImportJob = null
             }
         }
     }
@@ -6207,17 +6342,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Import already in progress...", ToastType.INFO)
             return
         }
-        viewModelScope.launch {
+        activeRouteImportCancelled.set(false)
+        activeRouteImportJob = viewModelScope.launch {
             _isImportingRoute.value = true
             _routeImportError.value = null
             _routeImportStatus.value = "Importing & parsing $displayName..."
+            _routeImportProgress.value = RouteImportProgress(displayName, "Reading file...", 5)
             try {
                 val isTargetActive = activeManagedProject.value?.id == projectId
                 val result = routeRepository.importRouteFromUri(
                     uri = uri,
                     displayName = displayName,
                     activateImmediately = isTargetActive,
-                    forceNewId = true
+                    forceNewId = true,
+                    onProgress = { stage, pct ->
+                        if (!activeRouteImportCancelled.get()) {
+                            _routeImportProgress.value = RouteImportProgress(displayName, stage, pct)
+                            _routeImportStatus.value = stage
+                        }
+                    },
+                    isCancelled = { activeRouteImportCancelled.get() }
                 )
                 if (result.isSuccess) {
                     val data = result.getOrThrow()
@@ -6236,14 +6380,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _routeImportStatus.value = msg
                     showToast(msg, ToastType.SUCCESS)
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Import failed"
-                    _routeImportStatus.value = null
-                    _routeImportError.value = err
-                    showToast("Import failed: $err", ToastType.ERROR)
+                    handleRouteImportFailure(result.exceptionOrNull(), "Import failed")
                 }
                 onComplete?.invoke(result)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                handleRouteImportFailure(ce, "Import cancelled")
+                onComplete?.invoke(Result.failure(ce))
             } finally {
+                _routeImportProgress.value = null
                 _isImportingRoute.value = false
+                activeRouteImportJob = null
             }
         }
     }
@@ -6315,17 +6461,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Import already in progress...", ToastType.INFO)
             return
         }
-        viewModelScope.launch {
+        activeRouteImportCancelled.set(false)
+        activeRouteImportJob = viewModelScope.launch {
             _isImportingRoute.value = true
             _routeImportError.value = null
             _routeImportStatus.value = "Validating replacement alignment $displayName..."
+            _routeImportProgress.value = RouteImportProgress(displayName, "Reading file...", 5)
             try {
                 val isTargetActive = activeManagedProject.value?.id == projectId
                 val result = routeRepository.importRouteFromUri(
                     uri = uri,
                     displayName = displayName,
                     activateImmediately = isTargetActive,
-                    forceNewId = true
+                    forceNewId = true,
+                    onProgress = { stage, pct ->
+                        if (!activeRouteImportCancelled.get()) {
+                            _routeImportProgress.value = RouteImportProgress(displayName, stage, pct)
+                            _routeImportStatus.value = stage
+                        }
+                    },
+                    isCancelled = { activeRouteImportCancelled.get() }
                 )
                 if (result.isSuccess) {
                     val newData = result.getOrThrow()
@@ -6347,14 +6502,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _routeImportStatus.value = msg
                     showToast(msg, ToastType.SUCCESS)
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Replacement failed"
-                    _routeImportStatus.value = null
-                    _routeImportError.value = err
-                    showToast("Replacement failed: $err", ToastType.ERROR)
+                    handleRouteImportFailure(result.exceptionOrNull(), "Replacement failed")
                 }
                 onComplete?.invoke(result)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                handleRouteImportFailure(ce, "Import cancelled")
+                onComplete?.invoke(Result.failure(ce))
             } finally {
+                _routeImportProgress.value = null
                 _isImportingRoute.value = false
+                activeRouteImportJob = null
             }
         }
     }

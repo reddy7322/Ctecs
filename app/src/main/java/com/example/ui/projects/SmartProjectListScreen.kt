@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
+import android.net.Uri
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,13 +92,64 @@ fun ProjectsHubScreen(
 ) {
     val selectedProjectId by viewModel.selectedProjectDashboardId.collectAsStateWithLifecycle()
     val projects by viewModel.managedProjects.collectAsStateWithLifecycle()
+    val locationState by viewModel.locationState.collectAsStateWithLifecycle()
+    val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
+    val pendingConverterHandoff by viewModel.pendingConverterHandoff.collectAsStateWithLifecycle()
     var showCreateProjectScreen by remember { mutableStateOf(false) }
+    var showGlobalChainageConverter by remember { mutableStateOf(false) }
+    var activeHandoffFile by remember { mutableStateOf<java.io.File?>(null) }
+    var activeHandoffFileName by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingConverterHandoff) {
+        val handoff = pendingConverterHandoff
+        if (handoff != null) {
+            activeHandoffFile = handoff.file
+            activeHandoffFileName = handoff.fileName
+            showCreateProjectScreen = false
+            showGlobalChainageConverter = true
+        }
+    }
 
     val selectedProject = remember(selectedProjectId, projects) {
         selectedProjectId?.let { id -> projects.firstOrNull { it.id == id } }
     }
 
     when {
+        showGlobalChainageConverter -> {
+            com.example.ui.globalchainage.GlobalChainageCorrectionScreen(
+                locationState = locationState,
+                activeProject = activeProject,
+                pendingFile = activeHandoffFile,
+                pendingFileName = activeHandoffFileName,
+                onPendingFileConsumed = { viewModel.consumePendingConverterHandoff() },
+                onBack = {
+                    val fileToClean = activeHandoffFile
+                    activeHandoffFile = null
+                    activeHandoffFileName = null
+                    showGlobalChainageConverter = false
+                    viewModel.cleanupConverterHandoffFile(fileToClean)
+                },
+                onImportIntoActiveProject = { exportedFile, fileName, onDone ->
+                    val targetProj = activeProject
+                    if (targetProj == null) {
+                        onDone(false, "No active project selected.")
+                    } else {
+                        viewModel.importAlignmentForProject(
+                            projectId = targetProj.id,
+                            uri = Uri.fromFile(exportedFile),
+                            displayName = fileName
+                        ) { res ->
+                            if (res.isSuccess) {
+                                val data = res.getOrNull()
+                                onDone(true, "Imported '${data?.fileName ?: fileName}' into ${targetProj.name}.")
+                            } else {
+                                onDone(false, res.exceptionOrNull()?.message ?: "Project import failed.")
+                            }
+                        }
+                    }
+                }
+            )
+        }
         showCreateProjectScreen -> {
             CreateProjectScreen(
                 viewModel = viewModel,
@@ -123,6 +177,7 @@ fun ProjectsHubScreen(
                 onNavigateBack = onNavigateBack,
                 onCreateNewProject = { showCreateProjectScreen = true },
                 onOpenProject = { project -> viewModel.openProjectDashboard(project.id) },
+                onOpenGlobalChainageConverter = { showGlobalChainageConverter = true },
                 modifier = modifier
             )
         }
@@ -136,6 +191,7 @@ fun SmartProjectListScreen(
     onNavigateBack: () -> Unit,
     onCreateNewProject: () -> Unit,
     onOpenProject: (ManagedProject) -> Unit,
+    onOpenGlobalChainageConverter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onNavigateBack)
@@ -226,6 +282,64 @@ fun SmartProjectListScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Isolated navigation entry for Global Chainage Correction & KMZ Converter
+            Surface(
+                color = c.surface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenGlobalChainageConverter)
+                    .testTag("open_global_chainage_converter_entry")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(c.accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Global Chainage Correction & KMZ Converter",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Independent KML/KMZ offset calibration & converter",
+                            fontSize = 11.sp,
+                            color = c.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
             if (projects.isNotEmpty()) {
                 // Search bar & compact sort/archive strip
                 Column(

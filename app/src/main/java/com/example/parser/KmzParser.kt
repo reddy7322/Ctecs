@@ -35,6 +35,10 @@ object KmzParser {
     private const val MAX_KML_ENTRY_BYTES = 100 * 1024 * 1024
     // Maximum total bytes inspected across entries in a KMZ archive (150 MB)
     private const val MAX_TOTAL_ARCHIVE_BYTES = 150 * 1024 * 1024
+    // DOM fallback is strictly restricted to small KML files (<= 4 MB) to prevent OOM
+    private const val MAX_DOM_FALLBACK_BYTES = 4 * 1024 * 1024
+    // Hard safety cap on fallback LinearRing/Polygon-derived alignments to prevent 100k+ polygon OOM
+    private const val MAX_POLYGON_FALLBACK_ALIGNMENTS = 500
 
     private data class RawKmlStats(
         val placemarkCount: Int = 0,
@@ -104,12 +108,19 @@ object KmzParser {
      * with automatic fallback to stream-based [parse].
      */
     @Throws(RouteParseException::class)
-    fun parse(file: File, originalFileName: String = file.name): RouteData {
+    fun parse(
+        file: File,
+        originalFileName: String = file.name,
+        onProgress: ((stage: String, percent: Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): RouteData {
+        if (isCancelled()) throw kotlin.coroutines.cancellation.CancellationException("Route import cancelled")
         if (!file.exists() || file.length() == 0L) {
             throw RouteParseException("Selected route file is empty or does not exist: $originalFileName")
         }
 
-        logInfo("Starting KMZ/KML parse for file='${file.name}', originalName='$originalFileName', size=${file.length()} bytes")
+        val startMs = System.currentTimeMillis()
+        logInfo("Starting streaming KMZ/KML parse for file='${file.name}', originalName='$originalFileName', size=${file.length()} bytes")
 
         // Check for ZIP magic header: 0x50 0x4B (ASCII 'P' 'K')
         val isZipHeader = try {
@@ -125,31 +136,45 @@ object KmzParser {
         val isKmzByName = file.name.endsWith(".kmz", ignoreCase = true) ||
             originalFileName.endsWith(".kmz", ignoreCase = true)
 
-        if (isZipHeader || isKmzByName) {
-            try {
-                return parseKmzFile(file, originalFileName)
-            } catch (kmzErr: RouteParseException) {
-                if (!isZipHeader) {
-                    try {
-                        return parseKmlBytes(file.readBytes(), originalFileName, originalFileName)
-                    } catch (_: Exception) {
+        return try {
+            val result = if (isZipHeader || isKmzByName) {
+                try {
+                    parseKmzFileStreaming(file, originalFileName, onProgress, isCancelled)
+                } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                    throw ce
+                } catch (kmzErr: RouteParseException) {
+                    if (!isZipHeader) {
+                        try {
+                            parseKmlFileStreaming(file, originalFileName, originalFileName, onProgress, isCancelled)
+                        } catch (_: Exception) {
+                            throw kmzErr
+                        }
+                    } else {
                         throw kmzErr
                     }
-                }
-                throw kmzErr
-            } catch (kmzErr: Exception) {
-                if (!isZipHeader) {
-                    try {
-                        return parseKmlBytes(file.readBytes(), originalFileName, originalFileName)
-                    } catch (_: Exception) {
-                        throw RouteParseException("Invalid KMZ/KML file ($originalFileName): ${kmzErr.message}", kmzErr)
+                } catch (kmzErr: Exception) {
+                    if (!isZipHeader) {
+                        try {
+                            parseKmlFileStreaming(file, originalFileName, originalFileName, onProgress, isCancelled)
+                        } catch (_: Exception) {
+                            throw RouteParseException("Invalid KMZ/KML file ($originalFileName): ${kmzErr.message}", kmzErr)
+                        }
+                    } else {
+                        throw RouteParseException("Corrupted KMZ archive ($originalFileName): ${kmzErr.message}", kmzErr)
                     }
-                } else {
-                    throw RouteParseException("Corrupted KMZ archive ($originalFileName): ${kmzErr.message}", kmzErr)
                 }
+            } else {
+                parseKmlFileStreaming(file, originalFileName, originalFileName, onProgress, isCancelled)
             }
-        } else {
-            return parseKmlBytes(file.readBytes(), originalFileName, originalFileName)
+            logInfo("Completed streaming parse for '$originalFileName' in ${System.currentTimeMillis() - startMs} ms")
+            result
+        } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+            logInfo("Parsing cancelled for '$originalFileName' after ${System.currentTimeMillis() - startMs} ms")
+            throw ce
+        } catch (oom: OutOfMemoryError) {
+            System.gc()
+            logWarn("OutOfMemoryError while parsing '$originalFileName' (${file.length()} bytes)", oom)
+            throw RouteParseException("This file requires too much memory for direct import. Please convert it using the KMZ/KML Converter.", oom)
         }
     }
 
@@ -243,25 +268,30 @@ object KmzParser {
     }
 
     /**
-     * Parses KMZ using direct random-access [ZipFile].
+     * Parses KMZ using direct random-access [ZipFile] and TRUE STREAMING extraction (no full-file ByteArray buffering!).
      */
     @Throws(RouteParseException::class)
-    private fun parseKmzFile(file: File, originalFileName: String): RouteData {
+    private fun parseKmzFileStreaming(
+        file: File,
+        originalFileName: String,
+        onProgress: ((String, Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): RouteData {
         var zipFile: ZipFile? = null
         try {
             zipFile = ZipFile(file)
-            val entries = zipFile.entries()
-            if (!entries.hasMoreElements()) {
+            val entriesEnum = zipFile.entries()
+            if (!entriesEnum.hasMoreElements()) {
                 throw RouteParseException("The selected KMZ archive is empty: $originalFileName")
             }
 
-            val kmlEntries = mutableListOf<Pair<String, ByteArray>>()
-            var fallbackXmlEntry: Pair<String, ByteArray>? = null
-            var totalExtracted = 0
+            val safeEntryNames = mutableListOf<String>()
+            val entryByNormName = LinkedHashMap<String, ZipEntry>()
             var unsafeEntriesSkipped = 0
 
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
+            while (entriesEnum.hasMoreElements()) {
+                if (isCancelled()) throw kotlin.coroutines.cancellation.CancellationException("Route import cancelled")
+                val entry = entriesEnum.nextElement()
                 val rawEntryName = entry.name ?: continue
                 if (!isSafeZipEntryName(rawEntryName)) {
                     unsafeEntriesSkipped++
@@ -269,51 +299,165 @@ object KmzParser {
                     continue
                 }
                 if (entry.isDirectory) continue
-
                 val normName = rawEntryName.replace('\\', '/')
-                if (normName.endsWith(".kml", ignoreCase = true)) {
-                    val entryBytes = zipFile.getInputStream(entry).use { stream ->
-                        readBoundedBytes(stream, MAX_KML_ENTRY_BYTES, normName)
-                    }
-                    totalExtracted += entryBytes.size
-                    if (totalExtracted > MAX_TOTAL_ARCHIVE_BYTES) {
-                        throw RouteParseException("KMZ archive exceeds maximum safe uncompressed size: $originalFileName")
-                    }
-                    if (entryBytes.isNotEmpty()) {
-                        kmlEntries.add(normName to entryBytes)
-                    }
-                } else if (fallbackXmlEntry == null && normName.endsWith(".xml", ignoreCase = true)) {
-                    val entryBytes = zipFile.getInputStream(entry).use { stream ->
-                        readBoundedBytes(stream, MAX_KML_ENTRY_BYTES, normName)
-                    }
-                    val header = String(entryBytes.take(512).toByteArray(), Charsets.UTF_8).trimStart()
-                    if (header.contains("<kml", ignoreCase = true)) {
-                        fallbackXmlEntry = normName to entryBytes
+                safeEntryNames.add(normName)
+                entryByNormName[normName] = entry
+            }
+
+            val selectedName = findBestKmlEntryName(safeEntryNames)
+                ?: safeEntryNames.firstOrNull { norm ->
+                    if (!norm.endsWith(".xml", ignoreCase = true)) return@firstOrNull false
+                    val entry = entryByNormName[norm] ?: return@firstOrNull false
+                    zipFile.getInputStream(entry).use { s ->
+                        val probe = ByteArray(512)
+                        val r = s.read(probe)
+                        r > 0 && String(probe, 0, r, Charsets.UTF_8).contains("<kml", ignoreCase = true)
                     }
                 }
+
+            if (selectedName == null) {
+                if (unsafeEntriesSkipped > 0) {
+                    throw RouteParseException("Rejected KMZ archive containing unsafe path traversal entries: $originalFileName")
+                }
+                throw RouteParseException("No valid KML file (doc.kml or *.kml) found inside KMZ archive: $originalFileName")
             }
 
-            if (unsafeEntriesSkipped > 0 && kmlEntries.isEmpty() && fallbackXmlEntry == null) {
-                throw RouteParseException("Rejected KMZ archive containing unsafe path traversal entries: $originalFileName")
+            val targetEntry = entryByNormName[selectedName]!!
+            val expectedBytes = targetEntry.size
+            if (expectedBytes > MAX_KML_ENTRY_BYTES) {
+                throw RouteParseException(
+                    "Archive entry '$selectedName' exceeds maximum safe uncompressed size (${MAX_KML_ENTRY_BYTES / (1024 * 1024)} MB)"
+                )
             }
 
-            val selectedEntry = selectBestKmlEntry(kmlEntries) ?: fallbackXmlEntry
-                ?: throw RouteParseException("No valid KML file (doc.kml or *.kml) found inside KMZ archive: $originalFileName")
+            logInfo("Streaming KML entry '$selectedName' (declaredSize=$expectedBytes bytes) from KMZ '$originalFileName'")
+            onProgress?.invoke("Extracting & parsing alignment...", 50)
 
-            logInfo("Selected KML entry '${selectedEntry.first}' (${selectedEntry.second.size} bytes) from KMZ '$originalFileName'")
-            return parseKmlBytes(selectedEntry.second, originalFileName, selectedEntry.first)
+            // Pass 1 (tiny memory): extract embedded CTECS calibration block ONLY if present (~16 KB buffer)
+            val embeddedCalibrations = runCatching {
+                zipFile.getInputStream(targetEntry).use { s ->
+                    extractCalibrationBlockStreaming(s, isCancelled)
+                }
+            }.getOrDefault(emptyList())
+
+            // Pass 2 (streaming XmlPullParser directly over ZipEntry stream, zero 50MB ByteArray copy!)
+            return zipFile.getInputStream(targetEntry).use { kmlStream ->
+                parseKmlPullStreamDirect(
+                    rawStream = kmlStream,
+                    originalFileName = originalFileName,
+                    selectedKmlEntryName = selectedName,
+                    expectedBytes = expectedBytes,
+                    embeddedCalibrations = embeddedCalibrations,
+                    allowDomFallback = expectedBytes in 1..MAX_DOM_FALLBACK_BYTES,
+                    domFallbackStreamProvider = { zipFile.getInputStream(targetEntry) },
+                    onProgress = onProgress,
+                    isCancelled = isCancelled
+                )
+            }
+        } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+            throw ce
         } catch (e: RouteParseException) {
             throw e
         } catch (e: ZipException) {
-            // Try stream-based fallback in case Central Directory has minor non-standard padding
-            return parseKmzBytes(file.readBytes(), originalFileName)
+            // Stream fallback for slightly non-standard ZIP central directory (only for reasonably sized files)
+            if (file.length() <= 16L * 1024L * 1024L) {
+                return parseKmzBytes(file.readBytes(), originalFileName)
+            }
+            throw RouteParseException("Corrupted KMZ archive ($originalFileName): ${e.message}", e)
         } catch (e: Exception) {
-            return parseKmzBytes(file.readBytes(), originalFileName)
+            if (file.length() <= 16L * 1024L * 1024L) {
+                return parseKmzBytes(file.readBytes(), originalFileName)
+            }
+            throw RouteParseException("Failed to read KMZ archive ($originalFileName): ${e.message}", e)
         } finally {
             try {
                 zipFile?.close()
             } catch (_: Exception) {}
         }
+    }
+
+    @Throws(RouteParseException::class)
+    private fun parseKmlFileStreaming(
+        file: File,
+        originalFileName: String,
+        selectedKmlEntryName: String,
+        onProgress: ((String, Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): RouteData {
+        val fileLen = file.length()
+        if (fileLen > MAX_KML_ENTRY_BYTES) {
+            throw RouteParseException("KML file exceeds maximum safe size (${MAX_KML_ENTRY_BYTES / (1024 * 1024)} MB)")
+        }
+        onProgress?.invoke("Parsing KML alignment...", 50)
+        val embeddedCalibrations = runCatching {
+            file.inputStream().use { extractCalibrationBlockStreaming(it, isCancelled) }
+        }.getOrDefault(emptyList())
+
+        return file.inputStream().use { fis ->
+            parseKmlPullStreamDirect(
+                rawStream = fis,
+                originalFileName = originalFileName,
+                selectedKmlEntryName = selectedKmlEntryName,
+                expectedBytes = fileLen,
+                embeddedCalibrations = embeddedCalibrations,
+                allowDomFallback = fileLen in 1..MAX_DOM_FALLBACK_BYTES,
+                domFallbackStreamProvider = { file.inputStream() },
+                onProgress = onProgress,
+                isCancelled = isCancelled
+            )
+        }
+    }
+
+    /**
+     * Scans a KML [InputStream] in 16 KB chunks to locate and extract ONLY the tiny CTECS calibration
+     * `<Folder id="ctecs_smart_calibrations_folder">...</Folder>` block without ever loading the full
+     * KML document as a UTF-16 String. Uses < 64 KB RAM even on 50 MB KML files!
+     */
+    private fun extractCalibrationBlockStreaming(
+        stream: InputStream,
+        isCancelled: () -> Boolean = { false }
+    ): List<KmzManualCalibration> {
+        val needle = KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID
+        val endNeedle = "</Folder>"
+        val buf = ByteArray(16 * 1024)
+        var tailCarry = ""
+        var capturing = false
+        val captured = StringBuilder()
+        var totalRead = 0L
+
+        while (true) {
+            if (isCancelled()) return emptyList()
+            val n = stream.read(buf)
+            if (n <= 0) break
+            totalRead += n
+            if (totalRead > MAX_KML_ENTRY_BYTES) return emptyList()
+            val chunk = String(buf, 0, n, Charsets.UTF_8)
+            if (!capturing) {
+                val window = tailCarry + chunk
+                val idx = window.indexOf(needle, ignoreCase = true)
+                if (idx >= 0) {
+                    val folderStart = window.lastIndexOf("<Folder", idx, ignoreCase = true).coerceAtLeast(0)
+                    capturing = true
+                    captured.append(window.substring(folderStart))
+                    val endIdx = captured.indexOf(endNeedle, ignoreCase = true)
+                    if (endIdx >= 0) {
+                        val snippet = captured.substring(0, endIdx + endNeedle.length)
+                        return KmlKmzCalibrationCodec.extractEmbeddedCalibrationsFromKmlXml(snippet)
+                    }
+                } else {
+                    tailCarry = if (window.length > 256) window.takeLast(256) else window
+                }
+            } else {
+                captured.append(chunk)
+                val endIdx = captured.indexOf(endNeedle, ignoreCase = true)
+                if (endIdx >= 0) {
+                    val snippet = captured.substring(0, endIdx + endNeedle.length)
+                    return KmlKmzCalibrationCodec.extractEmbeddedCalibrationsFromKmlXml(snippet)
+                }
+                if (captured.length > 512 * 1024) return emptyList() // Safety cap on calibration block
+            }
+        }
+        return emptyList()
     }
 
     @Throws(RouteParseException::class)
@@ -487,19 +631,90 @@ object KmzParser {
         }
 
         val embeddedCalibrations = runCatching {
-            KmlKmzCalibrationCodec.extractEmbeddedCalibrationsFromKmlXml(
-                String(cleanBytes, Charsets.UTF_8)
-            )
+            extractCalibrationBlockStreaming(ByteArrayInputStream(cleanBytes))
         }.getOrDefault(emptyList())
+
+        return parseKmlPullStreamDirect(
+            rawStream = ByteArrayInputStream(cleanBytes),
+            originalFileName = originalFileName,
+            selectedKmlEntryName = selectedKmlEntryName,
+            expectedBytes = cleanBytes.size.toLong(),
+            embeddedCalibrations = embeddedCalibrations,
+            allowDomFallback = cleanBytes.size <= MAX_DOM_FALLBACK_BYTES,
+            domFallbackStreamProvider = { ByteArrayInputStream(cleanBytes) }
+        )
+    }
+
+    /**
+     * Core streaming XmlPullParser engine. Consumes [rawStream] directly without creating full-file
+     * ByteArray or UTF-16 String copies, enforces BOM/leading-whitespace stripping on the initial
+     * buffer, guards DOM fallback to <= 4 MB files, and supports cooperative cancellation & progress.
+     */
+    @Throws(RouteParseException::class)
+    private fun parseKmlPullStreamDirect(
+        rawStream: InputStream,
+        originalFileName: String,
+        selectedKmlEntryName: String,
+        expectedBytes: Long = -1L,
+        embeddedCalibrations: List<KmzManualCalibration> = emptyList(),
+        allowDomFallback: Boolean = false,
+        domFallbackStreamProvider: (() -> InputStream)? = null,
+        onProgress: ((String, Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): RouteData {
+        // Peek first 2 KB to strip UTF-8 BOM, leading whitespace, and reject HTML pages before XmlPullParser
+        val buffered = java.io.BufferedInputStream(rawStream, 32 * 1024)
+        buffered.mark(2048)
+        val probeBuf = ByteArray(2048)
+        val probeRead = try { buffered.read(probeBuf) } catch (e: Exception) {
+            throw RouteParseException("Cannot read KML stream ($originalFileName): ${e.message}", e)
+        }
+        if (probeRead <= 0) {
+            throw RouteParseException("KML stream is empty: $originalFileName")
+        }
+        var skipPrefix = 0
+        if (probeRead >= 3 &&
+            probeBuf[0] == 0xEF.toByte() &&
+            probeBuf[1] == 0xBB.toByte() &&
+            probeBuf[2] == 0xBF.toByte()
+        ) {
+            skipPrefix = 3
+        }
+        while (skipPrefix < probeRead) {
+            val ch = probeBuf[skipPrefix].toInt() and 0xFF
+            if (ch == ' '.code || ch == '\t'.code || ch == '\r'.code || ch == '\n'.code) {
+                skipPrefix++
+            } else break
+        }
+        val headerProbe = String(probeBuf, skipPrefix, (probeRead - skipPrefix).coerceAtLeast(0), Charsets.UTF_8)
+            .lowercase(Locale.ROOT)
+        if (headerProbe.startsWith("<!doctype html") ||
+            headerProbe.startsWith("<html") ||
+            headerProbe.startsWith("<head") ||
+            headerProbe.startsWith("<body")
+        ) {
+            throw RouteParseException(
+                "Received an HTML webpage instead of valid KML/XML data ($originalFileName)."
+            )
+        }
+        buffered.reset()
+        if (skipPrefix > 0) {
+            var remaining = skipPrefix.toLong()
+            while (remaining > 0) {
+                val skipped = buffered.skip(remaining)
+                if (skipped <= 0) break
+                remaining -= skipped
+            }
+        }
 
         val parser = try {
             val factory = XmlPullParserFactory.newInstance()
             factory.isNamespaceAware = false
             val p = factory.newPullParser()
             try {
-                p.setInput(ByteArrayInputStream(cleanBytes), null)
+                p.setInput(buffered, null)
             } catch (e: Throwable) {
-                p.setInput(ByteArrayInputStream(cleanBytes), "UTF-8")
+                p.setInput(buffered, "UTF-8")
             }
             p
         } catch (e: Throwable) {
@@ -507,12 +722,12 @@ object KmzParser {
         }
 
         if (parser == null) {
-            return parseKmlWithDom(
-                inputStream = ByteArrayInputStream(cleanBytes),
-                originalFileName = originalFileName,
-                selectedKmlEntryName = selectedKmlEntryName,
-                embeddedCalibrations = embeddedCalibrations
-            )
+            if (allowDomFallback && domFallbackStreamProvider != null) {
+                return domFallbackStreamProvider().use { domIn ->
+                    parseKmlWithDom(domIn, originalFileName, selectedKmlEntryName, embeddedCalibrations)
+                }
+            }
+            throw RouteParseException("XML parser unavailable for large file '$originalFileName'.")
         }
 
         try {
@@ -532,8 +747,12 @@ object KmzParser {
             var rawLineStringCount = 0
             var multiGeometryCount = 0
             var alignmentCounter = 1
+            var polygonAlignmentsAdded = 0
 
             while (eventType != XmlPullParser.END_DOCUMENT) {
+                if ((placemarkCount and 0x7F) == 0 && isCancelled()) {
+                    throw kotlin.coroutines.cancellation.CancellationException("Route import cancelled")
+                }
                 when (eventType) {
                     XmlPullParser.START_TAG -> {
                         val tagLower = parser.name.lowercase(Locale.ROOT).substringAfterLast(':')
@@ -576,15 +795,24 @@ object KmzParser {
                                 sawKmlOrContainerTag = true
                                 pendingContainerTag = null
                                 placemarkCount++
+                                if (onProgress != null && placemarkCount % 400 == 0) {
+                                    val approxPct = (55 + (placemarkCount / 200).coerceAtMost(35)).coerceIn(55, 90)
+                                    onProgress.invoke("Processing alignment ($placemarkCount features)...", approxPct)
+                                }
                                 val activeFolder = folderStack.lastOrNull { it.isNotBlank() }.orEmpty()
+                                val beforeAlignSize = alignments.size
                                 val pmStats = parsePlacemark(
                                     parser = parser,
                                     currentFolder = activeFolder,
                                     markers = markers,
                                     alignments = alignments,
                                     unclassifiedPoints = unclassifiedPoints,
-                                    alignmentIndex = alignmentCounter++
+                                    alignmentIndex = alignmentCounter++,
+                                    allowPolygonRings = polygonAlignmentsAdded < MAX_POLYGON_FALLBACK_ALIGNMENTS
                                 )
+                                if (alignments.size > beforeAlignSize && pmStats.second == 0) {
+                                    polygonAlignmentsAdded += (alignments.size - beforeAlignSize)
+                                }
                                 rawPointCount += pmStats.first
                                 rawLineStringCount += pmStats.second
                                 multiGeometryCount += pmStats.third
@@ -644,10 +872,15 @@ object KmzParser {
                 eventType = parser.next()
             }
 
+            if (isCancelled()) {
+                throw kotlin.coroutines.cancellation.CancellationException("Route import cancelled")
+            }
+
             if (!sawKmlOrContainerTag) {
                 throw RouteParseException("Invalid KML document: root <kml> element not found in $originalFileName")
             }
 
+            onProgress?.invoke("Finalizing route geometry...", 92)
             val stats = RawKmlStats(
                 placemarkCount = placemarkCount,
                 pointCount = rawPointCount,
@@ -665,35 +898,36 @@ object KmzParser {
                 rawStats = stats,
                 embeddedCalibrations = embeddedCalibrations
             )
+        } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+            throw ce
         } catch (e: RouteParseException) {
             throw e
         } catch (e: XmlPullParserException) {
-            // Try DOM fallback before reporting invalid XML syntax
-            try {
-                return parseKmlWithDom(
-                    inputStream = ByteArrayInputStream(cleanBytes),
-                    originalFileName = originalFileName,
-                    selectedKmlEntryName = selectedKmlEntryName,
-                    embeddedCalibrations = embeddedCalibrations
-                )
-            } catch (domRe: RouteParseException) {
-                throw domRe
-            } catch (_: Exception) {
-                throw RouteParseException("Invalid XML syntax in $originalFileName: ${e.message}", e)
+            if (allowDomFallback && domFallbackStreamProvider != null) {
+                try {
+                    return domFallbackStreamProvider().use { domIn ->
+                        parseKmlWithDom(domIn, originalFileName, selectedKmlEntryName, embeddedCalibrations)
+                    }
+                } catch (domRe: RouteParseException) {
+                    throw domRe
+                } catch (_: Exception) {
+                    throw RouteParseException("Invalid XML syntax in $originalFileName: ${e.message}", e)
+                }
             }
+            throw RouteParseException("Invalid XML syntax in $originalFileName: ${e.message}", e)
         } catch (e: Exception) {
-            try {
-                return parseKmlWithDom(
-                    inputStream = ByteArrayInputStream(cleanBytes),
-                    originalFileName = originalFileName,
-                    selectedKmlEntryName = selectedKmlEntryName,
-                    embeddedCalibrations = embeddedCalibrations
-                )
-            } catch (domRe: RouteParseException) {
-                throw domRe
-            } catch (domErr: Exception) {
-                throw RouteParseException("Invalid KML/XML format in $originalFileName: ${e.message}", e)
+            if (allowDomFallback && domFallbackStreamProvider != null) {
+                try {
+                    return domFallbackStreamProvider().use { domIn ->
+                        parseKmlWithDom(domIn, originalFileName, selectedKmlEntryName, embeddedCalibrations)
+                    }
+                } catch (domRe: RouteParseException) {
+                    throw domRe
+                } catch (_: Exception) {
+                    throw RouteParseException("Invalid KML/XML format in $originalFileName: ${e.message}", e)
+                }
             }
+            throw RouteParseException("Invalid KML/XML format in $originalFileName: ${e.message}", e)
         }
     }
 
@@ -1337,7 +1571,8 @@ object KmzParser {
         markers: MutableList<RouteMarker>,
         alignments: MutableList<RouteAlignment>,
         unclassifiedPoints: MutableList<Pair<String, GeoPoint>>,
-        alignmentIndex: Int
+        alignmentIndex: Int,
+        allowPolygonRings: Boolean = true
     ): Triple<Int, Int, Int> {
         var name: String? = null
         var description: String? = null
@@ -1348,6 +1583,7 @@ object KmzParser {
         var pointCount = 0
         var lineStringCount = 0
         var multiGeometryCount = 0
+        var inPolygonDepth = 0
 
         var depth = 1
         while (depth > 0) {
@@ -1372,10 +1608,20 @@ object KmzParser {
                             if (pt != null) points.add(pt)
                             depth-- // consumed in helper
                         }
-                        "linestring", "linearring" -> {
+                        "linestring" -> {
                             lineStringCount++
                             val coords = parseLineStringTag(parser)
                             if (coords.isNotEmpty()) lineStrings.add(coords)
+                            depth-- // consumed in helper
+                        }
+                        "linearring" -> {
+                            if (inPolygonDepth == 0 || allowPolygonRings) {
+                                if (inPolygonDepth == 0) lineStringCount++
+                                val coords = parseLineStringTag(parser)
+                                if (coords.isNotEmpty()) lineStrings.add(coords)
+                            } else {
+                                skipCurrentElement(parser)
+                            }
                             depth-- // consumed in helper
                         }
                         "track" -> {
@@ -1388,7 +1634,10 @@ object KmzParser {
                             multiGeometryCount++
                             // Container tag, continue parsing child Point / LineString / LinearRing tags
                         }
-                        "polygon", "outerboundaryis" -> {
+                        "polygon" -> {
+                            inPolygonDepth++
+                        }
+                        "outerboundaryis" -> {
                             // Container tag
                         }
                         "extendeddata" -> {
@@ -1398,6 +1647,10 @@ object KmzParser {
                     }
                 }
                 XmlPullParser.END_TAG -> {
+                    val endTag = parser.name?.lowercase(Locale.ROOT)?.substringAfterLast(':')
+                    if (endTag == "polygon" && inPolygonDepth > 0) {
+                        inPolygonDepth--
+                    }
                     depth--
                 }
                 XmlPullParser.END_DOCUMENT -> {
@@ -1445,6 +1698,17 @@ object KmzParser {
         }
 
         return Triple(pointCount, lineStringCount, multiGeometryCount)
+    }
+
+    private fun skipCurrentElement(parser: XmlPullParser) {
+        var depth = 1
+        while (depth > 0) {
+            when (parser.next()) {
+                XmlPullParser.START_TAG -> depth++
+                XmlPullParser.END_TAG -> depth--
+                XmlPullParser.END_DOCUMENT -> break
+            }
+        }
     }
 
     private fun parsePointTag(parser: XmlPullParser): GeoPoint? {

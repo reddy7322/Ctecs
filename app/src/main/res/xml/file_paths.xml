@@ -9,4 +9,5 @@
     <files-path name="survey_exports" path="survey_exports" />
     <files-path name="backups" path="backups" />
     <files-path name="scanned_documents" path="scanned_documents" />
+    <files-path name="global_chainage_converter" path="global_chainage_converter" />
 </paths>

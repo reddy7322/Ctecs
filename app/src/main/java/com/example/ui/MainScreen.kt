@@ -480,12 +480,169 @@ fun MainScreen(
         )
     }
 
+    // Active KML/KMZ Import Progress Dialog with instant Cancel
+    val routeImportProgress by viewModel.routeImportProgress.collectAsStateWithLifecycle()
+    routeImportProgress?.let { progress ->
+        RouteImportProgressDialog(
+            progress = progress,
+            onCancel = { viewModel.cancelActiveRouteImport() }
+        )
+    }
+
+    // Compact Unsupported Heavy/Complex KML/KMZ Notification & Converter Redirect Dialog
+    val unsupportedImportPrompt by viewModel.unsupportedImportPrompt.collectAsStateWithLifecycle()
+    unsupportedImportPrompt?.let { prompt ->
+        UnsupportedKmlFileDialog(
+            fileName = prompt.fileName,
+            onConvertFile = { viewModel.acceptConvertUnsupportedFile() },
+            onCancel = { viewModel.dismissUnsupportedImportPrompt() }
+        )
+    }
+
     // Minimalist Transparent CTECS Startup Loader (appears only once during app startup)
     val startupLoaderState by viewModel.startupLoaderState.collectAsStateWithLifecycle()
 
     com.example.ui.loader.CtecsStartupLoader(
         state = startupLoaderState,
         onRetry = { viewModel.retryStartupInitialization() }
+    )
+}
+
+@Composable
+internal fun RouteImportProgressDialog(
+    progress: RouteImportProgress,
+    onCancel: () -> Unit
+) {
+    val c = com.example.ui.theme.CtecsTheme.colors
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = {},
+        containerColor = c.surface,
+        titleContentColor = c.textPrimary,
+        textContentColor = c.textSecondary,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.testTag("route_import_progress_dialog"),
+        title = {
+            Text(
+                text = "Importing KMZ / KML",
+                color = c.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = progress.fileName,
+                    color = c.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${progress.stage} (${progress.percent}%)",
+                    color = c.textMuted,
+                    fontSize = 12.sp
+                )
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { (progress.percent / 100f).coerceIn(0.05f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = c.accent,
+                    trackColor = c.secondarySurface
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("route_import_cancel_button")
+            ) {
+                Text(
+                    text = "Cancel",
+                    color = c.error,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+internal fun UnsupportedKmlFileDialog(
+    fileName: String,
+    onConvertFile: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val c = com.example.ui.theme.CtecsTheme.colors
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = c.surface,
+        titleContentColor = c.textPrimary,
+        textContentColor = c.textSecondary,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.testTag("unsupported_kml_dialog"),
+        title = {
+            Text(
+                text = "KMZ / KML File Not Supported",
+                color = c.textPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (fileName.isNotBlank()) {
+                    Text(
+                        text = fileName,
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "This file is too large or complex to process here. Please convert it using the KMZ/KML Converter.",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.Button(
+                onClick = onConvertFile,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = c.accent,
+                    contentColor = c.onAccent
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("unsupported_kml_convert_button")
+            ) {
+                Text(
+                    text = "Convert File",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("unsupported_kml_cancel_button")
+            ) {
+                Text(
+                    text = "Cancel",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
     )
 }
 

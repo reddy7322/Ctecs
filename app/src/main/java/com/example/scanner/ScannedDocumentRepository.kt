@@ -17,6 +17,9 @@ import java.util.UUID
  * Local persistent storage & sharing repository for CTECS Smart Document & Book Scanner.
  * Completely independent of the highway camera photo/video store so scanning never affects
  * normal camera captures or gallery records.
+ *
+ * Always preserves untouched original raw scans (`raw_<id>.jpg`) for Before/After preview
+ * and full recovery even after multiple crop, rotation, filter, or dewarp edits.
  */
 class ScannedDocumentRepository(private val context: Context) {
 
@@ -61,7 +64,7 @@ class ScannedDocumentRepository(private val context: Context) {
         tmp.renameTo(indexFile)
     }
 
-    fun saveBitmapToDocDir(documentId: String, fileName: String, bitmap: Bitmap, quality: Int = 92): File {
+    fun saveBitmapToDocDir(documentId: String, fileName: String, bitmap: Bitmap, quality: Int = 94): File {
         val docDir = File(rootDir, documentId).apply { mkdirs() }
         val outFile = File(docDir, fileName)
         FileOutputStream(outFile).use { fos ->
@@ -72,8 +75,9 @@ class ScannedDocumentRepository(private val context: Context) {
     }
 
     /**
-     * Creates a [ScannedPage] from a freshly captured or imported [rawBitmap], running automatic
-     * perspective correction, optional curved-book flattening, filter enhancement, and OCR.
+     * Creates a [ScannedPage] from a freshly captured or imported [rawBitmap], preserving the
+     * high-resolution untouched original scan and running perspective correction, optional
+     * curved-book flattening, filter enhancement, quality assessment, and multi-language OCR.
      */
     fun createProcessedPage(
         documentId: String,
@@ -83,10 +87,17 @@ class ScannedDocumentRepository(private val context: Context) {
         rotationDegrees: Int = 0,
         bookDewarpEnabled: Boolean = false,
         isLeftBookPage: Boolean = true,
-        runOcr: Boolean = true
+        runOcr: Boolean = true,
+        ocrLanguage: OcrLanguage = OcrLanguage.AUTO_LATIN,
+        autoDetectOrientation: Boolean = false,
+        qualityOverride: ScanQualityMetrics? = null
     ): ScannedPage {
         val pageId = UUID.randomUUID().toString()
-        val rawFile = saveBitmapToDocDir(documentId, "raw_$pageId.jpg", rawBitmap, quality = 94)
+        // Always save high-quality untouched original scan for Before/After comparison & recovery
+        val rawFile = saveBitmapToDocDir(documentId, "raw_$pageId.jpg", rawBitmap, quality = 96)
+
+        val qualityMetrics = qualityOverride ?: DocumentImageProcessor.assessBitmapQuality(rawBitmap, cropQuad)
+
         val processedBitmap = DocumentImageProcessor.processPage(
             source = rawBitmap,
             cropQuad = cropQuad,
@@ -95,11 +106,15 @@ class ScannedDocumentRepository(private val context: Context) {
             bookDewarpEnabled = bookDewarpEnabled,
             isLeftBookPage = isLeftBookPage
         )
-        val procFile = saveBitmapToDocDir(documentId, "proc_$pageId.jpg", processedBitmap, quality = 90)
+        val procFile = saveBitmapToDocDir(documentId, "proc_$pageId.jpg", processedBitmap, quality = 93)
         val ocrResult = if (runOcr) {
-            DocumentOcrEngine.extractText(processedBitmap)
+            DocumentOcrEngine.extractText(
+                bitmap = processedBitmap,
+                language = ocrLanguage,
+                autoDetectOrientation = autoDetectOrientation
+            )
         } else {
-            DocumentOcrEngine.OcrPageResult("", emptyList())
+            DocumentOcrEngine.OcrPageResult("", emptyList(), 0f, 0, ocrLanguage)
         }
         if (processedBitmap !== rawBitmap) {
             processedBitmap.recycle()
@@ -114,12 +129,18 @@ class ScannedDocumentRepository(private val context: Context) {
             bookDewarpEnabled = bookDewarpEnabled,
             isLeftBookPage = isLeftBookPage,
             ocrText = ocrResult.fullText,
-            ocrBlocks = ocrResult.blocks
+            ocrBlocks = ocrResult.blocks,
+            qualityMetrics = qualityMetrics,
+            ocrLanguage = ocrLanguage,
+            ocrConfidence = ocrResult.confidence,
+            ocrOrientationDegrees = ocrResult.detectedOrientationDegrees,
+            ocrManuallyEdited = false
         )
     }
 
     /**
-     * Re-processes an existing [page] after crop, rotation, filter, or curved-book dewarp changes.
+     * Re-processes an existing [page] from its preserved untouched original scan after crop,
+     * rotation, filter, curved-book dewarp, or OCR language changes.
      */
     fun reprocessPage(
         documentId: String,
@@ -128,7 +149,9 @@ class ScannedDocumentRepository(private val context: Context) {
         rotationDegrees: Int = page.rotationDegrees,
         filterMode: ScanFilterMode = page.filterMode,
         bookDewarpEnabled: Boolean = page.bookDewarpEnabled,
-        reRunOcr: Boolean = false
+        reRunOcr: Boolean = false,
+        ocrLanguage: OcrLanguage = page.ocrLanguage,
+        autoDetectOrientation: Boolean = false
     ): ScannedPage {
         val rawFile = File(page.rawImagePath)
         val rawBitmap = if (rawFile.exists()) BitmapFactory.decodeFile(rawFile.absolutePath) else null
@@ -137,7 +160,8 @@ class ScannedDocumentRepository(private val context: Context) {
                 cropQuad = cropQuad,
                 rotationDegrees = rotationDegrees,
                 filterMode = filterMode,
-                bookDewarpEnabled = bookDewarpEnabled
+                bookDewarpEnabled = bookDewarpEnabled,
+                ocrLanguage = ocrLanguage
             )
         }
         val processedBitmap = DocumentImageProcessor.processPage(
@@ -148,13 +172,20 @@ class ScannedDocumentRepository(private val context: Context) {
             bookDewarpEnabled = bookDewarpEnabled,
             isLeftBookPage = page.isLeftBookPage
         )
+        val updatedQuality = DocumentImageProcessor.assessBitmapQuality(rawBitmap, cropQuad)
         val outName = "proc_${page.id}_${System.currentTimeMillis()}.jpg"
-        val outFile = saveBitmapToDocDir(documentId, outName, processedBitmap, quality = 90)
+        val outFile = saveBitmapToDocDir(documentId, outName, processedBitmap, quality = 93)
         val oldProc = File(page.processedImagePath)
         if (oldProc.exists() && oldProc.absolutePath != outFile.absolutePath && oldProc.absolutePath != rawFile.absolutePath) {
             oldProc.delete()
         }
-        val ocr = if (reRunOcr) DocumentOcrEngine.extractText(processedBitmap) else null
+        val ocr = if (reRunOcr) {
+            DocumentOcrEngine.extractText(
+                bitmap = processedBitmap,
+                language = ocrLanguage,
+                autoDetectOrientation = autoDetectOrientation
+            )
+        } else null
         if (processedBitmap !== rawBitmap) processedBitmap.recycle()
         rawBitmap.recycle()
 
@@ -164,8 +195,29 @@ class ScannedDocumentRepository(private val context: Context) {
             rotationDegrees = ((rotationDegrees % 360) + 360) % 360,
             filterMode = filterMode,
             bookDewarpEnabled = bookDewarpEnabled,
+            qualityMetrics = updatedQuality,
+            ocrLanguage = ocrLanguage,
             ocrText = ocr?.fullText ?: page.ocrText,
-            ocrBlocks = ocr?.blocks ?: page.ocrBlocks
+            ocrBlocks = ocr?.blocks ?: page.ocrBlocks,
+            ocrConfidence = ocr?.confidence ?: page.ocrConfidence,
+            ocrOrientationDegrees = ocr?.detectedOrientationDegrees ?: page.ocrOrientationDegrees,
+            ocrManuallyEdited = if (ocr != null) false else page.ocrManuallyEdited
+        )
+    }
+
+    /**
+     * Recovers the untouched original scan for [page] (full frame, original colors, 0° rotation,
+     * no curved dewarp) without ever losing the raw archive file.
+     */
+    fun restoreOriginalPage(documentId: String, page: ScannedPage): ScannedPage {
+        return reprocessPage(
+            documentId = documentId,
+            page = page,
+            cropQuad = DocumentQuad.FULL_FRAME,
+            rotationDegrees = 0,
+            filterMode = ScanFilterMode.ORIGINAL,
+            bookDewarpEnabled = false,
+            reRunOcr = false
         )
     }
 

@@ -208,12 +208,19 @@ class RouteRepository(
         uri: Uri,
         displayName: String,
         activateImmediately: Boolean = true,
-        forceNewId: Boolean = false
+        forceNewId: Boolean = false,
+        onProgress: ((stage: String, percent: Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
     ): Result<RouteData> = withContext(Dispatchers.IO) {
         importMutex.withLock {
             var tempFile: File? = null
+            val importStartMs = System.currentTimeMillis()
             try {
+                if (isCancelled()) {
+                    throw kotlin.coroutines.cancellation.CancellationException("Import cancelled by user")
+                }
                 logInfo("Starting KMZ/KML import from URI='$uri', displayName='$displayName'")
+                onProgress?.invoke("Reading file...", 5)
 
                 // Take persistable read permission if supported by document provider
                 if (uri.scheme == "content") {
@@ -274,10 +281,23 @@ class RouteRepository(
 
                     inputStream.use { input ->
                         FileOutputStream(tempFile).use { output ->
-                            input.copyTo(output)
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                if (isCancelled()) {
+                                    throw kotlin.coroutines.cancellation.CancellationException("Import cancelled while reading file")
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
                         }
                         copied = true
                     }
+                }
+
+                if (isCancelled()) {
+                    throw kotlin.coroutines.cancellation.CancellationException("Import cancelled by user")
                 }
 
                 if (!copied || !tempFile.exists() || tempFile.length() == 0L) {
@@ -287,10 +307,79 @@ class RouteRepository(
                     )
                 }
 
-                logInfo("Stream copied to staging file (${tempFile.length()} bytes). Validating & parsing '$resolvedName'...")
+                logInfo("Stream copied to staging file (${tempFile.length()} bytes). Running pre-flight validation on '$resolvedName'...")
+                onProgress?.invoke("Validating KML/KMZ compatibility...", 15)
 
-                // Parse and validate BEFORE modifying any existing active alignment or database state
-                val parsedRoute = KmzParser.parse(tempFile, resolvedName)
+                // Stage 1: Lightweight streaming pre-flight validation BEFORE running existing importer
+                val validationReport = com.example.parser.KmlKmzPreflightValidator.validateFile(
+                    file = tempFile,
+                    originalFileName = resolvedName,
+                    onProgress = { stage, pct ->
+                        onProgress?.invoke(stage, pct.coerceIn(15, 48))
+                    },
+                    isCancelled = isCancelled
+                )
+
+                when (validationReport.compatibility) {
+                    com.example.parser.KmlImportCompatibility.INVALID_OR_CORRUPTED -> {
+                        tempFile.delete()
+                        logError("Pre-flight rejected invalid/corrupted file '$resolvedName': ${validationReport.internalReason}")
+                        return@withLock Result.failure(
+                            com.example.parser.RouteParseException(validationReport.userMessage)
+                        )
+                    }
+                    com.example.parser.KmlImportCompatibility.UNSUPPORTED_REDIRECT_CONVERTER -> {
+                        // Preserve exact copy for instant zero-reupload handoff to Global Chainage Converter
+                        val handoffFile = moveTempToPendingConverterHandoff(tempFile, sanitizedName)
+                        tempFile = null // Ownership transferred to handoffFile
+                        logInfo("Pre-flight redirected unsupported file '$resolvedName' to KMZ/KML Converter (${validationReport.internalReason})")
+                        return@withLock Result.failure(
+                            com.example.parser.UnsupportedKmlRouteException(
+                                report = validationReport,
+                                stagedFile = handoffFile,
+                                originalFileName = resolvedName
+                            )
+                        )
+                    }
+                    com.example.parser.KmlImportCompatibility.SUPPORTED_WITH_CAUTION -> {
+                        onProgress?.invoke("Heavy alignment detected — parsing safely...", 50)
+                    }
+                    com.example.parser.KmlImportCompatibility.SUPPORTED -> {
+                        onProgress?.invoke("Parsing alignment...", 50)
+                    }
+                }
+
+                // Stage 2: Streaming parse BEFORE modifying any existing active alignment or database state
+                val parsedRoute = try {
+                    KmzParser.parse(
+                        file = tempFile,
+                        originalFileName = resolvedName,
+                        onProgress = { stage, pct ->
+                            onProgress?.invoke(stage, pct.coerceIn(50, 95))
+                        },
+                        isCancelled = isCancelled
+                    )
+                } catch (oom: OutOfMemoryError) {
+                    System.gc()
+                    logError("OOM caught safely during streaming parse of '$resolvedName' — redirecting to converter", oom)
+                    val handoffFile = moveTempToPendingConverterHandoff(tempFile, sanitizedName)
+                    tempFile = null
+                    return@withLock Result.failure(
+                        com.example.parser.UnsupportedKmlRouteException(
+                            report = validationReport.copy(
+                                compatibility = com.example.parser.KmlImportCompatibility.UNSUPPORTED_REDIRECT_CONVERTER,
+                                internalReason = "Runtime memory limit reached during parse"
+                            ),
+                            stagedFile = handoffFile,
+                            originalFileName = resolvedName
+                        )
+                    )
+                }
+
+                if (isCancelled()) {
+                    throw kotlin.coroutines.cancellation.CancellationException("Import cancelled by user")
+                }
+                onProgress?.invoke("Saving alignment...", 96)
 
                 val cleanResolvedBase = resolvedName.substringBeforeLast(".")
                 val finalDisplayName = if (parsedRoute.name.isNotBlank() &&
@@ -364,18 +453,51 @@ class RouteRepository(
                 }
 
                 logInfo(
-                    "Successfully imported & activated '${finalRoute.fileName}' " +
+                    "Successfully imported & activated '${finalRoute.fileName}' in ${System.currentTimeMillis() - importStartMs} ms " +
                         "(id=${finalRoute.id}, markers=${finalRoute.markers.size}, " +
                         "range=${finalRoute.startChainage?.format()}..${finalRoute.endChainage?.format()})"
                 )
+                onProgress?.invoke("Import complete", 100)
 
                 Result.success(finalRoute)
+            } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                try {
+                    tempFile?.delete()
+                } catch (_: Exception) {}
+                logInfo("KMZ/KML import cancelled by user after ${System.currentTimeMillis() - importStartMs} ms; temporary files cleaned up.")
+                throw ce
             } catch (e: Exception) {
                 try {
                     tempFile?.delete()
                 } catch (_: Exception) {}
                 logError("KMZ/KML import failed: ${e.message}", e)
                 Result.failure(e)
+            }
+        }
+    }
+
+    private fun moveTempToPendingConverterHandoff(tempFile: File, sanitizedName: String): File {
+        val handoffDir = File(context.filesDir, "global_chainage_converter/pending_handoff").apply { mkdirs() }
+        // Clean stale handoff files older than 2 hours
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 2L * 60L * 60L * 1000L
+            handoffDir.listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) f.delete()
+            }
+        }
+        val dest = File(handoffDir, "handoff_${System.currentTimeMillis()}_$sanitizedName")
+        if (!tempFile.renameTo(dest)) {
+            tempFile.copyTo(dest, overwrite = true)
+            tempFile.delete()
+        }
+        return dest
+    }
+
+    fun cleanupPendingHandoffFile(file: File?) {
+        if (file == null) return
+        runCatching {
+            if (file.absolutePath.contains("pending_handoff") && file.exists()) {
+                file.delete()
             }
         }
     }

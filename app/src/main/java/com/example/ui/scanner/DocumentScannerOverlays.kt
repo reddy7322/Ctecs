@@ -1,24 +1,40 @@
 package com.example.ui.scanner
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -30,22 +46,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -53,25 +76,38 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.scanner.DocumentEdgeDetectionResult
 import com.example.scanner.DocumentQuad
 import com.example.scanner.NormalizedPoint
+import com.example.scanner.OcrLanguage
+import com.example.scanner.ScanAlignmentGuidance
 import com.example.scanner.ScanMode
+import com.example.scanner.ScanQualityGrade
+import com.example.scanner.ScanQualityMetrics
 import com.example.ui.theme.CtecsTheme
+import java.util.Locale
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Live Google-Drive-Scan-style translucent quadrilateral edge overlay on the scanner viewfinder.
- * Displays detected document corners, stability lock color, and a subtle vertical spine guide in Book mode.
+ * Color-codes alignment & focus quality (Emerald = Ready/Locked, Amber = Adjustment Needed,
+ * Blue = Searching) and renders a subtle center spine guide in Book mode.
  */
 @Composable
 internal fun LiveDocumentEdgeOverlay(
     detection: DocumentEdgeDetectionResult,
     mode: ScanMode,
     stabilityProgress: Float,
+    guidance: ScanAlignmentGuidance = detection.guidance,
     modifier: Modifier = Modifier
 ) {
     val accentBlue = Color(0xFF3B82F6)
     val lockedEmerald = Color(0xFF10B981)
-    val strokeColor = if (stabilityProgress >= 0.45f) lockedEmerald else accentBlue
-    val fillAlpha = if (detection.isDetected) 0.16f + stabilityProgress * 0.10f else 0.08f
+    val warnAmber = Color(0xFFF59E0B)
+    val strokeColor = when {
+        guidance.isWarning && detection.isDetected -> warnAmber
+        stabilityProgress >= 0.35f || (detection.isDetected && guidance == ScanAlignmentGuidance.READY) -> lockedEmerald
+        else -> accentBlue
+    }
+    val fillAlpha = if (detection.isDetected) 0.14f + stabilityProgress * 0.10f else 0.07f
 
     Canvas(
         modifier = modifier
@@ -97,16 +133,28 @@ internal fun LiveDocumentEdgeOverlay(
         drawPath(path = quadPath, color = strokeColor.copy(alpha = fillAlpha))
         drawPath(
             path = quadPath,
-            color = strokeColor.copy(alpha = if (detection.isDetected) 0.95f else 0.60f),
+            color = strokeColor.copy(alpha = if (detection.isDetected) 0.95f else 0.62f),
             style = Stroke(
                 width = if (detection.isDetected) 3.dp.toPx() else 2.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round,
-                pathEffect = if (detection.isDetected) null else PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                pathEffect = if (detection.isDetected && !guidance.isWarning) {
+                    null
+                } else {
+                    PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                }
             )
         )
 
-        // Corner L-brackets
+        // Subtle level alignment center ticks when tilting or framing
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val tickLen = 10.dp.toPx()
+        val tickColor = Color.White.copy(alpha = if (detection.isDetected) 0.35f else 0.50f)
+        drawLine(tickColor, Offset(cx - tickLen, cy), Offset(cx + tickLen, cy), strokeWidth = 1.2.dp.toPx())
+        drawLine(tickColor, Offset(cx, cy - tickLen), Offset(cx, cy + tickLen), strokeWidth = 1.2.dp.toPx())
+
+        // Corner anchor circles
         val cornerRadius = 6.dp.toPx()
         listOf(tl, tr, br, bl).forEach { pt ->
             drawCircle(color = Color.White, radius = cornerRadius, center = pt)
@@ -125,13 +173,279 @@ internal fun LiveDocumentEdgeOverlay(
                 bl.y + (br.y - bl.y) * spineFrac
             )
             drawLine(
-                color = Color(0xFFFACC15).copy(alpha = 0.9f),
+                color = Color(0xFFFACC15).copy(alpha = 0.92f),
                 start = topSpine,
                 end = botSpine,
                 strokeWidth = 2.2.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
             )
         }
+    }
+}
+
+/**
+ * Interactive Before / After split-screen comparison preview allowing the user to drag
+ * a vertical divider between the untouched Original scan (left) and Enhanced scan (right).
+ */
+@Composable
+internal fun BeforeAfterComparisonPreview(
+    beforeBitmap: Bitmap,
+    afterBitmap: Bitmap,
+    modifier: Modifier = Modifier
+) {
+    var splitFraction by remember { mutableFloatStateOf(0.5f) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("scanner_before_after_slider")
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, dragAmount ->
+                    change.consume()
+                    val width = size.width.toFloat().coerceAtLeast(1f)
+                    splitFraction = (splitFraction + dragAmount / width).coerceIn(0.06f, 0.94f)
+                }
+            }
+    ) {
+        val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+
+        // Base layer: After (Enhanced)
+        Image(
+            bitmap = afterBitmap.asImageBitmap(),
+            contentDescription = "Enhanced scan",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Clipped left layer: Before (Original untouched)
+        Image(
+            bitmap = beforeBitmap.asImageBitmap(),
+            contentDescription = "Original scan",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithContent {
+                    clipRect(right = size.width * splitFraction) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+        )
+
+        // Vertical divider line + circular drag handle
+        val dividerXPx = (totalWidthPx * splitFraction).roundToInt()
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(dividerXPx - 1, 0) }
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(Color.White)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset { IntOffset(dividerXPx - 16, 0) }
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(Color(0xE60F172A))
+                .border(1.5.dp, Color.White, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Compare,
+                contentDescription = "Drag to compare Before and After",
+                tint = Color.White,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        // Compact Before / After labels
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = Color(0xBB0B101B),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(8.dp)
+        ) {
+            Text(
+                text = "BEFORE",
+                color = Color.White,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = Color(0xCC10B981),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(8.dp)
+        ) {
+            Text(
+                text = "AFTER",
+                color = Color.White,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Compact scan quality indicator badge & expandable details card for Review mode.
+ */
+@Composable
+internal fun ScanQualityIndicatorChip(
+    quality: ScanQualityMetrics,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onRecapture: () -> Unit,
+    onRestoreOriginal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val gradeColor = when (quality.grade) {
+        ScanQualityGrade.EXCELLENT -> Color(0xFF10B981)
+        ScanQualityGrade.GOOD -> Color(0xFF3B82F6)
+        ScanQualityGrade.FAIR -> Color(0xFFF59E0B)
+        ScanQualityGrade.POOR -> Color(0xFFEF4444)
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xC00B101B),
+            border = BorderStroke(0.8.dp, gradeColor.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleExpand)
+                .testTag("scanner_quality_badge")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(gradeColor)
+                )
+                Text(
+                    text = "${quality.grade.label} · ${quality.overallScore}%",
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        if (expanded) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xEA0F172A),
+                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+                modifier = Modifier
+                    .width(216.dp)
+                    .testTag("scanner_quality_breakdown")
+            ) {
+                Column(
+                    modifier = Modifier.padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Scan Quality Check",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    QualityMetricRow("Focus / Sharpness", "${(quality.sharpnessScore * 100).roundToInt()}%")
+                    QualityMetricRow("Lighting", "${(quality.lightingScore * 100).roundToInt()}%")
+                    QualityMetricRow("Shadow Evenness", "${(quality.shadowUniformity * 100).roundToInt()}%")
+                    if (!quality.summaryWarning.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = quality.summaryWarning,
+                                color = Color(0xFFFDE68A),
+                                fontSize = 9.5.sp
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF2563EB),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onToggleExpand()
+                                    onRecapture()
+                                }
+                                .testTag("scanner_quality_recapture_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                Text("Recapture", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 3.dp))
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x33FFFFFF),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onToggleExpand()
+                                    onRestoreOriginal()
+                                }
+                                .testTag("scanner_restore_original_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                Text("Original", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 3.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityMetricRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(text = label, color = Color.White.copy(alpha = 0.72f), fontSize = 10.sp)
+        Text(text = value, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -159,7 +473,7 @@ internal fun InteractiveCropQuadOverlay(
                         val h = size.height.toFloat().coerceAtLeast(1f)
                         val pts = latestQuad.value.orderedPoints().map { Offset(it.x * w, it.y * h) }
                         var bestIdx = -1
-                        var bestDist = 84f
+                        var bestDist = 92f
                         pts.forEachIndexed { idx, pt ->
                             val d = hypot(pt.x - offset.x, pt.y - offset.y)
                             if (d < bestDist) {
@@ -236,20 +550,25 @@ internal fun InteractiveCropQuadOverlay(
 }
 
 /**
- * Compact OCR text inspection, editing, and copy dialog for searchable PDF export.
+ * Multi-language OCR inspection, orientation re-scan, manual correction, and copy dialog
+ * for searchable PDF export.
  */
 @Composable
 internal fun ScannerOcrTextDialog(
     initialText: String,
     pageNumber: Int,
+    selectedLanguage: OcrLanguage = OcrLanguage.AUTO_LATIN,
+    ocrConfidence: Float = 0f,
     isRunningOcr: Boolean,
-    onRunOcr: () -> Unit,
+    onSelectLanguage: (OcrLanguage) -> Unit = {},
+    onRunOcr: (OcrLanguage) -> Unit,
     onCopyText: (String) -> Unit,
     onSaveText: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val c = CtecsTheme.colors
     var textValue by remember(initialText) { mutableStateOf(initialText) }
+    var currentLanguage by remember(selectedLanguage) { mutableStateOf(selectedLanguage) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -279,8 +598,13 @@ internal fun ScannerOcrTextDialog(
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        val confText = if (ocrConfidence > 0.01f) {
+                            "Confidence ${(ocrConfidence * 100).roundToInt()}% · Selectable PDF layer"
+                        } else {
+                            "Embedded automatically in searchable PDF"
+                        }
                         Text(
-                            text = "Embedded automatically in searchable PDF",
+                            text = confText,
                             color = c.textSecondary,
                             fontSize = 11.sp
                         )
@@ -290,12 +614,47 @@ internal fun ScannerOcrTextDialog(
                     }
                 }
 
+                // Multi-Language OCR Selector Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OcrLanguage.entries.forEach { lang ->
+                        val active = lang == currentLanguage
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (active) c.accent.copy(alpha = if (c.isDark) 0.25f else 0.14f) else c.secondarySurface,
+                            border = BorderStroke(
+                                width = if (active) 1.dp else 0.5.dp,
+                                color = if (active) c.accent else c.subtleSeparator
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(enabled = !isRunningOcr) {
+                                    currentLanguage = lang
+                                    onSelectLanguage(lang)
+                                }
+                                .testTag("scanner_ocr_lang_${lang.name.lowercase(Locale.US)}")
+                        ) {
+                            Text(
+                                text = lang.displayName,
+                                color = if (active) c.accent else c.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = textValue,
                     onValueChange = { textValue = it },
                     placeholder = {
                         Text(
-                            text = if (isRunningOcr) "Extracting text..." else "Tap Re-scan OCR or enter searchable text...",
+                            text = if (isRunningOcr) "Extracting text..." else "Tap Re-scan or manually edit searchable text...",
                             fontSize = 12.sp
                         )
                     },
@@ -313,12 +672,16 @@ internal fun ScannerOcrTextDialog(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
-                            onClick = onRunOcr,
+                            onClick = { onRunOcr(currentLanguage) },
                             enabled = !isRunningOcr,
                             modifier = Modifier.testTag("scanner_ocr_rerun_button")
                         ) {
                             Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Text(if (isRunningOcr) "Scanning..." else "Re-scan", fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
+                            Text(
+                                text = if (isRunningOcr) "Scanning..." else "Re-scan",
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                         }
                         if (textValue.isNotBlank()) {
                             OutlinedButton(
