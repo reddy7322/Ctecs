@@ -528,13 +528,151 @@ fun SettingsScreen(
                         tag = "switch_shutter_sound"
                     )
 
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Capture & Gallery Effects",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = primaryAccent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .padding(vertical = 4.dp)
+                            .testTag("section_capture_gallery_effects")
+                    )
+
                     CompactSwitchRow(
-                        title = "Capture haptic feedback",
+                        title = "Photo Preview",
+                        subtitle = "Show instant thumbnail preview right after capture",
+                        checked = currentCameraSettings.photoPreviewEnabled,
+                        onCheckedChange = {
+                            viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(photoPreviewEnabled = it))
+                        },
+                        tag = "switch_photo_preview"
+                    )
+
+                    CompactSwitchRow(
+                        title = "Shutter Animation",
+                        subtitle = "Smooth shutter flash and capture ring feedback",
+                        checked = currentCameraSettings.shutterAnimationEnabled,
+                        onCheckedChange = {
+                            viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(shutterAnimationEnabled = it))
+                        },
+                        tag = "switch_shutter_animation"
+                    )
+
+                    CompactSwitchRow(
+                        title = "Gallery Add Animation",
+                        subtitle = "Animate captured photo smoothly into Gallery",
+                        checked = currentCameraSettings.galleryAddAnimationEnabled,
+                        onCheckedChange = {
+                            viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(galleryAddAnimationEnabled = it))
+                        },
+                        tag = "switch_gallery_add_animation"
+                    )
+
+                    CompactSwitchRow(
+                        title = "Gallery Icon Animation",
+                        subtitle = "Subtle pulse on Gallery icon when a photo is added",
+                        checked = currentCameraSettings.galleryIconAnimationEnabled,
+                        onCheckedChange = {
+                            viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(galleryIconAnimationEnabled = it))
+                        },
+                        tag = "switch_gallery_icon_animation"
+                    )
+
+                    CompactSwitchRow(
+                        title = "Haptic Feedback",
                         subtitle = "Subtle vibration when photo capture succeeds",
                         checked = currentCameraSettings.captureHapticFeedback,
-                        onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(captureHapticFeedback = it)) },
+                        onCheckedChange = {
+                            viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(captureHapticFeedback = it))
+                        },
                         tag = "switch_capture_haptic"
                     )
+
+                    // Adjustable Preview Duration (0.6s to 3.5s)
+                    val previewDurationSec = currentCameraSettings.capturePreviewDurationMs.coerceIn(600, 3500) / 1000f
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Preview Duration",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1fs", previewDurationSec),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = primaryAccent,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("label_preview_duration")
+                            )
+                        }
+                        Slider(
+                            value = previewDurationSec,
+                            onValueChange = { secs ->
+                                val roundedMs = ((secs * 10f).toInt() * 100).coerceIn(600, 3500)
+                                viewModel.saveCameraSettingsSilent(
+                                    currentCameraSettings.copy(capturePreviewDurationMs = roundedMs)
+                                )
+                            },
+                            valueRange = 0.6f..3.5f,
+                            steps = 28,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("slider_preview_duration"),
+                            colors = SliderDefaults.colors(
+                                thumbColor = primaryAccent,
+                                activeTrackColor = primaryAccent,
+                                inactiveTrackColor = c.secondarySurface
+                            )
+                        )
+                    }
+
+                    // Animation Style: Minimal / Smooth
+                    Text(
+                        text = "Animation Style",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        com.example.model.CaptureAnimationStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = currentCameraSettings.captureAnimationStyle == style,
+                                onClick = {
+                                    viewModel.saveCameraSettingsSilent(
+                                        currentCameraSettings.copy(captureAnimationStyle = style)
+                                    )
+                                },
+                                label = { Text(style.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.testTag("animation_style_${style.name.lowercase()}"),
+                                border = null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = primaryAccent,
+                                    selectedLabelColor = primaryAccentContent,
+                                    containerColor = c.secondarySurface,
+                                    labelColor = c.textSecondary
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     CompactSwitchRow(
                         title = "Horizon level indicator",

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AltRoute
@@ -152,9 +153,10 @@ fun MainScreen(
     }
 
     var previousTabBeforeTools by remember { mutableStateOf<AppTab?>(null) }
+    var showDocumentScanner by remember { mutableStateOf(false) }
 
     // BackHandler to return to Home or previous tab if on another tab
-    if (currentTab != AppTab.HOME) {
+    if (currentTab != AppTab.HOME && !showDocumentScanner) {
         BackHandler {
             when {
                 currentTab == AppTab.HIGHWAY_TOOLS && previousTabBeforeTools != null ->
@@ -169,7 +171,7 @@ fun MainScreen(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
+            if (!showDocumentScanner && currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
                 val c = com.example.ui.theme.CtecsTheme.colors
                 val selectedPillBg = c.accent.copy(alpha = if (c.isDark) 0.16f else 0.12f)
                 val selectedIconColor = c.accent
@@ -192,6 +194,14 @@ fun MainScreen(
                         horizontalArrangement = Arrangement.SpaceAround,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val galleryAddedPulse by viewModel.galleryPhotoAddedPulse.collectAsStateWithLifecycle()
+                        val navCameraSettings by viewModel.cameraSettings.collectAsStateWithLifecycle()
+                        val galleryNavIconPulseScale = com.example.ui.camera.rememberGalleryIconPulseScale(
+                            pulseToken = galleryAddedPulse,
+                            enabled = navCameraSettings.galleryIconAnimationEnabled,
+                            animationStyle = navCameraSettings.captureAnimationStyle
+                        )
+
                         val tabs = listOf(
                             Triple(AppTab.HOME, Icons.Default.Home, "Home"),
                             Triple(AppTab.CAMERA, Icons.Default.CameraAlt, "Camera"),
@@ -211,6 +221,7 @@ fun MainScreen(
                                 animationSpec = tween(200),
                                 label = "icon_bg"
                             )
+                            val itemScale = if (tab == AppTab.PHOTOS) galleryNavIconPulseScale else 1f
 
                             Column(
                                 modifier = Modifier
@@ -230,6 +241,10 @@ fun MainScreen(
                                     modifier = Modifier
                                         .height(30.dp)
                                         .width(if (isSelected) 48.dp else 40.dp)
+                                        .graphicsLayer {
+                                            scaleX = itemScale
+                                            scaleY = itemScale
+                                        }
                                         .clip(RoundedCornerShape(15.dp))
                                         .background(bgTint),
                                     contentAlignment = Alignment.Center
@@ -282,18 +297,25 @@ fun MainScreen(
                     onNavigateToSurvey = { viewModel.setTab(AppTab.SURVEY) },
                     onNavigateToWeather = { viewModel.setTab(AppTab.WEATHER) }
                 )
-                AppTab.CAMERA -> CameraScreen(
-                    viewModel = viewModel,
-                    onNavigateToHome = { viewModel.setTab(AppTab.HOME) },
-                    onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) },
-                    onNavigateToRoutes = {
-                        viewModel.openProjectManagement(
-                            projectId = viewModel.activeManagedProject.value?.id,
-                            section = com.example.model.ProjectDashboardSection.ROUTES
-                        )
-                    },
-                    onNavigateToSettings = { viewModel.setTab(AppTab.SETTINGS) }
-                )
+                AppTab.CAMERA -> if (showDocumentScanner) {
+                    com.example.ui.scanner.DocumentScannerScreen(
+                        onClose = { showDocumentScanner = false }
+                    )
+                } else {
+                    CameraScreen(
+                        viewModel = viewModel,
+                        onNavigateToHome = { viewModel.setTab(AppTab.HOME) },
+                        onNavigateToPhotos = { viewModel.setTab(AppTab.PHOTOS) },
+                        onNavigateToRoutes = {
+                            viewModel.openProjectManagement(
+                                projectId = viewModel.activeManagedProject.value?.id,
+                                section = com.example.model.ProjectDashboardSection.ROUTES
+                            )
+                        },
+                        onNavigateToSettings = { viewModel.setTab(AppTab.SETTINGS) },
+                        onOpenDocumentScanner = { showDocumentScanner = true }
+                    )
+                }
                 AppTab.PHOTOS -> PhotosScreen(
                     viewModel = viewModel,
                     onNavigateBack = { viewModel.setTab(AppTab.HOME) }

@@ -8,4 +8,5 @@
     <cache-path name="apk_cache" path="updates" />
     <files-path name="survey_exports" path="survey_exports" />
     <files-path name="backups" path="backups" />
+    <files-path name="scanned_documents" path="scanned_documents" />
 </paths>

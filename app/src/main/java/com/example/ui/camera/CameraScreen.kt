@@ -13,6 +13,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -117,6 +118,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -175,7 +177,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalConfiguration
@@ -455,6 +459,7 @@ fun CameraScreen(
     onNavigateToPhotos: () -> Unit,
     onNavigateToRoutes: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
+    onOpenDocumentScanner: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     initialControlsVisible: Boolean = false,
     controlsAutoHideTimeoutMs: Long = CAMERA_CONTROLS_AUTO_HIDE_TIMEOUT_MS
@@ -678,6 +683,24 @@ fun CameraScreen(
             isCorrectionsEnabled = true
         )
     }
+    val effectiveLiveChainage = remember(chainageIndicators.displayChainage, matchResult.displayChainage) {
+        val indicatorVal = chainageIndicators.displayChainage.trim()
+        if (indicatorVal.isNotBlank() && indicatorVal != "---") {
+            indicatorVal
+        } else {
+            matchResult.displayChainage
+        }
+    }
+    var showLocalDocumentScanner by remember { mutableStateOf(false) }
+    val openDocumentScanner: () -> Unit = {
+        if (!isRecording && !isVideoPreparing) {
+            if (onOpenDocumentScanner != null) {
+                onOpenDocumentScanner()
+            } else {
+                showLocalDocumentScanner = true
+            }
+        }
+    }
 
     // Real-time Compass & Device Orientation state
     val rotationDegrees by viewModel.rotationDegrees.collectAsStateWithLifecycle()
@@ -730,7 +753,8 @@ fun CameraScreen(
         showActivityMenu ||
         showManualActivityDialog ||
         showCustomCommentDialog ||
-        showLaneMenu
+        showLaneMenu ||
+        showLocalDocumentScanner
 
     fun revealCameraControls() {
         areCameraControlsVisible = true
@@ -769,18 +793,43 @@ fun CameraScreen(
     }
 
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val captureEffects = rememberSmartCaptureEffectsState()
+    val galleryPhotoAddedPulse by viewModel.galleryPhotoAddedPulse.collectAsStateWithLifecycle()
+    var galleryIconCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var lastInstantCaptureEffectMs by remember { mutableStateOf(-1L) }
     var showQuickCaptureFlash by remember { mutableStateOf(false) }
     var lastShutterTapMs by remember { mutableStateOf(0L) }
     val shutterScale by animateFloatAsState(
-        targetValue = if (isCapturing || showQuickCaptureFlash) 0.90f else 1.0f,
+        targetValue = if (cameraSettings.shutterAnimationEnabled && (isCapturing || showQuickCaptureFlash)) 0.90f else 1.0f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
         label = "camera_shutter_scale"
+    )
+    val galleryIconPulseScale = rememberGalleryIconPulseScale(
+        pulseToken = captureEffects.galleryIconPulseToken + galleryPhotoAddedPulse,
+        enabled = cameraSettings.galleryIconAnimationEnabled,
+        animationStyle = cameraSettings.captureAnimationStyle
     )
 
     LaunchedEffect(showQuickCaptureFlash) {
         if (showQuickCaptureFlash) {
             delay(95L)
             showQuickCaptureFlash = false
+        }
+    }
+
+    LaunchedEffect(galleryPhotoAddedPulse) {
+        if (galleryPhotoAddedPulse > 0L) {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val handledInstantly = lastInstantCaptureEffectMs >= 0L && (nowMs - lastInstantCaptureEffectMs) < 1500L
+            if (!handledInstantly) {
+                captureEffects.onCaptureSucceeded(
+                    thumbnail = null,
+                    filePath = lastPhoto?.filePath,
+                    settings = cameraSettings
+                )
+            } else {
+                captureEffects.triggerGalleryIconPulse(cameraSettings.galleryIconAnimationEnabled)
+            }
         }
     }
 
@@ -861,7 +910,10 @@ fun CameraScreen(
             landscapeFullTargetAspectRatio = landscapeFullTargetRatio
         )
         viewModel.setCapturing(true)
-        showQuickCaptureFlash = true
+        if (cameraSettings.shutterAnimationEnabled) {
+            showQuickCaptureFlash = true
+            captureEffects.triggerShutterFlash(true)
+        }
         capturePhoto(
             controller = controller,
             context = context,
@@ -873,6 +925,20 @@ fun CameraScreen(
             playShutterSound = cameraSettings.captureSound,
             playCaptureHaptic = cameraSettings.captureHapticFeedback,
             onSuccessWithExif = { bitmap, cameraExif ->
+                val settingsNow = viewModel.cameraSettings.value
+                if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled || settingsNow.galleryIconAnimationEnabled) {
+                    val previewThumb = if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled) {
+                        createCapturePreviewThumbnail(bitmap)
+                    } else {
+                        null
+                    }
+                    lastInstantCaptureEffectMs = android.os.SystemClock.elapsedRealtime()
+                    captureEffects.onCaptureSucceeded(
+                        thumbnail = previewThumb,
+                        filePath = null,
+                        settings = settingsNow
+                    )
+                }
                 viewModel.processCapture(bitmap, shutterSnapshot.copy(cameraExifMetadata = cameraExif))
             },
             onError = { error ->
@@ -1020,14 +1086,13 @@ fun CameraScreen(
             )
         }
 
-        // Visual flash feedback on capture (photo capture & quick photo during video)
-        if (showQuickCaptureFlash) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.White.copy(alpha = 0.5f))
-            )
-        }
+        // Smooth animated shutter flash feedback (photo capture & quick photo during video)
+        SmartShutterFlashOverlay(
+            flashToken = captureEffects.shutterFlashToken,
+            enabled = cameraSettings.shutterAnimationEnabled,
+            animationStyle = cameraSettings.captureAnimationStyle,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // 2. Composition Grid Lines (Off, 3x3, 4x4) — bounded strictly inside the live FIT_CENTER camera frame
         if (cameraSettings.gridMode != CameraGridMode.OFF) {
@@ -1939,11 +2004,8 @@ fun CameraScreen(
                 )
             }
 
-            // 4. BOTTOM-RIGHT TIMESTAMP & WATERMARK OVERLAY (hidden in minimal mode, revealed on double-tap)
-            AnimatedVisibility(
-                visible = areCameraControlsVisible,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(200)),
+            // 4. BOTTOM-RIGHT LIVE TIMESTAMP & DYNAMIC CHAINAGE OVERLAY (ALWAYS VISIBLE in landscape)
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.navigationBars)
@@ -1951,6 +2013,8 @@ fun CameraScreen(
                         end = maxOf(94.dp, vpEndDp + 10.dp),
                         bottom = maxOf(12.dp, vpBottomDp + 10.dp)
                     )
+                    .clickable { viewModel.openManualChainageDialog() }
+                    .testTag("landscape_timestamp_overlay")
             ) {
                 Column(
                     horizontalAlignment = Alignment.End,
@@ -1972,7 +2036,7 @@ fun CameraScreen(
                         compassHeading = compassState.displayHeading,
                         speedMps = locationState.speed,
                         bearing = locationState.bearing,
-                        chainageStr = matchResult.displayChainage,
+                        chainageStr = effectiveLiveChainage,
                         cameraMode = cameraSettings.cameraMode,
                         coordinateFormat = cameraSettings.coordinateFormat,
                         is24HourFormat = cameraSettings.is24HourFormat,
@@ -2027,6 +2091,17 @@ fun CameraScreen(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    galleryIconCenterInRoot = Offset(
+                                        pos.x + coords.size.width * 0.5f,
+                                        pos.y + coords.size.height * 0.5f
+                                    )
+                                }
+                                .graphicsLayer {
+                                    scaleX = galleryIconPulseScale
+                                    scaleY = galleryIconPulseScale
+                                }
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(hudPillBg)
                                 .resetControlsTimerOnInteraction { recordControlsInteraction() }
@@ -2081,140 +2156,123 @@ fun CameraScreen(
                         }
                     }
 
-                    // 3. Main Shutter Button (ALWAYS VISIBLE)
+                    // 3. Main Shutter Button (ALWAYS VISIBLE — tiny minimalist redesign)
                     if (isRecording) {
                         // Quick Photo Capture while Video Recording
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .graphicsLayer {
-                                    scaleX = shutterScale
-                                    scaleY = shutterScale
-                                }
-                                .clip(CircleShape)
-                                .background(hudPillActiveBg)
-                                .clickable(enabled = !isCapturing) {
-                                    viewModel.setCapturing(true)
+                        MinimalistQuickPhotoButton(
+                            enabled = !isCapturing,
+                            externalScale = shutterScale,
+                            iconRotationDegrees = 0f,
+                            testTagName = "landscape_quick_photo_capture",
+                            onClick = {
+                                viewModel.setCapturing(true)
+                                if (cameraSettings.shutterAnimationEnabled) {
                                     showQuickCaptureFlash = true
-                                    val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
-                                        com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
-                                            .takeIf { it >= 1.50f }
-                                    } else {
-                                        null
-                                    }
-                                    val quickSnapshot = viewModel.createCurrentSnapshot().copy(
-                                        landscapeFullTargetAspectRatio = quickLandscapeFullRatio
-                                    )
-                                    capturePhoto(
-                                        controller = controller,
-                                        context = context,
-                                        deviceRotationDegrees = rotationDegrees.toInt(),
-                                        isLandscape = isLandscape,
-                                        photoAspectRatio = "Full",
-                                        isFrontCamera = isFrontCamera,
-                                        frontCameraMirror = cameraSettings.frontCameraMirror,
-                                        playShutterSound = cameraSettings.captureSound,
-                                        playCaptureHaptic = cameraSettings.captureHapticFeedback,
-                                        onSuccessWithExif = { bitmap, cameraExif ->
-                                            viewModel.processCapture(
-                                                bitmap,
-                                                quickSnapshot.copy(cameraExifMetadata = cameraExif)
-                                            )
-                                        },
-                                        onError = { error ->
-                                            viewModel.setCapturing(false)
-                                            viewModel.showError(
-                                                error.localizedMessage?.takeIf { it.isNotBlank() }
-                                                    ?: "Quick photo capture failed. Please try again."
+                                    captureEffects.triggerShutterFlash(true)
+                                }
+                                val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
+                                    com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
+                                        .takeIf { it >= 1.50f }
+                                } else {
+                                    null
+                                }
+                                val quickSnapshot = viewModel.createCurrentSnapshot().copy(
+                                    landscapeFullTargetAspectRatio = quickLandscapeFullRatio
+                                )
+                                capturePhoto(
+                                    controller = controller,
+                                    context = context,
+                                    deviceRotationDegrees = rotationDegrees.toInt(),
+                                    isLandscape = isLandscape,
+                                    photoAspectRatio = "Full",
+                                    isFrontCamera = isFrontCamera,
+                                    frontCameraMirror = cameraSettings.frontCameraMirror,
+                                    playShutterSound = cameraSettings.captureSound,
+                                    playCaptureHaptic = cameraSettings.captureHapticFeedback,
+                                    onSuccessWithExif = { bitmap, cameraExif ->
+                                        val settingsNow = viewModel.cameraSettings.value
+                                        if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled || settingsNow.galleryIconAnimationEnabled) {
+                                            val previewThumb = if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled) {
+                                                createCapturePreviewThumbnail(bitmap)
+                                            } else {
+                                                null
+                                            }
+                                            lastInstantCaptureEffectMs = android.os.SystemClock.elapsedRealtime()
+                                            captureEffects.onCaptureSucceeded(
+                                                thumbnail = previewThumb,
+                                                filePath = null,
+                                                settings = settingsNow
                                             )
                                         }
-                                    )
+                                        viewModel.processCapture(
+                                            bitmap,
+                                            quickSnapshot.copy(cameraExifMetadata = cameraExif)
+                                        )
+                                    },
+                                    onError = { error ->
+                                        viewModel.setCapturing(false)
+                                        viewModel.showError(
+                                            error.localizedMessage?.takeIf { it.isNotBlank() }
+                                                ?: "Quick photo capture failed. Please try again."
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    } else {
+                        MinimalistPhotoShutterButton(
+                            isPhotoPrimary = true,
+                            isCapturing = isCapturing,
+                            enabled = !isCapturing && !isCountingDown,
+                            externalScale = shutterScale,
+                            iconRotationDegrees = 0f,
+                            testTagName = "landscape_shutter_button",
+                            onClick = {
+                                if (captureMode != CaptureMode.PHOTO) {
+                                    viewModel.setCaptureMode(CaptureMode.PHOTO)
                                 }
-                                .testTag("landscape_quick_photo_capture"),
+                                triggerPhotoCapture()
+                            }
+                        )
+                    }
+
+                    // 4. Video Recording Button (ALWAYS VISIBLE — tiny minimalist redesign)
+                    if (isRecording) {
+                        MinimalistStopVideoButton(
+                            testTagName = "landscape_stop_video_button",
+                            onClick = { toggleVideoRecording() }
+                        )
+                    } else {
+                        MinimalistVideoRecordButton(
+                            isVideoModeActive = captureMode == CaptureMode.VIDEO,
+                            enabled = !isVideoPreparing,
+                            testTagName = "landscape_video_record_button",
+                            onClick = {
+                                if (captureMode != CaptureMode.VIDEO) {
+                                    viewModel.setCaptureMode(CaptureMode.VIDEO)
+                                }
+                                toggleVideoRecording()
+                            }
+                        )
+                    }
+
+                    // 4b. Dedicated Document & Book Scanner Shortcut (ALWAYS visible when not recording)
+                    if (!isRecording) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x990B1526))
+                                .border(1.dp, Color(0xAA60A5FA), CircleShape)
+                                .clickable(enabled = !isVideoPreparing) { openDocumentScanner() }
+                                .testTag("landscape_document_scanner_button"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Camera,
-                                contentDescription = "Quick Photo Capture",
-                                tint = HighlightYellow,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(66.dp)
-                                .graphicsLayer {
-                                    scaleX = shutterScale
-                                    scaleY = shutterScale
-                                }
-                                .clip(CircleShape)
-                                .background(Color.Transparent)
-                                .border(2.dp, Color.White.copy(alpha = 0.9f), CircleShape)
-                                .padding(5.dp)
-                                .clip(CircleShape)
-                                .background(Color.Transparent)
-                                .border(0.9.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                                .clickable(enabled = !isCapturing && !isCountingDown) {
-                                    if (captureMode != CaptureMode.PHOTO) {
-                                        viewModel.setCaptureMode(CaptureMode.PHOTO)
-                                    }
-                                    triggerPhotoCapture()
-                                }
-                                .testTag("landscape_shutter_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isCapturing) {
-                                CircularProgressIndicator(
-                                    color = PrimaryText,
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.5.dp
-                                )
-                            } else {
-                                CameraApertureIcon(tint = PrimaryText)
-                            }
-                        }
-                    }
-
-                    // 4. Video Recording Button (ALWAYS VISIBLE)
-                    if (isRecording) {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(Color.Transparent)
-                                .border(1.5.dp, AccentRed, CircleShape)
-                                .clickable { toggleVideoRecording() }
-                                .testTag("landscape_stop_video_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AccentRed)
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(if (captureMode == CaptureMode.VIDEO) AccentRed.copy(alpha = 0.25f) else hudPillBg)
-                                .clickable(enabled = !isVideoPreparing) {
-                                    if (captureMode != CaptureMode.VIDEO) {
-                                        viewModel.setCaptureMode(CaptureMode.VIDEO)
-                                    }
-                                    toggleVideoRecording()
-                                }
-                                .testTag("landscape_video_record_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(AccentRed)
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = "Document & Book Scanner",
+                                tint = Color(0xFF93C5FD),
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
@@ -2747,186 +2805,213 @@ fun CameraScreen(
                     }
                 }
 
-                // Top Viewfinder HUD: Minimalist Timestamp Card (Top-Right; Mini Map sits in configurable safe layer)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp, start = 8.dp, end = 8.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.Top
-                ) {
+            }
+            }
 
-                    // Top-Right: Minimal & Tiny Size Glass Timestamp & Project Info Card
-                    // Dynamic in height, strictly compact in width, 4dp blur and 10% opacity
-                    FloatingGlassCard(
-                        shape = RoundedCornerShape(12.dp),
-                        backgroundColor = Color(0x1A101726),
-                        borderColor = Color(0x38FFFFFF),
-                        borderWidth = 0.6.dp,
-                        onClick = { viewModel.openManualChainageDialog() },
+            // 6b. ALWAYS-VISIBLE PORTRAIT LIVE TIMESTAMP & DYNAMIC CHAINAGE CARD
+            // Remains continuously visible in both minimal & expanded modes; smoothly glides below top toolbar when expanded.
+            val portraitTimestampTopOffset by animateDpAsState(
+                targetValue = if (areCameraControlsVisible) 92.dp else 10.dp,
+                animationSpec = tween(220),
+                label = "portrait_timestamp_top_offset"
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = portraitTimestampTopOffset, end = 8.dp)
+            ) {
+                FloatingGlassCard(
+                    shape = RoundedCornerShape(12.dp),
+                    backgroundColor = Color(0x30101726),
+                    borderColor = Color(0x45FFFFFF),
+                    borderWidth = 0.6.dp,
+                    onClick = { viewModel.openManualChainageDialog() },
+                    modifier = Modifier
+                        .widthIn(min = 128.dp, max = 186.dp)
+                        .wrapContentHeight()
+                        .testTag("portrait_timestamp_card")
+                ) {
+                    Column(
                         modifier = Modifier
-                            .widthIn(min = 125.dp, max = 175.dp)
+                            .wrapContentWidth()
                             .wrapContentHeight()
-                            .testTag("portrait_timestamp_card")
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.End
                     ) {
-                        Column(
+                        // Date
+                        val dateStr = SimpleDateFormat("dd MMMM yyyy", Locale.US).format(Date(currentTimeMillis))
+                        Text(
+                            text = dateStr,
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        // Digital Time
+                        val timeFormatPattern = if (cameraSettings.is24HourFormat) "HH:mm" else "hh:mm a"
+                        val timeStr = SimpleDateFormat(timeFormatPattern, Locale.US).format(Date(currentTimeMillis))
+                        Text(
+                            text = timeStr,
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        SmartFadeDivider(
                             modifier = Modifier
-                                .wrapContentWidth()
-                                .wrapContentHeight()
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.End
+                                .padding(vertical = 2.dp)
+                                .fillMaxWidth(0.9f),
+                            color = Color(0x40FFFFFF)
+                        )
+                        // GPS Coordinates (with accurate N/S & E/W notation)
+                        if (locationState.point != null && overlayConfig.showCoordinates &&
+                            (!overlayConfig.showWeatherInfo || overlayConfig.weatherShowCoordinates) &&
+                            overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP
                         ) {
-                            // Date
-                            val dateStr = SimpleDateFormat("dd MMMM yyyy", Locale.US).format(Date(currentTimeMillis))
+                            val coordFormatted = com.example.overlay.SmartTimestampComposer.formatCoordinatesLine(
+                                location = locationState.point!!,
+                                precision = overlayConfig.coordinatePrecision,
+                                coordinateFormat = cameraSettings.coordinateFormat
+                            )
                             Text(
-                                text = dateStr,
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 10.sp,
+                                text = coordFormatted,
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Medium
                             )
-                            // Digital Time
-                            val timeFormatPattern = if (cameraSettings.is24HourFormat) "HH:mm" else "hh:mm a"
-                            val timeStr = SimpleDateFormat(timeFormatPattern, Locale.US).format(Date(currentTimeMillis))
-                            Text(
-                                text = timeStr,
-                                color = Color.White,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold
+                        }
+                        // Dynamic Location Name & Optional Weather Information
+                        val displayLoc = currentLocationName.ifBlank { overlayConfig.lastDetectedLocationName }.trim()
+                        if (overlayConfig.showWeatherInfo && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
+                            val weatherLines = com.example.overlay.SmartTimestampComposer.formatLocationAndWeatherLines(
+                                config = overlayConfig,
+                                locationName = displayLoc,
+                                weatherObservation = latestWeatherObservation,
+                                captureTimestampMs = currentTimeMillis
                             )
-                            SmartFadeDivider(
-                                modifier = Modifier
-                                    .padding(vertical = 2.dp)
-                                    .fillMaxWidth(0.9f),
-                                color = Color(0x40FFFFFF)
-                            )
-                            // GPS Coordinates (with accurate N/S & E/W notation)
-                            if (locationState.point != null && overlayConfig.showCoordinates &&
-                                (!overlayConfig.showWeatherInfo || overlayConfig.weatherShowCoordinates) &&
-                                overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP
-                            ) {
-                                val coordFormatted = com.example.overlay.SmartTimestampComposer.formatCoordinatesLine(
-                                    location = locationState.point!!,
-                                    precision = overlayConfig.coordinatePrecision,
-                                    coordinateFormat = cameraSettings.coordinateFormat
-                                )
+                            weatherLines.forEach { wLine ->
                                 Text(
-                                    text = coordFormatted,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            // Dynamic Location Name & Optional Weather Information
-                            val displayLoc = currentLocationName.ifBlank { overlayConfig.lastDetectedLocationName }.trim()
-                            if (overlayConfig.showWeatherInfo && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
-                                val weatherLines = com.example.overlay.SmartTimestampComposer.formatLocationAndWeatherLines(
-                                    config = overlayConfig,
-                                    locationName = displayLoc,
-                                    weatherObservation = latestWeatherObservation,
-                                    captureTimestampMs = currentTimeMillis
-                                )
-                                weatherLines.forEach { wLine ->
-                                    Text(
-                                        text = wLine,
-                                        color = Color.White.copy(alpha = 0.92f),
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            } else if (overlayConfig.showLocationName && displayLoc.isNotBlank() && !displayLoc.equals("None", ignoreCase = true) && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
-                                Text(
-                                    text = displayLoc,
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            // Project ID / Work Type / Stretch / Nature of Work / Chainage info
-                            val projTokens = mutableListOf<String>()
-                            if (overlayConfig.showProjectInfo) {
-                                val hasManagedProjectId = projectProfile.projectId.isNotBlank() &&
-                                    !projectProfile.projectId.equals("None", ignoreCase = true)
-                                val resolvedIdOrName = if (hasManagedProjectId) projectProfile.projectId else projectProfile.highwayId
-                                val conciseWorkType = com.example.model.ManagedProject.shortWorkTypeTag(projectProfile.workType)
-                                val conciseNature = com.example.model.ManagedProject.shortNatureOfWorkTag(projectProfile.natureOfWork)
-                                if (hasManagedProjectId) {
-                                    if (overlayConfig.showTimestampProjectId && resolvedIdOrName.isNotBlank() && !resolvedIdOrName.equals("None", ignoreCase = true)) {
-                                        projTokens.add(resolvedIdOrName.trim())
-                                    }
-                                    if (overlayConfig.showTimestampWorkType && conciseWorkType.isNotBlank() && !conciseWorkType.equals("None", ignoreCase = true)) {
-                                        projTokens.add(conciseWorkType)
-                                    }
-                                    if (overlayConfig.showTimestampStretchName && projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
-                                        projTokens.add(projectProfile.packageSection.trim())
-                                    }
-                                    if (overlayConfig.showTimestampNatureOfWork && conciseNature.isNotBlank() && !conciseNature.equals("None", ignoreCase = true)) {
-                                        projTokens.add(conciseNature)
-                                    }
-                                } else {
-                                    if (overlayConfig.showTimestampProjectId && resolvedIdOrName.isNotBlank() && !resolvedIdOrName.equals("None", ignoreCase = true)) {
-                                        projTokens.add(resolvedIdOrName.trim())
-                                    }
-                                    if (overlayConfig.showTimestampStretchName && projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
-                                        projTokens.add(projectProfile.packageSection.trim())
-                                    }
-                                    if (overlayConfig.showTimestampWorkType && conciseWorkType.isNotBlank() && !conciseWorkType.equals("None", ignoreCase = true)) {
-                                        projTokens.add(conciseWorkType)
-                                    }
-                                    if (overlayConfig.showTimestampNatureOfWork && conciseNature.isNotBlank() && !conciseNature.equals("None", ignoreCase = true)) {
-                                        projTokens.add(conciseNature)
-                                    }
-                                }
-                            }
-                            val chDisplay = if (overlayConfig.showChainage) matchResult.displayChainage else ""
-                            if (chDisplay.isNotBlank() && !chDisplay.equals("None", ignoreCase = true)) {
-                                projTokens.add(chDisplay)
-                            }
-                            val effectiveProjSep = if (projectProfile.separator.trim() == "||") "|" else projectProfile.separator.trim().ifBlank { "|" }
-                            if (projTokens.isNotEmpty() && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
-                                Text(
-                                    text = projTokens.joinToString(" $effectiveProjSep "),
-                                    color = Color.White,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            // Highlight Line: Authoritative Side + Lane + Activity + Sub-Activity in Yellow
-                            val highlightTokens = mutableListOf<String>()
-                            if (!authoritativePreviewSide.isNullOrBlank()) {
-                                highlightTokens.add(authoritativePreviewSide)
-                            }
-                            if (projectProfile.hasActiveLane()) {
-                                highlightTokens.add(projectProfile.lane)
-                            }
-                            if (projectProfile.hasActiveActivity()) {
-                                highlightTokens.add(projectProfile.activity)
-                            }
-                            if (projectProfile.hasActiveSubActivity()) {
-                                highlightTokens.add("(${projectProfile.subActivity})")
-                            }
-                            if (highlightTokens.isNotEmpty() && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
-                                Text(
-                                    text = highlightTokens.joinToString(" "),
-                                    color = HighlightYellow,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (projectProfile.customDescription.isNotBlank() &&
-                                !projectProfile.customDescription.equals("None", ignoreCase = true) &&
-                                overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP
-                            ) {
-                                Text(
-                                    text = projectProfile.customDescription,
+                                    text = wLine,
                                     color = Color.White.copy(alpha = 0.92f),
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
+                        } else if (overlayConfig.showLocationName && displayLoc.isNotBlank() && !displayLoc.equals("None", ignoreCase = true) && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
+                            Text(
+                                text = displayLoc,
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        // Project ID / Work Type / Stretch / Nature of Work / Live Corrected Chainage
+                        val projTokens = mutableListOf<String>()
+                        if (overlayConfig.showProjectInfo) {
+                            val hasManagedProjectId = projectProfile.projectId.isNotBlank() &&
+                                !projectProfile.projectId.equals("None", ignoreCase = true)
+                            val resolvedIdOrName = if (hasManagedProjectId) projectProfile.projectId else projectProfile.highwayId
+                            val conciseWorkType = com.example.model.ManagedProject.shortWorkTypeTag(projectProfile.workType)
+                            val conciseNature = com.example.model.ManagedProject.shortNatureOfWorkTag(projectProfile.natureOfWork)
+                            if (hasManagedProjectId) {
+                                if (overlayConfig.showTimestampProjectId && resolvedIdOrName.isNotBlank() && !resolvedIdOrName.equals("None", ignoreCase = true)) {
+                                    projTokens.add(resolvedIdOrName.trim())
+                                }
+                                if (overlayConfig.showTimestampWorkType && conciseWorkType.isNotBlank() && !conciseWorkType.equals("None", ignoreCase = true)) {
+                                    projTokens.add(conciseWorkType)
+                                }
+                                if (overlayConfig.showTimestampStretchName && projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
+                                    projTokens.add(projectProfile.packageSection.trim())
+                                }
+                                if (overlayConfig.showTimestampNatureOfWork && conciseNature.isNotBlank() && !conciseNature.equals("None", ignoreCase = true)) {
+                                    projTokens.add(conciseNature)
+                                }
+                            } else {
+                                if (overlayConfig.showTimestampProjectId && resolvedIdOrName.isNotBlank() && !resolvedIdOrName.equals("None", ignoreCase = true)) {
+                                    projTokens.add(resolvedIdOrName.trim())
+                                }
+                                if (overlayConfig.showTimestampStretchName && projectProfile.packageSection.isNotBlank() && !projectProfile.packageSection.equals("None", ignoreCase = true)) {
+                                    projTokens.add(projectProfile.packageSection.trim())
+                                }
+                                if (overlayConfig.showTimestampWorkType && conciseWorkType.isNotBlank() && !conciseWorkType.equals("None", ignoreCase = true)) {
+                                    projTokens.add(conciseWorkType)
+                                }
+                                if (overlayConfig.showTimestampNatureOfWork && conciseNature.isNotBlank() && !conciseNature.equals("None", ignoreCase = true)) {
+                                    projTokens.add(conciseNature)
+                                }
+                            }
+                        }
+                        val chDisplay = if (overlayConfig.showChainage) effectiveLiveChainage else ""
+                        if (chDisplay.isNotBlank() && !chDisplay.equals("None", ignoreCase = true)) {
+                            projTokens.add(chDisplay)
+                        }
+                        val effectiveProjSep = if (projectProfile.separator.trim() == "||") "|" else projectProfile.separator.trim().ifBlank { "|" }
+                        if (projTokens.isNotEmpty() && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = projTokens.joinToString(" $effectiveProjSep "),
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.testTag("camera_live_timestamp_chainage")
+                                )
+                                if (overlayConfig.showChainage && chDisplay.isNotBlank() && chDisplay != "---") {
+                                    ChainageStatusBubblesRow(
+                                        state = chainageIndicators,
+                                        isDarkTheme = true,
+                                        isScreenVisible = isCameraScreenVisible,
+                                        showInactiveBubbles = false,
+                                        showLabels = false,
+                                        tagPrefix = "ts_live_"
+                                    )
+                                }
+                            }
+                        } else if (overlayConfig.showChainage && chDisplay.isNotBlank() && chDisplay != "---" && !chDisplay.equals("None", ignoreCase = true)) {
+                            Text(
+                                text = chDisplay,
+                                color = Color.White,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("camera_live_timestamp_chainage")
+                            )
+                        }
+                        // Highlight Line: Authoritative Side + Lane + Activity + Sub-Activity in Yellow
+                        val highlightTokens = mutableListOf<String>()
+                        if (!authoritativePreviewSide.isNullOrBlank()) {
+                            highlightTokens.add(authoritativePreviewSide)
+                        }
+                        if (projectProfile.hasActiveLane()) {
+                            highlightTokens.add(projectProfile.lane)
+                        }
+                        if (projectProfile.hasActiveActivity()) {
+                            highlightTokens.add(projectProfile.activity)
+                        }
+                        if (projectProfile.hasActiveSubActivity()) {
+                            highlightTokens.add("(${projectProfile.subActivity})")
+                        }
+                        if (highlightTokens.isNotEmpty() && overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP) {
+                            Text(
+                                text = highlightTokens.joinToString(" "),
+                                color = HighlightYellow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (projectProfile.customDescription.isNotBlank() &&
+                            !projectProfile.customDescription.equals("None", ignoreCase = true) &&
+                            overlayConfig.template != OverlayTemplate.MINIMAL_TIMESTAMP
+                        ) {
+                            Text(
+                                text = projectProfile.customDescription,
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
-            }
             }
 
             // 7. Sleek Bottom Controls Container (PORTRAIT — Minimal: Shutter + Record only; Expanded: full controls)
@@ -3304,16 +3389,19 @@ fun CameraScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isRecording) {
-                        // Quick Photo Capture Button during video recording
-                        FloatingGlassCard(
-                            shape = CircleShape,
-                            backgroundColor = Color(0x1A101726),
-                            borderColor = HighlightYellow,
-                            borderWidth = 0.8.dp,
+                        // Quick Photo Capture Button during video recording (tiny minimalist control)
+                        MinimalistQuickPhotoButton(
+                            enabled = !isCapturing,
+                            externalScale = shutterScale,
+                            iconRotationDegrees = animatedRotation,
+                            testTagName = "quick_photo_capture_button",
                             onClick = {
                                 if (!isCapturing) {
                                     viewModel.setCapturing(true)
-                                    showQuickCaptureFlash = true
+                                    if (cameraSettings.shutterAnimationEnabled) {
+                                        showQuickCaptureFlash = true
+                                        captureEffects.triggerShutterFlash(true)
+                                    }
                                     val quickLandscapeFullRatio = if (isLandscape && cameraSettings.cropMode == com.example.model.CameraCropMode.FULL) {
                                         com.example.camera.CameraResolutionHelper.resolveDeviceLandscapeFullAspectRatio(context)
                                             .takeIf { it >= 1.50f }
@@ -3334,6 +3422,20 @@ fun CameraScreen(
                                         playShutterSound = cameraSettings.captureSound,
                                         playCaptureHaptic = cameraSettings.captureHapticFeedback,
                                         onSuccessWithExif = { bitmap, cameraExif ->
+                                            val settingsNow = viewModel.cameraSettings.value
+                                            if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled || settingsNow.galleryIconAnimationEnabled) {
+                                                val previewThumb = if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled) {
+                                                    createCapturePreviewThumbnail(bitmap)
+                                                } else {
+                                                    null
+                                                }
+                                                lastInstantCaptureEffectMs = android.os.SystemClock.elapsedRealtime()
+                                                captureEffects.onCaptureSucceeded(
+                                                    thumbnail = previewThumb,
+                                                    filePath = null,
+                                                    settings = settingsNow
+                                                )
+                                            }
                                             viewModel.processCapture(
                                                 bitmap,
                                                 quickSnapshot.copy(cameraExifMetadata = cameraExif)
@@ -3348,42 +3450,14 @@ fun CameraScreen(
                                         }
                                     )
                                 }
-                            },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .graphicsLayer { rotationZ = -animatedRotation }
-                                .testTag("quick_photo_capture_button")
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Camera,
-                                    contentDescription = "Quick Photo Capture",
-                                    tint = HighlightYellow,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
-                        }
+                        )
 
-                        // Stop Video Recording Button
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, Color.White, CircleShape)
-                                .padding(4.dp)
-                                .clip(CircleShape)
-                                .background(AccentRed)
-                                .clickable { toggleVideoRecording() }
-                                .testTag("stop_video_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(Color.White)
-                            )
-                        }
+                        // Stop Video Recording Button (tiny minimalist control)
+                        MinimalistStopVideoButton(
+                            testTagName = "stop_video_button",
+                            onClick = { toggleVideoRecording() }
+                        )
 
                         // Pause / Resume Video Recording Button
                         FloatingGlassCard(
@@ -3434,7 +3508,18 @@ fun CameraScreen(
                                 },
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .graphicsLayer { rotationZ = -animatedRotation }
+                                    .onGloballyPositioned { coords ->
+                                        val pos = coords.positionInRoot()
+                                        galleryIconCenterInRoot = Offset(
+                                            pos.x + coords.size.width * 0.5f,
+                                            pos.y + coords.size.height * 0.5f
+                                        )
+                                    }
+                                    .graphicsLayer {
+                                        rotationZ = -animatedRotation
+                                        scaleX = galleryIconPulseScale
+                                        scaleY = galleryIconPulseScale
+                                    }
                                     .testTag("recent_thumbnail_button")
                             ) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -3457,102 +3542,64 @@ fun CameraScreen(
                             }
                         }
 
-                        // Essential Capture Cluster: Photo Shutter + Video Record (ALWAYS VISIBLE)
+                        // Essential Capture Cluster: Dedicated Document Scanner + Photo Shutter + Video Record (ALWAYS VISIBLE)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            // Photo Shutter Button (captures immediately in minimal mode; respects mode switcher when expanded)
-                            val showPhotoPrimary = !areCameraControlsVisible || captureMode == CaptureMode.PHOTO
+                            // Dedicated Compact Document & Book Scanner Shortcut (completely independent of photo/video capture)
                             Box(
                                 modifier = Modifier
-                                    .size(64.dp)
-                                    .graphicsLayer {
-                                        scaleX = shutterScale
-                                        scaleY = shutterScale
-                                    }
+                                    .size(42.dp)
+                                    .graphicsLayer { rotationZ = -animatedRotation }
                                     .clip(CircleShape)
-                                    .border(2.dp, Color.White, CircleShape)
-                                    .padding(4.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (showPhotoPrimary) {
-                                            if (isCapturing) AccentRed else Color.White
-                                        } else {
-                                            AccentRed
-                                        }
-                                    )
-                                    .clickable(enabled = (!isCapturing && !isCountingDown) || !showPhotoPrimary) {
-                                        if (showPhotoPrimary) {
-                                            if (captureMode != CaptureMode.PHOTO) {
-                                                viewModel.setCaptureMode(CaptureMode.PHOTO)
-                                            }
-                                            triggerPhotoCapture()
-                                        } else {
-                                            toggleVideoRecording()
-                                        }
-                                    }
-                                    .testTag("shutter_button"),
+                                    .background(Color(0x990B1526))
+                                    .border(1.1.dp, Color(0xAA60A5FA), CircleShape)
+                                    .clickable(enabled = !isVideoPreparing && !isCapturing) { openDocumentScanner() }
+                                    .testTag("camera_document_scanner_button"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (showPhotoPrimary) {
-                                    if (isCapturing) {
-                                        CircularProgressIndicator(
-                                            color = PrimaryBackground,
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.5.dp
-                                        )
-                                    } else {
-                                        CameraApertureIcon(
-                                            tint = Color(0xFF101726),
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .graphicsLayer { rotationZ = -animatedRotation }
-                                        )
-                                    }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(DeepRed)
-                                    )
-                                }
-                            }
-
-                            // Dedicated Video Record Button (ALWAYS accessible in both minimal & expanded modes)
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (captureMode == CaptureMode.VIDEO) {
-                                            AccentRed.copy(alpha = 0.28f)
-                                        } else {
-                                            Color(0x99080B12)
-                                        }
-                                    )
-                                    .border(
-                                        width = 1.4.dp,
-                                        color = if (captureMode == CaptureMode.VIDEO) AccentRed else Color.White.copy(alpha = 0.55f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable(enabled = !isVideoPreparing) {
-                                        if (captureMode != CaptureMode.VIDEO) {
-                                            viewModel.setCaptureMode(CaptureMode.VIDEO)
-                                        }
-                                        toggleVideoRecording()
-                                    }
-                                    .testTag("portrait_video_record_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(AccentRed)
+                                Icon(
+                                    imageVector = Icons.Rounded.DocumentScanner,
+                                    contentDescription = "Document & Book Scanner",
+                                    tint = Color(0xFF93C5FD),
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
+
+                            // Photo Shutter Button (tiny minimalist circular control — preserves all modes & touch comfort)
+                            val showPhotoPrimary = !areCameraControlsVisible || captureMode == CaptureMode.PHOTO
+                            MinimalistPhotoShutterButton(
+                                isPhotoPrimary = showPhotoPrimary,
+                                isCapturing = isCapturing,
+                                enabled = (!isCapturing && !isCountingDown) || !showPhotoPrimary,
+                                externalScale = shutterScale,
+                                iconRotationDegrees = animatedRotation,
+                                testTagName = "shutter_button",
+                                onClick = {
+                                    if (showPhotoPrimary) {
+                                        if (captureMode != CaptureMode.PHOTO) {
+                                            viewModel.setCaptureMode(CaptureMode.PHOTO)
+                                        }
+                                        triggerPhotoCapture()
+                                    } else {
+                                        toggleVideoRecording()
+                                    }
+                                }
+                            )
+
+                            // Dedicated Video Record Button (tiny minimalist circular control — distinct crimson dot)
+                            MinimalistVideoRecordButton(
+                                isVideoModeActive = captureMode == CaptureMode.VIDEO,
+                                enabled = !isVideoPreparing,
+                                testTagName = "portrait_video_record_button",
+                                onClick = {
+                                    if (captureMode != CaptureMode.VIDEO) {
+                                        viewModel.setCaptureMode(CaptureMode.VIDEO)
+                                    }
+                                    toggleVideoRecording()
+                                }
+                            )
                         }
 
                         // GPS Location Simulator / Target Preset Button (hidden in minimal mode)
@@ -3589,6 +3636,16 @@ fun CameraScreen(
                 }
             }
         }
+
+        // Smart Instant Photo Preview Card & Rapid-Safe Fly-to-Gallery Thumbnail Overlay
+        SmartPhotoPreviewAndFlyOverlay(
+            state = captureEffects,
+            cameraSettings = cameraSettings,
+            isLandscape = isLandscape,
+            galleryIconCenterInRoot = galleryIconCenterInRoot,
+            onOpenGallery = { onNavigateToPhotos() },
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Non-intrusive Video Export Progress Pill (persists across navigation & rotation)
         if (videoExportState.isActive) {
@@ -4500,6 +4557,13 @@ fun CameraScreen(
                 onDismiss = { showQuickSettingsPopup = false }
             )
         }
+
+        // Standalone fallback for independent Document & Book Scanner when CameraScreen is hosted outside MainScreen
+        if (showLocalDocumentScanner) {
+            com.example.ui.scanner.DocumentScannerScreen(
+                onClose = { showLocalDocumentScanner = false }
+            )
+        }
     }
 }
 
@@ -4731,6 +4795,130 @@ fun CameraQuickSettingsDialog(
                         modifier = Modifier.testTag("camera_quick_haptic_switch"),
                         colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
                     )
+                }
+
+                // Capture & Gallery Effects Quick Controls
+                Text(
+                    "CAPTURE & GALLERY EFFECTS",
+                    color = accentColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onUpdateCameraSettings(cameraSettings.copy(photoPreviewEnabled = !cameraSettings.photoPreviewEnabled))
+                    },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Photo Preview", color = dialogColors.textColor, fontSize = 13.sp)
+                    Switch(
+                        checked = cameraSettings.photoPreviewEnabled,
+                        onCheckedChange = { onUpdateCameraSettings(cameraSettings.copy(photoPreviewEnabled = it)) },
+                        modifier = Modifier.testTag("camera_quick_photo_preview_switch"),
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onUpdateCameraSettings(cameraSettings.copy(shutterAnimationEnabled = !cameraSettings.shutterAnimationEnabled))
+                    },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Shutter Animation", color = dialogColors.textColor, fontSize = 13.sp)
+                    Switch(
+                        checked = cameraSettings.shutterAnimationEnabled,
+                        onCheckedChange = { onUpdateCameraSettings(cameraSettings.copy(shutterAnimationEnabled = it)) },
+                        modifier = Modifier.testTag("camera_quick_shutter_anim_switch"),
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onUpdateCameraSettings(cameraSettings.copy(galleryAddAnimationEnabled = !cameraSettings.galleryAddAnimationEnabled))
+                    },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Gallery Add Animation", color = dialogColors.textColor, fontSize = 13.sp)
+                    Switch(
+                        checked = cameraSettings.galleryAddAnimationEnabled,
+                        onCheckedChange = { onUpdateCameraSettings(cameraSettings.copy(galleryAddAnimationEnabled = it)) },
+                        modifier = Modifier.testTag("camera_quick_gallery_add_switch"),
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        onUpdateCameraSettings(cameraSettings.copy(galleryIconAnimationEnabled = !cameraSettings.galleryIconAnimationEnabled))
+                    },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Gallery Icon Animation", color = dialogColors.textColor, fontSize = 13.sp)
+                    Switch(
+                        checked = cameraSettings.galleryIconAnimationEnabled,
+                        onCheckedChange = { onUpdateCameraSettings(cameraSettings.copy(galleryIconAnimationEnabled = it)) },
+                        modifier = Modifier.testTag("camera_quick_gallery_icon_switch"),
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
+                    )
+                }
+                val quickPreviewSec = cameraSettings.capturePreviewDurationMs.coerceIn(600, 3500) / 1000f
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Preview Duration", color = dialogColors.textColor, fontSize = 12.sp)
+                        Text(
+                            String.format(Locale.US, "%.1fs", quickPreviewSec),
+                            color = accentColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Slider(
+                        value = quickPreviewSec,
+                        onValueChange = { secs ->
+                            val roundedMs = ((secs * 10f).toInt() * 100).coerceIn(600, 3500)
+                            onUpdateCameraSettings(cameraSettings.copy(capturePreviewDurationMs = roundedMs))
+                        },
+                        valueRange = 0.6f..3.5f,
+                        steps = 28,
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentColor,
+                            activeTrackColor = accentColor
+                        )
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Style", color = dialogColors.textSecondaryColor, fontSize = 12.sp)
+                    com.example.model.CaptureAnimationStyle.entries.forEach { style ->
+                        val selected = cameraSettings.captureAnimationStyle == style
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) accentColor else CtecsTheme.colors.secondarySurface,
+                            modifier = Modifier.clickable {
+                                onUpdateCameraSettings(cameraSettings.copy(captureAnimationStyle = style))
+                            }
+                        ) {
+                            Text(
+                                text = style.label,
+                                color = if (selected) onAccentColor else dialogColors.textColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Touch to Capture

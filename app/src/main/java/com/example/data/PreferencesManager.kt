@@ -302,6 +302,12 @@ class PreferencesManager(context: Context) {
         val KEY_VIDEO_NOISE_REDUCTION_ENABLED = booleanPreferencesKey("camera_video_noise_reduction_enabled")
         val KEY_CAMERA_AUTO_BRIGHTNESS = booleanPreferencesKey("camera_auto_brightness_enabled")
         val KEY_CAMERA_MANUAL_BRIGHTNESS = floatPreferencesKey("camera_manual_preview_brightness")
+        val KEY_PHOTO_PREVIEW_ENABLED = booleanPreferencesKey("camera_photo_preview_enabled")
+        val KEY_SHUTTER_ANIMATION_ENABLED = booleanPreferencesKey("camera_shutter_animation_enabled")
+        val KEY_GALLERY_ADD_ANIMATION_ENABLED = booleanPreferencesKey("camera_gallery_add_animation_enabled")
+        val KEY_GALLERY_ICON_ANIMATION_ENABLED = booleanPreferencesKey("camera_gallery_icon_animation_enabled")
+        val KEY_CAPTURE_PREVIEW_DURATION_MS = intPreferencesKey("camera_capture_preview_duration_ms")
+        val KEY_CAPTURE_ANIMATION_STYLE = stringPreferencesKey("camera_capture_animation_style")
         val KEY_GALLERY_VIEW_MODE = stringPreferencesKey("gallery_view_mode")
         val KEY_GALLERY_SORT_OPTION = stringPreferencesKey("gallery_sort_option")
         val KEY_GALLERY_GROUP_OPTION = stringPreferencesKey("gallery_group_option")
@@ -877,7 +883,13 @@ class PreferencesManager(context: Context) {
             videoOutputSizeOptimization = prefs[KEY_VIDEO_OUTPUT_SIZE_OPTIMIZATION] ?: false,
             videoNoiseReductionEnabled = prefs[KEY_VIDEO_NOISE_REDUCTION_ENABLED] ?: true,
             autoBrightnessEnabled = prefs[KEY_CAMERA_AUTO_BRIGHTNESS] ?: true,
-            manualPreviewBrightness = (prefs[KEY_CAMERA_MANUAL_BRIGHTNESS] ?: 0.5f).coerceIn(0.0f, 1.0f)
+            manualPreviewBrightness = (prefs[KEY_CAMERA_MANUAL_BRIGHTNESS] ?: 0.5f).coerceIn(0.0f, 1.0f),
+            photoPreviewEnabled = prefs[KEY_PHOTO_PREVIEW_ENABLED] ?: true,
+            shutterAnimationEnabled = prefs[KEY_SHUTTER_ANIMATION_ENABLED] ?: true,
+            galleryAddAnimationEnabled = prefs[KEY_GALLERY_ADD_ANIMATION_ENABLED] ?: true,
+            galleryIconAnimationEnabled = prefs[KEY_GALLERY_ICON_ANIMATION_ENABLED] ?: true,
+            capturePreviewDurationMs = (prefs[KEY_CAPTURE_PREVIEW_DURATION_MS] ?: 1500).coerceIn(600, 3500),
+            captureAnimationStyle = com.example.model.CaptureAnimationStyle.fromString(prefs[KEY_CAPTURE_ANIMATION_STYLE])
         )
     }
 
@@ -1341,6 +1353,12 @@ class PreferencesManager(context: Context) {
         prefs[KEY_VIDEO_NOISE_REDUCTION_ENABLED] = settings.videoNoiseReductionEnabled
         prefs[KEY_CAMERA_AUTO_BRIGHTNESS] = settings.autoBrightnessEnabled
         prefs[KEY_CAMERA_MANUAL_BRIGHTNESS] = settings.manualPreviewBrightness.coerceIn(0.0f, 1.0f)
+        prefs[KEY_PHOTO_PREVIEW_ENABLED] = settings.photoPreviewEnabled
+        prefs[KEY_SHUTTER_ANIMATION_ENABLED] = settings.shutterAnimationEnabled
+        prefs[KEY_GALLERY_ADD_ANIMATION_ENABLED] = settings.galleryAddAnimationEnabled
+        prefs[KEY_GALLERY_ICON_ANIMATION_ENABLED] = settings.galleryIconAnimationEnabled
+        prefs[KEY_CAPTURE_PREVIEW_DURATION_MS] = settings.capturePreviewDurationMs.coerceIn(600, 3500)
+        prefs[KEY_CAPTURE_ANIMATION_STYLE] = settings.captureAnimationStyle.name
     }
 
     suspend fun updateIsFlashOn(enabled: Boolean) {

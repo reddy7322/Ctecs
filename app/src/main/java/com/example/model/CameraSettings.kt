@@ -308,6 +308,21 @@ enum class CameraCropMode(
     }
 }
 
+enum class CaptureAnimationStyle(val label: String) {
+    MINIMAL("Minimal"),
+    SMOOTH("Smooth");
+
+    companion object {
+        fun fromString(raw: String?, fallback: CaptureAnimationStyle = SMOOTH): CaptureAnimationStyle {
+            val normalized = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return fallback
+            return entries.firstOrNull {
+                it.name.equals(normalized, ignoreCase = true) ||
+                    it.label.equals(normalized, ignoreCase = true)
+            } ?: fallback
+        }
+    }
+}
+
 data class CameraSettings(
     val captureTimer: CaptureTimer = CaptureTimer.OFF,
     val gridMode: CameraGridMode = CameraGridMode.OFF,
@@ -379,5 +394,13 @@ data class CameraSettings(
 
     // Smooth Continuous Photo & Video Capture Exposure (0.0f = min dim, 0.5f = balanced 0.0 EV, 1.0f = max bright)
     val autoBrightnessEnabled: Boolean = true,
-    val manualPreviewBrightness: Float = 0.5f
+    val manualPreviewBrightness: Float = 0.5f,
+
+    // Capture & Gallery Effects
+    val photoPreviewEnabled: Boolean = true,
+    val shutterAnimationEnabled: Boolean = true,
+    val galleryAddAnimationEnabled: Boolean = true,
+    val galleryIconAnimationEnabled: Boolean = true,
+    val capturePreviewDurationMs: Int = 1500,
+    val captureAnimationStyle: CaptureAnimationStyle = CaptureAnimationStyle.SMOOTH
 )

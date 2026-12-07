@@ -170,6 +170,18 @@ fun PhotosScreen(
     val galleryGroupOption by viewModel.galleryGroupOption.collectAsStateWithLifecycle()
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
     val videoExportState by viewModel.videoExportState.collectAsStateWithLifecycle()
+    val galleryCameraSettings by viewModel.cameraSettings.collectAsStateWithLifecycle()
+    val recentlyAddedPhotoId by viewModel.recentlyAddedPhotoId.collectAsStateWithLifecycle()
+
+    // Smooth Gallery opening transition (Minimal / Smooth)
+    val galleryEnterProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        val duration = if (galleryCameraSettings.captureAnimationStyle == com.example.model.CaptureAnimationStyle.SMOOTH) 220 else 120
+        galleryEnterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = duration, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+        )
+    }
 
     var selectedMediaTab by remember { mutableStateOf(GalleryMediaTab.PHOTOS) }
     var searchQuery by remember { mutableStateOf("") }
@@ -320,8 +332,15 @@ fun PhotosScreen(
     }
 
     val c = CtecsTheme.colors
+    val openScale = 0.965f + (0.035f * galleryEnterProgress.value)
+    val openAlpha = galleryEnterProgress.value.coerceIn(0f, 1f)
 
     Scaffold(
+        modifier = modifier.graphicsLayer {
+            scaleX = openScale
+            scaleY = openScale
+            alpha = openAlpha
+        },
         containerColor = c.background,
         topBar = {
             if (isSelectionMode) {
@@ -695,8 +714,7 @@ fun PhotosScreen(
                     }
                 }
             }
-        },
-        modifier = modifier
+        }
     ) { innerPadding ->
         BackHandler(enabled = isSelectionMode) {
             isSelectionMode = false
@@ -952,32 +970,42 @@ fun PhotosScreen(
                                                 ) {
                                                     pair.forEach { photo ->
                                                         val isSelected = selectedPhotoIds.contains(photo.id)
-                                                        PhotoUncroppedGridCard(
-                                                            photo = photo,
-                                                            isSelectionMode = isSelectionMode,
-                                                            isSelected = isSelected,
-                                                            onClick = {
-                                                                if (isSelectionMode) {
-                                                                    if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
-                                                                } else {
-                                                                    val isVideo = photo.fileName.endsWith(".mp4", ignoreCase = true) || photo.filePath.endsWith(".mp4", ignoreCase = true)
-                                                                    if (isVideo) {
-                                                                        viewingVideo = photo
-                                                                    } else {
-                                                                        viewingPhoto = photo
-                                                                    }
-                                                                }
-                                                            },
-                                                            onLongClick = {
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                if (isSelectionMode) {
-                                                                    if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
-                                                                } else {
-                                                                    photoForOptions = photo
-                                                                }
-                                                            },
+                                                        val isFreshlyAdded = galleryCameraSettings.galleryAddAnimationEnabled &&
+                                                            (recentlyAddedPhotoId == photo.id || (System.currentTimeMillis() - photo.timestamp) in 0L..4_500L)
+                                                        GalleryThumbnailEntranceBox(
+                                                            photoId = photo.id,
+                                                            animateEntrance = isFreshlyAdded,
+                                                            animationStyle = galleryCameraSettings.captureAnimationStyle,
+                                                            highlightAccent = c.accent,
                                                             modifier = Modifier.weight(1f)
-                                                        )
+                                                        ) {
+                                                            PhotoUncroppedGridCard(
+                                                                photo = photo,
+                                                                isSelectionMode = isSelectionMode,
+                                                                isSelected = isSelected,
+                                                                onClick = {
+                                                                    if (isSelectionMode) {
+                                                                        if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
+                                                                    } else {
+                                                                        val isVideo = photo.fileName.endsWith(".mp4", ignoreCase = true) || photo.filePath.endsWith(".mp4", ignoreCase = true)
+                                                                        if (isVideo) {
+                                                                            viewingVideo = photo
+                                                                        } else {
+                                                                            viewingPhoto = photo
+                                                                        }
+                                                                    }
+                                                                },
+                                                                onLongClick = {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    if (isSelectionMode) {
+                                                                        if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
+                                                                    } else {
+                                                                        photoForOptions = photo
+                                                                    }
+                                                                },
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            )
+                                                        }
                                                     }
                                                     if (pair.size == 1) {
                                                         Spacer(modifier = Modifier.weight(1f))
@@ -991,40 +1019,50 @@ fun PhotosScreen(
                                 // List View Items
                                 items(photoGroup, key = { it.id }) { photo ->
                                     val isSelected = selectedPhotoIds.contains(photo.id)
-                                    PhotoUncroppedListItem(
-                                        photo = photo,
-                                        isSelectionMode = isSelectionMode,
-                                        isSelected = isSelected,
-                                        onClick = {
-                                            if (isSelectionMode) {
-                                                if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
-                                            } else {
-                                                val isVideo = photo.fileName.endsWith(".mp4", ignoreCase = true) || photo.filePath.endsWith(".mp4", ignoreCase = true)
-                                                if (isVideo) {
-                                                    viewingVideo = photo
+                                    val isFreshlyAdded = galleryCameraSettings.galleryAddAnimationEnabled &&
+                                        (recentlyAddedPhotoId == photo.id || (System.currentTimeMillis() - photo.timestamp) in 0L..4_500L)
+                                    GalleryThumbnailEntranceBox(
+                                        photoId = photo.id,
+                                        animateEntrance = isFreshlyAdded,
+                                        animationStyle = galleryCameraSettings.captureAnimationStyle,
+                                        highlightAccent = c.accent,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        PhotoUncroppedListItem(
+                                            photo = photo,
+                                            isSelectionMode = isSelectionMode,
+                                            isSelected = isSelected,
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
                                                 } else {
-                                                    viewingPhoto = photo
+                                                    val isVideo = photo.fileName.endsWith(".mp4", ignoreCase = true) || photo.filePath.endsWith(".mp4", ignoreCase = true)
+                                                    if (isVideo) {
+                                                        viewingVideo = photo
+                                                    } else {
+                                                        viewingPhoto = photo
+                                                    }
+                                                }
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (isSelectionMode) {
+                                                    if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
+                                                } else {
+                                                    photoForOptions = photo
+                                                }
+                                            },
+                                            onShare = { shareSinglePhoto(context, photo) },
+                                            onDelete = { photoToDelete = photo },
+                                            onShowDetails = { photoForDetails = photo },
+                                            onSelect = {
+                                                isSelectionMode = true
+                                                if (!selectedPhotoIds.contains(photo.id)) {
+                                                    selectedPhotoIds.add(photo.id)
                                                 }
                                             }
-                                        },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (isSelectionMode) {
-                                                if (isSelected) selectedPhotoIds.remove(photo.id) else selectedPhotoIds.add(photo.id)
-                                            } else {
-                                                photoForOptions = photo
-                                            }
-                                        },
-                                        onShare = { shareSinglePhoto(context, photo) },
-                                        onDelete = { photoToDelete = photo },
-                                        onShowDetails = { photoForDetails = photo },
-                                        onSelect = {
-                                            isSelectionMode = true
-                                            if (!selectedPhotoIds.contains(photo.id)) {
-                                                selectedPhotoIds.add(photo.id)
-                                            }
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2812,3 +2850,71 @@ private fun rememberAsyncVideoThumbnail(
     }
     return loaded
 }
+
+@Composable
+private fun GalleryThumbnailEntranceBox(
+    photoId: Long,
+    animateEntrance: Boolean,
+    animationStyle: com.example.model.CaptureAnimationStyle,
+    highlightAccent: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val progress = remember(photoId, animateEntrance) {
+        androidx.compose.animation.core.Animatable(if (animateEntrance) 0f else 1f)
+    }
+    val glowAlpha = remember(photoId, animateEntrance) {
+        androidx.compose.animation.core.Animatable(if (animateEntrance) 0.85f else 0f)
+    }
+
+    LaunchedEffect(photoId, animateEntrance, animationStyle) {
+        if (animateEntrance) {
+            val isSmooth = animationStyle == com.example.model.CaptureAnimationStyle.SMOOTH
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = if (isSmooth) {
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                    )
+                } else {
+                    tween(durationMillis = 150, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                }
+            )
+            glowAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = if (isSmooth) 420 else 200)
+            )
+        } else {
+            progress.snapTo(1f)
+            glowAlpha.snapTo(0f)
+        }
+    }
+
+    val p = progress.value.coerceIn(0f, 1.04f)
+    val scale = 0.86f + (0.14f * p)
+    val alpha = p.coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .then(
+                if (glowAlpha.value > 0.02f) {
+                    Modifier.border(
+                        width = 1.5.dp,
+                        color = highlightAccent.copy(alpha = glowAlpha.value),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        content()
+    }
+}
+

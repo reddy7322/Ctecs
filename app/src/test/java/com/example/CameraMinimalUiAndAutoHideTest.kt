@@ -94,12 +94,15 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("smart_minimap_calibration_hud").assertDoesNotExist()
         composeTestRule.onNodeWithTag("saved_calibration_auto_reuse_banner").assertDoesNotExist()
 
+        // Live timestamp & chainage HUD and compact Document Scanner shortcut stay visible in minimal mode
+        composeTestRule.onNodeWithTag("portrait_timestamp_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("camera_document_scanner_button").assertIsDisplayed()
+
         // Secondary UI controls must be hidden initially in minimal mode
         composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("gps_sim_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("portrait_timestamp_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("portrait_highway_functions_bar").assertDoesNotExist()
         composeTestRule.onNodeWithTag("portrait_minimap_preview").assertDoesNotExist()
         composeTestRule.onNodeWithTag("zoom_preset_1").assertDoesNotExist()
@@ -172,11 +175,12 @@ class CameraMinimalUiAndAutoHideTest {
         advanceAndIdle(4_500L)
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("portrait_timestamp_card").assertDoesNotExist()
         composeTestRule.onNodeWithTag("portrait_highway_functions_bar").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertDoesNotExist()
 
-        // Capture buttons remain visible after auto-hide
+        // Capture buttons, scanner shortcut & live timestamp/chainage HUD remain visible after auto-hide
+        composeTestRule.onNodeWithTag("portrait_timestamp_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("camera_document_scanner_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
     }
@@ -234,10 +238,12 @@ class CameraMinimalUiAndAutoHideTest {
         }
         advanceAndIdle(250L)
 
-        // Minimal mode in Landscape shows ONLY preview, Shutter and Video Record
+        // Minimal mode in Landscape shows preview, Shutter, Video Record, Scanner shortcut & live Timestamp/Chainage HUD
         composeTestRule.onNodeWithTag("camera_preview_gesture_layer").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("landscape_document_scanner_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("landscape_timestamp_overlay").assertIsDisplayed()
 
         // Secondary landscape controls & calibration cards hidden
         composeTestRule.onNodeWithTag("smart_minimap_calibration_hud").assertDoesNotExist()

@@ -2078,6 +2078,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastCapturedPhoto = MutableStateFlow<PhotoRecordEntity?>(null)
     val lastCapturedPhoto: StateFlow<PhotoRecordEntity?> = _lastCapturedPhoto.asStateFlow()
 
+    // Instant UI animation triggers whenever a new photo is added to Gallery (never blocks capture/saving)
+    private val _galleryPhotoAddedPulse = MutableStateFlow(0L)
+    val galleryPhotoAddedPulse: StateFlow<Long> = _galleryPhotoAddedPulse.asStateFlow()
+
+    private val _recentlyAddedPhotoId = MutableStateFlow<Long?>(null)
+    val recentlyAddedPhotoId: StateFlow<Long?> = _recentlyAddedPhotoId.asStateFlow()
+
+    fun notifyPhotoAddedToGallery(photoId: Long?) {
+        _recentlyAddedPhotoId.value = photoId
+        _galleryPhotoAddedPulse.value = _galleryPhotoAddedPulse.value + 1L
+    }
+
+    fun clearRecentlyAddedPhotoHighlight() {
+        _recentlyAddedPhotoId.value = null
+    }
+
     // Dialog states
     private val _showManualChainageDialog = MutableStateFlow(false)
     val showManualChainageDialog: StateFlow<Boolean> = _showManualChainageDialog.asStateFlow()
@@ -5129,6 +5145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (result.isSuccess) {
                     val record = result.getOrNull()
                     _lastCapturedPhoto.value = record
+                    notifyPhotoAddedToGallery(record?.id)
                     // Reset 10-minute manual direction inactivity timer ONLY on successful photograph capture
                     CtecsNavigationTelemetryHub.sharedDirectionManager.onPhotoCaptured()
                     _uiMessages.emit(UiMessage.Success("Photo saved: ${record?.fileName}"))
