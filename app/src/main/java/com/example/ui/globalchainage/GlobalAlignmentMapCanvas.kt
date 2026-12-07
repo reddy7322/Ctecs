@@ -392,6 +392,23 @@ fun GlobalAlignmentMapCanvas(
                         )
                         drawContext.canvas.nativeCanvas.drawText(label, o.x + 8f, o.y - 8f, paint)
                     }
+
+                    // 5b. Clear Start (Green) & End (Red) Endpoint Pins
+                    val startScreen = geoToScreen(centreline.points.first(), w, h)
+                    val endScreen = geoToScreen(centreline.points.last(), w, h)
+                    drawCircle(color = Color(0xFF10B981), radius = 8f, center = startScreen)
+                    drawCircle(color = Color.White, radius = 3f, center = startScreen)
+                    drawCircle(color = Color(0xFFEF4444), radius = 8f, center = endScreen)
+                    drawCircle(color = Color.White, radius = 3f, center = endScreen)
+                    val endPaint = Paint().apply {
+                        isAntiAlias = true
+                        color = Color(0xFF10B981).toArgb()
+                        textSize = 22f
+                        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    }
+                    drawContext.canvas.nativeCanvas.drawText("START", startScreen.x - 24f, startScreen.y + 24f, endPaint)
+                    endPaint.color = Color(0xFFEF4444).toArgb()
+                    drawContext.canvas.nativeCanvas.drawText("END", endScreen.x - 16f, endScreen.y + 24f, endPaint)
                 }
 
                 // 6. Calibration Reference Pins

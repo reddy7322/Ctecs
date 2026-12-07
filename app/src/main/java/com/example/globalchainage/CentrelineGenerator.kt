@@ -37,14 +37,24 @@ object CentrelineGenerator {
             .map { it.name }
             .distinct()
 
-        // 1. Existing centreline detection (unless user explicitly asks to regenerate from boundaries)
+        // 1. Existing centreline detection (stitching connected segments if split into multiple LineStrings)
         if (preferredSource == null || preferredSource == CentrelineSourceType.EXISTING_CENTRELINE) {
             val existingCl = findExistingCentreline(pkg)
             if (existingCl != null) {
+                val allClPaths = pkg.geometries
+                    .filter { it.carriagewayClass == CarriagewayClass.CENTRELINE && it.linePaths.isNotEmpty() }
+                    .flatMap { it.linePaths }
+                val stitched = if (allClPaths.size > 1) {
+                    stitchSegments(allClPaths).maxByOrNull { GlobalKmlKmzParser.polylineLengthMetres(it) }
+                        ?: existingCl.primaryPolyline
+                } else {
+                    existingCl.primaryPolyline
+                }
+                val cleanedLine = simplifyCollinearVertices(stitched, toleranceMetres = 0.4)
                 return buildCentrelineResult(
                     sourceType = CentrelineSourceType.EXISTING_CENTRELINE,
                     sourceDescription = "Detected existing centreline '${existingCl.name}' (${existingCl.folderDisplay})",
-                    rawPoints = orientWithPlacemarks(existingCl.primaryPolyline, pkg.chainagePlacemarks),
+                    rawPoints = orientWithPlacemarks(cleanedLine, pkg.chainagePlacemarks),
                     pkg = pkg,
                     pairedNames = listOf(existingCl.name),
                     excludedNames = excludedNames
@@ -122,13 +132,21 @@ object CentrelineGenerator {
             }
         }
 
-        // 5. Primary longest non-service road alignment
+        // 5. Primary longest non-service road alignment (stitch connected main segments if split)
         if (preferredSource == null || preferredSource == CentrelineSourceType.PRIMARY_ALIGNMENT) {
-            val primary = pkg.geometries
+            val nonServiceLines = pkg.geometries
                 .filter { it.carriagewayClass != CarriagewayClass.SERVICE_ROAD && it.linePaths.isNotEmpty() }
-                .maxByOrNull { it.lengthMetres }
+                .sortedByDescending { it.lengthMetres }
+            val primary = nonServiceLines.firstOrNull()
             if (primary != null && primary.primaryPolyline.size >= 2) {
-                val oriented = orientWithPlacemarks(primary.primaryPolyline, pkg.chainagePlacemarks)
+                val stitchedPrimary = if (primary.linePaths.size > 1) {
+                    stitchSegments(primary.linePaths).maxByOrNull { GlobalKmlKmzParser.polylineLengthMetres(it) }
+                        ?: primary.primaryPolyline
+                } else {
+                    primary.primaryPolyline
+                }
+                val cleanedPrimary = simplifyCollinearVertices(stitchedPrimary, toleranceMetres = 0.4)
+                val oriented = orientWithPlacemarks(cleanedPrimary, pkg.chainagePlacemarks)
                 return buildCentrelineResult(
                     sourceType = CentrelineSourceType.PRIMARY_ALIGNMENT,
                     sourceDescription = "Derived from primary corridor alignment '${primary.name}'",
@@ -403,7 +421,8 @@ object CentrelineGenerator {
         avgWidthMetres: Double? = null,
         extraWarnings: List<String> = emptyList()
     ): CentrelineResult {
-        val cleaned = GlobalKmlKmzParser.dedupPoints(rawPoints)
+        val deduped = GlobalKmlKmzParser.dedupPoints(rawPoints)
+        val cleaned = if (deduped.size > 120) simplifyCollinearVertices(deduped, toleranceMetres = 0.35) else deduped
         val cumDist = computeCumulativeDistances(cleaned)
         val totalLen = cumDist.lastOrNull() ?: 0.0
         val warnings = extraWarnings.toMutableList()
@@ -594,6 +613,50 @@ object CentrelineGenerator {
         }
         out.add(points.last())
         return out
+    }
+
+    /**
+     * Gentle Douglas-Peucker simplification removing redundant near-collinear CAD vertices
+     * while preserving true curves, bends, endpoints, and full geographic accuracy.
+     */
+    internal fun simplifyCollinearVertices(
+        points: List<GeoPoint>,
+        toleranceMetres: Double = 0.4
+    ): List<GeoPoint> {
+        if (points.size <= 3 || toleranceMetres <= 0.0) return points
+        val keep = BooleanArray(points.size)
+        keep[0] = true
+        keep[points.lastIndex] = true
+
+        val stack = ArrayDeque<Pair<Int, Int>>()
+        stack.addLast(0 to points.lastIndex)
+
+        while (stack.isNotEmpty()) {
+            val (start, end) = stack.removeLast()
+            if (end - start <= 1) continue
+            var maxDist = -1.0
+            var maxIdx = -1
+            val a = points[start]
+            val b = points[end]
+            for (i in (start + 1) until end) {
+                val d = GeoUtils.projectPointToSegment(points[i], a, b).perpendicularDistance
+                if (d > maxDist) {
+                    maxDist = d
+                    maxIdx = i
+                }
+            }
+            if (maxDist > toleranceMetres && maxIdx > start) {
+                keep[maxIdx] = true
+                stack.addLast(start to maxIdx)
+                stack.addLast(maxIdx to end)
+            }
+        }
+
+        val result = ArrayList<GeoPoint>(points.size)
+        for (i in points.indices) {
+            if (keep[i]) result.add(points[i])
+        }
+        return if (result.size >= 2) result else points
     }
 
     internal data class PolylineProjection(

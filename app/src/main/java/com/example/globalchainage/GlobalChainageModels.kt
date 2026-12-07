@@ -371,10 +371,46 @@ data class CorrectedPlacemarkEntry(
     val isVerifiedCoverage: Boolean
 )
 
+enum class ChainageIntervalPreset(val label: String, val metres: Double?) {
+    PRESERVE_EXISTING("Existing", null),
+    INTERVAL_100M("100 m", 100.0),
+    INTERVAL_250M("250 m", 250.0),
+    INTERVAL_500M("500 m", 500.0),
+    INTERVAL_1000M("1,000 m", 1_000.0),
+    CUSTOM("Custom", null)
+}
+
+data class ChainageGenerationConfig(
+    val intervalPreset: ChainageIntervalPreset = ChainageIntervalPreset.PRESERVE_EXISTING,
+    val customIntervalMetres: Double = 200.0,
+    val manualStartChainageMetres: Long? = null,
+    val direction: AlignmentDirection = AlignmentDirection.INCREASING,
+    val cleanSingleCentrelineOnly: Boolean = true
+) {
+    val effectiveIntervalMetres: Double?
+        get() = when (intervalPreset) {
+            ChainageIntervalPreset.PRESERVE_EXISTING -> null
+            ChainageIntervalPreset.CUSTOM -> customIntervalMetres.coerceIn(10.0, 10_000.0)
+            else -> intervalPreset.metres
+        }
+}
+
+data class ExportValidationCheck(
+    val name: String,
+    val passed: Boolean,
+    val detail: String
+)
+
+data class ExportValidationReport(
+    val isValid: Boolean,
+    val checks: List<ExportValidationCheck>,
+    val summary: String
+)
+
 enum class GlobalExportFormat(val label: String, val extension: String) {
-    STANDARD_KML("Standard Corrected KML", "kml"),
-    STANDARD_KMZ("Standard Corrected KMZ", "kmz"),
-    CTECS_COMPATIBLE_KMZ("CTECS-Compatible KMZ", "kmz")
+    STANDARD_KML("Export Single Centreline KML", "kml"),
+    STANDARD_KMZ("Export Single Centreline KMZ", "kmz"),
+    CTECS_COMPATIBLE_KMZ("Export CTECS-Compatible KMZ", "kmz")
 }
 
 data class ExportedAlignmentArtifact(
@@ -384,7 +420,10 @@ data class ExportedAlignmentArtifact(
     val fileSizeBytes: Long,
     val exportedAtMs: Long,
     val ctecsParserValidated: Boolean,
-    val validationSummary: String
+    val validationSummary: String,
+    val validationReport: ExportValidationReport? = null,
+    val savedLocationDisplay: String? = null,
+    val savedContentUri: String? = null
 )
 
 data class ConversionHistoryRecord(

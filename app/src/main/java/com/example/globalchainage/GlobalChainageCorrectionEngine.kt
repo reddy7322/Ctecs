@@ -928,35 +928,83 @@ object GlobalChainageCorrectionEngine {
     }
 
     /**
+     * Builds a zero-offset identity model so users can convert any file into a clean Single
+     * Continuous Centreline with auto-generated or preserved chainages even without applying an offset.
+     */
+    fun buildIdentitySingleCentrelineModel(centreline: CentrelineResult): GlobalCorrectionModel? {
+        if (centreline.points.size < 2) return null
+        return GlobalCorrectionModel(
+            modelType = GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET,
+            consistencyToleranceMetres = DEFAULT_CONSISTENCY_TOLERANCE_METRES,
+            extrapolationRule = ExtrapolationRule.HOLD_NEAREST_ENDPOINT,
+            constantOffsetMetres = 0L,
+            minOffsetMetres = 0L,
+            maxOffsetMetres = 0L,
+            offsetSpreadMetres = 0L,
+            sortedVerifiedReferences = emptyList(),
+            verifiedCoverageStartDistMetres = 0.0,
+            verifiedCoverageEndDistMetres = centreline.totalLengthMetres,
+            unverifiedSections = emptyList(),
+            largeGapWarnings = emptyList(),
+            geometryOrOrderErrors = emptyList(),
+            overallStatus = ReferenceValidationStatus.VERIFIED,
+            requiresUserApproval = false,
+            isApprovedByUser = true,
+            manualOffsetOverrideMetres = 0L,
+            summaryMessage = "Single Continuous Centreline (0 m offset — original/generated chainages preserved).",
+            isManualGlobalModel = true,
+            consensusOffsetMetres = 0L,
+            outlierReferenceIds = emptyList(),
+            hasConsensusWithOutliers = false
+        )
+    }
+
+    /**
      * Applies the user-approved [GlobalCorrectionModel] across the entire imported alignment,
-     * updating chainage labels ONLY while keeping every geographic coordinate untouched.
+     * supporting optional automatic chainage generation at configurable intervals (100 m, 250 m,
+     * 500 m, 1,000 m, or custom), manual start chainage, and increasing/decreasing directions.
+     * Geographic coordinates of the alignment are never distorted.
      */
     fun applyGlobalCorrection(
         pkg: ImportedAlignmentPackage,
         centreline: CentrelineResult,
         model: GlobalCorrectionModel,
-        allowReapplyOnPreviouslyCorrectedFile: Boolean = false
+        allowReapplyOnPreviouslyCorrectedFile: Boolean = false,
+        chainageConfig: ChainageGenerationConfig = ChainageGenerationConfig()
     ): Result<ConvertedAlignmentResult> {
         if (centreline.points.size < 2) {
-            return Result.failure(IllegalStateException("Approved centreline is required before applying global chainage correction."))
+            return Result.failure(IllegalStateException("Approved centreline is required before converting."))
         }
-        if (pkg.alreadyGlobalCorrected && !allowReapplyOnPreviouslyCorrectedFile) {
+        val isZeroOffsetIdentity = model.isManualGlobalModel && (model.constantOffsetMetres == 0L)
+        if (pkg.alreadyGlobalCorrected && !allowReapplyOnPreviouslyCorrectedFile && !isZeroOffsetIdentity) {
             return Result.failure(
                 IllegalStateException("This file already has Global Chainage Correction applied. Reset to original file or confirm reprocessing to prevent duplicate offsets.")
             )
         }
 
         val totalLen = centreline.totalLengthMetres
-        val origStartMetres = existingChainageAtDistance(pkg, centreline, 0.0)
-        val origEndMetres = existingChainageAtDistance(pkg, centreline, totalLen)
+        val dirSign = if (chainageConfig.direction == AlignmentDirection.DECREASING) -1L else 1L
+        val manualStart = chainageConfig.manualStartChainageMetres
+
+        val origStartMetres = manualStart ?: existingChainageAtDistance(pkg, centreline, 0.0)
+        val origEndMetres = if (manualStart != null) {
+            (manualStart + dirSign * totalLen.roundToLong()).coerceAtLeast(0L)
+        } else {
+            existingChainageAtDistance(pkg, centreline, totalLen)
+        }
+
         val startOffset = computeOffsetAtDistance(model, 0.0).first
         val endOffset = computeOffsetAtDistance(model, totalLen).first
 
-        val correctedStart = Chainage(origStartMetres + startOffset)
-        val correctedEnd = Chainage(origEndMetres + endOffset)
+        val correctedStart = Chainage((origStartMetres + startOffset).coerceAtLeast(0L))
+        val correctedEnd = Chainage((origEndMetres + endOffset).coerceAtLeast(0L))
 
-        // Convert every existing chainage placemark (preserving exact original GeoPoint!)
-        val correctedEntries = if (pkg.chainagePlacemarks.isNotEmpty()) {
+        val requestedInterval = chainageConfig.effectiveIntervalMetres
+        val shouldGenerateByInterval = requestedInterval != null ||
+            manualStart != null ||
+            pkg.chainagePlacemarks.isEmpty()
+
+        val rawEntries = if (!shouldGenerateByInterval && pkg.chainagePlacemarks.isNotEmpty()) {
             pkg.chainagePlacemarks.map { pm ->
                 val proj = CentrelineGenerator.projectOntoPolyline(
                     pm.point,
@@ -974,7 +1022,7 @@ object GlobalChainageCorrectionEngine {
                     id = pm.id,
                     originalLabel = pm.originalLabel,
                     originalChainage = pm.originalChainage,
-                    correctedChainage = Chainage(pm.originalChainage.metres + off),
+                    correctedChainage = Chainage((pm.originalChainage.metres + off).coerceAtLeast(0L)),
                     offsetMetres = off,
                     point = pm.point, // Exact original geographic coordinates untouched!
                     distanceAlongMetres = proj.distanceAlongMetres,
@@ -986,9 +1034,19 @@ object GlobalChainageCorrectionEngine {
                 )
             }
         } else {
-            // Synthesize 100 m stations along the approved centreline when original file had no chainage markers
-            generateStationsAlongCentreline(pkg, centreline, model, intervalMetres = 100.0)
+            val interval = (requestedInterval ?: 100.0).coerceIn(10.0, 10_000.0)
+            generateStationsAlongCentreline(
+                pkg = pkg,
+                centreline = centreline,
+                model = model,
+                intervalMetres = interval,
+                manualStartMetres = manualStart,
+                direction = chainageConfig.direction
+            )
         }
+
+        // Prevent duplicate chainage markers at the same distance/chainage
+        val correctedEntries = deduplicateCorrectedStations(rawEntries)
 
         // Verify monotonic chainage progression after conversion
         val orderedByDist = correctedEntries.sortedBy { it.distanceAlongMetres }
@@ -1011,17 +1069,23 @@ object GlobalChainageCorrectionEngine {
         }
 
         if (progressionValid) {
-            validationNotes.add("Chainage progression verified continuous (${correctedStart.format()} → ${correctedEnd.format()}).")
+            validationNotes.add(
+                "Continuous chainage verified (${correctedStart.format()} → ${correctedEnd.format()}, ${correctedEntries.size} markers)."
+            )
+        }
+        if (requestedInterval != null) {
+            validationNotes.add("Chainage stations generated along centreline every ${requestedInterval.roundToLong()} m.")
         }
         if (model.unverifiedSections.isNotEmpty()) {
             validationNotes.add("${model.unverifiedSections.size} section(s) outside verified reference span (${model.extrapolationRule.label}).")
         }
         validationNotes.addAll(model.largeGapWarnings)
 
-        val offsetDisplay = when (model.modelType) {
-            GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET ->
+        val offsetDisplay = when {
+            isZeroOffsetIdentity -> "0 m (Single Centreline Conversion)"
+            model.modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET ->
                 "${formatSignedMetres(model.constantOffsetMetres ?: 0L)} (Constant Global Offset)"
-            GlobalCorrectionModelType.VARIABLE_GLOBAL_INTERPOLATED ->
+            else ->
                 "${formatSignedMetres(model.minOffsetMetres)} to ${formatSignedMetres(model.maxOffsetMetres)} (Variable Interpolated)"
         }
 
@@ -1050,14 +1114,14 @@ object GlobalChainageCorrectionEngine {
                 correctedValue = "${centreline.sourceType.label} (${formatLengthKmReadable(centreline.totalLengthMetres)})"
             ),
             ChainageComparisonRow(
-                label = "GPS Coordinates",
-                existingValue = "Original (${pkg.coordinateSystem})",
-                correctedValue = "100% Unchanged"
+                label = "Chainage Markers",
+                existingValue = "${pkg.chainagePlacemarks.size} source pts",
+                correctedValue = "${correctedEntries.size} clean stations"
             ),
             ChainageComparisonRow(
-                label = "Geometry",
-                existingValue = pkg.carriagewaySummary,
-                correctedValue = "Preserved Untouched"
+                label = "GPS Coordinates",
+                existingValue = "Original (${pkg.coordinateSystem})",
+                correctedValue = "100% Preserved"
             )
         )
 
@@ -1082,65 +1146,79 @@ object GlobalChainageCorrectionEngine {
         )
     }
 
+    private fun deduplicateCorrectedStations(entries: List<CorrectedPlacemarkEntry>): List<CorrectedPlacemarkEntry> {
+        if (entries.size <= 1) return entries
+        val sorted = entries.sortedBy { it.distanceAlongMetres }
+        val clean = ArrayList<CorrectedPlacemarkEntry>(sorted.size)
+        for (entry in sorted) {
+            val prev = clean.lastOrNull()
+            if (prev != null &&
+                abs(prev.correctedChainage.metres - entry.correctedChainage.metres) < 2L &&
+                abs(prev.distanceAlongMetres - entry.distanceAlongMetres) < 15.0
+            ) {
+                continue
+            }
+            clean.add(entry)
+        }
+        return clean
+    }
+
     private fun generateStationsAlongCentreline(
         pkg: ImportedAlignmentPackage,
         centreline: CentrelineResult,
         model: GlobalCorrectionModel,
-        intervalMetres: Double
+        intervalMetres: Double,
+        manualStartMetres: Long? = null,
+        direction: AlignmentDirection = centreline.direction
     ): List<CorrectedPlacemarkEntry> {
         val total = centreline.totalLengthMetres
         if (total <= 1.0) return emptyList()
+        val safeInterval = intervalMetres.coerceAtLeast(10.0)
+        val dirSign = if (direction == AlignmentDirection.DECREASING) -1L else 1L
         val result = mutableListOf<CorrectedPlacemarkEntry>()
         var d = 0.0
         var idx = 0
-        while (d < total) {
+
+        fun buildStation(dist: Double, id: String, desc: String): CorrectedPlacemarkEntry {
             val pt = CentrelineGenerator.interpolatePointAtDistance(
                 centreline.points,
                 centreline.cumulativeDistancesMetres,
-                d
+                dist
             )
-            val origCh = Chainage(existingChainageAtDistance(pkg, centreline, d))
-            val (off, isOutside) = computeOffsetAtDistance(model, d)
-            val isVerified = d in (model.verifiedCoverageStartDistMetres - 1.0)..(model.verifiedCoverageEndDistMetres + 1.0)
-            result.add(
-                CorrectedPlacemarkEntry(
-                    id = "gen-st-$idx",
-                    originalLabel = origCh.format(),
-                    originalChainage = origCh,
-                    correctedChainage = Chainage(origCh.metres + off),
-                    offsetMetres = off,
-                    point = pt,
-                    distanceAlongMetres = d,
-                    folderPath = listOf("Corrected Chainage Markers"),
-                    description = "Generated centreline station",
-                    carriagewayClass = CarriagewayClass.CENTRELINE,
-                    isExtrapolated = isOutside && model.extrapolationRule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT,
-                    isVerifiedCoverage = isVerified
-                )
-            )
-            idx++
-            d += intervalMetres
-        }
-        // End station
-        val endPt = centreline.points.last()
-        val origEnd = Chainage(existingChainageAtDistance(pkg, centreline, total))
-        val (endOff, endOutside) = computeOffsetAtDistance(model, total)
-        result.add(
-            CorrectedPlacemarkEntry(
-                id = "gen-st-end",
-                originalLabel = origEnd.format(),
-                originalChainage = origEnd,
-                correctedChainage = Chainage(origEnd.metres + endOff),
-                offsetMetres = endOff,
-                point = endPt,
-                distanceAlongMetres = total,
-                folderPath = listOf("Corrected Chainage Markers"),
-                description = "Generated centreline end station",
+            val origMetres = if (manualStartMetres != null) {
+                (manualStartMetres + dirSign * dist.roundToLong()).coerceAtLeast(0L)
+            } else {
+                existingChainageAtDistance(pkg, centreline, dist).coerceAtLeast(0L)
+            }
+            val origCh = Chainage(origMetres)
+            val (off, isOutside) = computeOffsetAtDistance(model, dist)
+            val isVerified = dist in (model.verifiedCoverageStartDistMetres - 1.0)..(model.verifiedCoverageEndDistMetres + 1.0)
+            return CorrectedPlacemarkEntry(
+                id = id,
+                originalLabel = origCh.format(),
+                originalChainage = origCh,
+                correctedChainage = Chainage((origCh.metres + off).coerceAtLeast(0L)),
+                offsetMetres = off,
+                point = pt,
+                distanceAlongMetres = dist,
+                folderPath = listOf("Chainage Markers"),
+                description = desc,
                 carriagewayClass = CarriagewayClass.CENTRELINE,
-                isExtrapolated = endOutside && model.extrapolationRule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT,
-                isVerifiedCoverage = total in (model.verifiedCoverageStartDistMetres - 1.0)..(model.verifiedCoverageEndDistMetres + 1.0)
+                isExtrapolated = isOutside && model.extrapolationRule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT,
+                isVerifiedCoverage = isVerified
             )
-        )
+        }
+
+        while (d < total - 1.0) {
+            result.add(buildStation(d, "gen-st-$idx", "Centreline chainage station"))
+            idx++
+            d += safeInterval
+        }
+        // Always include exact end station (avoiding near-duplicate if last station was within 2 m of end)
+        val lastDist = result.lastOrNull()?.distanceAlongMetres ?: -100.0
+        if (total - lastDist > 2.0) {
+            result.add(buildStation(total, "gen-st-end", "Centreline end station"))
+        }
         return result
     }
 

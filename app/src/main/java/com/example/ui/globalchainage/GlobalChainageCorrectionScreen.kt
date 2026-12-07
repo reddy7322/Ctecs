@@ -33,16 +33,20 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
@@ -83,15 +87,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.example.globalchainage.AlignmentDirection
 import com.example.globalchainage.AlignmentPreviewStation
 import com.example.globalchainage.AlignmentSampleInspection
 import com.example.globalchainage.CentrelineGenerator
 import com.example.globalchainage.CentrelineResult
 import com.example.globalchainage.ChainageCorrectionMethod
+import com.example.globalchainage.ChainageGenerationConfig
+import com.example.globalchainage.ChainageIntervalPreset
 import com.example.globalchainage.ConversionHistoryRecord
 import com.example.globalchainage.ConvertedAlignmentResult
 import com.example.globalchainage.ConverterPrimaryMode
 import com.example.globalchainage.CorrectionReferencePoint
+import com.example.globalchainage.ExportValidationReport
 import com.example.globalchainage.ExportedAlignmentArtifact
 import com.example.globalchainage.ExtrapolationRule
 import com.example.globalchainage.GlobalChainageCorrectionEngine
@@ -217,6 +225,15 @@ fun GlobalChainageCorrectionScreen(
     var projectImportDirectMode by remember { mutableStateOf(false) }
     var showRangeValidationFeedback by remember { mutableStateOf<String?>(null) }
 
+    // Automatic Chainage Generation along Single Centreline config
+    var chainageConfig by remember { mutableStateOf(ChainageGenerationConfig()) }
+    var customIntervalInput by remember { mutableStateOf("200") }
+    var manualStartChainageInput by remember { mutableStateOf("") }
+
+    // Pending Android SAF Save-to-Storage state
+    var pendingSaveFormat by remember { mutableStateOf<GlobalExportFormat?>(null) }
+    var pendingSaveDirectCtecs by remember { mutableStateOf<Boolean?>(null) }
+
     LaunchedEffect(Unit) {
         historyRecords = withContext(Dispatchers.IO) { historyRepo.loadHistory() }
     }
@@ -340,6 +357,9 @@ fun GlobalChainageCorrectionScreen(
         manualActualInput = ""
         manualCalculatedExistingMetres = null
         manualCalculatedActualMetres = null
+        chainageConfig = ChainageGenerationConfig()
+        customIntervalInput = "200"
+        manualStartChainageInput = ""
         pendingLat = null
         pendingLon = null
         pendingMatchResult = null
@@ -349,6 +369,33 @@ fun GlobalChainageCorrectionScreen(
         selectedInspection = null
         showRangeValidationFeedback = null
         statusBanner = "Reset to original uploaded file." to false
+    }
+
+    fun removeUploadedFile() {
+        cancelActiveLoad()
+        importedPackage = null
+        centreline = null
+        references = emptyList()
+        convertedResult = null
+        exportedArtifacts = emptyMap()
+        directStandardArtifact = null
+        directCtecsArtifact = null
+        manualExistingInput = ""
+        manualActualInput = ""
+        manualCalculatedExistingMetres = null
+        manualCalculatedActualMetres = null
+        chainageConfig = ChainageGenerationConfig()
+        customIntervalInput = "200"
+        manualStartChainageInput = ""
+        pendingLat = null
+        pendingLon = null
+        pendingMatchResult = null
+        actualChainageInput = ""
+        referenceLabelInput = ""
+        editingReferenceId = null
+        selectedInspection = null
+        showRangeValidationFeedback = null
+        statusBanner = "File removed. Select a KML or KMZ file to begin." to false
     }
 
     fun loadAlignmentFileStreaming(
@@ -507,6 +554,123 @@ fun GlobalChainageCorrectionScreen(
         }
     }
 
+    fun handleSafSaveResult(uri: Uri?) {
+        val targetFormat = pendingSaveFormat
+        val directCtecs = pendingSaveDirectCtecs
+        pendingSaveFormat = null
+        pendingSaveDirectCtecs = null
+        if (uri == null) {
+            statusBanner = "Save cancelled — file was not written." to false
+            return
+        }
+        val pkg = importedPackage ?: return
+        isBusy = true
+        scope.launch {
+            val saveRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val savedName = resolveDisplayName(context, uri)
+                    val locationLabel = resolveStorageLocationDisplay(uri)
+                    if (directCtecs != null) {
+                        val fileName = savedName ?: GlobalKmlKmzExporter.buildDirectExportFileName(pkg.baseName, directCtecs)
+                        val bytes = GlobalKmlKmzExporter.generateDirectExportBytes(pkg, centreline, directCtecs)
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: throw IllegalStateException("Android storage denied write access to the selected folder.")
+                        val mirror = File(historyRepo.exportsDirectory.apply { mkdirs() }, fileName)
+                        runCatching { mirror.writeBytes(bytes) }
+                        val format = if (directCtecs) GlobalExportFormat.CTECS_COMPATIBLE_KMZ else GlobalExportFormat.STANDARD_KMZ
+                        ExportedAlignmentArtifact(
+                            format = format,
+                            fileName = fileName,
+                            filePath = mirror.absolutePath,
+                            fileSizeBytes = bytes.size.toLong(),
+                            exportedAtMs = System.currentTimeMillis(),
+                            ctecsParserValidated = true,
+                            validationSummary = "Saved to $locationLabel",
+                            savedLocationDisplay = locationLabel,
+                            savedContentUri = uri.toString()
+                        )
+                    } else {
+                        val fmt = targetFormat ?: throw IllegalStateException("No export format selected.")
+                        val converted = convertedResult ?: throw IllegalStateException("Convert alignment before saving.")
+                        val fileName = savedName ?: GlobalKmlKmzExporter.buildSingleCentrelineFileName(converted.baseOutputName, fmt)
+                        val bytes = GlobalKmlKmzExporter.generateExportBytes(
+                            pkg = pkg,
+                            converted = converted,
+                            format = fmt,
+                            singleCentrelineOnly = chainageConfig.cleanSingleCentrelineOnly
+                        )
+                        val report = GlobalKmlKmzExporter.validateExportBytes(bytes, fileName, fmt, converted)
+                        if (!report.isValid) {
+                            throw IllegalStateException("Validation failed before save: ${report.summary}")
+                        }
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: throw IllegalStateException("Android storage denied write access to the selected folder.")
+                        val mirror = File(historyRepo.exportsDirectory.apply { mkdirs() }, fileName)
+                        runCatching { mirror.writeBytes(bytes) }
+                        ExportedAlignmentArtifact(
+                            format = fmt,
+                            fileName = fileName,
+                            filePath = mirror.absolutePath,
+                            fileSizeBytes = bytes.size.toLong(),
+                            exportedAtMs = System.currentTimeMillis(),
+                            ctecsParserValidated = report.isValid,
+                            validationSummary = report.summary,
+                            validationReport = report,
+                            savedLocationDisplay = locationLabel,
+                            savedContentUri = uri.toString()
+                        )
+                    }
+                }
+            }
+            isBusy = false
+            if (saveRes.isSuccess) {
+                val art = saveRes.getOrThrow()
+                if (directCtecs != null) {
+                    if (directCtecs) directCtecsArtifact = art else directStandardArtifact = art
+                } else {
+                    exportedArtifacts = exportedArtifacts + (art.format to art)
+                    convertedResult?.let { conv ->
+                        historyRecords = withContext(Dispatchers.IO) {
+                            historyRepo.recordExportArtifact(conv.id, art)
+                        }
+                    }
+                }
+                statusBanner = "Saved '${art.fileName}' (${formatFileSizeReadable(art.fileSizeBytes)}) to ${art.savedLocationDisplay ?: "Device Storage"}." to false
+            } else {
+                statusBanner = "Save failed: ${saveRes.exceptionOrNull()?.message ?: "Storage write error"}" to true
+            }
+        }
+    }
+
+    val saveKmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.google-earth.kml+xml")
+    ) { uri -> handleSafSaveResult(uri) }
+
+    val saveKmzLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.google-earth.kmz")
+    ) { uri -> handleSafSaveResult(uri) }
+
+    fun launchSaveToStorage(format: GlobalExportFormat, directCtecs: Boolean? = null) {
+        val pkg = importedPackage ?: return
+        pendingSaveFormat = format
+        pendingSaveDirectCtecs = directCtecs
+        val suggested = if (directCtecs != null) {
+            GlobalKmlKmzExporter.buildDirectExportFileName(pkg.baseName, directCtecs)
+        } else {
+            val base = convertedResult?.baseOutputName ?: pkg.baseName
+            GlobalKmlKmzExporter.buildSingleCentrelineFileName(base, format)
+        }
+        if (format == GlobalExportFormat.STANDARD_KML) {
+            saveKmlLauncher.launch(suggested)
+        } else {
+            saveKmzLauncher.launch(suggested)
+        }
+    }
+
     fun exportDirectKmz(ctecsOptimized: Boolean) {
         val pkg = importedPackage ?: return
         isBusy = true
@@ -638,49 +802,59 @@ fun GlobalChainageCorrectionScreen(
         referenceLabelInput = ""
     }
 
-    fun executeApplyGlobalCorrection() {
+    fun executeApplyGlobalCorrection(modelOverride: GlobalCorrectionModel? = null) {
         val pkg = importedPackage ?: return
         val cl = centreline ?: return
-        val mdl = activeModel ?: return
+        val mdl = modelOverride ?: activeModel ?: return
         val approvedModel = mdl.copy(isApprovedByUser = true)
+        val effectiveConfig = chainageConfig.copy(direction = cl.direction)
         val res = GlobalChainageCorrectionEngine.applyGlobalCorrection(
             pkg = pkg,
             centreline = cl,
             model = approvedModel,
-            allowReapplyOnPreviouslyCorrectedFile = pkg.alreadyGlobalCorrected
+            allowReapplyOnPreviouslyCorrectedFile = pkg.alreadyGlobalCorrected,
+            chainageConfig = effectiveConfig
         )
         if (res.isSuccess) {
             val converted = res.getOrThrow()
             convertedResult = converted
             exportedArtifacts = emptyMap()
-            statusBanner = "Global correction applied (${converted.correctedStartChainage.format()} → ${converted.correctedEndChainage.format()}). Ready to export." to false
+            val isZero = approvedModel.isManualGlobalModel && (approvedModel.constantOffsetMetres == 0L)
+            statusBanner = if (isZero) {
+                "Single centreline ready (${converted.correctedStartChainage.format()} → ${converted.correctedEndChainage.format()}, ${converted.correctedPlacemarks.size} stations). Export below." to false
+            } else {
+                "Global correction applied (${converted.correctedStartChainage.format()} → ${converted.correctedEndChainage.format()}). Ready to export." to false
+            }
 
             val gpsAccValues = approvedModel.sortedVerifiedReferences.mapNotNull { it.gpsAccuracyMetres }
             val avgAcc = if (gpsAccValues.isNotEmpty()) gpsAccValues.average().toFloat() else null
-            val offsetSummary = when (approvedModel.modelType) {
-                GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET ->
+            val offsetSummary = when {
+                isZero -> "0 m (Single Centreline)"
+                approvedModel.modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET ->
                     formatSignedMetres(approvedModel.constantOffsetMetres ?: 0L)
-                GlobalCorrectionModelType.VARIABLE_GLOBAL_INTERPOLATED ->
+                else ->
                     "${formatSignedMetres(approvedModel.minOffsetMetres)} to ${formatSignedMetres(approvedModel.maxOffsetMetres)}"
             }
-            val methodLabel = if (approvedModel.isManualGlobalModel) {
-                "Manual Global Correction"
-            } else {
-                approvedModel.modelType.label
+            val methodLabel = when {
+                isZero -> "Single Centreline Conversion"
+                approvedModel.isManualGlobalModel -> "Manual Global Correction"
+                else -> approvedModel.modelType.label
             }
-            val refSummaries = if (approvedModel.isManualGlobalModel) {
-                val ex = manualCalculatedExistingMetres ?: 0L
-                val act = manualCalculatedActualMetres ?: 0L
-                listOf("Manual: ${Chainage(ex).format()} → ${Chainage(act).format()} (${formatSignedMetres(act - ex)})")
-            } else {
-                approvedModel.sortedVerifiedReferences.map {
+            val refSummaries = when {
+                isZero -> listOf("Centreline: ${cl.sourceType.label} (${formatLengthKmReadable(cl.totalLengthMetres)})")
+                approvedModel.isManualGlobalModel -> {
+                    val ex = manualCalculatedExistingMetres ?: 0L
+                    val act = manualCalculatedActualMetres ?: 0L
+                    listOf("Manual: ${Chainage(ex).format()} → ${Chainage(act).format()} (${formatSignedMetres(act - ex)})")
+                }
+                else -> approvedModel.sortedVerifiedReferences.map {
                     "${it.label}: ${it.existingChainage.format()} → ${it.actualChainage.format()} (${it.formattedOffset})"
                 }
             }
             val record = ConversionHistoryRecord(
                 id = converted.id,
                 originalFileName = pkg.fileName,
-                convertedFileName = GlobalKmlKmzExporter.buildExportFileName(converted.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ),
+                convertedFileName = GlobalKmlKmzExporter.buildSingleCentrelineFileName(converted.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ),
                 existingRangeLabel = "${converted.originalStartChainage.format()} – ${converted.originalEndChainage.format()}",
                 correctedRangeLabel = "${converted.correctedStartChainage.format()} – ${converted.correctedEndChainage.format()}",
                 modelTypeLabel = methodLabel,
@@ -688,7 +862,7 @@ fun GlobalChainageCorrectionScreen(
                 validationRangeLabel = if (approvedModel.isManualGlobalModel) "Entire Alignment" else (validationRangeSummary?.preset?.label ?: ValidationRangePreset.ENTIRE_ALIGNMENT.label),
                 centrelineStatus = cl.sourceType.label,
                 averageGpsAccuracyMetres = avgAcc,
-                referenceCount = if (approvedModel.isManualGlobalModel) 1 else approvedModel.sortedVerifiedReferences.size,
+                referenceCount = if (isZero) 0 else if (approvedModel.isManualGlobalModel) 1 else approvedModel.sortedVerifiedReferences.size,
                 referenceSummaries = refSummaries,
                 exportFormats = emptyList(),
                 validationStatus = if (converted.chainageProgressionValid) "Validated" else "Review Required",
@@ -698,8 +872,21 @@ fun GlobalChainageCorrectionScreen(
                 historyRecords = withContext(Dispatchers.IO) { historyRepo.saveRecord(record) }
             }
         } else {
-            statusBanner = (res.exceptionOrNull()?.message ?: "Unable to apply global correction.") to true
+            statusBanner = (res.exceptionOrNull()?.message ?: "Unable to convert alignment.") to true
         }
+    }
+
+    fun executeSingleCentrelineConversion() {
+        val pkg = importedPackage ?: return
+        val effectiveCl = centreline ?: CentrelineGenerator.approveCentreline(CentrelineGenerator.generateCentreline(pkg)).also {
+            centreline = it
+        }
+        val identityModel = GlobalChainageCorrectionEngine.buildIdentitySingleCentrelineModel(effectiveCl)
+        if (identityModel == null) {
+            statusBanner = "Generate a valid centreline before converting." to true
+            return
+        }
+        executeApplyGlobalCorrection(modelOverride = identityModel)
     }
 
     fun exportConvertedFile(format: GlobalExportFormat) {
@@ -707,12 +894,15 @@ fun GlobalChainageCorrectionScreen(
         val converted = convertedResult ?: return
         isBusy = true
         scope.launch {
+            val suggestedName = GlobalKmlKmzExporter.buildSingleCentrelineFileName(converted.baseOutputName, format)
             val result = withContext(Dispatchers.IO) {
                 GlobalKmlKmzExporter.exportToDirectory(
                     pkg = pkg,
                     converted = converted,
                     format = format,
-                    outputDirectory = historyRepo.exportsDirectory
+                    outputDirectory = historyRepo.exportsDirectory,
+                    customFileName = suggestedName,
+                    singleCentrelineOnly = chainageConfig.cleanSingleCentrelineOnly
                 )
             }
             isBusy = false
@@ -722,21 +912,25 @@ fun GlobalChainageCorrectionScreen(
                 historyRecords = withContext(Dispatchers.IO) {
                     historyRepo.recordExportArtifact(converted.id, artifact)
                 }
-                statusBanner = "Exported ${artifact.fileName} (${formatFileSizeReadable(artifact.fileSizeBytes)})" to false
+                statusBanner = "Exported ${artifact.fileName} (${formatFileSizeReadable(artifact.fileSizeBytes)}) • Validated" to false
             } else {
                 statusBanner = "Export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}" to true
             }
         }
     }
 
-    fun shareExportedFile(filePath: String, fileName: String) {
+    fun shareExportedFile(filePath: String, fileName: String, contentUriStr: String? = null) {
         runCatching {
-            val file = File(filePath)
-            if (!file.exists()) {
-                statusBanner = "File not found on storage. Please re-export." to true
-                return
+            val uri = if (!contentUriStr.isNullOrBlank()) {
+                Uri.parse(contentUriStr)
+            } else {
+                val file = File(filePath)
+                if (!file.exists()) {
+                    statusBanner = "File not found on storage. Please re-export." to true
+                    return
+                }
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val mime = if (fileName.endsWith(".kmz", ignoreCase = true)) {
                 "application/vnd.google-earth.kmz"
             } else {
@@ -751,6 +945,33 @@ fun GlobalChainageCorrectionScreen(
             context.startActivity(Intent.createChooser(intent, "Share $fileName"))
         }.onFailure {
             statusBanner = "Unable to open share sheet: ${it.message}" to true
+        }
+    }
+
+    fun reopenExportedFile(artifact: ExportedAlignmentArtifact) {
+        runCatching {
+            val uri = if (!artifact.savedContentUri.isNullOrBlank()) {
+                Uri.parse(artifact.savedContentUri)
+            } else {
+                val file = File(artifact.filePath)
+                if (!file.exists()) {
+                    statusBanner = "File not found on storage. Please re-export." to true
+                    return
+                }
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }
+            val mime = if (artifact.fileName.endsWith(".kmz", ignoreCase = true)) {
+                "application/vnd.google-earth.kmz"
+            } else {
+                "application/vnd.google-earth.kml+xml"
+            }
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(viewIntent, "Open ${artifact.fileName}"))
+        }.onFailure {
+            statusBanner = "No viewer app found on device. Use Share or Save to Storage." to true
         }
     }
 
@@ -780,7 +1001,7 @@ fun GlobalChainageCorrectionScreen(
             }
             Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
                 Text(
-                    text = "Global Chainage Correction & KMZ Converter",
+                    text = "KMZ / KML Converter",
                     color = colors.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
@@ -788,7 +1009,7 @@ fun GlobalChainageCorrectionScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Direct KMZ • Manual & Location-Based Calibration",
+                    text = "Global Chainage Correction & KMZ Converter",
                     color = colors.textMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -940,39 +1161,64 @@ fun GlobalChainageCorrectionScreen(
                 item { Spacer(modifier = Modifier.height(2.dp)) }
 
                 // =============================================================
-                // STEP 1: UPLOAD KMZ / KML
+                // OPTION 1: UPLOAD KMZ / KML (Native Android Storage Access Framework)
                 // =============================================================
                 item {
                     SectionCard(
                         stepNumber = "1",
                         title = "Upload KMZ / KML",
-                        subtitle = "Select from device storage — original coordinates stay untouched"
+                        subtitle = "Browse Internal Storage, Downloads, Documents, or SD Card"
                     ) {
-                        Button(
-                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().testTag("gcc_import_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (importedPackage == null) "Select KML / KMZ" else "Change File",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Button(
+                                onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).testTag("gcc_import_button")
+                            ) {
+                                Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (importedPackage == null) "Select KML / KMZ" else "Change File",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (importedPackage != null) {
+                                OutlinedButton(
+                                    onClick = { removeUploadedFile() },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("gcc_remove_file_button")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = null, tint = colors.error, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Remove", color = colors.error, fontSize = 12.sp)
+                                }
+                            }
                         }
 
                         val pkg = importedPackage
                         if (pkg != null) {
                             Spacer(modifier = Modifier.height(10.dp))
+                            val formatLabel = if (pkg.isKmz) "KMZ Archive" else "KML XML"
+                            val validationLabel = if (pkg.parseWarnings.isEmpty()) "Valid & Ready" else "Valid (${pkg.parseWarnings.size} note)"
                             InfoGrid(
                                 items = listOf(
-                                    "File" to "${pkg.fileName} (${formatFileSizeReadable(pkg.fileSizeBytes)})",
-                                    "Existing Range" to "${pkg.existingStartChainage?.format() ?: "N/A"} → ${pkg.existingEndChainage?.format() ?: "N/A"}",
-                                    "Alignment Length" to "${formatLengthKmReadable(pkg.estimatedLengthMetres)} (${pkg.chainagePlacemarks.size} pts)",
-                                    "Centreline" to if (pkg.hasExistingCentreline) "Detected" else "Auto-Generate Ready"
+                                    "File" to pkg.fileName,
+                                    "Format & Size" to "$formatLabel • ${formatFileSizeReadable(pkg.fileSizeBytes)}",
+                                    "Detected Alignment" to "${pkg.carriagewaySummary} (${formatLengthKmReadable(pkg.estimatedLengthMetres)})",
+                                    "Existing Chainage" to if (pkg.existingStartChainage != null && pkg.existingEndChainage != null) {
+                                        "${pkg.existingStartChainage.format()} → ${pkg.existingEndChainage.format()} (${pkg.chainagePlacemarks.size} pts)"
+                                    } else {
+                                        "None — Auto-Generate Ready"
+                                    },
+                                    "Centreline" to if (pkg.hasExistingCentreline) "Existing Detected" else "Single Centreline Ready",
+                                    "Validation" to validationLabel
                                 )
                             )
                             if (pkg.alreadyGlobalCorrected) {
@@ -990,16 +1236,33 @@ fun GlobalChainageCorrectionScreen(
                 }
 
                 // =============================================================
-                // STEP 2: CONVERT — TWO CLEAR OPTIONS
+                // OPTION 2: CONVERT KMZ – GLOBAL CHAINAGE CORRECTION & CALIBRATION
                 // =============================================================
                 val pkg = importedPackage
-                if (pkg != null) {
-                    item {
-                        SectionCard(
-                            stepNumber = "2",
-                            title = "Convert",
-                            subtitle = "Choose Direct KMZ Conversion or Chainage Correction & Calibration"
-                        ) {
+                item {
+                    SectionCard(
+                        stepNumber = "2",
+                        title = "Convert KMZ – Global Chainage Correction & Calibration",
+                        subtitle = "Generate one clean centreline, set chainages, calibrate, and export"
+                    ) {
+                        if (pkg == null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.secondarySurface)
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Route, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Upload a KML or KMZ file above to generate a single continuous centreline, configure chainages, or calibrate offsets.",
+                                    color = colors.textMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1013,7 +1276,7 @@ fun GlobalChainageCorrectionScreen(
                                 )
                                 ModeOptionCard(
                                     title = "Chainage Correction",
-                                    subtitle = "Manual or Location",
+                                    subtitle = "Centreline & Calibration",
                                     selected = primaryMode == ConverterPrimaryMode.CHAINAGE_CORRECTION,
                                     modifier = Modifier.weight(1f).testTag("gcc_mode_correction"),
                                     onClick = { primaryMode = ConverterPrimaryMode.CHAINAGE_CORRECTION }
@@ -1037,8 +1300,11 @@ fun GlobalChainageCorrectionScreen(
                                         artifact = directStandardArtifact,
                                         enabled = !isBusy,
                                         testTag = "gcc_direct_export_kmz_button",
+                                        saveTestTag = "gcc_direct_save_kmz_button",
                                         onExport = { exportDirectKmz(ctecsOptimized = false) },
-                                        onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                        onSaveToStorage = { launchSaveToStorage(GlobalExportFormat.STANDARD_KMZ, directCtecs = false) },
+                                        onShare = { art -> shareExportedFile(art.filePath, art.fileName, art.savedContentUri) },
+                                        onReopen = { art -> reopenExportedFile(art) }
                                     )
                                     ExportActionRow(
                                         format = GlobalExportFormat.CTECS_COMPATIBLE_KMZ,
@@ -1048,8 +1314,11 @@ fun GlobalChainageCorrectionScreen(
                                         enabled = !isBusy,
                                         highlight = true,
                                         testTag = "gcc_direct_export_ctecs_button",
+                                        saveTestTag = "gcc_direct_save_ctecs_button",
                                         onExport = { exportDirectKmz(ctecsOptimized = true) },
-                                        onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                        onSaveToStorage = { launchSaveToStorage(GlobalExportFormat.CTECS_COMPATIBLE_KMZ, directCtecs = true) },
+                                        onShare = { art -> shareExportedFile(art.filePath, art.fileName, art.savedContentUri) },
+                                        onReopen = { art -> reopenExportedFile(art) }
                                     )
                                 }
 
@@ -1381,6 +1650,49 @@ fun GlobalChainageCorrectionScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // Automatic Chainage Generation along Single Centreline (Interval, Start Chainage, Direction, Quick Single Centreline Convert)
+                    val clForCh = centreline
+                    if (clForCh != null && clForCh.points.size >= 2) {
+                        item {
+                            ChainageGenerationCard(
+                                config = chainageConfig,
+                                centrelineDirection = clForCh.direction,
+                                customIntervalInput = customIntervalInput,
+                                manualStartInput = manualStartChainageInput,
+                                onIntervalPresetChange = { preset ->
+                                    chainageConfig = chainageConfig.copy(intervalPreset = preset)
+                                    convertedResult = null
+                                    exportedArtifacts = emptyMap()
+                                },
+                                onCustomIntervalChange = { raw ->
+                                    customIntervalInput = raw
+                                    val parsed = raw.trim().toDoubleOrNull()
+                                    if (parsed != null && parsed >= 10.0) {
+                                        chainageConfig = chainageConfig.copy(customIntervalMetres = parsed)
+                                    }
+                                    convertedResult = null
+                                    exportedArtifacts = emptyMap()
+                                },
+                                onManualStartChange = { raw ->
+                                    manualStartChainageInput = raw
+                                    val parsed = GlobalChainageCorrectionEngine.parseFlexibleChainageMetres(raw)
+                                    chainageConfig = chainageConfig.copy(manualStartChainageMetres = parsed?.metres)
+                                    convertedResult = null
+                                    exportedArtifacts = emptyMap()
+                                },
+                                onDirectionChange = { dir ->
+                                    if (dir != clForCh.direction) {
+                                        centreline = CentrelineGenerator.reverseCentrelineDirection(clForCh)
+                                    }
+                                    chainageConfig = chainageConfig.copy(direction = dir)
+                                    convertedResult = null
+                                    exportedArtifacts = emptyMap()
+                                },
+                                onQuickConvertSingleCentreline = { executeSingleCentrelineConversion() }
+                            )
                         }
                     }
 
@@ -1925,37 +2237,52 @@ fun GlobalChainageCorrectionScreen(
                     item {
                         SectionCard(
                             stepNumber = "↓",
-                            title = "Export Corrected Alignment",
-                            subtitle = "Save or share Standard KML, Standard KMZ, or CTECS-Compatible KMZ"
+                            title = "Export Single Centreline & Save to Storage",
+                            subtitle = "Validated for Google Earth & CTECS • Choose Save to Storage for device folder picker"
                         ) {
+                            val latestReport = exportedArtifacts.values.mapNotNull { it.validationReport }.lastOrNull()
+                            if (latestReport != null) {
+                                ExportValidationChecklistCard(report = latestReport)
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ExportActionRow(
                                     format = GlobalExportFormat.STANDARD_KML,
-                                    suggestedName = GlobalKmlKmzExporter.buildExportFileName(converted.baseOutputName, GlobalExportFormat.STANDARD_KML),
+                                    suggestedName = GlobalKmlKmzExporter.buildSingleCentrelineFileName(converted.baseOutputName, GlobalExportFormat.STANDARD_KML),
                                     artifact = exportedArtifacts[GlobalExportFormat.STANDARD_KML],
                                     enabled = !isBusy,
                                     testTag = "gcc_export_kml_button",
+                                    saveTestTag = "gcc_save_storage_kml_button",
                                     onExport = { exportConvertedFile(GlobalExportFormat.STANDARD_KML) },
-                                    onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                    onSaveToStorage = { launchSaveToStorage(GlobalExportFormat.STANDARD_KML) },
+                                    onShare = { art -> shareExportedFile(art.filePath, art.fileName, art.savedContentUri) },
+                                    onReopen = { art -> reopenExportedFile(art) }
                                 )
                                 ExportActionRow(
                                     format = GlobalExportFormat.STANDARD_KMZ,
-                                    suggestedName = GlobalKmlKmzExporter.buildExportFileName(converted.baseOutputName, GlobalExportFormat.STANDARD_KMZ),
+                                    suggestedName = GlobalKmlKmzExporter.buildSingleCentrelineFileName(converted.baseOutputName, GlobalExportFormat.STANDARD_KMZ),
                                     artifact = exportedArtifacts[GlobalExportFormat.STANDARD_KMZ],
                                     enabled = !isBusy,
                                     testTag = "gcc_export_kmz_button",
+                                    saveTestTag = "gcc_save_storage_kmz_button",
                                     onExport = { exportConvertedFile(GlobalExportFormat.STANDARD_KMZ) },
-                                    onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                    onSaveToStorage = { launchSaveToStorage(GlobalExportFormat.STANDARD_KMZ) },
+                                    onShare = { art -> shareExportedFile(art.filePath, art.fileName, art.savedContentUri) },
+                                    onReopen = { art -> reopenExportedFile(art) }
                                 )
                                 ExportActionRow(
                                     format = GlobalExportFormat.CTECS_COMPATIBLE_KMZ,
-                                    suggestedName = GlobalKmlKmzExporter.buildExportFileName(converted.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ),
+                                    suggestedName = GlobalKmlKmzExporter.buildSingleCentrelineFileName(converted.baseOutputName, GlobalExportFormat.CTECS_COMPATIBLE_KMZ),
                                     artifact = exportedArtifacts[GlobalExportFormat.CTECS_COMPATIBLE_KMZ],
                                     enabled = !isBusy,
                                     highlight = true,
                                     testTag = "gcc_export_ctecs_kmz_button",
+                                    saveTestTag = "gcc_save_storage_ctecs_button",
                                     onExport = { exportConvertedFile(GlobalExportFormat.CTECS_COMPATIBLE_KMZ) },
-                                    onShare = { art -> shareExportedFile(art.filePath, art.fileName) }
+                                    onSaveToStorage = { launchSaveToStorage(GlobalExportFormat.CTECS_COMPATIBLE_KMZ) },
+                                    onShare = { art -> shareExportedFile(art.filePath, art.fileName, art.savedContentUri) },
+                                    onReopen = { art -> reopenExportedFile(art) }
                                 )
                             }
 
@@ -2600,13 +2927,14 @@ private fun WarningInlineBox(text: String, isError: Boolean = false) {
 private fun SmallFilterChip(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val colors = CtecsTheme.colors
     Surface(
         color = if (selected) colors.accent else colors.secondarySurface,
         shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
+        modifier = modifier
             .border(
                 width = 1.dp,
                 color = if (selected) colors.accent else colors.subtleSeparator,
@@ -2621,6 +2949,211 @@ private fun SmallFilterChip(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
+    }
+}
+
+@Composable
+private fun ChainageGenerationCard(
+    config: ChainageGenerationConfig,
+    centrelineDirection: AlignmentDirection,
+    customIntervalInput: String,
+    manualStartInput: String,
+    onIntervalPresetChange: (ChainageIntervalPreset) -> Unit,
+    onCustomIntervalChange: (String) -> Unit,
+    onManualStartChange: (String) -> Unit,
+    onDirectionChange: (AlignmentDirection) -> Unit,
+    onQuickConvertSingleCentreline: () -> Unit
+) {
+    val colors = CtecsTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.subtleSeparator, RoundedCornerShape(14.dp))
+            .padding(12.dp)
+            .testTag("gcc_chainage_config_card")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("+", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Chainage Interval & Single Centreline",
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Preserve source chainages or generate clean stations along the centreline",
+                    color = colors.textMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val presetTags = mapOf(
+                ChainageIntervalPreset.PRESERVE_EXISTING to "gcc_interval_existing",
+                ChainageIntervalPreset.INTERVAL_100M to "gcc_interval_100m",
+                ChainageIntervalPreset.INTERVAL_250M to "gcc_interval_250m",
+                ChainageIntervalPreset.INTERVAL_500M to "gcc_interval_500m",
+                ChainageIntervalPreset.INTERVAL_1000M to "gcc_interval_1000m",
+                ChainageIntervalPreset.CUSTOM to "gcc_interval_custom"
+            )
+            ChainageIntervalPreset.entries.forEach { preset ->
+                SmallFilterChip(
+                    label = preset.label,
+                    selected = config.intervalPreset == preset,
+                    modifier = Modifier.testTag(presetTags[preset] ?: ""),
+                    onClick = { onIntervalPresetChange(preset) }
+                )
+            }
+        }
+
+        if (config.intervalPreset == ChainageIntervalPreset.CUSTOM) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = customIntervalInput,
+                onValueChange = onCustomIntervalChange,
+                label = { Text("Custom Interval (metres)", fontSize = 11.sp) },
+                placeholder = { Text("200", fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("gcc_custom_interval_input"),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = colors.subtleSeparator,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = manualStartInput,
+                onValueChange = onManualStartChange,
+                label = { Text("Start Chainage (Optional)", fontSize = 11.sp) },
+                placeholder = { Text("0+000 / 28+000", fontSize = 11.sp) },
+                singleLine = true,
+                modifier = Modifier.weight(1.1f).testTag("gcc_manual_start_chainage_input"),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = colors.subtleSeparator,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary
+                )
+            )
+            Column(
+                modifier = Modifier.weight(0.9f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SmallFilterChip(
+                    label = "Increasing",
+                    selected = centrelineDirection != AlignmentDirection.DECREASING,
+                    modifier = Modifier.fillMaxWidth().testTag("gcc_direction_increasing"),
+                    onClick = { onDirectionChange(AlignmentDirection.INCREASING) }
+                )
+                SmallFilterChip(
+                    label = "Decreasing",
+                    selected = centrelineDirection == AlignmentDirection.DECREASING,
+                    modifier = Modifier.fillMaxWidth().testTag("gcc_direction_decreasing"),
+                    onClick = { onDirectionChange(AlignmentDirection.DECREASING) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onQuickConvertSingleCentreline,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth().testTag("gcc_convert_single_centreline_button")
+        ) {
+            Icon(Icons.Default.Route, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Convert Single Centreline (No Offset)",
+                color = colors.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportValidationChecklistCard(report: ExportValidationReport) {
+    val colors = CtecsTheme.colors
+    val tint = if (report.isValid) colors.success else colors.warning
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.10f))
+            .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(10.dp)
+            .testTag("gcc_export_validation_card")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = if (report.isValid) Icons.Default.Verified else Icons.Default.Warning,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (report.isValid) {
+                    "Export Validation Passed (${report.checks.size}/${report.checks.size})"
+                } else {
+                    "Export Validation Review Required"
+                },
+                color = colors.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        report.checks.forEach { check ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (check.passed) Icons.Default.CheckCircle else Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (check.passed) colors.success else colors.error,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "${check.name}: ${check.detail}",
+                    color = colors.textSecondary,
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -2673,8 +3206,11 @@ private fun ExportActionRow(
     highlight: Boolean = false,
     titleOverride: String? = null,
     testTag: String,
+    saveTestTag: String? = null,
     onExport: () -> Unit,
-    onShare: (ExportedAlignmentArtifact) -> Unit
+    onSaveToStorage: (() -> Unit)? = null,
+    onShare: (ExportedAlignmentArtifact) -> Unit,
+    onReopen: ((ExportedAlignmentArtifact) -> Unit)? = null
 ) {
     val colors = CtecsTheme.colors
     Column(
@@ -2697,15 +3233,15 @@ private fun ExportActionRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(titleOverride ?: format.label, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    suggestedName,
+                    artifact?.fileName ?: suggestedName,
                     color = colors.textMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = onExport,
                     enabled = enabled,
@@ -2716,23 +3252,53 @@ private fun ExportActionRow(
                     Text(
                         text = if (artifact != null) "Re-Export" else "Export",
                         color = if (highlight) colors.onAccent else colors.textPrimary,
-                        fontSize = 12.sp
+                        fontSize = 11.sp
                     )
                 }
-                if (artifact != null) {
-                    IconButton(onClick = { onShare(artifact) }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Share, contentDescription = "Share ${artifact.fileName}", tint = colors.accent, modifier = Modifier.size(18.dp))
+                if (onSaveToStorage != null) {
+                    OutlinedButton(
+                        onClick = onSaveToStorage,
+                        enabled = enabled,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = if (saveTestTag != null) Modifier.testTag(saveTestTag) else Modifier
+                    ) {
+                        Icon(Icons.Default.SaveAlt, contentDescription = "Save to Storage", tint = colors.accent, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Save", color = colors.accent, fontSize = 11.sp)
                     }
                 }
             }
         }
         if (artifact != null) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            val extLabel = format.extension.uppercase(Locale.US)
+            val locLabel = artifact.savedLocationDisplay ?: "App Exports"
             Text(
-                text = "${artifact.validationSummary} • ${formatFileSizeReadable(artifact.fileSizeBytes)}",
-                color = if (artifact.ctecsParserValidated) colors.success else colors.warning,
-                fontSize = 11.sp
+                text = "$extLabel • ${formatFileSizeReadable(artifact.fileSizeBytes)} • Location: $locLabel",
+                color = colors.textPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
             )
+            Text(
+                text = artifact.validationSummary,
+                color = if (artifact.ctecsParserValidated) colors.success else colors.warning,
+                fontSize = 10.sp
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallFilterChip(
+                    label = "Share",
+                    selected = false,
+                    onClick = { onShare(artifact) }
+                )
+                if (onReopen != null) {
+                    SmallFilterChip(
+                        label = "Reopen",
+                        selected = false,
+                        onClick = { onReopen(artifact) }
+                    )
+                }
+            }
         }
     }
 }
@@ -2833,4 +3399,22 @@ private fun resolveDisplayName(context: Context, uri: Uri): String? {
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+}
+
+private fun resolveStorageLocationDisplay(uri: Uri): String {
+    val auth = uri.authority.orEmpty()
+    val seg = Uri.decode(uri.lastPathSegment.orEmpty())
+    return when {
+        auth.contains("downloads", ignoreCase = true) -> "Downloads"
+        seg.startsWith("primary:", ignoreCase = true) -> {
+            val rel = seg.removePrefix("primary:").substringBeforeLast('/', "")
+            if (rel.isBlank()) "Internal Storage" else "Internal Storage / $rel"
+        }
+        seg.contains(":") -> {
+            val vol = seg.substringBefore(':')
+            val rel = seg.substringAfter(':').substringBeforeLast('/', "")
+            if (rel.isBlank()) "External Storage ($vol)" else "External Storage ($vol) / $rel"
+        }
+        else -> "Selected Device Folder"
+    }
 }
