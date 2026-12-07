@@ -52,6 +52,8 @@ data class KmlValidationReport(
     val availableHeapMb: Double = 0.0,
     val validationDurationMs: Long = 0L,
     val wasShortCircuited: Boolean = false,
+    val hasDetectedCentreline: Boolean = false,
+    val detectedCentrelineName: String = "",
     val userMessage: String = "",
     val internalReason: String = ""
 )
@@ -89,13 +91,16 @@ object KmlKmzPreflightValidator {
     const val UNSUPPORTED_POLYGON_COUNT = 5_000
 
     const val CAUTION_LINESTRING_COUNT = 4_000
-    const val UNSUPPORTED_TOTAL_VECTOR_GEOMETRIES = 12_000                 // LineString + Polygon
+    const val UNSUPPORTED_TOTAL_VECTOR_GEOMETRIES = 12_000                 // Standalone LineString + Polygon + retained MultiGeometry vectors
+    const val MAX_STREAMABLE_MULTIGEOMETRY_LINESTRINGS = 60_000            // Upper bound for streamed supplementary MultiGeometry LineStrings
+    const val MAX_RETAINED_MULTIGEOM_LINESTRINGS = 16                      // Bounded in-memory cap per MultiGeometry container in KmzParser
 
     const val CAUTION_COORDINATE_ELEMENTS = 6_000
     const val UNSUPPORTED_COORDINATE_ELEMENTS = 20_000
 
     const val CAUTION_COORDINATE_TUPLES = 60_000L
     const val UNSUPPORTED_COORDINATE_TUPLES = 180_000L
+    const val UNSUPPORTED_CENTRELINE_TOTAL_TUPLES = 250_000L
 
     const val MAX_SAFE_ZIP_ENTRIES = 5_000
 
@@ -254,8 +259,8 @@ object KmlKmzPreflightValidator {
 
             // Dynamic pre-extraction check on declared uncompressed KML size + live device heap!
             if (declaredUncompressedSize > 0L) {
-                val quickEstMb = estimateRequiredMemoryMb(declaredUncompressedSize, 0, 0, 0L)
-                val heapThresholdMb = max(8.0, availHeapMb * 0.40)
+                val quickEstMb = (declaredUncompressedSize.toDouble() / (1024.0 * 1024.0)) * 1.4
+                val heapThresholdMb = max(10.0, availHeapMb * 0.40)
                 if (declaredUncompressedSize > UNSUPPORTED_UNCOMPRESSED_KML_BYTES || quickEstMb > heapThresholdMb) {
                     onProgress?.invoke("Checking KML header...", 20)
                     // Only verify first 4 KB header to confirm valid KML (not corrupted/HTML) before redirecting!
@@ -384,8 +389,8 @@ object KmlKmzPreflightValidator {
         onProgress: ((String, Int) -> Unit)?,
         isCancelled: () -> Boolean
     ): KmlValidationReport {
-        val quickEstMb = estimateRequiredMemoryMb(fileSize, 0, 0, 0L)
-        val heapThresholdMb = max(8.0, availHeapMb * 0.40)
+        val quickEstMb = (fileSize.toDouble() / (1024.0 * 1024.0)) * 1.4
+        val heapThresholdMb = max(10.0, availHeapMb * 0.40)
 
         if (fileSize > UNSUPPORTED_UNCOMPRESSED_KML_BYTES || quickEstMb > heapThresholdMb) {
             val validHeader = FileInputStream(file).use { verifyKmlHeaderOnly(it) }
@@ -461,8 +466,25 @@ object KmlKmzPreflightValidator {
         var lineStringCount = 0
         var polygonCount = 0
         var multiGeometryCount = 0
+        var multiGeometryDepth = 0
+        var multiGeometryLineStringCount = 0
+        var multiGeometryCoordElemCount = 0
         var coordinateElementCount = 0
         var estimatedTuples = 0L
+
+        // Lightweight explicit centreline & folder/placemark name tracking (fixed tiny buffer, zero extra heap)
+        var insidePlacemark = false
+        var insideName = false
+        var pendingFolderName = false
+        var currentFolderIsCentreline = false
+        var currentPlacemarkHasName = false
+        var currentPlacemarkIsCentreline = false
+        var currentPlacemarkName = ""
+        var insideExplicitCentrelineCoords = false
+        var hasDetectedCentreline = false
+        var detectedCentrelineName = ""
+        var detectedCentrelineTuples = 0L
+        val nameBuf = StringBuilder(96)
 
         // Lightweight streaming state machine for tag names & coordinate tuple counting
         var inTag = false
@@ -509,14 +531,20 @@ object KmlKmzPreflightValidator {
                             tagNameDone = false
                             tagBuf.setLength(0)
                             if (insideCoordinates && inCoordToken) {
-                                if (commasInCurrentToken >= 1) estimatedTuples++
+                                if (commasInCurrentToken >= 1) {
+                                    estimatedTuples++
+                                    if (insideExplicitCentrelineCoords) detectedCentrelineTuples++
+                                }
                                 inCoordToken = false
                                 commasInCurrentToken = 0
                             }
                         } else if (insideCoordinates) {
                             if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
                                 if (inCoordToken) {
-                                    if (commasInCurrentToken >= 1) estimatedTuples++
+                                    if (commasInCurrentToken >= 1) {
+                                        estimatedTuples++
+                                        if (insideExplicitCentrelineCoords) detectedCentrelineTuples++
+                                    }
                                     inCoordToken = false
                                     commasInCurrentToken = 0
                                 }
@@ -527,6 +555,8 @@ object KmlKmzPreflightValidator {
                                 }
                                 if (c == ',') commasInCurrentToken++
                             }
+                        } else if (insideName && nameBuf.length < 96) {
+                            nameBuf.append(c)
                         }
                     } else {
                         if (c == '>') {
@@ -539,27 +569,97 @@ object KmlKmzPreflightValidator {
                                     "folder" -> {
                                         sawKmlOrContainer = true
                                         folderCount++
+                                        pendingFolderName = true
                                     }
                                     "placemark" -> {
                                         sawKmlOrContainer = true
                                         placemarkCount++
+                                        insidePlacemark = true
+                                        pendingFolderName = false
+                                        currentPlacemarkHasName = false
+                                        currentPlacemarkName = ""
+                                        currentPlacemarkIsCentreline = currentFolderIsCentreline
+                                    }
+                                    "name" -> {
+                                        if ((insidePlacemark && !currentPlacemarkHasName) || pendingFolderName) {
+                                            insideName = true
+                                            nameBuf.setLength(0)
+                                        }
                                     }
                                     "point" -> pointCount++
-                                    "linestring", "track" -> lineStringCount++
+                                    "linestring", "track" -> {
+                                        lineStringCount++
+                                        if (multiGeometryDepth > 0) {
+                                            multiGeometryLineStringCount++
+                                        }
+                                        if (insidePlacemark && currentPlacemarkIsCentreline) {
+                                            hasDetectedCentreline = true
+                                            if (detectedCentrelineName.isBlank()) {
+                                                detectedCentrelineName = currentPlacemarkName.ifBlank { "Alignment Centreline" }
+                                            }
+                                            insideExplicitCentrelineCoords = true
+                                        }
+                                    }
                                     "polygon" -> polygonCount++
-                                    "multigeometry" -> multiGeometryCount++
+                                    "multigeometry" -> {
+                                        multiGeometryCount++
+                                        multiGeometryDepth++
+                                    }
                                     "coordinates" -> {
                                         coordinateElementCount++
+                                        if (multiGeometryDepth > 0) {
+                                            multiGeometryCoordElemCount++
+                                        }
                                         insideCoordinates = true
                                         inCoordToken = false
                                         commasInCurrentToken = 0
                                     }
                                 }
                             } else {
-                                if (cleanTag == "coordinates") {
-                                    insideCoordinates = false
-                                    inCoordToken = false
-                                    commasInCurrentToken = 0
+                                when (cleanTag) {
+                                    "coordinates" -> {
+                                        insideCoordinates = false
+                                        inCoordToken = false
+                                        commasInCurrentToken = 0
+                                    }
+                                    "linestring", "track" -> {
+                                        insideExplicitCentrelineCoords = false
+                                    }
+                                    "multigeometry" -> {
+                                        if (multiGeometryDepth > 0) multiGeometryDepth--
+                                    }
+                                    "placemark" -> {
+                                        insidePlacemark = false
+                                        currentPlacemarkHasName = false
+                                        currentPlacemarkIsCentreline = false
+                                        insideExplicitCentrelineCoords = false
+                                    }
+                                    "folder" -> {
+                                        pendingFolderName = false
+                                        currentFolderIsCentreline = false
+                                    }
+                                    "name" -> {
+                                        if (insideName) {
+                                            val resolvedName = nameBuf.toString().trim()
+                                            insideName = false
+                                            if (insidePlacemark && !currentPlacemarkHasName) {
+                                                currentPlacemarkHasName = true
+                                                currentPlacemarkName = resolvedName
+                                                currentPlacemarkIsCentreline = KmzParser.isExplicitCentrelineName(
+                                                    placemarkName = resolvedName,
+                                                    folderName = if (currentFolderIsCentreline) "Alignment Centreline" else null
+                                                )
+                                            } else if (pendingFolderName) {
+                                                pendingFolderName = false
+                                                val fLower = resolvedName.lowercase(Locale.ROOT)
+                                                currentFolderIsCentreline =
+                                                    (fLower.contains("centreline") || fLower.contains("centerline") ||
+                                                        fLower.contains("centre line") || fLower.contains("center line")) &&
+                                                        !fLower.contains("supplementary") &&
+                                                        !fLower.contains("original")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         } else if (!tagNameDone) {
@@ -583,15 +683,43 @@ object KmlKmzPreflightValidator {
                     }
                 }
 
-                // Early short-circuit if file exceeds safe direct-import thresholds!
-                val liveEstMb = estimateRequiredMemoryMb(totalBytes, lineStringCount, polygonCount, estimatedTuples)
+                // Account for bounded streaming MultiGeometry processing in KmzParser:
+                // Supplementary MultiGeometry LineStrings are streamed with a constant memory cap rather than
+                // loading all thousands of CAD fragments into memory simultaneously.
+                val standaloneLineStrings = (lineStringCount - multiGeometryLineStringCount).coerceAtLeast(0)
+                val retainedMultiGeomVectors = min(
+                    multiGeometryLineStringCount,
+                    multiGeometryCount * MAX_RETAINED_MULTIGEOM_LINESTRINGS
+                )
+                val effectiveVectorCount = standaloneLineStrings + polygonCount + retainedMultiGeomVectors
+                val standaloneCoordElems = (coordinateElementCount - multiGeometryCoordElemCount).coerceAtLeast(0)
+                val effectiveCoordElems = standaloneCoordElems + retainedMultiGeomVectors
+
+                val tupleCeiling = if (hasDetectedCentreline) {
+                    UNSUPPORTED_CENTRELINE_TOTAL_TUPLES
+                } else {
+                    UNSUPPORTED_COORDINATE_TUPLES
+                }
+
+                val liveEstMb = estimateStreamingMemoryMb(
+                    uncompressedKmlBytes = totalBytes,
+                    standaloneLineStringCount = standaloneLineStrings,
+                    multiGeometryLineStringCount = multiGeometryLineStringCount,
+                    retainedMultiGeomVectors = retainedMultiGeomVectors,
+                    polygonCount = polygonCount,
+                    totalCoordinateTuples = estimatedTuples,
+                    hasDetectedCentreline = hasDetectedCentreline,
+                    detectedCentrelineTuples = detectedCentrelineTuples
+                )
+
                 val exceedsDirectLimits =
                     totalBytes > HARD_SCAN_ABORT_KML_BYTES ||
                         totalBytes > UNSUPPORTED_UNCOMPRESSED_KML_BYTES ||
                         polygonCount > UNSUPPORTED_POLYGON_COUNT ||
-                        (lineStringCount + polygonCount) > UNSUPPORTED_TOTAL_VECTOR_GEOMETRIES ||
-                        coordinateElementCount > UNSUPPORTED_COORDINATE_ELEMENTS ||
-                        estimatedTuples > UNSUPPORTED_COORDINATE_TUPLES ||
+                        effectiveVectorCount > UNSUPPORTED_TOTAL_VECTOR_GEOMETRIES ||
+                        multiGeometryLineStringCount > MAX_STREAMABLE_MULTIGEOMETRY_LINESTRINGS ||
+                        effectiveCoordElems > UNSUPPORTED_COORDINATE_ELEMENTS ||
+                        estimatedTuples > tupleCeiling ||
                         liveEstMb > heapBudgetMb
 
                 if (exceedsDirectLimits) {
@@ -617,6 +745,8 @@ object KmlKmzPreflightValidator {
                         availableHeapMb = availHeapMb,
                         validationDurationMs = System.currentTimeMillis() - startMs,
                         wasShortCircuited = true,
+                        hasDetectedCentreline = hasDetectedCentreline,
+                        detectedCentrelineName = detectedCentrelineName,
                         userMessage = "This file is too large or complex to process here. Please convert it using the KMZ/KML Converter.",
                         internalReason = buildUnsupportedReason(totalBytes, polygonCount, lineStringCount, coordinateElementCount, estimatedTuples, liveEstMb, availHeapMb)
                     )
@@ -663,7 +793,21 @@ object KmlKmzPreflightValidator {
             )
         }
 
-        val finalEstMb = estimateRequiredMemoryMb(totalBytes, lineStringCount, polygonCount, estimatedTuples)
+        val standaloneLineStrings = (lineStringCount - multiGeometryLineStringCount).coerceAtLeast(0)
+        val retainedMultiGeomVectors = min(
+            multiGeometryLineStringCount,
+            multiGeometryCount * MAX_RETAINED_MULTIGEOM_LINESTRINGS
+        )
+        val finalEstMb = estimateStreamingMemoryMb(
+            uncompressedKmlBytes = totalBytes,
+            standaloneLineStringCount = standaloneLineStrings,
+            multiGeometryLineStringCount = multiGeometryLineStringCount,
+            retainedMultiGeomVectors = retainedMultiGeomVectors,
+            polygonCount = polygonCount,
+            totalCoordinateTuples = estimatedTuples,
+            hasDetectedCentreline = hasDetectedCentreline,
+            detectedCentrelineTuples = detectedCentrelineTuples
+        )
 
         val isCaution =
             totalBytes > CAUTION_UNCOMPRESSED_KML_BYTES ||
@@ -701,12 +845,22 @@ object KmlKmzPreflightValidator {
             availableHeapMb = availHeapMb,
             validationDurationMs = System.currentTimeMillis() - startMs,
             wasShortCircuited = false,
+            hasDetectedCentreline = hasDetectedCentreline,
+            detectedCentrelineName = detectedCentrelineName,
             userMessage = if (verdict == KmlImportCompatibility.SUPPORTED_WITH_CAUTION) {
-                "Large alignment detected — processing safely in background..."
+                if (hasDetectedCentreline) {
+                    "Detected existing centreline '$detectedCentrelineName' — importing safely..."
+                } else {
+                    "Large alignment detected — processing safely in background..."
+                }
             } else {
                 "Validated alignment"
             },
-            internalReason = "Compatible (${verdict.name})"
+            internalReason = if (hasDetectedCentreline) {
+                "Compatible (${verdict.name}, centreline='$detectedCentrelineName')"
+            } else {
+                "Compatible (${verdict.name})"
+            }
         )
         logReport(report)
         return report
@@ -742,6 +896,42 @@ object KmlKmzPreflightValidator {
         // Streaming parser base overhead (~2x KML bytes peak transient) + geometry objects (~120 bytes/tuple + 400 bytes/vector)
         val baseMb = (uncompressedKmlBytes.toDouble() / (1024.0 * 1024.0)) * 2.2
         val geomMb = ((lineStringCount + polygonCount) * 400.0 + coordinateTuples * 120.0) / (1024.0 * 1024.0)
+        return baseMb + geomMb
+    }
+
+    private fun estimateStreamingMemoryMb(
+        uncompressedKmlBytes: Long,
+        standaloneLineStringCount: Int,
+        multiGeometryLineStringCount: Int,
+        retainedMultiGeomVectors: Int,
+        polygonCount: Int,
+        totalCoordinateTuples: Long,
+        hasDetectedCentreline: Boolean,
+        detectedCentrelineTuples: Long
+    ): Double {
+        if (multiGeometryLineStringCount <= 0) {
+            return estimateRequiredMemoryMb(
+                uncompressedKmlBytes = uncompressedKmlBytes,
+                lineStringCount = standaloneLineStringCount,
+                polygonCount = polygonCount,
+                coordinateTuples = totalCoordinateTuples
+            )
+        }
+        // Bounded MultiGeometry streaming: PullParser uses a small fixed buffer (~64 KB) and only retains
+        // the explicit centreline plus a bounded set of longest supplementary MultiGeometry vectors.
+        val uncompressedMb = uncompressedKmlBytes.toDouble() / (1024.0 * 1024.0)
+        val baseMb = if (hasDetectedCentreline) {
+            min(uncompressedMb * 1.15, 7.0)
+        } else {
+            min(uncompressedMb * 1.45, 10.0)
+        }
+        val retainedVectors = standaloneLineStringCount + polygonCount + retainedMultiGeomVectors
+        val retainedTuples = if (hasDetectedCentreline) {
+            max(detectedCentrelineTuples, min(totalCoordinateTuples, 15_000L))
+        } else {
+            min(totalCoordinateTuples, 25_000L)
+        }
+        val geomMb = (retainedVectors * 400.0 + retainedTuples * 120.0) / (1024.0 * 1024.0)
         return baseMb + geomMb
     }
 

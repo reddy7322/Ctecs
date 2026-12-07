@@ -39,6 +39,12 @@ object KmzParser {
     private const val MAX_DOM_FALLBACK_BYTES = 4 * 1024 * 1024
     // Hard safety cap on fallback LinearRing/Polygon-derived alignments to prevent 100k+ polygon OOM
     private const val MAX_POLYGON_FALLBACK_ALIGNMENTS = 500
+    // Bounded streaming limits for non-centreline MultiGeometry containers
+    private const val MULTIGEOM_DIRECT_KEEP_LIMIT = 64
+    private const val MULTIGEOM_TOP_K_RETAINED = 16
+    private const val MULTIGEOM_SKIP_AFTER_WITH_CENTRELINE = 64
+    private const val MULTIGEOM_MIN_SUPPLEMENTARY_LENGTH_M = 500.0
+    private val CENTRELINE_CL_WORD_REGEX = Regex("\\bcl\\b")
 
     private data class RawKmlStats(
         val placemarkCount: Int = 0,
@@ -47,6 +53,44 @@ object KmzParser {
         val multiGeometryCount: Int = 0,
         val selectedKmlEntryName: String = "doc.kml"
     )
+
+    /**
+     * Identifies whether a Placemark (or its enclosing Folder) explicitly denotes a primary highway Centreline
+     * (e.g., "SH1-PAK1-4 Centreline", "Alignment Centreline", "Centerline", "Road Axis").
+     */
+    internal fun isExplicitCentrelineName(placemarkName: String?, folderName: String? = null): Boolean {
+        val pLower = placemarkName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val fLower = folderName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (pLower.contains("service") || pLower.contains("slip") ||
+            pLower.contains("boundary") || pLower.contains("polygon") ||
+            pLower.contains("marking") || pLower.contains("cross") ||
+            pLower.contains("tick") || pLower.contains("building") ||
+            pLower.contains("drain") || pLower.contains("supplementary") ||
+            pLower.contains("original geometry")
+        ) {
+            return false
+        }
+        val directNameMatch = pLower.contains("centreline") ||
+            pLower.contains("centerline") ||
+            pLower.contains("centre line") ||
+            pLower.contains("center line") ||
+            pLower.contains("center_line") ||
+            pLower.contains("centre_line") ||
+            pLower == "cl" ||
+            CENTRELINE_CL_WORD_REGEX.containsMatchIn(pLower) ||
+            pLower.contains("road axis") ||
+            pLower.contains("highway axis")
+        if (directNameMatch) return true
+
+        val folderMatch = (fLower.contains("centreline") ||
+            fLower.contains("centerline") ||
+            fLower.contains("centre line") ||
+            fLower.contains("center line")) &&
+            !fLower.contains("supplementary") &&
+            !fLower.contains("original") &&
+            !fLower.contains("detail")
+        return folderMatch
+    }
 
     private fun logInfo(message: String) {
         try {
@@ -740,6 +784,7 @@ object KmzParser {
 
             val markers = mutableListOf<RouteMarker>()
             val alignments = mutableListOf<RouteAlignment>()
+            val explicitCentrelineIds = LinkedHashSet<String>()
             val unclassifiedPoints = mutableListOf<Pair<String, GeoPoint>>()
 
             var placemarkCount = 0
@@ -806,9 +851,13 @@ object KmzParser {
                                     currentFolder = activeFolder,
                                     markers = markers,
                                     alignments = alignments,
+                                    explicitCentrelineIds = explicitCentrelineIds,
                                     unclassifiedPoints = unclassifiedPoints,
                                     alignmentIndex = alignmentCounter++,
-                                    allowPolygonRings = polygonAlignmentsAdded < MAX_POLYGON_FALLBACK_ALIGNMENTS
+                                    allowPolygonRings = polygonAlignmentsAdded < MAX_POLYGON_FALLBACK_ALIGNMENTS,
+                                    hasExplicitCentrelineAlready = explicitCentrelineIds.isNotEmpty(),
+                                    onProgress = onProgress,
+                                    isCancelled = isCancelled
                                 )
                                 if (alignments.size > beforeAlignSize && pmStats.second == 0) {
                                     polygonAlignmentsAdded += (alignments.size - beforeAlignSize)
@@ -824,9 +873,13 @@ object KmzParser {
                                 if (coords.size >= 2) {
                                     val activeFolder = folderStack.lastOrNull { it.isNotBlank() }.orEmpty()
                                     val alignName = activeFolder.ifBlank { documentName ?: "Alignment #$alignmentCounter" }
+                                    val alignId = "align-top-${alignmentCounter++}"
+                                    if (isExplicitCentrelineName(alignName, activeFolder)) {
+                                        explicitCentrelineIds.add(alignId)
+                                    }
                                     alignments.add(
                                         RouteAlignment(
-                                            id = "align-top-${alignmentCounter++}",
+                                            id = alignId,
                                             name = alignName,
                                             points = deduplicatePathPoints(coords),
                                             direction = "UNKNOWN",
@@ -842,9 +895,13 @@ object KmzParser {
                                 if (coords.size >= 2) {
                                     val activeFolder = folderStack.lastOrNull { it.isNotBlank() }.orEmpty()
                                     val alignName = activeFolder.ifBlank { documentName ?: "Track #$alignmentCounter" }
+                                    val alignId = "align-track-${alignmentCounter++}"
+                                    if (isExplicitCentrelineName(alignName, activeFolder)) {
+                                        explicitCentrelineIds.add(alignId)
+                                    }
                                     alignments.add(
                                         RouteAlignment(
-                                            id = "align-track-${alignmentCounter++}",
+                                            id = alignId,
                                             name = alignName,
                                             points = deduplicatePathPoints(coords),
                                             direction = "UNKNOWN",
@@ -896,7 +953,8 @@ object KmzParser {
                 alignments = alignments,
                 unclassifiedPoints = unclassifiedPoints,
                 rawStats = stats,
-                embeddedCalibrations = embeddedCalibrations
+                embeddedCalibrations = embeddedCalibrations,
+                explicitCentrelineIds = explicitCentrelineIds
             )
         } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
             throw ce
@@ -972,6 +1030,7 @@ object KmzParser {
 
             val markers = mutableListOf<RouteMarker>()
             val alignments = mutableListOf<RouteAlignment>()
+            val explicitCentrelineIds = LinkedHashSet<String>()
             val unclassifiedPoints = mutableListOf<Pair<String, GeoPoint>>()
 
             var placemarkCount = 0
@@ -998,6 +1057,7 @@ object KmzParser {
                     val folderName = findEnclosingFolderNameDom(elem)
                     val extendedDataChainage = extractChainageFromExtendedDataDom(elem)
                     val chainage = Chainage.parse(name) ?: Chainage.parseFromDescription(desc) ?: extendedDataChainage
+                    val isExplicitCentreline = isExplicitCentrelineName(name, folderName)
 
                     val pChildren = elem.getElementsByTagName("*")
                     for (k in 0 until pChildren.length) {
@@ -1039,9 +1099,13 @@ object KmzParser {
                                     val pts = deduplicatePathPoints(parseMultipleCoordinates(coordText))
                                     if (pts.size >= 2) {
                                         val alignName = name ?: folderName.ifBlank { "Alignment #${alignments.size + 1}" }
+                                        val alignId = "align-dom-$i-$subTag-$k"
+                                        if (isExplicitCentreline) {
+                                            explicitCentrelineIds.add(alignId)
+                                        }
                                         alignments.add(
                                             RouteAlignment(
-                                                id = "align-dom-$i-$subTag-$k",
+                                                id = alignId,
                                                 name = alignName,
                                                 points = pts,
                                                 direction = "UNKNOWN",
@@ -1069,9 +1133,13 @@ object KmzParser {
                             val pts = deduplicatePathPoints(parseMultipleCoordinates(coordText))
                             if (pts.size >= 2) {
                                 val alignName = documentName ?: "Alignment #${alignments.size + 1}"
+                                val alignId = "align-dom-toplevel-$i"
+                                if (isExplicitCentrelineName(alignName)) {
+                                    explicitCentrelineIds.add(alignId)
+                                }
                                 alignments.add(
                                     RouteAlignment(
-                                        id = "align-dom-toplevel-$i",
+                                        id = alignId,
                                         name = alignName,
                                         points = pts,
                                         direction = "UNKNOWN",
@@ -1099,7 +1167,8 @@ object KmzParser {
                 alignments = alignments,
                 unclassifiedPoints = unclassifiedPoints,
                 rawStats = stats,
-                embeddedCalibrations = embeddedCalibrations
+                embeddedCalibrations = embeddedCalibrations,
+                explicitCentrelineIds = explicitCentrelineIds
             )
         } catch (e: RouteParseException) {
             throw e
@@ -1178,7 +1247,8 @@ object KmzParser {
         alignments: List<RouteAlignment>,
         unclassifiedPoints: List<Pair<String, GeoPoint>> = emptyList(),
         rawStats: RawKmlStats = RawKmlStats(),
-        embeddedCalibrations: List<KmzManualCalibration> = emptyList()
+        embeddedCalibrations: List<KmzManualCalibration> = emptyList(),
+        explicitCentrelineIds: Set<String> = emptySet()
     ): RouteData {
         // 1. Sort explicit chainage markers numerically and remove only exact coordinate+chainage duplicates
         val sortedExplicitMarkers = if (markers.isNotEmpty()) {
@@ -1187,8 +1257,14 @@ object KmzParser {
             emptyList()
         }
 
-        // 2. Consolidate fragmented LineStrings into continuous corridor alignments
-        val consolidatedAlignments = consolidatePathAlignments(alignments, sortedExplicitMarkers, documentName)
+        // 2. Consolidate fragmented LineStrings into continuous corridor alignments,
+        //    strictly prioritizing any existing explicit Centreline without corrupting or merging unrelated roads
+        val consolidatedAlignments = consolidatePathAlignments(
+            alignments = alignments,
+            sortedMarkers = sortedExplicitMarkers,
+            documentName = documentName,
+            explicitCentrelineIds = explicitCentrelineIds
+        )
 
         val effectiveAlignments = if (consolidatedAlignments.isEmpty() && sortedExplicitMarkers.isEmpty() && unclassifiedPoints.size >= 2) {
             val dedup = deduplicatePathPoints(unclassifiedPoints.map { it.second })
@@ -1211,7 +1287,9 @@ object KmzParser {
                 )
             }
         } else if (effectiveAlignments.isNotEmpty()) {
-            val primaryPath = effectiveAlignments.maxByOrNull { calculatePathLengthMetres(it.points) }
+            val primaryPath = effectiveAlignments.firstOrNull {
+                it.id in explicitCentrelineIds || isExplicitCentrelineName(it.name)
+            } ?: effectiveAlignments.maxByOrNull { calculatePathLengthMetres(it.points) }
                 ?: effectiveAlignments.first()
             val inferredStartChainage = Chainage.parse(primaryPath.name)?.metres
                 ?: Chainage.parse(documentName)?.metres
@@ -1415,6 +1493,10 @@ object KmzParser {
      */
     fun extractPathCoordinates(routeData: RouteData): List<GeoPoint> {
         if (routeData.alignments.isNotEmpty()) {
+            val active = routeData.activeAlignment
+            if (active != null && (routeData.selectedAlignmentId != null || isExplicitCentrelineName(active.name))) {
+                return deduplicatePathPoints(active.points)
+            }
             return deduplicatePathPoints(routeData.alignments.flatMap { it.points })
         }
         return deduplicatePathPoints(routeData.markers.map { it.point })
@@ -1458,10 +1540,56 @@ object KmzParser {
     private fun consolidatePathAlignments(
         alignments: List<RouteAlignment>,
         sortedMarkers: List<RouteMarker>,
-        documentName: String?
+        documentName: String?,
+        explicitCentrelineIds: Set<String> = emptySet()
     ): List<RouteAlignment> {
         if (alignments.isEmpty()) return emptyList()
         if (alignments.size == 1) return alignments
+
+        // Priority 1: If the file already contains an explicit Centreline (e.g. "SH1-PAK1-4 Centreline" with 1,060 points),
+        // preserve it intact at index 0 without corrupting, truncating, or stitching unrelated roads into it!
+        val explicitCentrelines = alignments.filter {
+            it.id in explicitCentrelineIds || isExplicitCentrelineName(it.name)
+        }
+        if (explicitCentrelines.isNotEmpty()) {
+            val explicitIdSet = explicitCentrelines.map { it.id }.toSet()
+            val supplementaryRaw = alignments.filterNot { it.id in explicitIdSet }
+
+            // Only stitch explicit centreline pieces if they share the exact same name AND contiguous endpoints (<= 5m)
+            val consolidatedCentrelines = if (explicitCentrelines.size == 1) {
+                explicitCentrelines
+            } else {
+                val merged = mutableListOf<RouteAlignment>()
+                var curr = explicitCentrelines[0]
+                for (i in 1 until explicitCentrelines.size) {
+                    val next = explicitCentrelines[i]
+                    val currEnd = curr.points.lastOrNull()
+                    val nextStart = next.points.firstOrNull()
+                    if (curr.name == next.name && currEnd != null && nextStart != null &&
+                        GeoUtils.distanceMetres(currEnd, nextStart) <= 5.0
+                    ) {
+                        curr = curr.copy(points = deduplicatePathPoints(curr.points + next.points))
+                    } else {
+                        merged.add(curr)
+                        curr = next
+                    }
+                }
+                merged.add(curr)
+                merged.sortedByDescending { calculatePathLengthMetres(it.points) }
+            }
+
+            // Keep supplementary geometries strictly separated from the primary Centreline and bounded so
+            // thousands of MultiGeometry CAD fragments never overwhelm Room, MiniMap, or GPS matching.
+            val boundedSupplementary = if (supplementaryRaw.size <= 8) {
+                supplementaryRaw
+            } else {
+                supplementaryRaw
+                    .filter { calculatePathLengthMetres(it.points) >= MULTIGEOM_MIN_SUPPLEMENTARY_LENGTH_M }
+                    .sortedByDescending { calculatePathLengthMetres(it.points) }
+                    .take(3)
+            }
+            return consolidatedCentrelines + boundedSupplementary
+        }
 
         // When a CAD KMZ contains many LineStrings (> 25) along with chainage markers,
         // filter out tiny perpendicular cross-tick lines (< 15m) from breaking centerline chaining
@@ -1540,6 +1668,13 @@ object KmzParser {
             return listOf(primaryAlignment) + secondaryAlignments
         }
 
+        // Guard against unindexed multi-fragment files (no markers, no explicit centreline) exploding RouteData.alignments
+        if (stitched.size > 24) {
+            return stitched
+                .sortedByDescending { calculatePathLengthMetres(it.points) }
+                .take(8)
+        }
+
         return stitched
     }
 
@@ -1563,27 +1698,35 @@ object KmzParser {
     }
 
     /**
-     * Parses a single `<Placemark>` element and returns Triple(pointCount, lineStringCount, multiGeometryCount).
+     * Parses a single `<Placemark>` element iteratively with bounded MultiGeometry streaming
+     * and returns Triple(pointCount, lineStringCount, multiGeometryCount).
      */
     private fun parsePlacemark(
         parser: XmlPullParser,
         currentFolder: String,
         markers: MutableList<RouteMarker>,
         alignments: MutableList<RouteAlignment>,
+        explicitCentrelineIds: MutableSet<String>,
         unclassifiedPoints: MutableList<Pair<String, GeoPoint>>,
         alignmentIndex: Int,
-        allowPolygonRings: Boolean = true
+        allowPolygonRings: Boolean = true,
+        hasExplicitCentrelineAlready: Boolean = false,
+        onProgress: ((stage: String, percent: Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
     ): Triple<Int, Int, Int> {
         var name: String? = null
         var description: String? = null
         var extendedDataChainage: Chainage? = null
         val points = mutableListOf<GeoPoint>()
         val lineStrings = mutableListOf<List<GeoPoint>>()
+        val lineStringLengths = mutableListOf<Double>()
 
         var pointCount = 0
         var lineStringCount = 0
         var multiGeometryCount = 0
         var inPolygonDepth = 0
+        var inMultiGeometryDepth = 0
+        var isCurrentExplicitCentreline = isExplicitCentrelineName(null, currentFolder)
 
         var depth = 1
         while (depth > 0) {
@@ -1594,7 +1737,10 @@ object KmzParser {
                     when (tagLower) {
                         "name" -> {
                             val parsedName = try { parser.nextText().trim() } catch (e: Exception) { "" }
-                            if (name == null) name = parsedName
+                            if (name == null) {
+                                name = parsedName
+                                isCurrentExplicitCentreline = isExplicitCentrelineName(parsedName, currentFolder)
+                            }
                             depth--
                         }
                         "description" -> {
@@ -1610,15 +1756,75 @@ object KmzParser {
                         }
                         "linestring" -> {
                             lineStringCount++
-                            val coords = parseLineStringTag(parser)
-                            if (coords.isNotEmpty()) lineStrings.add(coords)
+                            if ((lineStringCount and 0xFF) == 0 && isCancelled()) {
+                                throw kotlin.coroutines.cancellation.CancellationException("Route import cancelled")
+                            }
+                            if (onProgress != null && lineStringCount % 1500 == 0) {
+                                val pct = (62 + (lineStringCount / 700).coerceAtMost(26)).coerceIn(62, 88)
+                                onProgress.invoke("Streaming alignment geometries ($lineStringCount)...", pct)
+                            }
+
+                            val isSupplementaryMultiGeom = inMultiGeometryDepth > 0 && !isCurrentExplicitCentreline
+                            if (isSupplementaryMultiGeom && hasExplicitCentrelineAlready &&
+                                lineStringCount > MULTIGEOM_SKIP_AFTER_WITH_CENTRELINE
+                            ) {
+                                // Explicit centreline already extracted: stream past remaining CAD fragments in O(1) RAM
+                                skipCurrentElement(parser)
+                            } else {
+                                val coords = parseLineStringTag(parser)
+                                if (coords.size >= 2) {
+                                    if (!isSupplementaryMultiGeom) {
+                                        // Explicit centreline or standalone LineString: retain all points intact
+                                        lineStrings.add(coords)
+                                        lineStringLengths.add(-1.0)
+                                    } else if (lineStringCount <= MULTIGEOM_DIRECT_KEEP_LIMIT) {
+                                        val len = calculatePathLengthMetres(coords)
+                                        if (!hasExplicitCentrelineAlready || len >= MULTIGEOM_MIN_SUPPLEMENTARY_LENGTH_M) {
+                                            lineStrings.add(coords)
+                                            lineStringLengths.add(len)
+                                        }
+                                    } else {
+                                        // Bounded top-K retention for large MultiGeometry without an existing centreline yet
+                                        if (lineStrings.size > MULTIGEOM_TOP_K_RETAINED) {
+                                            compactTopKLineStrings(lineStrings, lineStringLengths, MULTIGEOM_TOP_K_RETAINED)
+                                        }
+                                        val len = calculatePathLengthMetres(coords)
+                                        if (lineStrings.size < MULTIGEOM_TOP_K_RETAINED) {
+                                            lineStrings.add(coords)
+                                            lineStringLengths.add(len)
+                                        } else {
+                                            var minIdx = 0
+                                            var minLen = lineStringLengths[0]
+                                            for (idx in 1 until lineStringLengths.size) {
+                                                if (lineStringLengths[idx] < minLen) {
+                                                    minLen = lineStringLengths[idx]
+                                                    minIdx = idx
+                                                }
+                                            }
+                                            if (len > minLen) {
+                                                lineStrings[minIdx] = coords
+                                                lineStringLengths[minIdx] = len
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             depth-- // consumed in helper
                         }
                         "linearring" -> {
                             if (inPolygonDepth == 0 || allowPolygonRings) {
                                 if (inPolygonDepth == 0) lineStringCount++
-                                val coords = parseLineStringTag(parser)
-                                if (coords.isNotEmpty()) lineStrings.add(coords)
+                                if (inMultiGeometryDepth > 0 && !isCurrentExplicitCentreline && hasExplicitCentrelineAlready &&
+                                    lineStringCount > MULTIGEOM_SKIP_AFTER_WITH_CENTRELINE
+                                ) {
+                                    skipCurrentElement(parser)
+                                } else {
+                                    val coords = parseLineStringTag(parser)
+                                    if (coords.size >= 2 && (lineStrings.size < MULTIGEOM_DIRECT_KEEP_LIMIT || isCurrentExplicitCentreline)) {
+                                        lineStrings.add(coords)
+                                        lineStringLengths.add(-1.0)
+                                    }
+                                }
                             } else {
                                 skipCurrentElement(parser)
                             }
@@ -1627,12 +1833,16 @@ object KmzParser {
                         "track" -> {
                             lineStringCount++
                             val coords = parseGxTrackTag(parser)
-                            if (coords.isNotEmpty()) lineStrings.add(coords)
+                            if (coords.isNotEmpty()) {
+                                lineStrings.add(coords)
+                                lineStringLengths.add(-1.0)
+                            }
                             depth-- // consumed in helper
                         }
                         "multigeometry" -> {
                             multiGeometryCount++
-                            // Container tag, continue parsing child Point / LineString / LinearRing tags
+                            inMultiGeometryDepth++
+                            // Container tag, continue parsing child Point / LineString / LinearRing tags iteratively
                         }
                         "polygon" -> {
                             inPolygonDepth++
@@ -1650,6 +1860,8 @@ object KmzParser {
                     val endTag = parser.name?.lowercase(Locale.ROOT)?.substringAfterLast(':')
                     if (endTag == "polygon" && inPolygonDepth > 0) {
                         inPolygonDepth--
+                    } else if (endTag == "multigeometry" && inMultiGeometryDepth > 0) {
+                        inMultiGeometryDepth--
                     }
                     depth--
                 }
@@ -1680,14 +1892,18 @@ object KmzParser {
             }
         }
 
-        // If line strings found, save alignment
+        // If line strings found, save alignment(s)
         lineStrings.forEachIndexed { i, coords ->
             val dedup = deduplicatePathPoints(coords)
             if (dedup.size >= 2) {
                 val alignName = name ?: currentFolder.ifBlank { "Alignment #$alignmentIndex" }
+                val alignId = "align-${alignmentIndex}-$i"
+                if (isCurrentExplicitCentreline) {
+                    explicitCentrelineIds.add(alignId)
+                }
                 alignments.add(
                     RouteAlignment(
-                        id = "align-${alignmentIndex}-$i",
+                        id = alignId,
                         name = alignName,
                         points = dedup,
                         direction = "UNKNOWN",
@@ -1698,6 +1914,26 @@ object KmzParser {
         }
 
         return Triple(pointCount, lineStringCount, multiGeometryCount)
+    }
+
+    private fun compactTopKLineStrings(
+        lineStrings: MutableList<List<GeoPoint>>,
+        lengths: MutableList<Double>,
+        maxKeep: Int
+    ) {
+        if (lineStrings.size <= maxKeep) return
+        val topIndices = lineStrings.indices
+            .sortedByDescending { idx ->
+                val cached = lengths[idx]
+                if (cached >= 0.0) cached else calculatePathLengthMetres(lineStrings[idx]).also { lengths[idx] = it }
+            }
+            .take(maxKeep)
+        val keptLines = topIndices.map { lineStrings[it] }
+        val keptLens = topIndices.map { lengths[it] }
+        lineStrings.clear()
+        lengths.clear()
+        lineStrings.addAll(keptLines)
+        lengths.addAll(keptLens)
     }
 
     private fun skipCurrentElement(parser: XmlPullParser) {
@@ -1882,6 +2118,69 @@ object KmzParser {
     }
 
     private fun parseMultipleCoordinates(raw: String): List<GeoPoint> {
+        val len = raw.length
+        if (len == 0) return emptyList()
+
+        // Fast zero-regex path for standard KML whitespace-delimited "lon,lat[,alt]" tuples
+        var hasComma = false
+        var hasSpace = false
+        var commaAdjacentSpace = false
+        var firstNonWs = 0
+        while (firstNonWs < len && raw[firstNonWs] <= ' ') firstNonWs++
+        if (firstNonWs >= len) return emptyList()
+        var lastNonWs = len - 1
+        while (lastNonWs > firstNonWs && raw[lastNonWs] <= ' ') lastNonWs--
+
+        for (i in firstNonWs..lastNonWs) {
+            val ch = raw[i]
+            if (ch == ',') {
+                hasComma = true
+                if ((i > firstNonWs && raw[i - 1] <= ' ') || (i < lastNonWs && raw[i + 1] <= ' ')) {
+                    commaAdjacentSpace = true
+                }
+            } else if (ch <= ' ') {
+                hasSpace = true
+            }
+        }
+
+        if (hasComma && !commaAdjacentSpace && hasSpace) {
+            val fastPoints = ArrayList<GeoPoint>(16)
+            var idx = firstNonWs
+            while (idx <= lastNonWs) {
+                while (idx <= lastNonWs && raw[idx] <= ' ') idx++
+                if (idx > lastNonWs) break
+                val tokenStart = idx
+                var c1 = -1
+                var c2 = -1
+                while (idx <= lastNonWs && raw[idx] > ' ') {
+                    if (raw[idx] == ',') {
+                        if (c1 < 0) c1 = idx else if (c2 < 0) c2 = idx
+                    }
+                    idx++
+                }
+                val tokenEnd = idx
+                if (c1 > tokenStart && c1 < tokenEnd - 1) {
+                    val p0 = raw.substring(tokenStart, c1).toDoubleOrNull()
+                    val latEnd = if (c2 > c1) c2 else tokenEnd
+                    val p1 = raw.substring(c1 + 1, latEnd).toDoubleOrNull()
+                    if (p0 != null && p1 != null && p0.isFinite() && p1.isFinite()) {
+                        val alt = if (c2 > c1 && c2 < tokenEnd - 1) {
+                            raw.substring(c2 + 1, tokenEnd).toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                        } else {
+                            0.0
+                        }
+                        if (p1 in -90.0..90.0 && p0 in -180.0..180.0) {
+                            fastPoints.add(GeoPoint(p1, p0, alt))
+                        } else if (p0 in -90.0..90.0 && p1 in -180.0..180.0) {
+                            fastPoints.add(GeoPoint(p0, p1, alt))
+                        }
+                    }
+                }
+            }
+            if (fastPoints.isNotEmpty()) return fastPoints
+        }
+
+        // Fallback path for non-standard formats (spaces around commas, space-only lines, or continuous comma lists)
         val cleanRaw = raw.replace(Regex("\\s*,\\s*"), ",").trim()
         if (cleanRaw.isEmpty()) return emptyList()
 
