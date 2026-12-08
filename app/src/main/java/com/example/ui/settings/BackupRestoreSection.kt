@@ -127,7 +127,7 @@ fun BackupRestoreContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Two Prominent Actions: Export Backup & Import & Restore
+        // 1. Two Prominent Quick Settings Export / Import Actions (preserved for full backwards compatibility)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -318,7 +318,14 @@ fun BackupRestoreContent(
             }
         }
 
-        // 4. Backup History
+        // Unified Automatic Backup, Scheduling, Retention, Cloud Storage & Uninstall Recovery Manager
+        UnifiedBackupManagerPanel(
+            viewModel = viewModel,
+            accentColor = accentColor,
+            accentContentColor = accentContentColor
+        )
+
+        // 4. Quick Settings Backup History
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

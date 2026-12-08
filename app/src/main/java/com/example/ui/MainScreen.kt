@@ -112,6 +112,7 @@ fun MainScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.checkForFreshInstallRecoveryOnLaunch()
         permissionsLauncher.launch(
             arrayOf(
                 Manifest.permission.CAMERA,
@@ -498,6 +499,20 @@ fun MainScreen(
             fileName = prompt.fileName,
             onConvertFile = { viewModel.acceptConvertUnsupportedFile() },
             onCancel = { viewModel.dismissUnsupportedImportPrompt() }
+        )
+    }
+
+    // Automatic Post-Reinstall Backup Recovery Dialog
+    val freshInstallOffer by viewModel.freshInstallRecoveryOffer.collectAsStateWithLifecycle()
+    val unifiedBackupProgress by viewModel.unifiedBackupProgress.collectAsStateWithLifecycle()
+    freshInstallOffer?.let { offer ->
+        com.example.ui.backup.FreshInstallRecoveryDialog(
+            offer = offer,
+            progress = unifiedBackupProgress,
+            onRestore = { snap, sel, pwd ->
+                viewModel.restoreFromFreshInstallOffer(snap, sel, pwd)
+            },
+            onStartFresh = { viewModel.dismissFreshInstallRecovery() }
         )
     }
 

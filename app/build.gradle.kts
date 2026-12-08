@@ -24,6 +24,18 @@ android {
     versionName = "1.0"
 
     buildConfigField("String", "BUILD_CHANNEL", "\"$buildChannel\"")
+    val googleDriveClientId = (project.findProperty("GOOGLE_DRIVE_OAUTH_CLIENT_ID") as? String)
+        ?: System.getenv("GOOGLE_DRIVE_OAUTH_CLIENT_ID")
+        ?: ""
+    val oneDriveClientId = (project.findProperty("ONEDRIVE_OAUTH_CLIENT_ID") as? String)
+        ?: System.getenv("ONEDRIVE_OAUTH_CLIENT_ID")
+        ?: ""
+    val dropboxClientId = (project.findProperty("DROPBOX_OAUTH_CLIENT_ID") as? String)
+        ?: System.getenv("DROPBOX_OAUTH_CLIENT_ID")
+        ?: ""
+    buildConfigField("String", "GOOGLE_DRIVE_OAUTH_CLIENT_ID", "\"$googleDriveClientId\"")
+    buildConfigField("String", "ONEDRIVE_OAUTH_CLIENT_ID", "\"$oneDriveClientId\"")
+    buildConfigField("String", "DROPBOX_OAUTH_CLIENT_ID", "\"$dropboxClientId\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -82,6 +94,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("GOOGLE_DRIVE_OAUTH_CLIENT_ID")
+  ignoreList.add("ONEDRIVE_OAUTH_CLIENT_ID")
+  ignoreList.add("DROPBOX_OAUTH_CLIENT_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -107,9 +122,11 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.documentfile)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
+  implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
@@ -123,7 +140,7 @@ dependencies {
   // Sign-In via Credential Manager:
   // implementation(libs.firebase.auth)
   // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
+  // implementation(libs.androidx.credentials.play-services)
   // implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
@@ -137,6 +154,7 @@ dependencies {
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
+  testImplementation(libs.androidx.work.testing)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)

@@ -160,6 +160,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         projectRepository = centralizedProjectRepository
     )
 
+    // Unified Automatic Backup, Cloud Storage & Uninstall Recovery System
+    val unifiedBackupCoordinator = com.example.backup.unified.UnifiedBackupCoordinator(
+        context = application,
+        database = db,
+        preferencesManager = preferencesManager,
+        projectRepository = centralizedProjectRepository
+    )
+    val freshInstallRecoveryManager = com.example.backup.unified.FreshInstallRecoveryManager(
+        context = application,
+        coordinator = unifiedBackupCoordinator
+    )
+
     val managedProjects: StateFlow<List<com.example.model.ManagedProject>> =
         centralizedProjectRepository.projects
     val activeManagedProject: StateFlow<com.example.model.ManagedProject?> =
@@ -5718,6 +5730,228 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getShareBackupUri(item: BackupHistoryItem): Uri? {
         return settingsBackupManager.getShareUriForBackup(item.filePath)
+    }
+
+    // ====================================================
+    // UNIFIED AUTOMATIC BACKUP, CLOUD STORAGE & RECOVERY
+    // ====================================================
+    val unifiedBackupConfig: StateFlow<com.example.backup.unified.BackupScheduleConfig> =
+        unifiedBackupCoordinator.configStore.config
+    val unifiedBackupLogs: StateFlow<List<com.example.backup.unified.BackupOperationLogEntry>> =
+        unifiedBackupCoordinator.configStore.logs
+    val unifiedLastBackupEpochMs: StateFlow<Long> =
+        unifiedBackupCoordinator.configStore.lastSuccessEpochMs
+    val unifiedLastBackupSizeBytes: StateFlow<Long> =
+        unifiedBackupCoordinator.configStore.lastSuccessSizeBytes
+    val unifiedNextScheduledEpochMs: StateFlow<Long> =
+        unifiedBackupCoordinator.configStore.nextScheduledEpochMs
+    val unifiedLastStatusMessage: StateFlow<String> =
+        unifiedBackupCoordinator.configStore.lastStatusMessage
+
+    private val _unifiedBackupProgress = MutableStateFlow(com.example.backup.unified.UnifiedBackupProgress())
+    val unifiedBackupProgress: StateFlow<com.example.backup.unified.UnifiedBackupProgress> =
+        _unifiedBackupProgress.asStateFlow()
+
+    private val _unifiedSnapshots = MutableStateFlow<List<com.example.backup.unified.BackupSnapshotSummary>>(emptyList())
+    val unifiedSnapshots: StateFlow<List<com.example.backup.unified.BackupSnapshotSummary>> =
+        _unifiedSnapshots.asStateFlow()
+
+    private val _cloudProviderStatuses = MutableStateFlow<List<com.example.backup.unified.CloudProviderStatus>>(emptyList())
+    val cloudProviderStatuses: StateFlow<List<com.example.backup.unified.CloudProviderStatus>> =
+        _cloudProviderStatuses.asStateFlow()
+
+    private val _lastUnifiedBackupResult = MutableStateFlow<com.example.backup.unified.UnifiedBackupResult?>(null)
+    val lastUnifiedBackupResult: StateFlow<com.example.backup.unified.UnifiedBackupResult?> =
+        _lastUnifiedBackupResult.asStateFlow()
+
+    private val _lastUnifiedRestoreReport = MutableStateFlow<com.example.backup.unified.UnifiedRestoreReport?>(null)
+    val lastUnifiedRestoreReport: StateFlow<com.example.backup.unified.UnifiedRestoreReport?> =
+        _lastUnifiedRestoreReport.asStateFlow()
+
+    private val _freshInstallRecoveryOffer = MutableStateFlow<com.example.backup.unified.FreshInstallRecoveryOffer?>(null)
+    val freshInstallRecoveryOffer: StateFlow<com.example.backup.unified.FreshInstallRecoveryOffer?> =
+        _freshInstallRecoveryOffer.asStateFlow()
+
+    private val _pendingOAuthLaunchUrl = MutableStateFlow<String?>(null)
+    val pendingOAuthLaunchUrl: StateFlow<String?> = _pendingOAuthLaunchUrl.asStateFlow()
+
+    fun refreshUnifiedBackupState(includeCloud: Boolean = true) {
+        viewModelScope.launch {
+            _unifiedSnapshots.value = unifiedBackupCoordinator.listAllSnapshots(includeCloud = includeCloud)
+            _cloudProviderStatuses.value = unifiedBackupCoordinator.getAllCloudProviderStatuses()
+        }
+    }
+
+    fun checkForFreshInstallRecoveryOnLaunch() {
+        viewModelScope.launch {
+            val offer = freshInstallRecoveryManager.checkForFreshInstallRecovery()
+            if (offer != null) {
+                _freshInstallRecoveryOffer.value = offer
+            }
+        }
+    }
+
+    fun dismissFreshInstallRecovery() {
+        freshInstallRecoveryManager.dismissAndStartFresh()
+        _freshInstallRecoveryOffer.value = null
+    }
+
+    fun restoreFromFreshInstallOffer(
+        snapshot: com.example.backup.unified.BackupSnapshotSummary,
+        selection: com.example.backup.unified.UnifiedRestoreSelection = com.example.backup.unified.UnifiedRestoreSelection(restoreAll = true),
+        encryptionPassword: String? = null
+    ) {
+        if (_unifiedBackupProgress.value.isRunning) return
+        viewModelScope.launch {
+            val report = freshInstallRecoveryManager.restoreFromOffer(
+                snapshot = snapshot,
+                selection = selection,
+                encryptionPassword = encryptionPassword,
+                onProgress = { _unifiedBackupProgress.value = it }
+            )
+            _lastUnifiedRestoreReport.value = report
+            if (report.success) {
+                _freshInstallRecoveryOffer.value = null
+                refreshUnifiedBackupState(includeCloud = false)
+                showToast("Restored ${report.restoredProjectIds.size} project(s) & ${report.restoredGalleryCount} media", ToastType.SUCCESS)
+            } else {
+                showToast(report.errorMessage ?: "Restore failed", ToastType.ERROR)
+            }
+        }
+    }
+
+    fun updateUnifiedBackupConfig(
+        transform: (com.example.backup.unified.BackupScheduleConfig) -> com.example.backup.unified.BackupScheduleConfig
+    ) {
+        val updated = unifiedBackupCoordinator.configStore.updateConfig(transform)
+        com.example.backup.unified.BackupWorkScheduler.syncSchedule(
+            context = getApplication(),
+            config = updated,
+            configStore = unifiedBackupCoordinator.configStore
+        )
+    }
+
+    fun setLocalBackupSafFolder(treeUri: Uri, displayPath: String) {
+        updateUnifiedBackupConfig {
+            it.copy(
+                localFolderUri = treeUri.toString(),
+                localFolderDisplayPath = displayPath.ifBlank { "Custom Folder" }
+            )
+        }
+        refreshUnifiedBackupState(includeCloud = false)
+        showToast("Backup folder updated", ToastType.SETTINGS_SAVED)
+    }
+
+    fun runUnifiedBackupNow(
+        destinationOverride: com.example.backup.unified.BackupDestination? = null,
+        cloudProviderOverride: com.example.backup.unified.CloudProviderType? = null,
+        forceFullSnapshot: Boolean = false,
+        encryptionPassword: String? = null
+    ) {
+        if (_unifiedBackupProgress.value.isRunning) return
+        viewModelScope.launch {
+            val res = unifiedBackupCoordinator.runBackupNow(
+                destinationOverride = destinationOverride,
+                cloudProviderOverride = cloudProviderOverride,
+                forceFullSnapshot = forceFullSnapshot,
+                encryptionPassword = encryptionPassword,
+                onProgress = { _unifiedBackupProgress.value = it }
+            )
+            _lastUnifiedBackupResult.value = res
+            refreshUnifiedBackupState(includeCloud = true)
+            if (res.success) {
+                showToast("Backup verified & saved", ToastType.SUCCESS)
+            } else {
+                showToast(res.errorMessage ?: "Backup failed", ToastType.ERROR)
+            }
+        }
+    }
+
+    fun restoreUnifiedSnapshot(
+        snapshot: com.example.backup.unified.BackupSnapshotSummary,
+        selection: com.example.backup.unified.UnifiedRestoreSelection = com.example.backup.unified.UnifiedRestoreSelection(restoreAll = true),
+        encryptionPassword: String? = null
+    ) {
+        if (_unifiedBackupProgress.value.isRunning) return
+        viewModelScope.launch {
+            val report = unifiedBackupCoordinator.restoreSnapshot(
+                summary = snapshot,
+                selection = selection,
+                encryptionPassword = encryptionPassword,
+                onProgress = { _unifiedBackupProgress.value = it }
+            )
+            _lastUnifiedRestoreReport.value = report
+            refreshUnifiedBackupState(includeCloud = false)
+            if (report.success) {
+                showToast("Restored ${report.restoredProjectIds.size} project(s) & ${report.restoredGalleryCount} media", ToastType.SUCCESS)
+            } else {
+                showToast(report.errorMessage ?: "Restore failed", ToastType.ERROR)
+            }
+        }
+    }
+
+    fun deleteUnifiedSnapshot(snapshot: com.example.backup.unified.BackupSnapshotSummary) {
+        viewModelScope.launch {
+            val deleted = unifiedBackupCoordinator.deleteSnapshot(snapshot)
+            refreshUnifiedBackupState(includeCloud = true)
+            if (deleted) {
+                showToast("Backup removed", ToastType.INFO)
+            } else {
+                showToast("Unable to delete backup", ToastType.WARNING)
+            }
+        }
+    }
+
+    fun clearLastUnifiedRestoreReport() {
+        _lastUnifiedRestoreReport.value = null
+    }
+
+    fun startCloudProviderOAuth(providerType: com.example.backup.unified.CloudProviderType) {
+        val result = runCatching {
+            unifiedBackupCoordinator.oauthManager.buildAuthorizationRequest(providerType)
+        }
+        result.onSuccess { req ->
+            _pendingOAuthLaunchUrl.value = req.authorizationUrl
+        }.onFailure { err ->
+            showToast(err.message ?: "${providerType.displayName} OAuth not configured", ToastType.WARNING)
+        }
+    }
+
+    fun consumePendingOAuthLaunchUrl() {
+        _pendingOAuthLaunchUrl.value = null
+    }
+
+    fun handleCloudOAuthRedirect(callbackUri: Uri) {
+        viewModelScope.launch {
+            val result = unifiedBackupCoordinator.oauthManager.handleOAuthRedirectUri(callbackUri)
+            result.onSuccess { account ->
+                updateUnifiedBackupConfig { it.copy(selectedCloudProvider = account.providerType) }
+                refreshUnifiedBackupState(includeCloud = true)
+                showToast("Connected ${account.providerType.displayName}", ToastType.SUCCESS)
+            }.onFailure { err ->
+                showToast(err.message ?: "Cloud sign-in failed", ToastType.ERROR)
+            }
+        }
+    }
+
+    fun connectWebDavProvider(serverUrl: String, username: String, appTokenOrPassword: String) {
+        val provider = unifiedBackupCoordinator.cloudRegistry.getWebDavProvider() ?: return
+        val res = provider.connectWebDav(serverUrl, username, appTokenOrPassword)
+        res.onSuccess {
+            updateUnifiedBackupConfig { it.copy(selectedCloudProvider = com.example.backup.unified.CloudProviderType.WEBDAV) }
+            refreshUnifiedBackupState(includeCloud = true)
+            showToast("Connected WebDAV server", ToastType.SUCCESS)
+        }.onFailure { err ->
+            showToast(err.message ?: "Invalid WebDAV configuration", ToastType.ERROR)
+        }
+    }
+
+    fun disconnectCloudProvider(providerType: com.example.backup.unified.CloudProviderType) {
+        viewModelScope.launch {
+            unifiedBackupCoordinator.cloudRegistry.getProvider(providerType)?.disconnect()
+            refreshUnifiedBackupState(includeCloud = true)
+            showToast("Disconnected ${providerType.displayName}", ToastType.INFO)
+        }
     }
 
     // ====================================================
