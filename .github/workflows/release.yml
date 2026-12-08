@@ -364,3 +364,253 @@ jobs:
             release_artifacts/*.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  update-changelog:
+    name: Update Dynamic Changelog
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      !contains(github.event.head_commit.message, '[skip ci]') &&
+      !contains(github.event.head_commit.message, '[changelog skip]')
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Resolve Release Version, Channel & Commit Range
+        id: meta
+        run: |
+          git fetch --unshallow || git fetch --tags || true
+
+          # 1. Resolve Release Channel (mirrors build-release)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ github.event.inputs.release_channel }}"
+          else
+            TAG_REF="${{ github.ref_name }}"
+            if echo "$TAG_REF" | grep -iq "beta"; then
+              CHANNEL="beta"
+            else
+              CHANNEL="stable"
+            fi
+          fi
+
+          # 2. Resolve Version & Tag (mirrors build-release)
+          EXPLICIT_TAG="${{ github.event.inputs.version_tag }}"
+          if [ -n "$EXPLICIT_TAG" ]; then
+            NEW_TAG="$EXPLICIT_TAG"
+            NEW_VERSION="${NEW_TAG#v}"
+          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" =~ refs/tags/v ]]; then
+            NEW_TAG="${{ github.ref_name }}"
+            NEW_VERSION="${NEW_TAG#v}"
+          else
+            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1)
+            if [ -z "$LATEST_STABLE_TAG" ]; then
+              LATEST_STABLE_TAG="v1.0.0"
+            fi
+            CLEAN_STABLE=${LATEST_STABLE_TAG#v}
+            IFS='.' read -r S_MAJOR S_MINOR S_PATCH <<< "$CLEAN_STABLE"
+            S_MAJOR=${S_MAJOR:-1}
+            S_MINOR=${S_MINOR:-0}
+            S_PATCH=${S_PATCH:-0}
+
+            if [ "$CHANNEL" = "beta" ]; then
+              TARGET_BASE="$S_MAJOR.$S_MINOR.$((S_PATCH + 1))"
+              LATEST_BETA_TAG=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1)
+              if [ -n "$LATEST_BETA_TAG" ]; then
+                BETA_NUM=$(echo "$LATEST_BETA_TAG" | grep -o -E '[0-9]+$' || echo "1")
+                NEXT_BETA=$((BETA_NUM + 1))
+                NEW_VERSION="${TARGET_BASE}-beta.${NEXT_BETA}"
+              else
+                NEW_VERSION="${TARGET_BASE}-beta.1"
+              fi
+              NEW_TAG="v$NEW_VERSION"
+            else
+              NEXT_PATCH=$((S_PATCH + 1))
+              NEW_VERSION="$S_MAJOR.$S_MINOR.$NEXT_PATCH"
+              NEW_TAG="v$NEW_VERSION"
+            fi
+          fi
+
+          IS_PRERELEASE="false"
+          if [ "$CHANNEL" = "beta" ]; then
+            IS_PRERELEASE="true"
+          fi
+
+          RELEASE_DATE=$(date -u +%Y-%m-%d)
+
+          # 3. Determine previous tag for commit & PR range
+          PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            COMMIT_RANGE="${PREV_TAG}..HEAD"
+          else
+            COMMIT_RANGE=""
+          fi
+
+          # 4. Determine target branch for committing changelog.json
+          TARGET_BRANCH="${{ github.event.repository.default_branch }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
+            TARGET_BRANCH="${{ github.ref_name }}"
+          fi
+          if [ -z "$TARGET_BRANCH" ]; then
+            TARGET_BRANCH="main"
+          fi
+
+          {
+            echo "CHANNEL=$CHANNEL"
+            echo "NEW_TAG=$NEW_TAG"
+            echo "NEW_VERSION=$NEW_VERSION"
+            echo "IS_PRERELEASE=$IS_PRERELEASE"
+            echo "RELEASE_DATE=$RELEASE_DATE"
+            echo "PREV_TAG=$PREV_TAG"
+            echo "COMMIT_RANGE=$COMMIT_RANGE"
+            echo "TARGET_BRANCH=$TARGET_BRANCH"
+          } >> "$GITHUB_ENV"
+
+          echo "Changelog target: v${NEW_VERSION} (${CHANNEL}) on ${TARGET_BRANCH} [range: ${COMMIT_RANGE:-recent commits}]"
+
+      - name: Collect Merged PR Descriptions & Generate changelog.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          # Ensure we build on top of the latest changelog.json from the target branch
+          git fetch origin "${TARGET_BRANCH}" || true
+          git checkout "origin/${TARGET_BRANCH}" -- changelog.json 2>/dev/null || true
+
+          # Collect merged PR titles & descriptions since PREV_TAG (best-effort, non-blocking)
+          MERGED_PR_NOTES=$(python3 - <<'PYEOF'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          token = os.environ.get("GITHUB_TOKEN", "")
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          commit_range = os.environ.get("COMMIT_RANGE", "").strip()
+          lines = []
+
+          since_iso = ""
+          if prev_tag:
+              try:
+                  since_iso = subprocess.check_output(
+                      ["git", "log", "-1", "--format=%cI", prev_tag],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  ).strip()
+              except Exception:
+                  since_iso = ""
+
+          if repo and token:
+              try:
+                  url = f"https://api.github.com/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=30"
+                  req = urllib.request.Request(
+                      url,
+                      headers={
+                          "Authorization": f"Bearer {token}",
+                          "Accept": "application/vnd.github+json",
+                          "X-GitHub-Api-Version": "2022-11-28",
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      prs = json.loads(resp.read().decode("utf-8"))
+                  for pr in prs:
+                      merged_at = pr.get("merged_at") or ""
+                      if not merged_at:
+                          continue
+                      if since_iso and merged_at <= since_iso:
+                          continue
+                      title = (pr.get("title") or "").strip()
+                      body = (pr.get("body") or "").strip()
+                      if title:
+                          lines.append(f"- {title}")
+                      if body:
+                          lines.append(body)
+              except Exception:
+                  pass
+
+          # Fallback: read merge commit subjects/bodies from git log
+          if not lines:
+              try:
+                  cmd = ["git", "log", "--merges", "--format=%s%n%b"]
+                  cmd.append(commit_range if commit_range else "-n 10")
+                  out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
+                  for ln in out.splitlines():
+                      s = ln.strip()
+                      if s:
+                          lines.append(s)
+              except Exception:
+                  pass
+
+          print("\n".join(lines))
+          PYEOF
+          )
+
+          printf '%s\n' "$MERGED_PR_NOTES" > /tmp/merged_pr_notes.txt
+          export RELEASE_BODY="$MERGED_PR_NOTES"
+          export RELEASE_PRERELEASE="$IS_PRERELEASE"
+          python3 .github/scripts/update_changelog.py \
+            --changelog-path changelog.json \
+            --repo-root . \
+            --event release \
+            --version "$NEW_VERSION" \
+            --release-type "$CHANNEL" \
+            --release-date "$RELEASE_DATE" \
+            --commit-range "$COMMIT_RANGE"
+
+          # Validate JSON syntax & CTECS schema before committing
+          python3 -m json.tool changelog.json > /dev/null
+          python3 -c "import pathlib, sys; sys.path.insert(0, '.github/scripts'); import update_changelog as uc; uc.validate_changelog(uc.load_changelog(pathlib.Path('changelog.json'))); print('changelog.json validated successfully')"
+          cp changelog.json /tmp/changelog.updated.json
+
+      - name: Commit & Push Updated changelog.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            git fetch origin "${TARGET_BRANCH}"
+            git checkout -B changelog-sync "origin/${TARGET_BRANCH}"
+            cp /tmp/changelog.updated.json changelog.json
+
+            if git diff --quiet changelog.json; then
+              echo "changelog.json is already up to date on ${TARGET_BRANCH}; skipping commit."
+              exit 0
+            fi
+
+            git add changelog.json
+            git commit -m "chore(changelog): update changelog.json for ${NEW_TAG} [skip ci]"
+
+            if git push origin "HEAD:refs/heads/${TARGET_BRANCH}"; then
+              echo "Pushed updated changelog.json for ${NEW_TAG} to ${TARGET_BRANCH}."
+              exit 0
+            fi
+
+            echo "::warning::Git push conflict on attempt ${attempt}; retrying against latest ${TARGET_BRANCH}..."
+            git fetch origin "${TARGET_BRANCH}"
+            git checkout -B changelog-sync "origin/${TARGET_BRANCH}"
+            export RELEASE_BODY="$(cat /tmp/merged_pr_notes.txt 2>/dev/null || true)"
+            export RELEASE_PRERELEASE="$IS_PRERELEASE"
+            python3 .github/scripts/update_changelog.py \
+              --changelog-path changelog.json \
+              --repo-root . \
+              --event release \
+              --version "$NEW_VERSION" \
+              --release-type "$CHANNEL" \
+              --release-date "$RELEASE_DATE" \
+              --commit-range "$COMMIT_RANGE"
+            python3 -m json.tool changelog.json > /dev/null
+            cp changelog.json /tmp/changelog.updated.json
+          done
+
+          echo "::warning::Could not push changelog.json after 3 attempts; skipping without blocking release."
+
