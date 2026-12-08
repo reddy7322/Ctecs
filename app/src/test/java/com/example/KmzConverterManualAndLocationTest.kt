@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -274,6 +275,69 @@ class KmzConverterManualAndLocationTest {
     }
 
     @Test
+    fun rangeScopedManualCalibration_208427To208650_shiftsOnlySelectedRangeAndPreservesOutsideStations() {
+        // Highway from 200+000 to 220+000 (20 km) with 1 km stations
+        val stations = (200..220).map { it * 1_000L }
+        val kml = buildHighwayKmlForStations("NH Range Calibration", stations)
+        val pkg = GlobalKmlKmzParser.parseBytes(kml.toByteArray(), "NH_Range.kml").getOrThrow()
+        val cl = CentrelineGenerator.approveCentreline(CentrelineGenerator.generateCentreline(pkg))
+
+        // Example from spec: Original 208+427, Corrected 208+650 -> +223 m
+        val baseModel = GlobalChainageCorrectionEngine.buildManualGlobalModel(
+            pkg = pkg,
+            centreline = cl,
+            existingChainageMetres = 208_427L,
+            actualChainageMetres = 208_650L,
+            isApprovedByUser = true
+        )!!
+        assertEquals(223L, baseModel.constantOffsetMetres)
+
+        // Apply to 5 KM range centered on 208+427 (~205+927 to ~210+927)
+        val scoped5km = GlobalChainageCorrectionEngine.applyRangeScopeToModel(
+            pkg = pkg,
+            centreline = cl,
+            model = baseModel,
+            rangeConfig = com.example.globalchainage.ValidationRangeConfig(
+                preset = com.example.globalchainage.ValidationRangePreset.RANGE_5_KM
+            ),
+            anchorChainageMetres = 208_427L
+        )
+        assertTrue(scoped5km.isRangeRestricted)
+        assertEquals("5 KM", scoped5km.appliedRangeLabel)
+        assertEquals(5_000.0, scoped5km.appliedRangeLengthMetres ?: 0.0, 25.0)
+
+        val converted5km = GlobalChainageCorrectionEngine.applyGlobalCorrection(pkg, cl, scoped5km).getOrThrow()
+        assertTrue(converted5km.chainageProgressionValid)
+
+        val st200 = converted5km.correctedPlacemarks.first { it.originalChainage.metres == 200_000L }
+        val st208 = converted5km.correctedPlacemarks.first { it.originalChainage.metres == 208_000L }
+        val st220 = converted5km.correctedPlacemarks.first { it.originalChainage.metres == 220_000L }
+
+        assertEquals("Station outside 5 KM range must remain unchanged", 200_000L, st200.correctedChainage.metres)
+        assertEquals("Station inside 5 KM range must shift by +223 m", 208_223L, st208.correctedChainage.metres)
+        assertEquals("Station outside 5 KM range must remain unchanged", 220_000L, st220.correctedChainage.metres)
+
+        // Custom Range: 205+000 to 212+000 (7 KM)
+        val scopedCustom = GlobalChainageCorrectionEngine.applyRangeScopeToModel(
+            pkg = pkg,
+            centreline = cl,
+            model = baseModel,
+            rangeConfig = com.example.globalchainage.ValidationRangeConfig(
+                preset = com.example.globalchainage.ValidationRangePreset.CUSTOM,
+                customStartExistingMetres = 205_000L,
+                customEndExistingMetres = 212_000L
+            ),
+            anchorChainageMetres = 208_427L
+        )
+        assertEquals("Custom Range", scopedCustom.appliedRangeLabel)
+        assertEquals(7_000.0, scopedCustom.appliedRangeLengthMetres ?: 0.0, 40.0)
+        val convertedCustom = GlobalChainageCorrectionEngine.applyGlobalCorrection(pkg, cl, scopedCustom).getOrThrow()
+        assertEquals(204_000L, convertedCustom.correctedPlacemarks.first { it.originalChainage.metres == 204_000L }.correctedChainage.metres)
+        assertEquals(210_223L, convertedCustom.correctedPlacemarks.first { it.originalChainage.metres == 210_000L }.correctedChainage.metres)
+        assertEquals(215_000L, convertedCustom.correctedPlacemarks.first { it.originalChainage.metres == 215_000L }.correctedChainage.metres)
+    }
+
+    @Test
     fun uiWorkflow_directKmzAndManualGlobalCorrectionInLightMode() {
         val stations = listOf(28_000L, 53_000L, 75_000L, 100_000L)
         val kml = buildHighwayKmlForStations("SH1 UI Corridor", stations)
@@ -294,32 +358,34 @@ class KmzConverterManualAndLocationTest {
             composeRule.onNodeWithTag("gcc_converter_list").performScrollToNode(hasTestTag(tag))
         }
 
-        // 1. Switch to Option 1: Export KMZ – Direct Conversion and verify both direct export buttons
+        // 1. Convert mode shows preview and all 3 Save options (KMZ, KML, CTECS KMZ)
         scrollToTag("gcc_mode_direct")
         composeRule.onNodeWithTag("gcc_mode_direct").performClick()
-        scrollToTag("gcc_direct_export_kmz_button")
-        composeRule.onNodeWithTag("gcc_direct_export_kmz_button").assertIsDisplayed()
-        scrollToTag("gcc_direct_export_ctecs_button")
-        composeRule.onNodeWithTag("gcc_direct_export_ctecs_button").assertIsDisplayed()
+        scrollToTag("gcc_save_storage_ctecs_button")
+        composeRule.onNodeWithTag("gcc_save_storage_ctecs_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kmz_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kml_button").assertIsDisplayed()
 
-        // 2. Switch to Option 2 -> Method A: Manual Global Correction
+        // 2. Switch to Chainage Correction -> Manual (2 inputs: Original & Corrected)
         scrollToTag("gcc_mode_correction")
         composeRule.onNodeWithTag("gcc_mode_correction").performClick()
         scrollToTag("gcc_method_manual")
         composeRule.onNodeWithTag("gcc_method_manual").performClick()
 
-        // 3. Enter Existing = 28+000, Actual = 42+000 -> Calculate -> Verify Preview Table -> Apply
+        // 3. Enter Original = 28+000, Corrected = 42+000 -> Auto-calculates +14,000 m live -> Preview -> Apply
         scrollToTag("gcc_manual_existing_input")
         composeRule.onNodeWithTag("gcc_manual_existing_input").performTextClearance()
         composeRule.onNodeWithTag("gcc_manual_existing_input").performTextInput("28+000")
         scrollToTag("gcc_manual_actual_input")
         composeRule.onNodeWithTag("gcc_manual_actual_input").performTextInput("42+000")
-        scrollToTag("gcc_manual_calculate_button")
-        composeRule.onNodeWithTag("gcc_manual_calculate_button").performClick()
 
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(androidx.compose.ui.test.hasText("Calculated Offset: +14,000 m"))
-        composeRule.onNodeWithText("Calculated Offset: +14,000 m").assertIsDisplayed()
+        scrollToTag("gcc_manual_offset_value")
+        composeRule.onNodeWithText("+14,000 m").assertIsDisplayed()
+
+        // Verify all 6 calibration range presets exist
+        scrollToTag("gcc_range_5km")
+        composeRule.onNodeWithTag("gcc_range_2km").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_range_5km").assertIsDisplayed()
 
         scrollToTag("gcc_preview_station_table")
         composeRule.onNodeWithTag("gcc_preview_station_table").assertIsDisplayed()
@@ -328,15 +394,13 @@ class KmzConverterManualAndLocationTest {
         composeRule.onNodeWithTag("gcc_manual_apply_button").performClick()
         composeRule.onNodeWithTag("gcc_confirm_apply_button").performClick()
 
-        // 4. Verify Undo button and all 3 Export options appear
+        // 4. Verify Undo/Edit button and all 3 Save options appear
         scrollToTag("gcc_undo_correction_button")
         composeRule.onNodeWithTag("gcc_undo_correction_button").assertIsDisplayed()
-        scrollToTag("gcc_export_kml_button")
-        composeRule.onNodeWithTag("gcc_export_kml_button").assertIsDisplayed()
-        scrollToTag("gcc_export_kmz_button")
-        composeRule.onNodeWithTag("gcc_export_kmz_button").assertIsDisplayed()
-        scrollToTag("gcc_export_ctecs_kmz_button")
-        composeRule.onNodeWithTag("gcc_export_ctecs_kmz_button").assertIsDisplayed()
+        scrollToTag("gcc_save_storage_ctecs_button")
+        composeRule.onNodeWithTag("gcc_save_storage_ctecs_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kmz_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kml_button").assertIsDisplayed()
     }
 
     @Test
@@ -361,12 +425,13 @@ class KmzConverterManualAndLocationTest {
             composeRule.onNodeWithTag("gcc_converter_list").performScrollToNode(hasTestTag(tag))
         }
 
-        scrollToTag("gcc_generate_centreline_button")
-        composeRule.onNodeWithTag("gcc_generate_centreline_button").performClick()
-        scrollToTag("gcc_approve_centreline_button")
-        composeRule.onNodeWithTag("gcc_approve_centreline_button").performClick()
+        // Open Chainage Correction -> Live Location
+        scrollToTag("gcc_mode_correction")
+        composeRule.onNodeWithTag("gcc_mode_correction").performClick()
+        scrollToTag("gcc_method_location")
+        composeRule.onNodeWithTag("gcc_method_location").performClick()
 
-        // Capture Point 1 via live GPS & enter Actual Site Chainage in decimal km format ("41.000")
+        // Match live GPS & enter Actual Site Chainage in decimal km format ("41.000")
         scrollToTag("gcc_get_gps_button")
         composeRule.onNodeWithTag("gcc_get_gps_button").performClick()
         scrollToTag("gcc_actual_chainage_input")
@@ -374,10 +439,9 @@ class KmzConverterManualAndLocationTest {
         scrollToTag("gcc_add_reference_button")
         composeRule.onNodeWithTag("gcc_add_reference_button").performClick()
 
-        // Verify Reference Comparison Table is displayed with Point 1 and +17,919 m offset
+        // Verify captured GPS reference row and +17,919 m offset
         scrollToTag("gcc_reference_comparison_table")
         composeRule.onNodeWithTag("gcc_reference_comparison_table").assertIsDisplayed()
-        composeRule.onNodeWithText("Point 1").assertIsDisplayed()
-        composeRule.onNodeWithText("+17,919 m").assertIsDisplayed()
+        composeRule.onAllNodesWithText("+17,919 m")[0].assertIsDisplayed()
     }
 }

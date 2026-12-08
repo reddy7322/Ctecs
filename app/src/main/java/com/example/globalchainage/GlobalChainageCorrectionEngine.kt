@@ -586,6 +586,89 @@ object GlobalChainageCorrectionEngine {
     }
 
     /**
+     * Resolves a [ValidationRangeConfig] into concrete `(startDistMetres, endDistMetres, label)`
+     * along [centreline], supporting 2 KM, 3 KM, 5 KM, 10 KM, Custom Range, and Full Alignment.
+     */
+    fun resolveRangeBounds(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult,
+        references: List<CorrectionReferencePoint>,
+        config: ValidationRangeConfig,
+        anchorChainageMetres: Long? = null
+    ): Triple<Double, Double, String> {
+        val totalLen = centreline.totalLengthMetres.coerceAtLeast(1.0)
+        return when (config.preset) {
+            ValidationRangePreset.ENTIRE_ALIGNMENT ->
+                Triple(0.0, totalLen, "Full Alignment")
+            ValidationRangePreset.CUSTOM -> {
+                val baseStart = pkg.existingStartChainage?.metres ?: 0L
+                val sCh = config.customStartExistingMetres ?: baseStart
+                val eCh = config.customEndExistingMetres ?: (pkg.existingEndChainage?.metres ?: (baseStart + totalLen.roundToLong()))
+                val d1 = distanceForExistingChainage(pkg, centreline, sCh).coerceIn(0.0, totalLen)
+                val d2 = distanceForExistingChainage(pkg, centreline, eCh).coerceIn(0.0, totalLen)
+                val low = min(d1, d2)
+                val high = max(d1, d2)
+                if (high - low < 1.0) {
+                    Triple(0.0, totalLen, "Custom Range")
+                } else {
+                    Triple(low, high, "Custom Range")
+                }
+            }
+            else -> {
+                val span = config.preset.spanMetres ?: totalLen
+                val center = config.centerDistanceAlongMetres
+                    ?: anchorChainageMetres?.let { distanceForExistingChainage(pkg, centreline, it) }
+                    ?: references.map { it.distanceAlongCentrelineMetres }.takeIf { it.isNotEmpty() }?.average()
+                    ?: (totalLen / 2.0)
+                val half = span / 2.0
+                val clampedSpan = min(span, totalLen)
+                val s = (center - half).coerceIn(0.0, max(0.0, totalLen - clampedSpan))
+                val e = (s + clampedSpan).coerceAtMost(totalLen)
+                val label = when (config.preset) {
+                    ValidationRangePreset.RANGE_2_KM -> "2 KM"
+                    ValidationRangePreset.RANGE_3_KM -> "3 KM"
+                    ValidationRangePreset.RANGE_5_KM -> "5 KM"
+                    ValidationRangePreset.RANGE_10_KM -> "10 KM"
+                    else -> config.preset.label
+                }
+                Triple(s, e, label)
+            }
+        }
+    }
+
+    /**
+     * Scopes an existing [GlobalCorrectionModel] to the user-selected calibration range.
+     * Stations outside the selected range retain their original chainages unchanged.
+     */
+    fun applyRangeScopeToModel(
+        pkg: ImportedAlignmentPackage,
+        centreline: CentrelineResult,
+        model: GlobalCorrectionModel,
+        rangeConfig: ValidationRangeConfig,
+        anchorChainageMetres: Long? = null
+    ): GlobalCorrectionModel {
+        if (rangeConfig.preset == ValidationRangePreset.ENTIRE_ALIGNMENT) {
+            return model.copy(
+                appliedRangeStartDistMetres = null,
+                appliedRangeEndDistMetres = null,
+                appliedRangeLabel = "Full Alignment"
+            )
+        }
+        val (startDist, endDist, label) = resolveRangeBounds(
+            pkg = pkg,
+            centreline = centreline,
+            references = model.sortedVerifiedReferences,
+            config = rangeConfig,
+            anchorChainageMetres = anchorChainageMetres
+        )
+        return model.copy(
+            appliedRangeStartDistMetres = startDist,
+            appliedRangeEndDistMetres = endDist,
+            appliedRangeLabel = label
+        )
+    }
+
+    /**
      * Builds a clean before-vs-after preview table across the complete alignment so the user can
      * inspect Existing Chainage → Corrected Chainage stations before final approval.
      */
@@ -621,9 +704,12 @@ object GlobalChainageCorrectionEngine {
             for (i in sampledIndices) {
                 val (dist, pm) = projected[i]
                 if (!seenExisting.add(pm.originalChainage.metres)) continue
+                val inApplied = !model.isRangeRestricted ||
+                    (dist in ((model.appliedRangeStartDistMetres ?: 0.0) - 1.0)..((model.appliedRangeEndDistMetres ?: Double.MAX_VALUE) + 1.0))
                 val (off, isOutside) = computeOffsetAtDistance(model, dist)
                 val statusLabel = when {
-                    model.isManualGlobalModel -> "Manual Global"
+                    !inApplied -> "Unchanged"
+                    model.isManualGlobalModel -> "Manual"
                     !isOutside -> "Verified"
                     model.modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET ||
                         model.extrapolationRule == ExtrapolationRule.HOLD_NEAREST_ENDPOINT -> "Extrapolated"
@@ -633,30 +719,47 @@ object GlobalChainageCorrectionEngine {
                     AlignmentPreviewStation(
                         label = pm.originalLabel.ifBlank { pm.originalChainage.format() },
                         existingChainage = pm.originalChainage,
-                        correctedChainage = Chainage(pm.originalChainage.metres + off),
+                        correctedChainage = Chainage((pm.originalChainage.metres + off).coerceAtLeast(0L)),
                         offsetMetres = off,
                         isReferencePoint = false,
-                        statusLabel = statusLabel
+                        statusLabel = statusLabel,
+                        isWithinAppliedRange = inApplied
                     )
                 )
             }
         } else {
             val total = centreline.totalLengthMetres.coerceAtLeast(1.0)
-            val count = max(2, min(maxStations, 8))
-            for (i in 0 until count) {
-                val dist = total * i.toDouble() / (count - 1).toDouble()
+            val rangeStart = model.appliedRangeStartDistMetres
+            val rangeEnd = model.appliedRangeEndDistMetres
+            val sampleDistances = if (rangeStart != null && rangeEnd != null) {
+                val mid = (rangeStart + rangeEnd) / 2.0
+                listOf(rangeStart, (rangeStart + mid) / 2.0, mid, (mid + rangeEnd) / 2.0, rangeEnd)
+                    .map { it.coerceIn(0.0, total) }
+                    .distinct()
+            } else {
+                val count = max(2, min(maxStations, 8))
+                (0 until count).map { i -> total * i.toDouble() / (count - 1).toDouble() }
+            }
+            for (dist in sampleDistances) {
                 val exMetres = existingChainageAtDistance(pkg, centreline, dist)
                 if (!seenExisting.add(exMetres)) continue
+                val inApplied = !model.isRangeRestricted ||
+                    (dist in ((rangeStart ?: 0.0) - 1.0)..((rangeEnd ?: Double.MAX_VALUE) + 1.0))
                 val (off, isOutside) = computeOffsetAtDistance(model, dist)
                 val exCh = Chainage(exMetres)
                 rows.add(
                     AlignmentPreviewStation(
                         label = exCh.format(),
                         existingChainage = exCh,
-                        correctedChainage = Chainage(exMetres + off),
+                        correctedChainage = Chainage((exMetres + off).coerceAtLeast(0L)),
                         offsetMetres = off,
                         isReferencePoint = false,
-                        statusLabel = if (model.isManualGlobalModel || !isOutside) "Verified" else "Extrapolated"
+                        statusLabel = when {
+                            !inApplied -> "Unchanged"
+                            model.isManualGlobalModel || !isOutside -> "Verified"
+                            else -> "Extrapolated"
+                        },
+                        isWithinAppliedRange = inApplied
                     )
                 )
             }
@@ -666,7 +769,9 @@ object GlobalChainageCorrectionEngine {
 
     /**
      * Evaluates the dynamic signed offset in metres at any distance along the approved centreline.
-     * - Constant model: returns constant offset everywhere (including Manual Global mode with 0 GPS refs).
+     * - When a partial calibration range is set on [model], distances outside that range return 0 m
+     *   so stations outside the selected range keep their original chainage intact.
+     * - Constant model: returns constant offset across the active range (including Manual Global mode).
      * - Variable model: smooth continuous piecewise-linear interpolation between consecutive
      *   verified references; outside verified span follows the explicit [ExtrapolationRule].
      */
@@ -674,6 +779,14 @@ object GlobalChainageCorrectionEngine {
         model: GlobalCorrectionModel,
         distanceAlongMetres: Double
     ): Pair<Long, Boolean> {
+        val rangeStart = model.appliedRangeStartDistMetres
+        val rangeEnd = model.appliedRangeEndDistMetres
+        if (rangeStart != null && rangeEnd != null) {
+            if (distanceAlongMetres < rangeStart - 1.0 || distanceAlongMetres > rangeEnd + 1.0) {
+                return 0L to true
+            }
+        }
+
         val refs = model.sortedVerifiedReferences
 
         if (model.modelType == GlobalCorrectionModelType.CONSTANT_GLOBAL_OFFSET) {
@@ -1048,15 +1161,23 @@ object GlobalChainageCorrectionEngine {
         // Prevent duplicate chainage markers at the same distance/chainage
         val correctedEntries = deduplicateCorrectedStations(rawEntries)
 
-        // Verify monotonic chainage progression after conversion
+        // Verify monotonic chainage progression after conversion (within calibrated span if partial range)
         val orderedByDist = correctedEntries.sortedBy { it.distanceAlongMetres }
         var progressionValid = true
         val validationNotes = mutableListOf<String>()
         val expectIncreasing = origEndMetres >= origStartMetres
+        val rangeStartBound = model.appliedRangeStartDistMetres
+        val rangeEndBound = model.appliedRangeEndDistMetres
 
-        for (i in 0 until orderedByDist.size - 1) {
-            val a = orderedByDist[i]
-            val b = orderedByDist[i + 1]
+        val monotonicCheckList = if (rangeStartBound != null && rangeEndBound != null) {
+            orderedByDist.filter { it.distanceAlongMetres in (rangeStartBound - 1.0)..(rangeEndBound + 1.0) }
+        } else {
+            orderedByDist
+        }
+
+        for (i in 0 until monotonicCheckList.size - 1) {
+            val a = monotonicCheckList[i]
+            val b = monotonicCheckList[i + 1]
             if (abs(b.distanceAlongMetres - a.distanceAlongMetres) < 5.0) continue
             val deltaCorr = b.correctedChainage.metres - a.correctedChainage.metres
             if ((expectIncreasing && deltaCorr < -2L) || (!expectIncreasing && deltaCorr > 2L)) {
@@ -1071,6 +1192,11 @@ object GlobalChainageCorrectionEngine {
         if (progressionValid) {
             validationNotes.add(
                 "Continuous chainage verified (${correctedStart.format()} → ${correctedEnd.format()}, ${correctedEntries.size} markers)."
+            )
+        }
+        if (rangeStartBound != null && rangeEndBound != null) {
+            validationNotes.add(
+                "Correction applied to ${model.appliedRangeLabel} (${formatLengthKmReadable(rangeEndBound - rangeStartBound)})."
             )
         }
         if (requestedInterval != null) {

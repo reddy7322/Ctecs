@@ -539,34 +539,32 @@ class GlobalChainageCorrectionConverterTest {
             composeRule.onNodeWithTag("gcc_converter_list").performScrollToNode(hasTestTag(tag))
         }
 
-        // 1. Verify title & imported package metadata displayed
-        composeRule.onNodeWithText("Global Chainage Correction & KMZ Converter").assertIsDisplayed()
-        scrollToTag("gcc_generate_centreline_button")
-        composeRule.onNodeWithTag("gcc_generate_centreline_button").performClick()
+        // 1. Verify title & switch to Chainage Correction -> Live Location
+        composeRule.onNodeWithText("KMZ / KML Converter").assertIsDisplayed()
+        scrollToTag("gcc_mode_correction")
+        composeRule.onNodeWithTag("gcc_mode_correction").performClick()
+        scrollToTag("gcc_method_location")
+        composeRule.onNodeWithTag("gcc_method_location").performClick()
 
-        // 2. Approve centreline & capture live GPS
-        scrollToTag("gcc_approve_centreline_button")
-        composeRule.onNodeWithTag("gcc_approve_centreline_button").performClick()
+        // 2. Match live GPS onto auto-generated centreline
         scrollToTag("gcc_get_gps_button")
         composeRule.onNodeWithTag("gcc_get_gps_button").performClick()
 
-        // 3. Enter actual site chainage 1+010 and add correction point
+        // 3. Enter actual site chainage 1+010 and select 3 KM range
         scrollToTag("gcc_actual_chainage_input")
         composeRule.onNodeWithTag("gcc_actual_chainage_input").performTextInput("1+010")
-        scrollToTag("gcc_add_reference_button")
-        composeRule.onNodeWithTag("gcc_add_reference_button").performClick()
+        scrollToTag("gcc_range_3km")
+        composeRule.onNodeWithTag("gcc_range_3km").performClick()
 
-        // 4. Click Correct Entire Alignment -> Confirm Dialog -> Apply
-        scrollToTag("gcc_correct_entire_button")
-        composeRule.onNodeWithTag("gcc_correct_entire_button").performClick()
+        // 4. Click Apply Correction -> Confirm Dialog -> Apply
+        scrollToTag("gcc_apply_correction_button")
+        composeRule.onNodeWithTag("gcc_apply_correction_button").performClick()
         composeRule.onNodeWithTag("gcc_confirm_apply_button").performClick()
 
-        // 5. Verify all 3 export buttons are displayed after conversion
-        scrollToTag("gcc_export_kml_button")
-        composeRule.onNodeWithTag("gcc_export_kml_button").assertIsDisplayed()
-        scrollToTag("gcc_export_kmz_button")
-        composeRule.onNodeWithTag("gcc_export_kmz_button").assertIsDisplayed()
-        scrollToTag("gcc_export_ctecs_kmz_button")
-        composeRule.onNodeWithTag("gcc_export_ctecs_kmz_button").assertIsDisplayed()
+        // 5. Verify all 3 Save options appear after applying correction
+        scrollToTag("gcc_save_storage_ctecs_button")
+        composeRule.onNodeWithTag("gcc_save_storage_ctecs_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kmz_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kml_button").assertIsDisplayed()
     }
 }

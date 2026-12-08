@@ -195,7 +195,8 @@ data class AlignmentPreviewStation(
     val correctedChainage: Chainage,
     val offsetMetres: Long,
     val isReferencePoint: Boolean = false,
-    val statusLabel: String = "Calculated"
+    val statusLabel: String = "Calculated",
+    val isWithinAppliedRange: Boolean = true
 )
 
 data class CorrectionReferencePoint(
@@ -316,8 +317,21 @@ data class GlobalCorrectionModel(
     val isManualGlobalModel: Boolean = false,
     val consensusOffsetMetres: Long? = null,
     val outlierReferenceIds: List<String> = emptyList(),
-    val hasConsensusWithOutliers: Boolean = false
-)
+    val hasConsensusWithOutliers: Boolean = false,
+    val appliedRangeStartDistMetres: Double? = null,
+    val appliedRangeEndDistMetres: Double? = null,
+    val appliedRangeLabel: String = "Full Alignment"
+) {
+    val isRangeRestricted: Boolean
+        get() = appliedRangeStartDistMetres != null && appliedRangeEndDistMetres != null
+
+    val appliedRangeLengthMetres: Double?
+        get() = if (appliedRangeStartDistMetres != null && appliedRangeEndDistMetres != null) {
+            (appliedRangeEndDistMetres - appliedRangeStartDistMetres).coerceAtLeast(0.0)
+        } else {
+            null
+        }
+}
 
 data class ChainageComparisonRow(
     val label: String,

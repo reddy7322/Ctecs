@@ -335,57 +335,26 @@ class EnhancedKmzConverterTest {
             }
         }
 
-        // Verify minimalist 2 primary options & uploaded file metadata + Remove button
+        // Verify minimalist title, uploaded filename, Remove button, and 2 primary options (Convert & Chainage Correction)
         composeRule.onNodeWithText("KMZ / KML Converter").assertIsDisplayed()
-        composeRule.onNodeWithText("Upload KMZ / KML").assertIsDisplayed()
+        composeRule.onNodeWithText("NH48_Corridor.kml").assertIsDisplayed()
         composeRule.onNodeWithTag("gcc_remove_file_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_mode_correction"))
-        composeRule.onNodeWithText("Convert KMZ – Global Chainage Correction & Calibration").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_mode_direct").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_mode_correction").assertIsDisplayed()
 
-        // Generate centreline
+        // Verify automatic single-centreline preview and all 3 Save options (Save KMZ, Save KML, Save CTECS KMZ)
+        composeRule.onNodeWithTag("gcc_convert_preview").assertIsDisplayed()
         composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_generate_centreline_button"))
-        composeRule.onNodeWithTag("gcc_generate_centreline_button").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Approve").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // Select 250 m interval, enter manual start chainage 28+000, and convert single centreline with 0 offset
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_chainage_config_card"))
-        composeRule.onNodeWithTag("gcc_interval_250m").performClick()
-        composeRule.onNodeWithTag("gcc_manual_start_chainage_input").performTextInput("28+000")
-        composeRule.onNodeWithTag("gcc_convert_single_centreline_button").performClick()
-
-        // Verify all 3 validated export + SAF Save-to-Storage buttons appear
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_export_kml_button"))
-        composeRule.onNodeWithTag("gcc_export_kml_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("gcc_save_storage_kml_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_export_kmz_button"))
-        composeRule.onNodeWithTag("gcc_export_kmz_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("gcc_save_storage_kmz_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_export_ctecs_kmz_button"))
-        composeRule.onNodeWithTag("gcc_export_ctecs_kmz_button").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("gcc_save_storage_ctecs_button"))
         composeRule.onNodeWithTag("gcc_save_storage_ctecs_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kmz_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_save_storage_kml_button").assertIsDisplayed()
 
-        // Export CTECS-Compatible KMZ and verify Export Validation checklist appears
-        composeRule.onNodeWithTag("gcc_export_ctecs_kmz_button").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Share").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("gcc_converter_list")
-            .performScrollToNode(hasTestTag("gcc_export_validation_card"))
-        composeRule.onNodeWithTag("gcc_export_validation_card").assertIsDisplayed()
-
-        // Test Remove File resets cleanly to empty minimalist state
+        // Test Remove File resets cleanly to empty upload state
         composeRule.onNodeWithTag("gcc_converter_list")
             .performScrollToNode(hasTestTag("gcc_remove_file_button"))
         composeRule.onNodeWithTag("gcc_remove_file_button").performClick()
-        composeRule.onNodeWithText("Select KML / KMZ").assertIsDisplayed()
+        composeRule.onNodeWithText("Upload KMZ / KML").assertIsDisplayed()
     }
 
     @Test
@@ -402,6 +371,6 @@ class EnhancedKmzConverterTest {
 
         composeRule.onNodeWithText("KMZ / KML Converter").assertIsDisplayed()
         composeRule.onNodeWithText("Upload KMZ / KML").assertIsDisplayed()
-        composeRule.onNodeWithText("Convert KMZ – Global Chainage Correction & Calibration").assertIsDisplayed()
+        composeRule.onNodeWithTag("gcc_import_button").assertIsDisplayed()
     }
 }

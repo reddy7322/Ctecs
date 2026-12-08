@@ -437,17 +437,16 @@ class HeavyKmlImportCrashFixTest {
             }
 
             composeRule.waitUntil(timeoutMillis = 8_000L) {
-                composeRule.onAllNodesWithText("Change File").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithText("SH1-PAK1-4 26.kmz").fetchSemanticsNodes().isNotEmpty()
             }
 
             assertTrue("onPendingFileConsumed must be called after handoff", consumed)
-            composeRule.onNodeWithTag("gcc_converter_list")
-                .performScrollToNode(hasTestTag("gcc_generate_centreline_button"))
-            composeRule.onNodeWithTag("gcc_generate_centreline_button").assertIsDisplayed()
-            // Verify global correction was NOT auto-applied without user review
+            composeRule.onNodeWithTag("gcc_mode_direct").assertIsDisplayed()
+            composeRule.onNodeWithTag("gcc_mode_correction").assertIsDisplayed()
+            // Verify chainage correction was NOT auto-applied without user confirmation
             assertTrue(
-                "Export section must not auto-appear before user reviews & applies correction",
-                composeRule.onAllNodesWithText("CTECS-Compatible KMZ").fetchSemanticsNodes().isEmpty()
+                "Applied correction summary must not auto-appear before user confirms",
+                composeRule.onAllNodesWithText("Correction Ready").fetchSemanticsNodes().isEmpty()
             )
         } finally {
             tempDir.deleteRecursively()
