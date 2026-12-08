@@ -1,8 +1,27 @@
 {
   "app": "CTECS",
   "latest_version": "1.0.36",
-  "last_updated": "2026-12-07T12:00:00Z",
+  "last_updated": "2026-12-08T16:55:46Z",
   "releases": [
+    {
+      "version": "1.0.38-beta.4",
+      "release_date": "2026-12-08",
+      "release_type": "beta",
+      "changes": [
+        {
+          "category": "Bug Fixes",
+          "items": [
+            "Minor Bugs Fixed."
+          ]
+        },
+        {
+          "category": "New Features",
+          "items": [
+            "New features and enhancement added."
+          ]
+        }
+      ]
+    },
     {
       "version": "1.0.36",
       "release_date": "2026-12-07",
