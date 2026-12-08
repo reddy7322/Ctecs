@@ -73,6 +73,7 @@ class AppUpdateManager(private val context: Context) {
 
     companion object {
         const val GITHUB_REPO = "reddy7322/Ctecs"
+        const val CHANGELOG_RAW_URL = "https://raw.githubusercontent.com/$GITHUB_REPO/main/changelog.json"
         const val RELEASES_LIST_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30"
         const val LATEST_STABLE_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
         const val REPO_URL = "https://github.com/$GITHUB_REPO"
@@ -80,6 +81,8 @@ class AppUpdateManager(private val context: Context) {
         private const val UPDATE_PREFS_NAME = "ctecs_update_check_prefs"
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
         private const val KEY_RELEASES_ETAG = "releases_etag"
+        private const val KEY_ACKNOWLEDGED_UPDATE_KEY = "acknowledged_update_version_key"
+        private val SEMVER_VALIDATION_REGEX = Regex("""^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$""")
 
         fun parseVersion(raw: String): ParsedVersion {
             val clean = raw.trim().removePrefix("v").removePrefix("V")
@@ -270,8 +273,229 @@ class AppUpdateManager(private val context: Context) {
                 improvements = structured.improvements,
                 bugFixes = structured.bugFixes,
                 htmlUrl = releaseInfo.htmlUrl,
-                fetchedAtMs = fetchedAtMs
+                fetchedAtMs = fetchedAtMs,
+                releaseType = if (releaseInfo.isBeta) "beta" else "stable",
+                categories = releaseInfo.changelogCategories,
+                sourceStatus = releaseInfo.changelogSourceStatus
             )
+        }
+
+        fun isValidSemanticVersion(raw: String): Boolean {
+            val normalized = normalizeVersion(raw)
+            return normalized.isNotBlank() && SEMVER_VALIDATION_REGEX.matches(normalized)
+        }
+
+        /**
+         * Parses and validates repository root `changelog.json` into structured release entries.
+         * Supports both `stable` and `beta` releases and preserves all categories
+         * (`New Features`, `Bug Fixes`, `Enhancements`, `Performance Improvements`, `UI/UX Improvements`).
+         */
+        fun parseChangelogJson(
+            bodyStr: String,
+            fetchedAtMs: Long = System.currentTimeMillis(),
+            sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE
+        ): List<StableReleaseNoteEntry> {
+            val trimmed = bodyStr.trim()
+            if (trimmed.isBlank()) throw IllegalArgumentException("Empty changelog JSON")
+            val root = JSONObject(trimmed)
+            val appName = root.optString("app", "").trim()
+            if (appName.isNotBlank() && !appName.equals("CTECS", ignoreCase = true)) {
+                throw IllegalArgumentException("Unexpected changelog app identifier: $appName")
+            }
+            val releasesArray = root.optJSONArray("releases")
+                ?: throw IllegalArgumentException("Missing 'releases' array in changelog.json")
+
+            val result = mutableListOf<StableReleaseNoteEntry>()
+            val seenKeys = mutableSetOf<String>()
+
+            for (i in 0 until releasesArray.length()) {
+                val relObj = releasesArray.optJSONObject(i) ?: continue
+                val rawVersion = relObj.optString("version", "").trim()
+                val versionName = normalizeVersion(rawVersion)
+                if (!isValidSemanticVersion(versionName)) continue
+
+                val key = canonicalVersionKey(versionName).ifBlank { versionName.lowercase(Locale.ROOT) }
+                if (!seenKeys.add(key)) continue
+
+                val releaseDate = relObj.optString("release_date", "").trim()
+                val rawType = relObj.optString("release_type", "").trim().lowercase(Locale.ROOT)
+                val releaseType = when {
+                    rawType == "beta" || rawType == "stable" -> rawType
+                    versionName.contains("beta", ignoreCase = true) -> "beta"
+                    else -> "stable"
+                }
+
+                val changesArr = relObj.optJSONArray("changes")
+                val categoryGroups = mutableListOf<ChangelogCategoryGroup>()
+                val newFeatures = mutableListOf<WhatsNewFeature>()
+                val bugFixes = mutableListOf<WhatsNewFeature>()
+                val seenItemKeys = mutableSetOf<String>()
+
+                if (changesArr != null) {
+                    for (cIdx in 0 until changesArr.length()) {
+                        val groupObj = changesArr.optJSONObject(cIdx) ?: continue
+                        val categoryName = groupObj.optString("category", "").trim().ifBlank { "Enhancements" }
+                        val itemsArr = groupObj.optJSONArray("items") ?: continue
+                        val cleanedItems = mutableListOf<String>()
+                        for (itemIdx in 0 until itemsArr.length()) {
+                            val rawItem = itemsArr.optString(itemIdx, "").trim()
+                            if (rawItem.isBlank()) continue
+                            val itemDedupe = rawItem.lowercase(Locale.ROOT).trimEnd('.')
+                            if (!seenItemKeys.add(itemDedupe)) continue
+                            cleanedItems.add(rawItem)
+
+                            val lowerCat = categoryName.lowercase(Locale.ROOT)
+                            val mappedCat = if (
+                                lowerCat.contains("fix") ||
+                                lowerCat.contains("perf") ||
+                                lowerCat.contains("enhanc") ||
+                                lowerCat.contains("improv") ||
+                                lowerCat.contains("ui") ||
+                                lowerCat.contains("ux")
+                            ) {
+                                ReleaseChangeCategory.BUG_FIXES.key
+                            } else {
+                                ReleaseChangeCategory.NEW_FEATURES.key
+                            }
+                            val feature = WhatsNewFeature(
+                                title = rawItem,
+                                description = "",
+                                category = mappedCat
+                            )
+                            if (mappedCat == ReleaseChangeCategory.BUG_FIXES.key) {
+                                bugFixes.add(feature)
+                            } else {
+                                newFeatures.add(feature)
+                            }
+                        }
+                        if (cleanedItems.isNotEmpty()) {
+                            categoryGroups.add(
+                                ChangelogCategoryGroup(
+                                    category = categoryName,
+                                    items = cleanedItems
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val effectiveCategories = if (categoryGroups.isNotEmpty()) {
+                    categoryGroups
+                } else {
+                    WhatsNewManager.buildDefaultCategoryGroups()
+                }
+                val effectiveSource = if (categoryGroups.isNotEmpty()) {
+                    sourceStatus
+                } else {
+                    ChangelogSourceStatus.DEFAULT
+                }
+
+                result.add(
+                    StableReleaseNoteEntry(
+                        versionName = versionName,
+                        tagName = "v$versionName",
+                        releaseName = "CTECS v$versionName",
+                        publishedAt = releaseDate,
+                        formattedDate = formatReleaseDate(releaseDate),
+                        rawNotes = "",
+                        newFeatures = newFeatures,
+                        improvements = emptyList(),
+                        bugFixes = bugFixes,
+                        htmlUrl = "$REPO_URL/releases/tag/v$versionName",
+                        fetchedAtMs = fetchedAtMs,
+                        releaseType = releaseType,
+                        categories = effectiveCategories,
+                        sourceStatus = effectiveSource
+                    )
+                )
+            }
+
+            if (result.isEmpty()) {
+                throw IllegalArgumentException("No valid release entries in changelog.json")
+            }
+
+            return result.sortedWith { a, b ->
+                val cmp = parseVersion(b.versionName).compareTo(parseVersion(a.versionName))
+                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+            }
+        }
+
+        /**
+         * Enriches an available [AppReleaseInfo] using the unified dynamic changelog entries
+         * so the Update Dialog displays the exact same categorized notes as What's New,
+         * falling back automatically to the default changelog when no specific notes exist.
+         */
+        fun enrichReleaseInfoWithChangelog(
+            releaseInfo: AppReleaseInfo,
+            changelogEntries: List<StableReleaseNoteEntry>,
+            sourceStatus: ChangelogSourceStatus
+        ): AppReleaseInfo {
+            val matched = changelogEntries.firstOrNull { entry ->
+                versionsMatch(entry.versionName, releaseInfo.versionName) ||
+                    versionsMatch(entry.tagName, releaseInfo.tagName)
+            }
+            if (matched != null && matched.hasNotesContent) {
+                val groups = matched.resolvedCategoryGroups()
+                val formattedBody = formatCategoriesToText(groups)
+                return releaseInfo.copy(
+                    publishedAt = releaseInfo.publishedAt.ifBlank { matched.publishedAt },
+                    releaseNotes = formattedBody.ifBlank { releaseInfo.releaseNotes },
+                    changelogCategories = groups,
+                    changelogSourceStatus = if (matched.sourceStatus == ChangelogSourceStatus.DEFAULT) {
+                        ChangelogSourceStatus.DEFAULT
+                    } else {
+                        sourceStatus
+                    }
+                )
+            }
+
+            // Try parsing the GitHub release body if changelog.json doesn't yet have this tag
+            val structured = WhatsNewManager.parseStructuredReleaseNotes(releaseInfo.releaseNotes)
+            if (!structured.isEmpty) {
+                val groups = mutableListOf<ChangelogCategoryGroup>()
+                if (structured.newFeatures.isNotEmpty()) {
+                    groups.add(
+                        ChangelogCategoryGroup(
+                            category = "New Features",
+                            items = structured.newFeatures.map { f ->
+                                if (f.description.isNotBlank()) "${f.title}: ${f.description}" else f.title
+                            }
+                        )
+                    )
+                }
+                val fixes = structured.bugFixes + structured.improvements
+                if (fixes.isNotEmpty()) {
+                    groups.add(
+                        ChangelogCategoryGroup(
+                            category = "Bug Fixes",
+                            items = fixes.map { f ->
+                                if (f.description.isNotBlank()) "${f.title}: ${f.description}" else f.title
+                            }
+                        )
+                    )
+                }
+                return releaseInfo.copy(
+                    releaseNotes = formatCategoriesToText(groups),
+                    changelogCategories = groups,
+                    changelogSourceStatus = ChangelogSourceStatus.LIVE
+                )
+            }
+
+            // Guarantee default changelog — never empty or "No release notes provided."
+            val defaultGroups = WhatsNewManager.buildDefaultCategoryGroups()
+            return releaseInfo.copy(
+                releaseNotes = formatCategoriesToText(defaultGroups),
+                changelogCategories = defaultGroups,
+                changelogSourceStatus = ChangelogSourceStatus.DEFAULT
+            )
+        }
+
+        fun formatCategoriesToText(groups: List<ChangelogCategoryGroup>): String {
+            return groups.joinToString("\n\n") { group ->
+                val header = group.category
+                val bullets = group.items.joinToString("\n") { "• $it" }
+                "$header\n$bullets"
+            }.trim()
         }
     }
 
@@ -301,6 +525,82 @@ class AppUpdateManager(private val context: Context) {
         try {
             updatePrefs().edit().putLong(KEY_LAST_AUTO_CHECK_MS, nowMs).apply()
         } catch (_: Exception) {}
+    }
+
+    fun isUpdateVersionAcknowledged(versionOrTag: String): Boolean {
+        val canonical = canonicalVersionKey(versionOrTag)
+        if (canonical.isBlank()) return false
+        return try {
+            val saved = updatePrefs().getString(KEY_ACKNOWLEDGED_UPDATE_KEY, null)
+            !saved.isNullOrBlank() && saved.equals(canonical, ignoreCase = true)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun acknowledgeUpdateVersion(versionOrTag: String) {
+        val canonical = canonicalVersionKey(versionOrTag)
+        if (canonical.isBlank()) return
+        try {
+            updatePrefs().edit().putString(KEY_ACKNOWLEDGED_UPDATE_KEY, canonical).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun clearAcknowledgedUpdateVersion() {
+        try {
+            updatePrefs().edit().remove(KEY_ACKNOWLEDGED_UPDATE_KEY).apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Fetches the unified dynamic `changelog.json` over HTTPS from GitHub raw content.
+     * Falls back to GitHub Releases API only if `changelog.json` is unavailable (e.g. HTTP 404).
+     */
+    suspend fun fetchRemoteChangelog(
+        changelogUrl: String = CHANGELOG_RAW_URL,
+        fallbackReleasesUrl: String = RELEASES_LIST_URL,
+        fallbackLatestStableUrl: String = LATEST_STABLE_API_URL,
+        allowGitHubReleasesFallback: Boolean = true
+    ): Result<List<StableReleaseNoteEntry>> = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        var primaryError: Exception? = null
+        try {
+            val request = Request.Builder()
+                .url(changelogUrl)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("User-Agent", "Ctecs-Android-App")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val bodyStr = response.body?.string().orEmpty()
+                    val parsed = parseChangelogJson(
+                        bodyStr = bodyStr,
+                        fetchedAtMs = nowMs,
+                        sourceStatus = ChangelogSourceStatus.LIVE
+                    )
+                    return@withContext Result.success(parsed)
+                } else {
+                    primaryError = Exception("Changelog server error: HTTP ${response.code}")
+                }
+            }
+        } catch (e: Exception) {
+            primaryError = e
+        }
+
+        if (allowGitHubReleasesFallback) {
+            val fallback = fetchStableReleaseHistory(
+                maxPages = 1,
+                releasesListBaseUrl = fallbackReleasesUrl,
+                latestStableUrl = fallbackLatestStableUrl
+            )
+            if (fallback.isSuccess && fallback.getOrDefault(emptyList()).isNotEmpty()) {
+                return@withContext fallback
+            }
+        }
+
+        Result.failure(primaryError ?: Exception("Unable to fetch remote changelog"))
     }
 
     /**

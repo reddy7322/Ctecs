@@ -327,11 +327,11 @@ class DynamicWhatsNewAndChangeLogTest {
         composeRule.onNodeWithText("Smart Calibration Range").assertIsDisplayed()
         composeRule.onNodeWithText("AMOLED Settings Layout").assertIsDisplayed()
         composeRule.onNodeWithText("GPS Reconnect Fix").assertIsDisplayed()
-        composeRule.onAllNodesWithTag("whats_new_unavailable_fallback").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("whats_new_default_fallback").assertCountEquals(0)
     }
 
     @Test
-    fun whatsNewDialog_showsFallbackMessageWhenNotesUnavailable() {
+    fun whatsNewDialog_showsDefaultChangelogWhenNotesUnavailable() {
         var retryClicks = 0
         composeRule.setContent {
             MyApplicationTheme(themeMode = "light") {
@@ -346,7 +346,11 @@ class DynamicWhatsNewAndChangeLogTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("whats_new_unavailable_fallback").assertIsDisplayed()
+        composeRule.onNodeWithTag("whats_new_default_fallback").assertIsDisplayed()
+        composeRule.onNodeWithText(WhatsNewManager.DEFAULT_CHANGELOG_BUG_FIX_ITEM).assertIsDisplayed()
+        composeRule.onNodeWithText(WhatsNewManager.DEFAULT_CHANGELOG_FEATURE_ITEM).assertIsDisplayed()
+        composeRule.onNodeWithText("Default Changelog").assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("Release Notes Unavailable", substring = true)).assertCountEquals(0)
         composeRule.onNodeWithTag("whats_new_retry_btn").assertIsDisplayed().performClick()
         assertEquals(1, retryClicks)
     }
@@ -481,14 +485,16 @@ class DynamicWhatsNewAndChangeLogTest {
         composeRule.onAllNodes(androidx.compose.ui.test.hasText("Full Changelog", substring = true)).assertCountEquals(0)
         composeRule.onAllNodes(androidx.compose.ui.test.hasText("Ctecs Release 1.0.35", substring = true)).assertCountEquals(0)
 
-        // Expanding 1.0.34 with no parsed features shows friendly fallback, not raw URL
+        // Expanding 1.0.34 with no parsed features shows automatic default changelog, not unavailable text
         composeRule.onNodeWithTag("release_history_item_1.0.34").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("release_history_entry_fallback_1.0.34").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(WhatsNewManager.DEFAULT_CHANGELOG_BUG_FIX_ITEM).assertIsDisplayed()
+        composeRule.onNodeWithText(WhatsNewManager.DEFAULT_CHANGELOG_FEATURE_ITEM).assertIsDisplayed()
     }
 
     @Test
-    fun releaseHistoryDialog_showsFallbackAndRetryWhenEmpty() {
+    fun releaseHistoryDialog_showsDefaultChangelogAndRefreshWhenEmpty() {
         var retried = 0
         composeRule.setContent {
             MyApplicationTheme(themeMode = "light") {
@@ -501,7 +507,11 @@ class DynamicWhatsNewAndChangeLogTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("release_history_unavailable_fallback").assertIsDisplayed()
+        composeRule.onNodeWithTag("release_history_default_fallback").assertIsDisplayed()
+        composeRule.onNodeWithText(WhatsNewManager.DEFAULT_CHANGELOG_BUG_FIX_ITEM).assertIsDisplayed()
+        composeRule.onNodeWithText(WhatsNewManager.DEFAULT_CHANGELOG_FEATURE_ITEM).assertIsDisplayed()
+        composeRule.onNodeWithText("Default Changelog").assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("Release Notes Unavailable", substring = true)).assertCountEquals(0)
         composeRule.onNodeWithTag("release_history_retry_btn").assertIsDisplayed().performClick()
         assertEquals(1, retried)
     }

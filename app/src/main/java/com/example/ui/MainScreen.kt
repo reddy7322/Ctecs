@@ -456,6 +456,7 @@ fun MainScreen(
     val currentWhatsNewEntry by viewModel.currentWhatsNewEntry.collectAsStateWithLifecycle()
     val isLoadingReleaseNotes by viewModel.isLoadingReleaseNotes.collectAsStateWithLifecycle()
     val releaseNotesError by viewModel.releaseNotesError.collectAsStateWithLifecycle()
+    val changelogSourceStatus by viewModel.changelogSourceStatus.collectAsStateWithLifecycle()
 
     if (showWhatsNewDialog) {
         com.example.ui.update.WhatsNewDialog(
@@ -464,6 +465,7 @@ fun MainScreen(
             releaseEntry = currentWhatsNewEntry,
             isLoading = isLoadingReleaseNotes,
             unavailableMessage = releaseNotesError,
+            sourceStatus = changelogSourceStatus,
             onRefresh = { viewModel.refreshReleaseNotes(forceRefresh = true) },
             onDismiss = { viewModel.dismissWhatsNew() }
         )

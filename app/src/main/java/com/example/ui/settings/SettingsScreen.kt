@@ -198,6 +198,7 @@ fun SettingsScreen(
     val releaseHistory by viewModel.releaseHistory.collectAsStateWithLifecycle()
     val isLoadingReleaseNotes by viewModel.isLoadingReleaseNotes.collectAsStateWithLifecycle()
     val releaseNotesError by viewModel.releaseNotesError.collectAsStateWithLifecycle()
+    val changelogSourceStatus by viewModel.changelogSourceStatus.collectAsStateWithLifecycle()
 
     // Theme State
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -470,6 +471,7 @@ fun SettingsScreen(
                             releaseHistory = releaseHistory,
                             isLoadingReleaseNotes = isLoadingReleaseNotes,
                             releaseNotesError = releaseNotesError,
+                            changelogSourceStatus = changelogSourceStatus,
                             onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
                         )
                     },

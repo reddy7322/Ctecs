@@ -21,17 +21,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -65,12 +67,77 @@ import com.example.BuildConfig
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.rememberDialogColors
+import com.example.update.AppReleaseChannel
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateManager
+import com.example.update.ChangelogCategoryGroup
+import com.example.update.ChangelogSourceStatus
 import com.example.update.ReleaseChangeCategory
 import com.example.update.StableReleaseNoteEntry
 import com.example.update.WhatsNewFeature
 import com.example.update.WhatsNewManager
+
+@Composable
+private fun ChangelogSourceStatusLabel(
+    status: ChangelogSourceStatus,
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    val dotColor = when (status) {
+        ChangelogSourceStatus.LIVE -> c.success
+        ChangelogSourceStatus.CACHED -> c.accent
+        ChangelogSourceStatus.DEFAULT -> c.textMuted
+    }
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = dotColor.copy(alpha = 0.13f),
+        modifier = modifier.testTag("changelog_source_status_badge")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = status.label,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = dotColor,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun categoryIconAndAccent(category: String): Pair<ImageVector, Color> {
+    val c = CtecsTheme.colors
+    val lower = category.lowercase()
+    return when {
+        lower.contains("bug") || lower.contains("fix") -> Icons.Default.Build to c.success
+        lower.contains("perf") -> Icons.Default.Speed to c.warning
+        lower.contains("ui") || lower.contains("ux") -> Icons.Default.Palette to c.accent
+        lower.contains("enhanc") || lower.contains("improv") -> Icons.Default.AutoAwesome to c.accent
+        else -> Icons.Default.Stars to c.accent
+    }
+}
+
+@Composable
+private fun categorySectionTag(prefix: String, category: String): String {
+    val lower = category.lowercase()
+    return when {
+        lower.contains("bug") || lower.contains("fix") -> "${prefix}_section_bug_fixes"
+        lower.contains("new feature") || lower == "features" -> "${prefix}_section_features"
+        lower.contains("what's new") -> "${prefix}_section_default"
+        else -> "${prefix}_section_${lower.replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
+    }
+}
 
 @Composable
 fun UpdateAvailableDialog(
@@ -88,11 +155,53 @@ fun UpdateAvailableDialog(
         AppUpdateManager.formatReleaseDate(releaseInfo.publishedAt)
     }
 
+    val resolvedGroups = remember(releaseInfo.changelogCategories, releaseInfo.releaseNotes) {
+        if (releaseInfo.changelogCategories.isNotEmpty()) {
+            releaseInfo.changelogCategories
+        } else {
+            val structured = WhatsNewManager.parseStructuredReleaseNotes(releaseInfo.releaseNotes)
+            val groups = mutableListOf<ChangelogCategoryGroup>()
+            if (structured.newFeatures.isNotEmpty()) {
+                groups.add(
+                    ChangelogCategoryGroup(
+                        category = "New Features",
+                        items = structured.newFeatures.map { f ->
+                            if (f.description.isNotBlank()) "${f.title}: ${f.description}" else f.title
+                        }
+                    )
+                )
+            }
+            val fixes = structured.bugFixes + structured.improvements
+            if (fixes.isNotEmpty()) {
+                groups.add(
+                    ChangelogCategoryGroup(
+                        category = "Bug Fixes",
+                        items = fixes.map { f ->
+                            if (f.description.isNotBlank()) "${f.title}: ${f.description}" else f.title
+                        }
+                    )
+                )
+            }
+            groups.ifEmpty { WhatsNewManager.buildDefaultCategoryGroups() }
+        }
+    }
+
+    val effectiveStatus = remember(releaseInfo.changelogCategories, releaseInfo.changelogSourceStatus, resolvedGroups) {
+        if (releaseInfo.changelogCategories.isEmpty() &&
+            resolvedGroups == WhatsNewManager.buildDefaultCategoryGroups()
+        ) {
+            ChangelogSourceStatus.DEFAULT
+        } else {
+            releaseInfo.changelogSourceStatus
+        }
+    }
+
     AlertDialog(
         onDismissRequest = { if (!isDownloading) onDismiss() },
         shape = dialogColors.shape,
         containerColor = dialogColors.containerColor,
         tonalElevation = 0.dp,
+        modifier = Modifier.testTag("update_available_dialog"),
         icon = {
             Box(
                 modifier = Modifier
@@ -164,13 +273,19 @@ fun UpdateAvailableDialog(
                         )
                     }
                 }
-                if (formattedDate.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Released $formattedDate",
-                        fontSize = 11.sp,
-                        color = dialogColors.textSecondaryColor
-                    )
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (formattedDate.isNotBlank()) {
+                        Text(
+                            text = "Released $formattedDate",
+                            fontSize = 11.sp,
+                            color = dialogColors.textSecondaryColor
+                        )
+                    }
+                    ChangelogSourceStatusLabel(status = effectiveStatus)
                 }
             }
         },
@@ -178,6 +293,7 @@ fun UpdateAvailableDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -190,27 +306,17 @@ fun UpdateAvailableDialog(
                     )
                 }
 
-                // Borderless tonal release notes panel
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = dialogColors.surfaceColor,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = "Release Notes",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = accentColor
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = releaseInfo.releaseNotes.trim(),
-                            fontSize = 12.sp,
-                            color = dialogColors.textColor,
-                            lineHeight = 16.sp
-                        )
-                    }
+                // Dynamic categorized release notes from unified changelog.json (or default fallback)
+                resolvedGroups.forEach { group ->
+                    val (icon, groupAccent) = categoryIconAndAccent(group.category)
+                    DynamicStringCategoryBlock(
+                        categoryTitle = group.category,
+                        items = group.items,
+                        icon = icon,
+                        accentColor = groupAccent,
+                        surfaceColor = dialogColors.surfaceColor,
+                        titleColor = dialogColors.titleColor
+                    )
                 }
 
                 if (isDownloading) {
@@ -275,6 +381,7 @@ fun WhatsNewDialog(
     releaseEntry: StableReleaseNoteEntry? = null,
     isLoading: Boolean = false,
     unavailableMessage: String? = null,
+    sourceStatus: ChangelogSourceStatus? = null,
     onRefresh: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -283,6 +390,10 @@ fun WhatsNewDialog(
 
     val displayVersion = releaseEntry?.versionName?.ifBlank { versionName } ?: versionName
     val displayDate = releaseEntry?.formattedDate.orEmpty()
+
+    val explicitCategoryGroups = remember(releaseEntry) {
+        releaseEntry?.categories?.filter { it.items.isNotEmpty() }.orEmpty()
+    }
 
     val newFeatures = remember(releaseEntry, features) {
         releaseEntry?.newFeatures ?: features.filter {
@@ -301,7 +412,18 @@ fun WhatsNewDialog(
             }
         }
     }
-    val hasCategorizedItems = newFeatures.isNotEmpty() || bugFixes.isNotEmpty()
+    val hasExplicitGroups = explicitCategoryGroups.isNotEmpty()
+    val hasLegacyItems = newFeatures.isNotEmpty() || bugFixes.isNotEmpty()
+    val hasCategorizedItems = hasExplicitGroups || hasLegacyItems
+
+    val effectiveStatus = remember(sourceStatus, releaseEntry, hasCategorizedItems) {
+        when {
+            !hasCategorizedItems -> ChangelogSourceStatus.DEFAULT
+            sourceStatus != null -> sourceStatus
+            releaseEntry != null -> releaseEntry.sourceStatus
+            else -> ChangelogSourceStatus.LIVE
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -373,6 +495,8 @@ fun WhatsNewDialog(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                ChangelogSourceStatusLabel(status = effectiveStatus)
             }
         },
         text = {
@@ -405,7 +529,20 @@ fun WhatsNewDialog(
                             color = dialogColors.textSecondaryColor
                         )
                     }
-                } else if (hasCategorizedItems) {
+                } else if (hasExplicitGroups) {
+                    explicitCategoryGroups.forEach { group ->
+                        val (icon, accent) = categoryIconAndAccent(group.category)
+                        DynamicStringCategoryBlock(
+                            categoryTitle = group.category,
+                            items = group.items,
+                            icon = icon,
+                            accentColor = accent,
+                            surfaceColor = dialogColors.surfaceColor,
+                            titleColor = dialogColors.titleColor,
+                            sectionTag = categorySectionTag("whats_new", group.category)
+                        )
+                    }
+                } else if (hasLegacyItems) {
                     if (newFeatures.isNotEmpty()) {
                         DynamicReleaseCategoryBlock(
                             categoryTitle = "New Features",
@@ -431,55 +568,33 @@ fun WhatsNewDialog(
                         )
                     }
                 } else {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = dialogColors.surfaceColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("whats_new_unavailable_fallback")
+                    // Automatic Default Changelog — NEVER show "Release Notes Unavailable" or empty screen!
+                    DefaultChangelogFallbackBlock(
+                        surfaceColor = dialogColors.surfaceColor,
+                        titleColor = dialogColors.titleColor,
+                        accentColor = c.accent,
+                        containerTag = "whats_new_default_fallback",
+                        onRefresh = onRefresh,
+                        refreshButtonTag = "whats_new_retry_btn"
+                    )
+                }
+
+                if (hasCategorizedItems && onRefresh != null && effectiveStatus != ChangelogSourceStatus.LIVE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        TextButton(
+                            onClick = onRefresh,
+                            modifier = Modifier.testTag("whats_new_retry_btn")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = dialogColors.textSecondaryColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Release Notes Unavailable",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = dialogColors.titleColor
-                                )
-                            }
-                            Text(
-                                text = unavailableMessage
-                                    ?: WhatsNewManager.UNAVAILABLE_NOTES_FALLBACK_MESSAGE,
-                                fontSize = 12.sp,
-                                color = dialogColors.textSecondaryColor,
-                                lineHeight = 17.sp
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
                             )
-                            if (onRefresh != null) {
-                                TextButton(
-                                    onClick = onRefresh,
-                                    modifier = Modifier.testTag("whats_new_retry_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Refresh", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -511,13 +626,30 @@ fun ReleaseHistoryDialog(
     history: List<StableReleaseNoteEntry>,
     isLoading: Boolean,
     errorMessage: String?,
+    sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val c = CtecsTheme.colors
     val dialogColors = rememberDialogColors()
     val visibleHistory = remember(history) {
-        history.take(WhatsNewManager.MAX_STABLE_RELEASES)
+        if (history.isEmpty()) {
+            emptyList()
+        } else {
+            val filtered = WhatsNewManager.filterReleasesForChannelPolicy(
+                entries = history,
+                channel = AppReleaseChannel.current(),
+                installedVersion = BuildConfig.VERSION_NAME
+            )
+            filtered.ifEmpty { history.take(WhatsNewManager.MAX_STABLE_RELEASES) }
+        }
+    }
+    val effectiveStatus = remember(visibleHistory, sourceStatus) {
+        when {
+            visibleHistory.isEmpty() -> ChangelogSourceStatus.DEFAULT
+            visibleHistory.all { it.sourceStatus == ChangelogSourceStatus.DEFAULT } -> ChangelogSourceStatus.DEFAULT
+            else -> sourceStatus
+        }
     }
     var expandedVersions by remember(visibleHistory) {
         mutableStateOf(
@@ -545,7 +677,7 @@ fun ReleaseHistoryDialog(
                 .testTag("release_history_dialog")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Compact Header
+                // Compact Header with Status Badge & Manual Refresh
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -572,7 +704,10 @@ fun ReleaseHistoryDialog(
                                 modifier = Modifier.size(17.dp)
                             )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Text(
                                 text = "What's New & Change Log",
                                 fontSize = 14.5.sp,
@@ -582,11 +717,17 @@ fun ReleaseHistoryDialog(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = "Latest Stable Releases",
-                                fontSize = 11.sp,
-                                color = dialogColors.textSecondaryColor
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (visibleHistory.any { it.isBeta }) "Latest Releases" else "Latest Stable Releases",
+                                    fontSize = 11.sp,
+                                    color = dialogColors.textSecondaryColor
+                                )
+                                ChangelogSourceStatusLabel(status = effectiveStatus)
+                            }
                         }
                     }
 
@@ -628,7 +769,7 @@ fun ReleaseHistoryDialog(
 
                 SmartFadeDivider(color = c.subtleSeparator)
 
-                // Body (Latest 2 Stable Releases Only)
+                // Body (Latest Stable Releases + Beta according to channel policy, or Default Changelog)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -655,69 +796,21 @@ fun ReleaseHistoryDialog(
                                 color = c.accent
                             )
                             Text(
-                                text = "Fetching latest stable release notes...",
+                                text = "Fetching latest release notes...",
                                 fontSize = 12.5.sp,
                                 color = dialogColors.textSecondaryColor
                             )
                         }
                     } else if (visibleHistory.isEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = dialogColors.surfaceColor,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("release_history_unavailable_fallback")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = dialogColors.textSecondaryColor,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Release Notes Unavailable",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = dialogColors.titleColor
-                                    )
-                                }
-                                Text(
-                                    text = errorMessage
-                                        ?: WhatsNewManager.UNAVAILABLE_NOTES_FALLBACK_MESSAGE,
-                                    fontSize = 12.sp,
-                                    color = dialogColors.textSecondaryColor,
-                                    lineHeight = 17.sp
-                                )
-                                Button(
-                                    onClick = onRefresh,
-                                    shape = RoundedCornerShape(10.dp),
-                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = c.accent,
-                                        contentColor = c.onAccent
-                                    ),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .testTag("release_history_retry_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
+                        // Automatic Default Changelog — NEVER show "Release Notes Unavailable" or empty list!
+                        DefaultChangelogFallbackBlock(
+                            surfaceColor = dialogColors.surfaceColor,
+                            titleColor = dialogColors.titleColor,
+                            accentColor = c.accent,
+                            containerTag = "release_history_default_fallback",
+                            onRefresh = onRefresh,
+                            refreshButtonTag = "release_history_retry_btn"
+                        )
                     } else {
                         visibleHistory.forEach { entry ->
                             val isExpanded = entry.versionName in expandedVersions
@@ -741,6 +834,101 @@ fun ReleaseHistoryDialog(
 }
 
 @Composable
+private fun DefaultChangelogFallbackBlock(
+    surfaceColor: Color,
+    titleColor: Color,
+    accentColor: Color,
+    containerTag: String,
+    onRefresh: (() -> Unit)? = null,
+    refreshButtonTag: String? = null
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = surfaceColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(containerTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stars,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = WhatsNewManager.DEFAULT_CHANGELOG_HEADING,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
+                )
+            }
+
+            listOf(
+                WhatsNewManager.DEFAULT_CHANGELOG_BUG_FIX_ITEM,
+                WhatsNewManager.DEFAULT_CHANGELOG_FEATURE_ITEM
+            ).forEach { bullet ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = 0.75f))
+                    )
+                    Text(
+                        text = bullet,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = titleColor,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (onRefresh != null) {
+                TextButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 34.dp)
+                        .then(if (refreshButtonTag != null) Modifier.testTag(refreshButtonTag) else Modifier)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Refresh", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun VersionReleaseHistoryCard(
     entry: StableReleaseNoteEntry,
     isExpanded: Boolean,
@@ -748,8 +936,11 @@ private fun VersionReleaseHistoryCard(
 ) {
     val c = CtecsTheme.colors
     val dialogColors = rememberDialogColors()
+    val explicitCategoryGroups = remember(entry) {
+        entry.categories.filter { it.items.isNotEmpty() }
+    }
     val mergedBugFixes = remember(entry) { entry.bugFixes + entry.improvements }
-    val hasStructuredItems = entry.newFeatures.isNotEmpty() || mergedBugFixes.isNotEmpty()
+    val hasLegacyItems = entry.newFeatures.isNotEmpty() || mergedBugFixes.isNotEmpty()
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -759,7 +950,7 @@ private fun VersionReleaseHistoryCard(
             .testTag("release_history_item_${entry.versionName}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Header: Version number and release date only
+            // Header: Version number, optional Beta badge, and release date
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -772,17 +963,38 @@ private fun VersionReleaseHistoryCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = "v${entry.versionName}",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = dialogColors.titleColor
-                    )
-                    Text(
-                        text = entry.formattedDate.ifBlank { "Release date unavailable" },
-                        fontSize = 11.sp,
-                        color = dialogColors.textSecondaryColor
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "v${entry.versionName}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = dialogColors.titleColor
+                        )
+                        if (entry.isBeta) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = c.warning.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "BETA",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = c.warning,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (entry.formattedDate.isNotBlank()) {
+                        Text(
+                            text = entry.formattedDate,
+                            fontSize = 11.sp,
+                            color = dialogColors.textSecondaryColor
+                        )
+                    }
                 }
 
                 Icon(
@@ -802,38 +1014,130 @@ private fun VersionReleaseHistoryCard(
                 ) {
                     SmartFadeDivider(color = c.subtleSeparator)
 
-                    if (hasStructuredItems) {
-                        if (entry.newFeatures.isNotEmpty()) {
-                            DynamicReleaseCategoryBlock(
-                                categoryTitle = "New Features",
-                                items = entry.newFeatures,
-                                icon = Icons.Default.Stars,
+                    when {
+                        explicitCategoryGroups.isNotEmpty() -> {
+                            explicitCategoryGroups.forEach { group ->
+                                val (icon, accent) = categoryIconAndAccent(group.category)
+                                DynamicStringCategoryBlock(
+                                    categoryTitle = group.category,
+                                    items = group.items,
+                                    icon = icon,
+                                    accentColor = accent,
+                                    surfaceColor = dialogColors.containerColor,
+                                    titleColor = dialogColors.titleColor
+                                )
+                            }
+                        }
+                        hasLegacyItems -> {
+                            if (entry.newFeatures.isNotEmpty()) {
+                                DynamicReleaseCategoryBlock(
+                                    categoryTitle = "New Features",
+                                    items = entry.newFeatures,
+                                    icon = Icons.Default.Stars,
+                                    accentColor = c.accent,
+                                    surfaceColor = dialogColors.containerColor,
+                                    titleColor = dialogColors.titleColor,
+                                    textSecondaryColor = dialogColors.textSecondaryColor
+                                )
+                            }
+                            if (mergedBugFixes.isNotEmpty()) {
+                                DynamicReleaseCategoryBlock(
+                                    categoryTitle = "Bug Fixes",
+                                    items = mergedBugFixes,
+                                    icon = Icons.Default.Build,
+                                    accentColor = c.success,
+                                    surfaceColor = dialogColors.containerColor,
+                                    titleColor = dialogColors.titleColor,
+                                    textSecondaryColor = dialogColors.textSecondaryColor
+                                )
+                            }
+                        }
+                        else -> {
+                            // Automatic Default Changelog — NEVER show "Release notes are unavailable for this version."
+                            DefaultChangelogFallbackBlock(
+                                surfaceColor = dialogColors.containerColor,
+                                titleColor = dialogColors.titleColor,
                                 accentColor = c.accent,
-                                surfaceColor = dialogColors.containerColor,
-                                titleColor = dialogColors.titleColor,
-                                textSecondaryColor = dialogColors.textSecondaryColor
+                                containerTag = "release_history_entry_fallback_${entry.versionName}"
                             )
                         }
-                        if (mergedBugFixes.isNotEmpty()) {
-                            DynamicReleaseCategoryBlock(
-                                categoryTitle = "Bug Fixes",
-                                items = mergedBugFixes,
-                                icon = Icons.Default.Build,
-                                accentColor = c.success,
-                                surfaceColor = dialogColors.containerColor,
-                                titleColor = dialogColors.titleColor,
-                                textSecondaryColor = dialogColors.textSecondaryColor
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "Release notes are unavailable for this version.",
-                            fontSize = 12.sp,
-                            color = dialogColors.textSecondaryColor,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.testTag("release_history_entry_fallback_${entry.versionName}")
-                        )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DynamicStringCategoryBlock(
+    categoryTitle: String,
+    items: List<String>,
+    icon: ImageVector,
+    accentColor: Color,
+    surfaceColor: Color,
+    titleColor: Color,
+    sectionTag: String? = null
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = surfaceColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (sectionTag != null) Modifier.testTag(sectionTag) else Modifier)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = categoryTitle,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
+                )
+            }
+
+            items.forEach { text ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = 0.75f))
+                    )
+                    Text(
+                        text = text,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = titleColor,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }

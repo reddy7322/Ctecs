@@ -248,6 +248,7 @@ fun AlwaysVisibleAppInfoSection(
     releaseHistory: List<StableReleaseNoteEntry> = emptyList(),
     isLoadingReleaseNotes: Boolean = false,
     releaseNotesError: String? = null,
+    changelogSourceStatus: com.example.update.ChangelogSourceStatus = com.example.update.ChangelogSourceStatus.LIVE,
     onRefreshReleaseNotes: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -640,6 +641,7 @@ fun AlwaysVisibleAppInfoSection(
             history = releaseHistory,
             isLoading = isLoadingReleaseNotes,
             errorMessage = releaseNotesError,
+            sourceStatus = changelogSourceStatus,
             onRefresh = onRefreshReleaseNotes,
             onDismiss = { showReleaseHistoryDialog = false }
         )

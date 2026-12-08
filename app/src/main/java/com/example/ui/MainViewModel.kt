@@ -315,6 +315,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _releaseNotesError = MutableStateFlow<String?>(null)
     val releaseNotesError: StateFlow<String?> = _releaseNotesError.asStateFlow()
 
+    private val _changelogSourceStatus = MutableStateFlow(com.example.update.ChangelogSourceStatus.DEFAULT)
+    val changelogSourceStatus: StateFlow<com.example.update.ChangelogSourceStatus> = _changelogSourceStatus.asStateFlow()
+
     private val _uiMessages = MutableSharedFlow<UiMessage>()
     val uiMessages: SharedFlow<UiMessage> = _uiMessages.asSharedFlow()
 
@@ -2563,21 +2566,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Observe persisted version-wise Stable release history and map the currently installed version
+        // Observe persisted dynamic changelog history and map the currently installed version
         viewModelScope.launch {
-            whatsNewManager.releaseHistoryFlow.collect { history ->
-                _releaseHistory.value = history
-                val installedVersion = com.example.BuildConfig.VERSION_NAME
-                val matching = history.firstOrNull { entry ->
-                    com.example.update.AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
-                        com.example.update.AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
+            whatsNewManager.releaseHistoryFlow.collect { legacyHistory ->
+                val cachedAll = whatsNewManager.getCachedDynamicChangelog().ifEmpty { legacyHistory }
+                if (cachedAll.isNotEmpty()) {
+                    val channel = com.example.update.AppReleaseChannel.current()
+                    val installedVersion = com.example.BuildConfig.VERSION_NAME
+                    val visible = com.example.update.WhatsNewManager.filterReleasesForChannelPolicy(
+                        entries = cachedAll,
+                        channel = channel,
+                        installedVersion = installedVersion
+                    )
+                    val matching = com.example.update.WhatsNewManager.resolveEntryForVersion(
+                        entries = cachedAll,
+                        installedVersion = installedVersion,
+                        channel = channel
+                    )
+                    _releaseHistory.value = visible.ifEmpty { listOf(matching) }
+                    _currentWhatsNewEntry.value = matching
+                    _whatsNewFeatures.value = matching.allItems
+                    if (_changelogSourceStatus.value == com.example.update.ChangelogSourceStatus.DEFAULT) {
+                        _changelogSourceStatus.value = if (visible.isNotEmpty()) {
+                            com.example.update.ChangelogSourceStatus.CACHED
+                        } else {
+                            matching.sourceStatus
+                        }
+                    }
                 }
-                _currentWhatsNewEntry.value = matching
-                _whatsNewFeatures.value = matching?.allItems ?: emptyList()
             }
         }
 
-        // Show What's New once after each update and fetch dynamic Stable release notes automatically
+        // Show What's New once after each update and fetch dynamic changelog automatically
         viewModelScope.launch {
             val shouldShowOnce = whatsNewManager.tryConsumeAutoPopupForVersion()
             if (shouldShowOnce) {
@@ -2684,27 +2704,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isCheckingUpdate.value = false
 
             if (result.isSuccess) {
-                val info = result.getOrNull()
-                val isRealReleasePayload = info != null &&
-                    !info.isBeta &&
-                    info.tagName.isNotBlank() &&
-                    (info.publishedAt.isNotBlank() || info.apkDownloadUrl != null)
-                if (isRealReleasePayload && info != null) {
-                    whatsNewManager.recordStableReleaseInfo(info)
-                    val lastFetchedTag = whatsNewManager.lastFetchedLatestStableTagFlow.first()
-                    if (info.isUpdateAvailable ||
-                        lastFetchedTag.isNullOrBlank() ||
-                        !lastFetchedTag.equals(info.tagName, ignoreCase = true)
-                    ) {
-                        refreshReleaseNotes(forceRefresh = true)
+                val rawInfo = result.getOrNull()
+                if (rawInfo != null && rawInfo.isUpdateAvailable) {
+                    // Sync unified dynamic changelog so the Update Dialog shows the exact same
+                    // categorized release notes (or automatic default fallback) as What's New.
+                    val changelogSync = whatsNewManager.syncDynamicChangelog(
+                        forceRefresh = true,
+                        channel = currentChannel,
+                        installedVersion = com.example.BuildConfig.VERSION_NAME
+                    )
+                    _releaseHistory.value = changelogSync.visibleReleases
+                    _currentWhatsNewEntry.value = changelogSync.currentVersionEntry
+                    _whatsNewFeatures.value = changelogSync.currentVersionEntry.allItems
+                    _changelogSourceStatus.value = changelogSync.sourceStatus
+
+                    val enrichedInfo = com.example.update.AppUpdateManager.enrichReleaseInfoWithChangelog(
+                        releaseInfo = rawInfo,
+                        changelogEntries = changelogSync.allReleases,
+                        sourceStatus = changelogSync.sourceStatus
+                    )
+
+                    // Avoid repeatedly notifying user for the exact same dismissed update during auto checks
+                    if (isManual || !appUpdateManager.isUpdateVersionAcknowledged(enrichedInfo.tagName)) {
+                        _availableUpdate.value = enrichedInfo
                     }
-                }
-                if (info != null && info.isUpdateAvailable) {
-                    _availableUpdate.value = info
-                } else if (isManual) {
-                    val msg = "You are using the latest ${currentChannel.label} version of Ctecs (v${com.example.BuildConfig.VERSION_NAME})"
-                    _uiMessages.emit(UiMessage.Info(msg))
-                    showToast(msg, ToastType.SUCCESS)
+                } else {
+                    if (rawInfo != null &&
+                        !rawInfo.isBeta &&
+                        rawInfo.tagName.isNotBlank() &&
+                        (rawInfo.publishedAt.isNotBlank() || rawInfo.apkDownloadUrl != null)
+                    ) {
+                        whatsNewManager.recordStableReleaseInfo(rawInfo)
+                    }
+                    if (isManual) {
+                        val msg = "You are using the latest ${currentChannel.label} version of Ctecs (v${com.example.BuildConfig.VERSION_NAME})"
+                        _uiMessages.emit(UiMessage.Info(msg))
+                        showToast(msg, ToastType.SUCCESS)
+                    }
                 }
             } else if (isManual) {
                 val err = result.exceptionOrNull()?.message ?: "Check failed"
@@ -2719,24 +2755,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingReleaseNotes.value = true
             _releaseNotesError.value = null
-            val syncResult = whatsNewManager.syncStableReleaseHistory(forceRefresh = forceRefresh)
+            val syncResult = whatsNewManager.syncDynamicChangelog(
+                forceRefresh = forceRefresh,
+                channel = com.example.update.AppReleaseChannel.current(),
+                installedVersion = com.example.BuildConfig.VERSION_NAME
+            )
             _isLoadingReleaseNotes.value = false
-            if (syncResult.isSuccess) {
-                val history = syncResult.getOrDefault(emptyList())
-                _releaseHistory.value = history
-                val installedVersion = com.example.BuildConfig.VERSION_NAME
-                val matching = history.firstOrNull { entry ->
-                    com.example.update.AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
-                        com.example.update.AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
-                }
-                _currentWhatsNewEntry.value = matching
-                _whatsNewFeatures.value = matching?.allItems ?: emptyList()
-                if (history.isEmpty()) {
-                    _releaseNotesError.value = com.example.update.WhatsNewManager.UNAVAILABLE_NOTES_FALLBACK_MESSAGE
-                }
-            } else if (_releaseHistory.value.isEmpty() || _currentWhatsNewEntry.value == null) {
-                _releaseNotesError.value = com.example.update.WhatsNewManager.UNAVAILABLE_NOTES_FALLBACK_MESSAGE
-            }
+            _releaseHistory.value = syncResult.visibleReleases
+            _currentWhatsNewEntry.value = syncResult.currentVersionEntry
+            _whatsNewFeatures.value = syncResult.currentVersionEntry.allItems
+            _changelogSourceStatus.value = syncResult.sourceStatus
+            _releaseNotesError.value = null
         }
     }
 
@@ -2760,6 +2789,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!info.isBeta) {
                         whatsNewManager.recordStableReleaseInfo(info)
                     }
+                    appUpdateManager.clearAcknowledgedUpdateVersion()
                     _availableUpdate.value = null
                     appUpdateManager.installApk(apkFile)
                     _uiMessages.emit(UiMessage.Success("Update downloaded. Starting installer..."))
@@ -2772,14 +2802,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdateDialog() {
+        _availableUpdate.value?.let { current ->
+            appUpdateManager.acknowledgeUpdateVersion(current.tagName.ifBlank { current.versionName })
+        }
         _availableUpdate.value = null
     }
 
     fun openWhatsNew() {
         _showWhatsNewDialog.value = true
-        if (_currentWhatsNewEntry.value == null) {
-            refreshReleaseNotes(forceRefresh = true)
-        }
+        refreshReleaseNotes(forceRefresh = true)
     }
 
     fun dismissWhatsNew() {
@@ -4848,7 +4879,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fileName = current.fileName
         )
         closeProjectDashboard()
-        setTab(AppTab.PROJECTS)
+        setTab(AppTab.HIGHWAY_TOOLS)
     }
 
     fun consumePendingConverterHandoff() {

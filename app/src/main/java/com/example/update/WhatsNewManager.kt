@@ -23,13 +23,178 @@ class WhatsNewManager(private val context: Context) {
         private val KEY_LAST_SEEN_VERSION = stringPreferencesKey("last_seen_version")
         private val KEY_SEEN_VERSIONS_JSON = stringPreferencesKey("seen_whats_new_versions_json")
         private val KEY_STABLE_RELEASE_HISTORY_JSON = stringPreferencesKey("stable_release_history_json")
+        private val KEY_DYNAMIC_CHANGELOG_JSON = stringPreferencesKey("dynamic_changelog_cache_json")
         private val KEY_LAST_HISTORY_SYNC_MS = longPreferencesKey("stable_release_history_sync_ms")
         private val KEY_LAST_FETCHED_LATEST_TAG = stringPreferencesKey("last_fetched_latest_stable_tag")
 
         const val HISTORY_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
         const val MAX_STABLE_RELEASES = 2
+        const val MAX_CACHED_DYNAMIC_RELEASES = 10
+        const val DEFAULT_CHANGELOG_HEADING = "What's New"
+        const val DEFAULT_CHANGELOG_BUG_FIX_ITEM = "Minor Bugs Fixed."
+        const val DEFAULT_CHANGELOG_FEATURE_ITEM = "New features and enhancement added."
         const val UNAVAILABLE_NOTES_FALLBACK_MESSAGE =
             "Release notes are currently unavailable. Tap Refresh to check again."
+
+        fun buildDefaultCategoryGroups(): List<ChangelogCategoryGroup> = listOf(
+            ChangelogCategoryGroup(
+                category = DEFAULT_CHANGELOG_HEADING,
+                items = listOf(
+                    DEFAULT_CHANGELOG_BUG_FIX_ITEM,
+                    DEFAULT_CHANGELOG_FEATURE_ITEM
+                )
+            )
+        )
+
+        fun buildDefaultReleaseEntry(
+            versionName: String = BuildConfig.VERSION_NAME,
+            releaseType: String = AppReleaseChannel.current().key,
+            publishedAt: String = "",
+            formattedDate: String = ""
+        ): StableReleaseNoteEntry {
+            val cleanVersion = AppUpdateManager.normalizeVersion(versionName).ifBlank {
+                AppUpdateManager.normalizeVersion(BuildConfig.VERSION_NAME).ifBlank { "1.0" }
+            }
+            val effectiveType = if (
+                releaseType.equals("beta", ignoreCase = true) ||
+                cleanVersion.contains("beta", ignoreCase = true)
+            ) {
+                "beta"
+            } else {
+                "stable"
+            }
+            return StableReleaseNoteEntry(
+                versionName = cleanVersion,
+                tagName = "v$cleanVersion",
+                releaseName = "CTECS v$cleanVersion",
+                publishedAt = publishedAt,
+                formattedDate = formattedDate.ifBlank { AppUpdateManager.formatReleaseDate(publishedAt) },
+                rawNotes = "",
+                newFeatures = listOf(
+                    WhatsNewFeature(
+                        title = DEFAULT_CHANGELOG_FEATURE_ITEM,
+                        description = "",
+                        category = ReleaseChangeCategory.NEW_FEATURES.key
+                    )
+                ),
+                improvements = emptyList(),
+                bugFixes = listOf(
+                    WhatsNewFeature(
+                        title = DEFAULT_CHANGELOG_BUG_FIX_ITEM,
+                        description = "",
+                        category = ReleaseChangeCategory.BUG_FIXES.key
+                    )
+                ),
+                releaseType = effectiveType,
+                categories = buildDefaultCategoryGroups(),
+                sourceStatus = ChangelogSourceStatus.DEFAULT
+            )
+        }
+
+        /**
+         * Applies CTECS channel visibility policy:
+         * - Always includes the latest 2 stable releases.
+         * - When running a Beta build (or beta installed version), also includes the matching
+         *   or newest beta release so beta testers always see their release notes.
+         */
+        fun filterReleasesForChannelPolicy(
+            entries: List<StableReleaseNoteEntry>,
+            channel: AppReleaseChannel = AppReleaseChannel.current(),
+            installedVersion: String = BuildConfig.VERSION_NAME
+        ): List<StableReleaseNoteEntry> {
+            if (entries.isEmpty()) return emptyList()
+            val deduped = sortAndDeduplicateDynamicEntries(entries)
+            val stableReleases = deduped.filter { !it.isBeta }.take(MAX_STABLE_RELEASES)
+            val includeBeta = channel == AppReleaseChannel.BETA ||
+                installedVersion.contains("beta", ignoreCase = true)
+
+            if (!includeBeta) {
+                return stableReleases
+            }
+
+            val betaEntries = deduped.filter { it.isBeta }
+            val matchingBeta = betaEntries.firstOrNull { entry ->
+                AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
+                    AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
+            } ?: betaEntries.firstOrNull()
+
+            val combined = if (matchingBeta != null) {
+                listOf(matchingBeta) + stableReleases
+            } else {
+                stableReleases
+            }
+            return combined.distinctBy {
+                AppUpdateManager.canonicalVersionKey(it.versionName).ifBlank { it.versionName }
+            }.sortedWith { a, b ->
+                val cmp = AppUpdateManager.parseVersion(b.versionName)
+                    .compareTo(AppUpdateManager.parseVersion(a.versionName))
+                if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+            }
+        }
+
+        /**
+         * Resolves the release entry for the installed version.
+         * Guarantees a valid non-empty entry by falling back to the automatic default changelog
+         * whenever version-specific notes are missing or empty.
+         */
+        fun resolveEntryForVersion(
+            entries: List<StableReleaseNoteEntry>,
+            installedVersion: String = BuildConfig.VERSION_NAME,
+            channel: AppReleaseChannel = AppReleaseChannel.current()
+        ): StableReleaseNoteEntry {
+            val matched = entries.firstOrNull { entry ->
+                AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
+                    AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
+            }
+            return when {
+                matched != null && matched.hasNotesContent -> matched
+                matched != null -> matched.copy(
+                    categories = buildDefaultCategoryGroups(),
+                    newFeatures = listOf(
+                        WhatsNewFeature(
+                            title = DEFAULT_CHANGELOG_FEATURE_ITEM,
+                            description = "",
+                            category = ReleaseChangeCategory.NEW_FEATURES.key
+                        )
+                    ),
+                    bugFixes = listOf(
+                        WhatsNewFeature(
+                            title = DEFAULT_CHANGELOG_BUG_FIX_ITEM,
+                            description = "",
+                            category = ReleaseChangeCategory.BUG_FIXES.key
+                        )
+                    ),
+                    sourceStatus = ChangelogSourceStatus.DEFAULT
+                )
+                else -> buildDefaultReleaseEntry(
+                    versionName = installedVersion,
+                    releaseType = channel.key
+                )
+            }
+        }
+
+        fun sortAndDeduplicateDynamicEntries(
+            entries: List<StableReleaseNoteEntry>,
+            limit: Int = MAX_CACHED_DYNAMIC_RELEASES
+        ): List<StableReleaseNoteEntry> {
+            val map = linkedMapOf<String, StableReleaseNoteEntry>()
+            for (entry in entries) {
+                val key = AppUpdateManager.canonicalVersionKey(entry.versionName).ifBlank {
+                    entry.versionName.lowercase(Locale.ROOT)
+                }
+                val existing = map[key]
+                if (existing == null || entry.fetchedAtMs >= existing.fetchedAtMs) {
+                    map[key] = entry
+                }
+            }
+            return map.values
+                .sortedWith { a, b ->
+                    val cmp = AppUpdateManager.parseVersion(b.versionName)
+                        .compareTo(AppUpdateManager.parseVersion(a.versionName))
+                    if (cmp != 0) cmp else b.publishedAt.compareTo(a.publishedAt)
+                }
+                .take(limit)
+        }
 
         private val SEEN_VERSION_LOCK = Mutex()
         private val IN_MEMORY_SESSION_POPPED_VERSIONS = mutableSetOf<String>()
@@ -449,9 +614,12 @@ class WhatsNewManager(private val context: Context) {
             }
         }
 
-        fun serializeHistory(entries: List<StableReleaseNoteEntry>): String {
+        fun serializeHistory(
+            entries: List<StableReleaseNoteEntry>,
+            maxItems: Int = MAX_STABLE_RELEASES
+        ): String {
             val arr = JSONArray()
-            for (entry in entries.take(MAX_STABLE_RELEASES)) {
+            for (entry in entries.take(maxItems)) {
                 arr.put(
                     JSONObject().apply {
                         put("versionName", entry.versionName)
@@ -462,6 +630,9 @@ class WhatsNewManager(private val context: Context) {
                         put("rawNotes", entry.rawNotes)
                         put("htmlUrl", entry.htmlUrl)
                         put("fetchedAtMs", entry.fetchedAtMs)
+                        put("releaseType", entry.releaseType)
+                        put("sourceStatus", entry.sourceStatus.name)
+                        put("categories", serializeCategoryGroups(entry.categories))
                         put("newFeatures", serializeFeatureList(entry.newFeatures))
                         put("improvements", serializeFeatureList(entry.improvements))
                         put("bugFixes", serializeFeatureList(entry.bugFixes))
@@ -469,6 +640,40 @@ class WhatsNewManager(private val context: Context) {
                 )
             }
             return arr.toString()
+        }
+
+        private fun serializeCategoryGroups(groups: List<ChangelogCategoryGroup>): JSONArray {
+            return JSONArray().apply {
+                for (g in groups) {
+                    put(
+                        JSONObject().apply {
+                            put("category", g.category)
+                            put("items", JSONArray().apply {
+                                g.items.forEach { put(it) }
+                            })
+                        }
+                    )
+                }
+            }
+        }
+
+        private fun deserializeCategoryGroups(arr: JSONArray?): List<ChangelogCategoryGroup> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<ChangelogCategoryGroup>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val cat = obj.optString("category", "").trim()
+                val itemsArr = obj.optJSONArray("items") ?: continue
+                val items = mutableListOf<String>()
+                for (j in 0 until itemsArr.length()) {
+                    val item = itemsArr.optString(j, "").trim()
+                    if (item.isNotBlank()) items.add(item)
+                }
+                if (cat.isNotBlank() && items.isNotEmpty()) {
+                    out.add(ChangelogCategoryGroup(category = cat, items = items))
+                }
+            }
+            return out
         }
 
         private fun serializeFeatureList(features: List<WhatsNewFeature>): JSONArray {
@@ -485,7 +690,10 @@ class WhatsNewManager(private val context: Context) {
             }
         }
 
-        fun deserializeHistory(rawJson: String?): List<StableReleaseNoteEntry> {
+        fun deserializeHistory(
+            rawJson: String?,
+            maxItems: Int = MAX_STABLE_RELEASES
+        ): List<StableReleaseNoteEntry> {
             if (rawJson.isNullOrBlank()) return emptyList()
             return try {
                 val arr = JSONArray(rawJson)
@@ -513,9 +721,19 @@ class WhatsNewManager(private val context: Context) {
                             ReleaseChangeCategory.BUG_FIXES.key
                         )
                     )
+                    val categories = deserializeCategoryGroups(obj.optJSONArray("categories"))
                     val publishedAt = obj.optString("publishedAt", "")
                     val formattedDate = obj.optString("formattedDate", "").ifBlank {
                         AppUpdateManager.formatReleaseDate(publishedAt)
+                    }
+                    val releaseType = obj.optString("releaseType", "").trim().ifBlank {
+                        if (versionName.contains("beta", ignoreCase = true)) "beta" else "stable"
+                    }
+                    val statusName = obj.optString("sourceStatus", ChangelogSourceStatus.CACHED.name)
+                    val sourceStatus = try {
+                        ChangelogSourceStatus.valueOf(statusName)
+                    } catch (_: Exception) {
+                        ChangelogSourceStatus.CACHED
                     }
                     list.add(
                         StableReleaseNoteEntry(
@@ -529,11 +747,14 @@ class WhatsNewManager(private val context: Context) {
                             improvements = emptyList(),
                             bugFixes = bugFixes,
                             htmlUrl = obj.optString("htmlUrl", ""),
-                            fetchedAtMs = obj.optLong("fetchedAtMs", 0L)
+                            fetchedAtMs = obj.optLong("fetchedAtMs", 0L),
+                            releaseType = releaseType,
+                            categories = categories,
+                            sourceStatus = sourceStatus
                         )
                     )
                 }
-                sortAndDeduplicateHistory(list)
+                sortAndDeduplicateDynamicEntries(list, limit = maxItems)
             } catch (_: Exception) {
                 emptyList()
             }
@@ -677,6 +898,138 @@ class WhatsNewManager(private val context: Context) {
         } else {
             fetchResult
         }
+    }
+
+    data class ChangelogSyncResult(
+        val visibleReleases: List<StableReleaseNoteEntry>,
+        val allReleases: List<StableReleaseNoteEntry>,
+        val currentVersionEntry: StableReleaseNoteEntry,
+        val sourceStatus: ChangelogSourceStatus
+    )
+
+    suspend fun getCachedDynamicChangelog(): List<StableReleaseNoteEntry> {
+        val prefs = context.updateDataStore.data.first()
+        val dynamicEntries = deserializeHistory(
+            prefs[KEY_DYNAMIC_CHANGELOG_JSON],
+            maxItems = MAX_CACHED_DYNAMIC_RELEASES
+        )
+        if (dynamicEntries.isNotEmpty()) {
+            return dynamicEntries.map { it.copy(sourceStatus = ChangelogSourceStatus.CACHED) }
+        }
+        val legacyStable = deserializeHistory(
+            prefs[KEY_STABLE_RELEASE_HISTORY_JSON],
+            maxItems = MAX_STABLE_RELEASES
+        )
+        return legacyStable.map { it.copy(sourceStatus = ChangelogSourceStatus.CACHED) }
+    }
+
+    suspend fun cacheDynamicChangelog(entries: List<StableReleaseNoteEntry>) {
+        if (entries.isEmpty()) return
+        val normalized = sortAndDeduplicateDynamicEntries(entries, limit = MAX_CACHED_DYNAMIC_RELEASES)
+        val stableOnly = normalized.filter { !it.isBeta }.take(MAX_STABLE_RELEASES)
+        context.updateDataStore.edit { prefs ->
+            prefs[KEY_DYNAMIC_CHANGELOG_JSON] = serializeHistory(normalized, maxItems = MAX_CACHED_DYNAMIC_RELEASES)
+            if (stableOnly.isNotEmpty()) {
+                prefs[KEY_STABLE_RELEASE_HISTORY_JSON] = serializeHistory(stableOnly, maxItems = MAX_STABLE_RELEASES)
+                prefs[KEY_LAST_FETCHED_LATEST_TAG] = stableOnly.first().tagName
+            }
+            prefs[KEY_LAST_HISTORY_SYNC_MS] = System.currentTimeMillis()
+        }
+    }
+
+    /**
+     * Unified dynamic changelog sync enforcing exact fallback priority:
+     * 1. Live remote `changelog.json` (GitHub raw URL) -> [ChangelogSourceStatus.LIVE]
+     * 2. Last valid cached `changelog.json` on device -> [ChangelogSourceStatus.CACHED]
+     * 3. Automatic default changelog -> [ChangelogSourceStatus.DEFAULT]
+     */
+    suspend fun syncDynamicChangelog(
+        forceRefresh: Boolean = true,
+        channel: AppReleaseChannel = AppReleaseChannel.current(),
+        installedVersion: String = BuildConfig.VERSION_NAME,
+        remoteFetcher: (suspend () -> Result<List<StableReleaseNoteEntry>>)? = null
+    ): ChangelogSyncResult {
+        val cachedBefore = getCachedDynamicChangelog()
+        if (!forceRefresh && cachedBefore.isNotEmpty() && !isHistoryStale()) {
+            val visible = filterReleasesForChannelPolicy(cachedBefore, channel, installedVersion)
+            val resolvedCurrent = resolveEntryForVersion(cachedBefore, installedVersion, channel)
+            val effectiveVisible = visible.ifEmpty { listOf(resolvedCurrent) }
+            val effectiveStatus = if (visible.isEmpty() && resolvedCurrent.sourceStatus == ChangelogSourceStatus.DEFAULT) {
+                ChangelogSourceStatus.DEFAULT
+            } else {
+                ChangelogSourceStatus.CACHED
+            }
+            return ChangelogSyncResult(
+                visibleReleases = effectiveVisible,
+                allReleases = cachedBefore,
+                currentVersionEntry = resolvedCurrent,
+                sourceStatus = effectiveStatus
+            )
+        }
+
+        val fetchResult = try {
+            remoteFetcher?.invoke() ?: appUpdateManager.fetchRemoteChangelog()
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+        if (fetchResult.isSuccess) {
+            val remoteEntries = fetchResult.getOrDefault(emptyList())
+                .map { entry ->
+                    if (entry.hasNotesContent && entry.sourceStatus != ChangelogSourceStatus.DEFAULT) {
+                        entry.copy(sourceStatus = ChangelogSourceStatus.LIVE)
+                    } else {
+                        entry
+                    }
+                }
+            if (remoteEntries.isNotEmpty()) {
+                cacheDynamicChangelog(remoteEntries)
+                val visible = filterReleasesForChannelPolicy(remoteEntries, channel, installedVersion)
+                val resolvedCurrent = resolveEntryForVersion(remoteEntries, installedVersion, channel)
+                val effectiveVisible = visible.ifEmpty { listOf(resolvedCurrent) }
+                val effectiveStatus = if (visible.isNotEmpty() && visible.any { it.sourceStatus == ChangelogSourceStatus.LIVE }) {
+                    ChangelogSourceStatus.LIVE
+                } else {
+                    resolvedCurrent.sourceStatus
+                }
+                return ChangelogSyncResult(
+                    visibleReleases = effectiveVisible,
+                    allReleases = remoteEntries,
+                    currentVersionEntry = resolvedCurrent,
+                    sourceStatus = effectiveStatus
+                )
+            }
+        }
+
+        // Priority 2: Last cached valid changelog
+        if (cachedBefore.isNotEmpty()) {
+            val cachedVisible = filterReleasesForChannelPolicy(cachedBefore, channel, installedVersion)
+            val resolvedCurrent = resolveEntryForVersion(cachedBefore, installedVersion, channel)
+            val effectiveVisible = cachedVisible.ifEmpty { listOf(resolvedCurrent) }
+            val effectiveStatus = if (cachedVisible.isNotEmpty()) {
+                ChangelogSourceStatus.CACHED
+            } else {
+                ChangelogSourceStatus.DEFAULT
+            }
+            return ChangelogSyncResult(
+                visibleReleases = effectiveVisible,
+                allReleases = cachedBefore,
+                currentVersionEntry = resolvedCurrent,
+                sourceStatus = effectiveStatus
+            )
+        }
+
+        // Priority 3: Automatic default changelog (never blank or unavailable!)
+        val defaultEntry = buildDefaultReleaseEntry(
+            versionName = installedVersion,
+            releaseType = channel.key
+        )
+        return ChangelogSyncResult(
+            visibleReleases = listOf(defaultEntry),
+            allReleases = listOf(defaultEntry),
+            currentVersionEntry = defaultEntry,
+            sourceStatus = ChangelogSourceStatus.DEFAULT
+        )
     }
 
     private suspend fun readSeenVersionsSet(): Set<String> {

@@ -94,11 +94,35 @@ fun SmartHighwayToolsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All Tools") }
     var isSearchExpanded by remember { mutableStateOf(false) }
+    val locationState by viewModel.locationState.collectAsStateWithLifecycle()
+    val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
+    val pendingConverterHandoff by viewModel.pendingConverterHandoff.collectAsStateWithLifecycle()
+    var activeHandoffFile by remember { mutableStateOf<java.io.File?>(null) }
+    var activeHandoffFileName by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val isDark = isAppDarkTheme()
 
+    LaunchedEffect(pendingConverterHandoff) {
+        val handoff = pendingConverterHandoff
+        if (handoff != null) {
+            activeHandoffFile = handoff.file
+            activeHandoffFileName = handoff.fileName
+            activeToolId = "kmz_kml_converter"
+        }
+    }
+
+    val closeKmzConverter: () -> Unit = {
+        val fileToClean = activeHandoffFile
+        activeHandoffFile = null
+        activeHandoffFileName = null
+        activeToolId = null
+        viewModel.cleanupConverterHandoffFile(fileToClean)
+    }
+
     BackHandler(enabled = activeToolId != null || isSearchExpanded) {
-        if (activeToolId != null) {
+        if (activeToolId == "kmz_kml_converter") {
+            closeKmzConverter()
+        } else if (activeToolId != null) {
             activeToolId = null
         } else if (isSearchExpanded) {
             isSearchExpanded = false
@@ -118,11 +142,31 @@ fun SmartHighwayToolsScreen(
         )
     }
 
-    // 24 Canonical Highway Engineering Tools based on MoRTH & IRC Standards
+    // Canonical Highway Engineering Tools based on MoRTH & IRC Standards + KMZ / KML Converter
     // Deduplicated, unique canonical tools with aliases for search discovery
     val gridTools = remember {
         listOf(
             // Category 1: Survey & Geometry
+            ToolGridItem(
+                id = "kmz_kml_converter",
+                title = "KMZ / KML Converter",
+                subtitle = "Single centreline, global chainage calibration & KMZ/KML export",
+                icon = Icons.Default.SwapHoriz,
+                badgeBg = Color(0xFF0EA5E9),
+                category = "Survey & Geometry",
+                aliases = listOf(
+                    "KMZ",
+                    "KML",
+                    "Converter",
+                    "Global Chainage",
+                    "Chainage Calibration",
+                    "Centreline",
+                    "Centerline",
+                    "Offset Calibration",
+                    "Google Earth",
+                    "Highway Alignment"
+                )
+            ),
             ToolGridItem(
                 id = "chainage_calc",
                 title = "Chainage Calculator",
@@ -379,6 +423,38 @@ fun SmartHighwayToolsScreen(
     val headerTextColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
     val subTextColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
 
+    // Standalone full-screen KMZ / KML Converter (uses its own standalone TopAppBar & BackHandler)
+    if (activeToolId == "kmz_kml_converter") {
+        com.example.ui.globalchainage.GlobalChainageCorrectionScreen(
+            locationState = locationState,
+            activeProject = activeProject,
+            pendingFile = activeHandoffFile,
+            pendingFileName = activeHandoffFileName,
+            onPendingFileConsumed = { viewModel.consumePendingConverterHandoff() },
+            onBack = closeKmzConverter,
+            onImportIntoActiveProject = { exportedFile, fileName, onDone ->
+                val targetProj = activeProject
+                if (targetProj == null) {
+                    onDone(false, "No active project selected.")
+                } else {
+                    viewModel.importAlignmentForProject(
+                        projectId = targetProj.id,
+                        uri = android.net.Uri.fromFile(exportedFile),
+                        displayName = fileName
+                    ) { res ->
+                        if (res.isSuccess) {
+                            val data = res.getOrNull()
+                            onDone(true, "Imported '${data?.fileName ?: fileName}' into ${targetProj.name}.")
+                        } else {
+                            onDone(false, res.exceptionOrNull()?.message ?: "Project import failed.")
+                        }
+                    }
+                }
+            }
+        )
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -480,7 +556,7 @@ fun SmartHighwayToolsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search 24 tools, tests, MoRTH clauses...", fontSize = 13.sp) },
+                placeholder = { Text("Search ${gridTools.size} tools, tests, MoRTH clauses...", fontSize = 13.sp) },
                 singleLine = true,
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null, tint = subTextColor)

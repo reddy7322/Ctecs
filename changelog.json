@@ -1,0 +1,47 @@
+{
+  "app": "CTECS",
+  "latest_version": "1.0.36",
+  "last_updated": "2026-12-07T12:00:00Z",
+  "releases": [
+    {
+      "version": "1.0.36",
+      "release_date": "2026-12-07",
+      "release_type": "stable",
+      "changes": [
+        {
+          "category": "New Features",
+          "items": [
+            "Moved KMZ / KML Converter into the Highway Tools section with standalone navigation.",
+            "Connected What's New and in-app update notifications to a unified dynamic GitHub changelog."
+          ]
+        },
+        {
+          "category": "Bug Fixes",
+          "items": [
+            "Resolved large multi-geometry KMZ/KML highway alignment import failures.",
+            "Added automatic default changelog fallback so release notes are never blank."
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.0.35",
+      "release_date": "2026-12-06",
+      "release_type": "stable",
+      "changes": [
+        {
+          "category": "Enhancements",
+          "items": [
+            "Added single continuous centreline generation and global chainage calibration in KMZ / KML Converter."
+          ]
+        },
+        {
+          "category": "Performance Improvements",
+          "items": [
+            "Optimized streaming KML/KMZ parsing for complex highway alignments."
+          ]
+        }
+      ]
+    }
+  ]
+}
