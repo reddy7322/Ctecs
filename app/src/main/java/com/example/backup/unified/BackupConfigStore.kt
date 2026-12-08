@@ -118,6 +118,10 @@ class BackupConfigStore(context: Context) {
         return value.takeIf { it > 0L }
     }
 
+    fun clearCloudLastSyncEpochMs(providerType: CloudProviderType) {
+        prefs.edit().remove("${KEY_CLOUD_LAST_SYNC_PREFIX}${providerType.key}").apply()
+    }
+
     fun isFreshInstallRecoveryDismissed(): Boolean =
         prefs.getBoolean(KEY_RECOVERY_PROMPT_DISMISSED, false)
 

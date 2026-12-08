@@ -56,7 +56,10 @@ class CloudOAuthPkceManager(
         return clientIdProvider(providerType).isNotBlank()
     }
 
-    fun buildAuthorizationRequest(providerType: CloudProviderType): OAuthAuthorizationRequest {
+    fun buildAuthorizationRequest(
+        providerType: CloudProviderType,
+        forceAccountSelection: Boolean = true
+    ): OAuthAuthorizationRequest {
         require(providerType.supportsOAuth) { "${providerType.displayName} does not use OAuth 2.0." }
         val clientId = clientIdProvider(providerType)
         require(clientId.isNotBlank()) {
@@ -83,7 +86,7 @@ class CloudOAuthPkceManager(
                 .appendQueryParameter("response_type", "code")
                 .appendQueryParameter("scope", "https://www.googleapis.com/auth/drive.file email profile")
                 .appendQueryParameter("access_type", "offline")
-                .appendQueryParameter("prompt", "consent")
+                .appendQueryParameter("prompt", if (forceAccountSelection) "select_account consent" else "consent")
                 .appendQueryParameter("code_challenge", codeChallenge)
                 .appendQueryParameter("code_challenge_method", "S256")
                 .appendQueryParameter("state", state)
@@ -96,6 +99,11 @@ class CloudOAuthPkceManager(
                 .appendQueryParameter("redirect_uri", OAUTH_REDIRECT_URI)
                 .appendQueryParameter("response_type", "code")
                 .appendQueryParameter("scope", "offline_access Files.ReadWrite.AppFolder User.Read")
+                .apply {
+                    if (forceAccountSelection) {
+                        appendQueryParameter("prompt", "select_account")
+                    }
+                }
                 .appendQueryParameter("code_challenge", codeChallenge)
                 .appendQueryParameter("code_challenge_method", "S256")
                 .appendQueryParameter("state", state)
@@ -109,6 +117,11 @@ class CloudOAuthPkceManager(
                 .appendQueryParameter("response_type", "code")
                 .appendQueryParameter("token_access_type", "offline")
                 .appendQueryParameter("scope", "files.content.write files.content.read account_info.read")
+                .apply {
+                    if (forceAccountSelection) {
+                        appendQueryParameter("force_reapprove", "true")
+                    }
+                }
                 .appendQueryParameter("code_challenge", codeChallenge)
                 .appendQueryParameter("code_challenge_method", "S256")
                 .appendQueryParameter("state", state)
@@ -236,6 +249,57 @@ class CloudOAuthPkceManager(
                 "${providerType.displayName} token refresh failed: ${e.message ?: "authorization revoked"}"
             )
         }
+    }
+
+    /**
+     * Safely revokes the user's OAuth token with the provider (best-effort) and clears all
+     * locally encrypted tokens and resumable upload sessions for [providerType].
+     * NEVER deletes any backup files stored in the user's personal cloud account.
+     *
+     * @return true if remote revocation succeeded or was not required; local credentials are always cleared.
+     */
+    suspend fun revokeAndClearSession(providerType: CloudProviderType): Boolean = withContext(Dispatchers.IO) {
+        val current = tokenStore.loadSession(providerType)
+        var remoteRevoked = false
+        try {
+            if (current != null) {
+                when (providerType) {
+                    CloudProviderType.GOOGLE_DRIVE -> {
+                        val tokenToRevoke = current.refreshToken.ifBlank { current.accessToken }
+                        if (tokenToRevoke.isNotBlank()) {
+                            val form = FormBody.Builder().add("token", tokenToRevoke).build()
+                            val req = Request.Builder()
+                                .url("https://oauth2.googleapis.com/revoke")
+                                .post(form)
+                                .build()
+                            remoteRevoked = runCatching {
+                                httpClient.newCall(req).execute().use { it.isSuccessful }
+                            }.getOrDefault(false)
+                        }
+                    }
+                    CloudProviderType.DROPBOX -> {
+                        if (current.accessToken.isNotBlank()) {
+                            val req = Request.Builder()
+                                .url("https://api.dropboxapi.com/2/auth/token/revoke")
+                                .header("Authorization", "Bearer ${current.accessToken}")
+                                .post(okhttp3.RequestBody.create(null, ByteArray(0)))
+                                .build()
+                            remoteRevoked = runCatching {
+                                httpClient.newCall(req).execute().use { it.isSuccessful }
+                            }.getOrDefault(false)
+                        }
+                    }
+                    else -> {
+                        // Microsoft OneDrive public-client OAuth tokens are revoked locally by clearing
+                        // encrypted access/refresh tokens and forcing prompt=select_account on reconnect.
+                        remoteRevoked = true
+                    }
+                }
+            }
+        } finally {
+            tokenStore.clearSession(providerType)
+        }
+        remoteRevoked
     }
 
     private fun tokenEndpointFor(providerType: CloudProviderType): String = when (providerType) {

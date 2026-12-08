@@ -505,6 +505,20 @@ fun MainScreen(
     // Automatic Post-Reinstall Backup Recovery Dialog
     val freshInstallOffer by viewModel.freshInstallRecoveryOffer.collectAsStateWithLifecycle()
     val unifiedBackupProgress by viewModel.unifiedBackupProgress.collectAsStateWithLifecycle()
+    val pendingRecoveryOAuthUrl by viewModel.pendingOAuthLaunchUrl.collectAsStateWithLifecycle()
+    val recoveryContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(freshInstallOffer, pendingRecoveryOAuthUrl) {
+        val url = pendingRecoveryOAuthUrl
+        if (url != null && freshInstallOffer != null) {
+            viewModel.consumePendingOAuthLaunchUrl()
+            runCatching {
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                recoveryContext.startActivity(intent)
+            }
+        }
+    }
     freshInstallOffer?.let { offer ->
         com.example.ui.backup.FreshInstallRecoveryDialog(
             offer = offer,
@@ -512,7 +526,10 @@ fun MainScreen(
             onRestore = { snap, sel, pwd ->
                 viewModel.restoreFromFreshInstallOffer(snap, sel, pwd)
             },
-            onStartFresh = { viewModel.dismissFreshInstallRecovery() }
+            onStartFresh = { viewModel.dismissFreshInstallRecovery() },
+            onConnectCloudProvider = { provider ->
+                viewModel.startCloudProviderOAuth(provider, forceAccountSelection = true)
+            }
         )
     }
 

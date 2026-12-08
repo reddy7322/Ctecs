@@ -51,31 +51,31 @@ enum class CloudProviderType(
     GOOGLE_DRIVE(
         key = "google_drive",
         displayName = "Google Drive",
-        subtitle = "Official Google OAuth 2.0 (App Folder / CTECS Backups)",
+        subtitle = "Your personal Google Drive (OAuth 2.0 • CTECS Backups)",
         supportsOAuth = true
     ),
     ONEDRIVE(
         key = "onedrive",
         displayName = "Microsoft OneDrive",
-        subtitle = "Microsoft Graph OAuth 2.0 (CTECS Backups)",
+        subtitle = "Your personal OneDrive (OAuth 2.0 • CTECS Backups)",
         supportsOAuth = true
     ),
     DROPBOX(
         key = "dropbox",
         displayName = "Dropbox",
-        subtitle = "Dropbox OAuth 2.0 PKCE (CTECS Backups)",
+        subtitle = "Your personal Dropbox (OAuth 2.0 PKCE • CTECS Backups)",
         supportsOAuth = true
     ),
     WEBDAV(
         key = "webdav",
         displayName = "WebDAV Server",
-        subtitle = "Nextcloud, ownCloud, Synology or custom HTTPS WebDAV",
+        subtitle = "Your private Nextcloud, ownCloud, Synology or HTTPS WebDAV",
         supportsOAuth = false
     ),
     CUSTOM(
         key = "custom",
         displayName = "Custom Cloud Provider",
-        subtitle = "Extensible provider slot for enterprise endpoints",
+        subtitle = "Extensible personal or private cloud endpoint",
         supportsOAuth = false
     );
 
@@ -465,7 +465,8 @@ data class BackupSnapshotSummary(
     val galleryCount: Int,
     val projects: List<BackupProjectIndexEntry>,
     val status: BackupSnapshotStatus,
-    val integrityValid: Boolean
+    val integrityValid: Boolean,
+    val ownerAccountLabel: String? = null
 )
 
 data class BackupIntegrityIssue(

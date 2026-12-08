@@ -3,12 +3,17 @@ package com.example
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.NetworkType
 import com.example.backup.unified.BackupConfigStore
@@ -42,8 +47,15 @@ import com.example.backup.unified.UnifiedBackupCoordinator
 import com.example.backup.unified.UnifiedBackupManifest
 import com.example.backup.unified.UnifiedBackupProgress
 import com.example.backup.unified.UnifiedBackupRestoreEngine
+import com.example.backup.unified.DropboxBackupProvider
+import com.example.backup.unified.GoogleDriveBackupProvider
 import com.example.backup.unified.UnifiedRestoreSelection
 import com.example.backup.unified.WebDavBackupProvider
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import com.example.data.AppDatabase
 import com.example.data.CentralizedProjectRepository
 import com.example.data.DailyProjectReportEntity
@@ -763,18 +775,26 @@ class UnifiedBackupCloudAndRecoveryTest {
         val vm = MainViewModel(application)
         composeTestRule.setContent {
             MaterialTheme {
-                UnifiedBackupManagerPanel(
-                    viewModel = vm,
-                    accentColor = Color(0xFF0284C7),
-                    accentContentColor = Color.White
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    UnifiedBackupManagerPanel(
+                        viewModel = vm,
+                        accentColor = Color(0xFF0284C7),
+                        accentContentColor = Color.White
+                    )
+                }
             }
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("unified_backup_overview_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("unified_auto_backup_switch").assertIsDisplayed()
         composeTestRule.onNodeWithTag("unified_backup_now_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("unified_restore_backup_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Storage").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cloud Backup").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Google Drive").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("OneDrive").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Dropbox").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Other Providers").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("unified_restore_backup_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -821,23 +841,241 @@ class UnifiedBackupCloudAndRecoveryTest {
         composeTestRule.onNodeWithTag("recovery_start_fresh_button").assertIsDisplayed()
     }
 
+    @Test
+    fun `OAuth requests enforce explicit personal account selection and disconnect revokes token without deleting backups`() = runBlocking {
+        val gReq = oauthManager.buildAuthorizationRequest(CloudProviderType.GOOGLE_DRIVE, forceAccountSelection = true)
+        assertTrue(gReq.authorizationUrl.contains("select_account"))
+        assertTrue(gReq.authorizationUrl.contains("consent"))
+        assertTrue(gReq.authorizationUrl.contains("drive.file"))
+        assertFalse("OAuth URL must never contain client_secret", gReq.authorizationUrl.contains("client_secret"))
+
+        val odReq = oauthManager.buildAuthorizationRequest(CloudProviderType.ONEDRIVE, forceAccountSelection = true)
+        assertTrue(odReq.authorizationUrl.contains("prompt=select_account"))
+        assertTrue(odReq.authorizationUrl.contains("Files.ReadWrite.AppFolder"))
+
+        val dbxReq = oauthManager.buildAuthorizationRequest(CloudProviderType.DROPBOX, forceAccountSelection = true)
+        assertTrue(dbxReq.authorizationUrl.contains("force_reapprove=true"))
+
+        // Verify Google Drive & Dropbox disconnect revokes OAuth token remotely, clears resumable state, and never deletes files
+        val capturedCalls = mutableListOf<Pair<String, String>>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedCalls += (req.method to req.url.toString())
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val mockOAuth = CloudOAuthPkceManager(tokenStore, mockHttp) { "test-client-id" }
+        val gProvider = GoogleDriveBackupProvider(context, tokenStore, mockOAuth, configStore, mockHttp)
+        val dbxProvider = DropboxBackupProvider(context, tokenStore, mockOAuth, configStore, mockHttp)
+
+        tokenStore.saveSession(
+            CloudSessionTokens(
+                providerType = CloudProviderType.GOOGLE_DRIVE,
+                accessToken = "alice-drive-access",
+                refreshToken = "alice-drive-refresh",
+                expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
+                accountEmail = "alice@gmail.com",
+                displayName = "Alice"
+            )
+        )
+        tokenStore.saveResumableUploadState(CloudProviderType.GOOGLE_DRIVE, "snap-1", JSONObject().put("offset", 1024))
+        configStore.setCloudLastSyncEpochMs(CloudProviderType.GOOGLE_DRIVE, 123456789L)
+
+        gProvider.disconnect()
+
+        assertFalse(gProvider.isConnected())
+        assertNull(tokenStore.loadSession(CloudProviderType.GOOGLE_DRIVE))
+        assertNull(tokenStore.loadResumableUploadState(CloudProviderType.GOOGLE_DRIVE, "snap-1"))
+        assertNull(configStore.getCloudLastSyncEpochMs(CloudProviderType.GOOGLE_DRIVE))
+        assertTrue(
+            "Google Drive disconnect must call OAuth revoke endpoint",
+            capturedCalls.any { it.first == "POST" && it.second == "https://oauth2.googleapis.com/revoke" }
+        )
+        assertFalse(
+            "Disconnect must NEVER delete user cloud backups",
+            capturedCalls.any { it.first == "DELETE" }
+        )
+
+        tokenStore.saveSession(
+            CloudSessionTokens(
+                providerType = CloudProviderType.DROPBOX,
+                accessToken = "alice-dbx-access",
+                accountEmail = "alice@example.com",
+                displayName = "Alice"
+            )
+        )
+        dbxProvider.disconnect()
+        assertFalse(dbxProvider.isConnected())
+        assertTrue(
+            "Dropbox disconnect must call token revoke endpoint",
+            capturedCalls.any { it.first == "POST" && it.second == "https://api.dropboxapi.com/2/auth/token/revoke" }
+        )
+        assertFalse(
+            "Dropbox disconnect must NEVER delete user cloud backups",
+            capturedCalls.any { it.second.contains("delete_v2") }
+        )
+    }
+
+    @Test
+    fun `Google Drive enforces private user ownership ('me' in owners and 'root' in parents) and never targets shared folders`() = runBlocking {
+        val capturedUrls = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                capturedUrls += url
+                val body = when {
+                    url.contains("mimeType") -> """{"files":[{"id":"user_private_folder_1","name":"CTECS Backups"}]}"""
+                    url.contains("user_private_folder_1") -> """{"files":[{"id":"file_1","name":"snap.ctecsbak.zip","description":"{\"snapshotId\":\"SNAP_OWNED_1\",\"completedAtEpochMs\":1760000000000,\"projectCount\":1,\"galleryCount\":2,\"totalBytes\":1024}"}]}"""
+                    else -> "{}"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val mockOAuth = CloudOAuthPkceManager(tokenStore, mockHttp) { "test-client-id" }
+        val gProvider = GoogleDriveBackupProvider(context, tokenStore, mockOAuth, configStore, mockHttp)
+        tokenStore.saveSession(
+            CloudSessionTokens(
+                providerType = CloudProviderType.GOOGLE_DRIVE,
+                accessToken = "user-private-token",
+                expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
+                accountEmail = "private.engineer@gmail.com",
+                displayName = "Private Engineer"
+            )
+        )
+
+        val snaps = gProvider.listRemoteSnapshots()
+        assertEquals(1, snaps.size)
+        assertEquals("private.engineer@gmail.com", snaps.first().ownerAccountLabel)
+
+        val decodedUrls = capturedUrls.map { java.net.URLDecoder.decode(it, "UTF-8") }
+        assertTrue(
+            "Folder lookup must strictly enforce 'me' in owners and 'root' in parents",
+            decodedUrls.any { it.contains("'me' in owners") && it.contains("'root' in parents") && it.contains("CTECS Backups") }
+        )
+        assertTrue(
+            "Snapshot listing must strictly filter by 'me' in owners",
+            decodedUrls.any { it.contains("'user_private_folder_1' in parents") && it.contains("'me' in owners") }
+        )
+    }
+
+    @Test
+    fun `individual user-owned cloud accounts isolate backups, preserve backups on switch, and recover after reinstall`() = runBlocking {
+        seedMultiProjectHighwayDataset()
+        val multiUserDrive = InMemoryCloudBackupProvider(CloudProviderType.GOOGLE_DRIVE)
+        multiUserDrive.connectAs("alice@gmail.com", "Alice Engineer")
+        cloudRegistry.registerProvider(multiUserDrive)
+
+        configStore.updateConfig {
+            it.copy(
+                destination = BackupDestination.BOTH,
+                selectedCloudProvider = CloudProviderType.GOOGLE_DRIVE,
+                localRetentionCount = 3,
+                cloudRetentionCount = 5,
+                localAutoCleanupEnabled = true,
+                cloudAutoCleanupEnabled = true
+            )
+        }
+
+        // Alice uploads 2 verified backups into Alice's personal Google Drive
+        val aliceRes1 = coordinator.runBackupNow(destinationOverride = BackupDestination.BOTH)
+        assertTrue(aliceRes1.success && aliceRes1.cloudUploaded)
+        prefs.updateThemeMode("light")
+        Thread.sleep(25)
+        val aliceRes2 = coordinator.runBackupNow(destinationOverride = BackupDestination.BOTH)
+        assertTrue(aliceRes2.success && aliceRes2.cloudUploaded)
+        assertEquals(2, multiUserDrive.listRemoteSnapshots().size)
+        assertTrue(multiUserDrive.listRemoteSnapshots().all { it.ownerAccountLabel == "alice@gmail.com" })
+
+        // Disconnect Alice -> Alice's backups remain safe in Alice's cloud; switch to Bob
+        multiUserDrive.disconnect()
+        assertFalse(multiUserDrive.isConnected())
+        assertEquals("Alice's cloud backups must remain untouched after disconnect", 2, multiUserDrive.storedCountFor("alice@gmail.com"))
+
+        // Bob connects his own personal Google Drive -> zero visibility of Alice's backups!
+        multiUserDrive.connectAs("bob@gmail.com", "Bob Surveyor")
+        assertTrue("Bob must never see Alice's backups", multiUserDrive.listRemoteSnapshots().isEmpty())
+
+        // Bob configures cloud retention = 1 and uploads 2 backups -> only Bob's folder is cleaned!
+        configStore.updateConfig { it.copy(cloudRetentionCount = 1, cloudAutoCleanupEnabled = true) }
+        prefs.updateThemeMode("dark")
+        Thread.sleep(25)
+        assertTrue(coordinator.runBackupNow(destinationOverride = BackupDestination.CLOUD).cloudUploaded)
+        prefs.updateThemeMode("system")
+        Thread.sleep(25)
+        assertTrue(coordinator.runBackupNow(destinationOverride = BackupDestination.CLOUD).cloudUploaded)
+
+        assertEquals("Bob's cloud retention must keep latest 1 in Bob's account", 1, multiUserDrive.listRemoteSnapshots().size)
+        assertEquals("Bob's cloud retention must NEVER touch Alice's personal backups", 2, multiUserDrive.storedCountFor("alice@gmail.com"))
+
+        // Simulate complete uninstall + fresh reinstall (wipe app data, local storage, and disconnect tokens)
+        wipeLiveAppState()
+        sharedBackupRoot.listFiles()?.forEach { it.deleteRecursively() }
+        multiUserDrive.disconnect()
+        assertNull("Before reconnecting cloud on empty device, no backups are visible yet", recoveryManager.checkForFreshInstallRecovery())
+
+        // After reinstalling, Alice reconnects her own personal Google Drive -> finds her CTECS Backups and restores cleanly!
+        multiUserDrive.connectAs("alice@gmail.com", "Alice Engineer")
+        val aliceRecoveryOffer = recoveryManager.checkForFreshInstallRecovery()
+        assertNotNull("Reconnecting Alice's personal account must discover Alice's CTECS Backups", aliceRecoveryOffer)
+        assertEquals(2, aliceRecoveryOffer!!.detectedSnapshots.size)
+        assertTrue(aliceRecoveryOffer.detectedSnapshots.all { it.ownerAccountLabel == "alice@gmail.com" })
+
+        val restoreReport = recoveryManager.restoreFromOffer(aliceRecoveryOffer.latestRecommended!!)
+        assertTrue("Alice's personal cloud recovery must succeed: ${restoreReport.errorMessage}", restoreReport.success)
+        assertEquals(2, projectRepo.snapshotAll().size)
+        assertTrue(restoreReport.postRestoreIntegrity?.isValid == true)
+    }
+
     /**
-     * Deterministic in-memory pluggable CloudBackupProvider used to verify end-to-end cloud upload,
-     * incremental skip, independent cloud retention, expired auth, and reinstall cloud recovery
-     * without external network flakiness.
+     * Deterministic in-memory pluggable CloudBackupProvider supporting per-user isolated personal
+     * storage buckets so tests verify individual ownership, account switching, independent cloud
+     * retention, expired auth, and reinstall cloud recovery without external network flakiness.
      */
     private class InMemoryCloudBackupProvider(
         override val providerType: CloudProviderType
     ) : CloudBackupProvider {
         var connected = true
         var simulateExpiredAuth = false
-        private val storedArchives = linkedMapOf<String, Pair<BackupSnapshotSummary, ByteArray>>()
-        private val storedHashes = linkedMapOf<String, String>()
+        private var currentAccountEmail = "site.engineer@ctecs.org"
+        private var currentDisplayName = "Site Engineer"
+
+        private val buckets = linkedMapOf<String, LinkedHashMap<String, Pair<BackupSnapshotSummary, ByteArray>>>()
+        private val hashBuckets = linkedMapOf<String, LinkedHashMap<String, String>>()
+
+        private fun activeArchives(): LinkedHashMap<String, Pair<BackupSnapshotSummary, ByteArray>> =
+            buckets.getOrPut(currentAccountEmail) { linkedMapOf() }
+
+        private fun activeHashes(): LinkedHashMap<String, String> =
+            hashBuckets.getOrPut(currentAccountEmail) { linkedMapOf() }
+
+        fun connectAs(email: String, displayName: String) {
+            currentAccountEmail = email
+            currentDisplayName = displayName
+            connected = true
+            simulateExpiredAuth = false
+        }
+
+        fun storedCountFor(email: String): Int = buckets[email]?.size ?: 0
 
         override fun isConfigured(): Boolean = true
         override fun isConnected(): Boolean = connected
         override fun getAccountInfo(): CloudAccountInfo? = if (!connected) null else {
-            CloudAccountInfo(providerType, "site.engineer@ctecs.org", "Site Engineer", System.currentTimeMillis())
+            CloudAccountInfo(providerType, currentAccountEmail, currentDisplayName, System.currentTimeMillis())
         }
 
         override suspend fun getStatus(): CloudProviderStatus = CloudProviderStatus(
@@ -846,7 +1084,7 @@ class UnifiedBackupCloudAndRecoveryTest {
             isConfigured = true,
             accountInfo = getAccountInfo(),
             quota = CloudStorageQuota(15L * 1024L * 1024L * 1024L, 128L * 1024L * 1024L),
-            remoteBackupCount = storedArchives.size,
+            remoteBackupCount = if (connected) activeArchives().size else 0,
             authExpired = simulateExpiredAuth,
             statusMessage = if (simulateExpiredAuth) "Auth expired" else "Connected"
         )
@@ -864,21 +1102,21 @@ class UnifiedBackupCloudAndRecoveryTest {
             localStorage: LocalBackupStorageAdapter,
             onProgress: (UnifiedBackupProgress) -> Unit
         ): CloudUploadResult {
-            if (simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
+            if (!connected || simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
             val tmp = File.createTempFile("inmem_cloud_", ".zip")
             try {
                 localStorage.packageSnapshotToZip(snapshotDir, tmp)
                 val bytes = tmp.readBytes()
                 val sha = BackupSecurityUtils.sha256Hex(bytes)
-                val existingId = storedHashes.entries.firstOrNull { it.value == sha }?.key
+                val existingId = activeHashes().entries.firstOrNull { it.value == sha }?.key
                 if (existingId != null) {
                     return CloudUploadResult(true, existingId, manifest.snapshotId, 0L, skippedAsUnchanged = true, verifiedSha256 = sha)
                 }
-                val remoteId = "remote_${manifest.snapshotId}"
+                val remoteId = "remote_${currentAccountEmail}_${manifest.snapshotId}"
                 val meta = CloudProviderHelpers.buildRemoteMetadataJson(manifest, sha, bytes.size.toLong())
-                val summary = CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, remoteId)
-                storedArchives[remoteId] = summary to bytes
-                storedHashes[remoteId] = sha
+                val summary = CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, remoteId, currentAccountEmail)
+                activeArchives()[remoteId] = summary to bytes
+                activeHashes()[remoteId] = sha
                 return CloudUploadResult(true, remoteId, manifest.snapshotId, bytes.size.toLong(), skippedAsUnchanged = false, verifiedSha256 = sha)
             } finally {
                 tmp.delete()
@@ -886,8 +1124,8 @@ class UnifiedBackupCloudAndRecoveryTest {
         }
 
         override suspend fun listRemoteSnapshots(): List<BackupSnapshotSummary> {
-            if (simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
-            return storedArchives.values.map { it.first }.sortedByDescending { it.completedAtEpochMs }
+            if (!connected || simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
+            return activeArchives().values.map { it.first }.sortedByDescending { it.completedAtEpochMs }
         }
 
         override suspend fun downloadSnapshot(
@@ -896,9 +1134,9 @@ class UnifiedBackupCloudAndRecoveryTest {
             localStorage: LocalBackupStorageAdapter,
             onProgress: (UnifiedBackupProgress) -> Unit
         ): File {
-            if (simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
-            val (_, bytes) = storedArchives[snapshotSummary.locationPathOrId]
-                ?: throw IllegalStateException("Remote backup not found")
+            if (!connected || simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
+            val (_, bytes) = activeArchives()[snapshotSummary.locationPathOrId]
+                ?: throw IllegalStateException("Remote backup not found in $currentAccountEmail's account")
             val tmp = File.createTempFile("inmem_dl_", ".zip")
             return try {
                 tmp.writeBytes(bytes)
@@ -909,8 +1147,9 @@ class UnifiedBackupCloudAndRecoveryTest {
         }
 
         override suspend fun deleteRemoteSnapshot(remoteIdOrPath: String): Boolean {
-            storedHashes.remove(remoteIdOrPath)
-            return storedArchives.remove(remoteIdOrPath) != null
+            if (!connected || simulateExpiredAuth) throw CloudAuthExpiredException(providerType)
+            activeHashes().remove(remoteIdOrPath)
+            return activeArchives().remove(remoteIdOrPath) != null
         }
 
         override suspend fun enforceCloudRetention(keepCount: Int, autoCleanupEnabled: Boolean): Int =

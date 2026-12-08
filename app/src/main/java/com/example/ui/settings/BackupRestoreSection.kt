@@ -6,8 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,17 +21,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.RestorePage
-import androidx.compose.material.icons.filled.SaveAlt
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.RestorePage
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,7 +73,6 @@ import com.example.ui.MainViewModel
 import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
-import com.example.ui.theme.isAppDarkTheme
 import com.example.ui.theme.rememberDialogColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -85,7 +85,7 @@ fun BackupRestoreContent(
     accentContentColor: Color
 ) {
     val context = LocalContext.current
-    val isDark = isAppDarkTheme()
+    val c = CtecsTheme.colors
     val history by viewModel.backupHistory.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val progress by viewModel.backupProgress.collectAsStateWithLifecycle()
@@ -96,6 +96,7 @@ fun BackupRestoreContent(
 
     var defaultRestoreMode by remember { mutableStateOf(RestoreMode.COMPLETE) }
     var itemPendingDelete by remember { mutableStateOf<BackupHistoryItem?>(null) }
+    var fileHistoryExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshBackupHistory()
@@ -127,104 +128,119 @@ fun BackupRestoreContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Two Prominent Quick Settings Export / Import Actions (preserved for full backwards compatibility)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // Compact Quick Settings File Export / Import Section
+        MinimalSectionHeader("Settings File")
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = c.surface,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Button(
-                onClick = {
-                    val fileName = viewModel.settingsBackupManager.generateDefaultBackupFileName()
-                    exportSafLauncher.launch(fileName)
-                },
-                enabled = !isBusy,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accentColor,
-                    contentColor = accentContentColor
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("backup_export_button")
-            ) {
-                Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Export Backup", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                // Export & Import compact action row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val fileName = viewModel.settingsBackupManager.generateDefaultBackupFileName()
+                            exportSafLauncher.launch(fileName)
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentColor,
+                            contentColor = accentContentColor
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp)
+                            .testTag("backup_export_button")
+                    ) {
+                        Icon(Icons.Outlined.Backup, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
 
-            Button(
-                onClick = {
-                    importSafLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                },
-                enabled = !isBusy,
-                shape = RoundedCornerShape(12.dp),
-                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accentColor.copy(alpha = 0.14f),
-                    contentColor = accentColor
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("backup_import_button")
-            ) {
-                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Import & Restore", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+                    Button(
+                        onClick = {
+                            importSafLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentColor.copy(alpha = 0.12f),
+                            contentColor = accentColor
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp)
+                            .testTag("backup_import_button")
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
 
-        // Background progress feedback
-        if (isBusy) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text(
-                        text = progressMessage ?: "Processing backup...",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                if (isBusy) {
                     Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = progressMessage ?: "Processing...",
+                        fontSize = 11.sp,
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
                     LinearProgressIndicator(
                         progress = { progress.coerceIn(0f, 1f) },
                         color = accentColor,
-                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                        trackColor = c.secondarySurface,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(3.dp)
                             .clip(CircleShape)
                     )
                 }
-            }
-        }
 
-        // 2. Last Backup Info & Validation Status
-        val latestItem = history.firstOrNull()
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = CtecsTheme.colors.secondarySurface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+                Spacer(modifier = Modifier.height(6.dp))
+                SmartFadeDivider()
+
+                // Last Backup Info (compact single row)
+                val latestItem = history.firstOrNull()
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "Last Backup Info",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Last Backup Info",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            text = if (latestItem != null) {
+                                "${formatBackupDate(latestItem.createdAtEpochMs)} • ${formatBytes(latestItem.sizeBytes)}"
+                            } else {
+                                "None"
+                            },
+                            fontSize = 11.sp,
+                            color = c.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (latestItem != null) {
                         ValidationStatusBadge(status = latestItem.validationStatus)
                     } else if (lastExportResult != null && !lastExportResult!!.success) {
@@ -232,158 +248,124 @@ fun BackupRestoreContent(
                     }
                 }
 
-                if (latestItem != null) {
-                    Text(
-                        text = latestItem.fileName,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${formatBackupDate(latestItem.createdAtEpochMs)} • v${latestItem.appVersionName} • ${formatBytes(latestItem.sizeBytes)} • ${latestItem.totalSettingsCount} settings",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = latestItem.validationSummary,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Text(
-                        text = "No backups yet. Tap Export Backup to save all settings.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
+                SmartFadeDivider()
 
-        // 3. Restore Options
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = CtecsTheme.colors.secondarySurface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Restore Options",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                // Restore Options (compact inline chips)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    FilterChip(
-                        selected = defaultRestoreMode == RestoreMode.COMPLETE,
-                        onClick = { defaultRestoreMode = RestoreMode.COMPLETE },
-                        border = null,
-                        label = { Text("Complete Restore", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = CtecsTheme.colors.surface,
-                            selectedContainerColor = accentColor,
-                            selectedLabelColor = accentContentColor
-                        ),
-                        modifier = Modifier.testTag("restore_mode_complete_chip")
+                    Text(
+                        text = "Restore Options",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.textPrimary
                     )
-                    FilterChip(
-                        selected = defaultRestoreMode == RestoreMode.SELECTIVE,
-                        onClick = { defaultRestoreMode = RestoreMode.SELECTIVE },
-                        border = null,
-                        label = { Text("Selective Categories", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = CtecsTheme.colors.surface,
-                            selectedContainerColor = accentColor,
-                            selectedLabelColor = accentContentColor
-                        ),
-                        modifier = Modifier.testTag("restore_mode_selective_chip")
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = defaultRestoreMode == RestoreMode.COMPLETE,
+                            onClick = { defaultRestoreMode = RestoreMode.COMPLETE },
+                            border = null,
+                            label = { Text("Complete", fontSize = 10.sp, fontWeight = FontWeight.Medium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = c.secondarySurface,
+                                selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                selectedLabelColor = accentColor
+                            ),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .testTag("restore_mode_complete_chip")
+                        )
+                        FilterChip(
+                            selected = defaultRestoreMode == RestoreMode.SELECTIVE,
+                            onClick = { defaultRestoreMode = RestoreMode.SELECTIVE },
+                            border = null,
+                            label = { Text("Selective", fontSize = 10.sp, fontWeight = FontWeight.Medium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = c.secondarySurface,
+                                selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                selectedLabelColor = accentColor
+                            ),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .testTag("restore_mode_selective_chip")
+                        )
+                    }
                 }
-                Text(
-                    text = if (defaultRestoreMode == RestoreMode.COMPLETE) {
-                        "Restores all categories while preserving existing media & projects."
-                    } else {
-                        "Pick specific categories during import preview."
-                    },
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
-        // Unified Automatic Backup, Scheduling, Retention, Cloud Storage & Uninstall Recovery Manager
+        // Minimalist Unified Backup, Storage, Cloud Backup & Restore Sections
         UnifiedBackupManagerPanel(
             viewModel = viewModel,
             accentColor = accentColor,
             accentContentColor = accentContentColor
         )
 
-        // 4. Quick Settings Backup History
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Default.History, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
-                Text(
-                    text = "Backup History (${history.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            TextButton(
-                onClick = {
-                    val fileName = viewModel.settingsBackupManager.generateDefaultBackupFileName()
-                    exportSafLauncher.launch(fileName)
-                },
-                enabled = !isBusy
+        // Compact Exported Settings File History (collapsible)
+        if (history.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = c.surface,
+                tonalElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("New Backup", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accentColor)
-            }
-        }
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .clickable { fileHistoryExpanded = !fileHistoryExpanded }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.History, contentDescription = null, tint = c.textMuted, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Exported Files (${history.size})",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (fileHistoryExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = c.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
 
-        if (history.isEmpty()) {
-            Text(
-                text = "Exported backups appear here for restore or sharing.",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 2.dp)
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                history.forEach { item ->
-                    BackupHistoryCard(
-                        item = item,
-                        accentColor = accentColor,
-                        isBusy = isBusy,
-                        onRestoreClick = { viewModel.inspectHistoryItemForRestore(item) },
-                        onShareClick = {
-                            val shareUri = viewModel.getShareBackupUri(item)
-                            if (shareUri != null) {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/zip"
-                                    putExtra(Intent.EXTRA_STREAM, shareUri)
-                                    putExtra(Intent.EXTRA_SUBJECT, item.fileName)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(sendIntent, "Share CTECS Settings Backup"))
-                            } else {
-                                viewModel.showToast("Unable to share backup file", ToastType.ERROR)
-                            }
-                        },
-                        onDeleteClick = { itemPendingDelete = item }
-                    )
+                    if (fileHistoryExpanded) {
+                        history.forEachIndexed { idx, item ->
+                            SmartFadeDivider()
+                            BackupHistoryRow(
+                                item = item,
+                                accentColor = accentColor,
+                                isBusy = isBusy,
+                                onRestoreClick = { viewModel.inspectHistoryItemForRestore(item) },
+                                onShareClick = {
+                                    val shareUri = viewModel.getShareBackupUri(item)
+                                    if (shareUri != null) {
+                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/zip"
+                                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                                            putExtra(Intent.EXTRA_SUBJECT, item.fileName)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(sendIntent, "Share CTECS Settings Backup"))
+                                    } else {
+                                        viewModel.showToast("Unable to share backup file", ToastType.ERROR)
+                                    }
+                                },
+                                onDeleteClick = { itemPendingDelete = item }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -420,10 +402,11 @@ fun BackupRestoreContent(
             shape = dialogColors.shape,
             containerColor = dialogColors.containerColor,
             tonalElevation = 0.dp,
-            title = { Text("Delete Backup File?", fontWeight = FontWeight.Bold, color = dialogColors.titleColor) },
+            title = { Text("Delete File?", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = dialogColors.titleColor) },
             text = {
                 Text(
-                    "Remove '${target.fileName}' from device backup history? Your current app settings and saved media will not be affected.",
+                    "Remove '${target.fileName}'? Current app settings and media remain untouched.",
+                    fontSize = 12.sp,
                     color = dialogColors.textSecondaryColor
                 )
             },
@@ -434,14 +417,14 @@ fun BackupRestoreContent(
                         itemPendingDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = Color.White),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(8.dp)
                 ) {
-                    Text("Delete", fontWeight = FontWeight.Bold)
+                    Text("Delete", fontSize = 12.sp)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { itemPendingDelete = null }) {
-                    Text("Cancel", color = dialogColors.textSecondaryColor)
+                    Text("Cancel", fontSize = 12.sp, color = dialogColors.textSecondaryColor)
                 }
             }
         )
@@ -449,7 +432,7 @@ fun BackupRestoreContent(
 }
 
 @Composable
-private fun BackupHistoryCard(
+private fun BackupHistoryRow(
     item: BackupHistoryItem,
     accentColor: Color,
     isBusy: Boolean,
@@ -457,64 +440,51 @@ private fun BackupHistoryCard(
     onShareClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = CtecsTheme.colors.secondarySurface,
-        modifier = Modifier.fillMaxWidth()
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = item.fileName,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
-                ValidationStatusBadge(status = item.validationStatus)
-            }
-            Spacer(modifier = Modifier.height(2.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${formatBackupDate(item.createdAtEpochMs)} • v${item.appVersionName} • ${formatBytes(item.sizeBytes)}",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = item.fileName,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onRestoreClick,
-                    enabled = !isBusy && (item.validationStatus == BackupValidationStatus.VALID || item.validationStatus == BackupValidationStatus.VALID_WITH_WARNINGS),
-                    modifier = Modifier.testTag("history_restore_${item.fileName}")
-                ) {
-                    Icon(Icons.Default.RestorePage, contentDescription = "Restore backup", modifier = Modifier.size(16.dp), tint = accentColor)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Restore", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = accentColor)
-                }
-                IconButton(
-                    onClick = onShareClick,
-                    enabled = !isBusy,
-                    modifier = Modifier.size(48.dp).testTag("history_share_${item.fileName}")
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = "Share backup", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                }
-                IconButton(
-                    onClick = onDeleteClick,
-                    enabled = !isBusy,
-                    modifier = Modifier.size(48.dp).testTag("history_delete_${item.fileName}")
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete backup", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                }
-            }
+            Text(
+                text = "${formatBackupDate(item.createdAtEpochMs)} • ${formatBytes(item.sizeBytes)}",
+                fontSize = 10.sp,
+                color = c.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(
+            onClick = onRestoreClick,
+            enabled = !isBusy && (item.validationStatus == BackupValidationStatus.VALID || item.validationStatus == BackupValidationStatus.VALID_WITH_WARNINGS),
+            modifier = Modifier.size(34.dp).testTag("history_restore_${item.fileName}")
+        ) {
+            Icon(Icons.Outlined.RestorePage, contentDescription = "Restore", tint = accentColor, modifier = Modifier.size(16.dp))
+        }
+        IconButton(
+            onClick = onShareClick,
+            enabled = !isBusy,
+            modifier = Modifier.size(34.dp).testTag("history_share_${item.fileName}")
+        ) {
+            Icon(Icons.Outlined.Share, contentDescription = "Share", tint = c.textMuted, modifier = Modifier.size(15.dp))
+        }
+        IconButton(
+            onClick = onDeleteClick,
+            enabled = !isBusy,
+            modifier = Modifier.size(34.dp).testTag("history_delete_${item.fileName}")
+        ) {
+            Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
         }
     }
 }
@@ -542,13 +512,15 @@ private fun BackupPreviewConfirmationDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
-                    imageVector = if (preview.isRestorable) Icons.Default.VerifiedUser else Icons.Default.ErrorOutline,
+                    imageVector = if (preview.isRestorable) Icons.Outlined.VerifiedUser else Icons.Outlined.ErrorOutline,
                     contentDescription = null,
-                    tint = if (preview.isRestorable) accentColor else MaterialTheme.colorScheme.error
+                    tint = if (preview.isRestorable) accentColor else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = if (preview.isRestorable) "Confirm Backup Restore" else "Invalid Backup File",
-                    fontWeight = FontWeight.Bold,
+                    text = if (preview.isRestorable) "Confirm Restore" else "Invalid File",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = dialogColors.titleColor
                 )
             }
@@ -557,61 +529,43 @@ private fun BackupPreviewConfirmationDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 380.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(preview.sourceLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = dialogColors.textColor, modifier = Modifier.weight(1f))
+                    Text(preview.sourceLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = dialogColors.textColor, modifier = Modifier.weight(1f))
                     ValidationStatusBadge(status = preview.validationStatus)
                 }
-                Text(preview.validationMessage, fontSize = 12.sp, color = dialogColors.textSecondaryColor)
-
                 preview.manifest?.let { m ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Created: ${formatBackupDate(m.createdAtEpochMs)}", fontSize = 11.sp, color = dialogColors.textColor)
-                            Text("Source App: v${m.appVersionName} • Device: ${m.deviceManufacturer} ${m.deviceModel}", fontSize = 11.sp, color = dialogColors.textSecondaryColor)
-                            Text("Contents: ${m.totalSettingsCount} settings • ${m.calibrationProfileCount} calibration profiles • ${m.controlPointCount} control points • ${m.supportingFiles.size} asset(s)", fontSize = 11.sp, color = accentColor, fontWeight = FontWeight.Medium)
-                        }
-                    }
+                    Text(
+                        text = "${formatBackupDate(m.createdAtEpochMs)} • v${m.appVersionName} • ${m.totalSettingsCount} settings",
+                        fontSize = 11.sp,
+                        color = dialogColors.textSecondaryColor
+                    )
                 }
 
                 if (preview.warnings.isNotEmpty() || preview.adaptedSettingsPreview.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Compatibility Notes", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
-                            (preview.warnings + preview.adaptedSettingsPreview).forEach { note ->
-                                Text("• $note", fontSize = 11.sp, color = dialogColors.textColor)
-                            }
-                        }
+                    (preview.warnings + preview.adaptedSettingsPreview).forEach { note ->
+                        Text("• $note", fontSize = 10.sp, color = Color(0xFFD97706))
                     }
                 }
 
                 if (preview.isRestorable) {
                     SmartFadeDivider()
-                    Text("Restore Mode", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = dialogColors.titleColor)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = restoreMode == RestoreMode.COMPLETE,
                             onClick = { restoreMode = RestoreMode.COMPLETE },
                             border = null,
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = CtecsTheme.colors.surface,
-                                selectedContainerColor = accentColor,
-                                selectedLabelColor = accentContentColor
+                                containerColor = CtecsTheme.colors.secondarySurface,
+                                selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                selectedLabelColor = accentColor
                             ),
                             label = { Text("Complete", fontSize = 11.sp) }
                         )
@@ -620,57 +574,37 @@ private fun BackupPreviewConfirmationDialog(
                             onClick = { restoreMode = RestoreMode.SELECTIVE },
                             border = null,
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = CtecsTheme.colors.surface,
-                                selectedContainerColor = accentColor,
-                                selectedLabelColor = accentContentColor
+                                containerColor = CtecsTheme.colors.secondarySurface,
+                                selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                selectedLabelColor = accentColor
                             ),
                             label = { Text("Selective", fontSize = 11.sp) }
                         )
                     }
 
                     if (restoreMode == RestoreMode.SELECTIVE) {
-                        Text("Select Categories to Restore", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = dialogColors.titleColor)
                         BackupCategory.entries.forEach { cat ->
-                            val hasCategory = cat in preview.availableCategories
-                            if (hasCategory) {
+                            if (cat in preview.availableCategories) {
                                 val checked = cat in selectedCategories
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            selectedCategories = if (checked) {
-                                                selectedCategories - cat
-                                            } else {
-                                                selectedCategories + cat
-                                            }
-                                        }
-                                        .padding(vertical = 2.dp),
+                                            selectedCategories = if (checked) selectedCategories - cat else selectedCategories + cat
+                                        },
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(
                                         checked = checked,
                                         onCheckedChange = { isChecked ->
-                                            selectedCategories = if (isChecked) {
-                                                selectedCategories + cat
-                                            } else {
-                                                selectedCategories - cat
-                                            }
+                                            selectedCategories = if (isChecked) selectedCategories + cat else selectedCategories - cat
                                         }
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(cat.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = dialogColors.textColor)
-                                        Text(cat.description, fontSize = 10.sp, color = dialogColors.textSecondaryColor)
-                                    }
+                                    Text(cat.displayName, fontSize = 12.sp, color = dialogColors.textColor)
                                 }
                             }
                         }
                     }
-
-                    Text(
-                        text = "Safety guarantee: Existing photos, videos, Room projects, KMZ files, and permanent control points will never be deleted.",
-                        fontSize = 11.sp,
-                        color = dialogColors.textSecondaryColor
-                    )
                 }
             }
         },
@@ -680,16 +614,16 @@ private fun BackupPreviewConfirmationDialog(
                     onClick = { onConfirmRestore(restoreMode, selectedCategories) },
                     enabled = restoreMode == RestoreMode.COMPLETE || selectedCategories.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = accentContentColor),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.testTag("confirm_backup_restore_button")
                 ) {
-                    Text("Restore Now", fontWeight = FontWeight.Bold)
+                    Text("Restore", fontSize = 12.sp)
                 }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(if (preview.isRestorable) "Cancel" else "Close", color = dialogColors.textSecondaryColor)
+                Text(if (preview.isRestorable) "Cancel" else "Close", fontSize = 12.sp, color = dialogColors.textSecondaryColor)
             }
         }
     )
@@ -710,13 +644,15 @@ private fun BackupRestoreSummaryDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
-                    imageVector = if (report.success) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+                    imageVector = if (report.success) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
                     contentDescription = null,
-                    tint = if (report.success) Color(0xFF10B981) else MaterialTheme.colorScheme.error
+                    tint = if (report.success) Color(0xFF10B981) else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = if (report.success) "Restore Complete" else "Restore Failed",
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = dialogColors.titleColor
                 )
             }
@@ -725,36 +661,24 @@ private fun BackupRestoreSummaryDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = 320.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (report.success) {
-                    Text("Settings Restored: ${report.restoredSettingsCount}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = dialogColors.textColor)
-                    Text("Categories: ${report.restoredCategories.joinToString { it.displayName }}", fontSize = 11.sp, color = dialogColors.textSecondaryColor)
+                    Text("Restored: ${report.restoredSettingsCount} settings", fontSize = 12.sp, color = dialogColors.textColor)
                     if (report.restoredCalibrationProfilesCount > 0 || report.restoredControlPointsCount > 0) {
                         Text(
-                            "Calibration Merged: ${report.restoredCalibrationProfilesCount} profile(s), ${report.restoredControlPointsCount} control point(s)",
+                            "Calibration: ${report.restoredCalibrationProfilesCount} profile(s), ${report.restoredControlPointsCount} point(s)",
                             fontSize = 11.sp,
                             color = accentColor
                         )
                     }
-                    if (report.restoredSupportingFilesCount > 0) {
-                        Text("Supporting Assets Restored: ${report.restoredSupportingFilesCount}", fontSize = 11.sp, color = dialogColors.textSecondaryColor)
-                    }
                     if (report.adaptedSettings.isNotEmpty()) {
-                        Text("Adapted for This Device:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
-                        report.adaptedSettings.forEach { Text("• $it", fontSize = 11.sp, color = dialogColors.textSecondaryColor) }
-                    }
-                    if (report.skippedSettings.isNotEmpty()) {
-                        Text("Skipped:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = dialogColors.textSecondaryColor)
-                        report.skippedSettings.forEach { Text("• $it", fontSize = 11.sp, color = dialogColors.textSecondaryColor) }
+                        report.adaptedSettings.forEach { Text("• $it", fontSize = 10.sp, color = dialogColors.textSecondaryColor) }
                     }
                 } else {
-                    Text(report.errorMessage ?: "Unexpected restore error.", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                    if (report.rolledBack) {
-                        Text("Automatic rollback succeeded: all previous settings remain unchanged.", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = dialogColors.textColor)
-                    }
+                    Text(report.errorMessage ?: "Restore error.", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -762,9 +686,9 @@ private fun BackupRestoreSummaryDialog(
             Button(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(8.dp)
             ) {
-                Text("OK", fontWeight = FontWeight.Bold)
+                Text("OK", fontSize = 12.sp)
             }
         }
     )
@@ -773,9 +697,9 @@ private fun BackupRestoreSummaryDialog(
 @Composable
 private fun ValidationStatusBadge(status: BackupValidationStatus) {
     val (bg, fg) = when (status) {
-        BackupValidationStatus.VALID -> Color(0xFF10B981).copy(alpha = 0.16f) to Color(0xFF059669)
-        BackupValidationStatus.VALID_WITH_WARNINGS -> Color(0xFFF59E0B).copy(alpha = 0.16f) to Color(0xFFD97706)
-        else -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f) to MaterialTheme.colorScheme.error
+        BackupValidationStatus.VALID -> Color(0xFF10B981).copy(alpha = 0.14f) to Color(0xFF059669)
+        BackupValidationStatus.VALID_WITH_WARNINGS -> Color(0xFFF59E0B).copy(alpha = 0.14f) to Color(0xFFD97706)
+        else -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f) to MaterialTheme.colorScheme.error
     }
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -784,7 +708,7 @@ private fun ValidationStatusBadge(status: BackupValidationStatus) {
         Text(
             text = status.label,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             color = fg,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
@@ -792,8 +716,8 @@ private fun ValidationStatusBadge(status: BackupValidationStatus) {
 }
 
 private fun formatBackupDate(epochMs: Long): String {
-    if (epochMs <= 0L) return "Unknown date"
-    return SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(epochMs))
+    if (epochMs <= 0L) return "Unknown"
+    return SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(epochMs))
 }
 
 private fun formatBytes(bytes: Long): String {

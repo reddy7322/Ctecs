@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,22 +23,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,7 +52,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -63,7 +66,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -89,8 +94,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Unified Automatic Backup, Cloud Storage & Uninstall Recovery Manager panel inside CTECS Settings.
- * Covers all required Backup & Restore capabilities while preserving CTECS Settings design language.
+ * Minimalist, compact Unified Backup & Restore Settings interface.
+ * Organized into four clean sections: Backup, Storage, Cloud Backup, and Restore.
+ * All scheduling, local 3-backup retention, individual user-owned cloud OAuth, encryption,
+ * and restore logic remain unchanged.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -111,12 +118,15 @@ fun UnifiedBackupManagerPanel(
     val lastSuccessSizeBytes by viewModel.unifiedLastBackupSizeBytes.collectAsStateWithLifecycle()
     val nextScheduledEpochMs by viewModel.unifiedNextScheduledEpochMs.collectAsStateWithLifecycle()
     val lastStatusMessage by viewModel.unifiedLastStatusMessage.collectAsStateWithLifecycle()
+    val lastBackupResult by viewModel.lastUnifiedBackupResult.collectAsStateWithLifecycle()
     val lastRestoreReport by viewModel.lastUnifiedRestoreReport.collectAsStateWithLifecycle()
     val pendingOAuthUrl by viewModel.pendingOAuthLaunchUrl.collectAsStateWithLifecycle()
 
+    var scheduleExpanded by remember { mutableStateOf(false) }
+    var conditionsExpanded by remember { mutableStateOf(false) }
+    var historyExpanded by remember { mutableStateOf(false) }
     var historyFilter by remember { mutableStateOf("ALL") } // ALL, LOCAL, CLOUD
-    var showLogsExpanded by remember { mutableStateOf(false) }
-    var showScheduleConstraintsExpanded by remember { mutableStateOf(false) }
+    var logsExpanded by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
     var showEncryptionBackupDialog by remember { mutableStateOf(false) }
     var snapshotPendingRestore by remember { mutableStateOf<BackupSnapshotSummary?>(null) }
@@ -126,7 +136,7 @@ fun UnifiedBackupManagerPanel(
         viewModel.refreshUnifiedBackupState(includeCloud = true)
     }
 
-    // Launch official browser/Custom Tab OAuth 2.0 PKCE flow when user taps Connect on Google Drive/OneDrive/Dropbox
+    // Launch official browser/Custom Tab OAuth 2.0 PKCE flow for individual user-owned cloud accounts
     LaunchedEffect(pendingOAuthUrl) {
         val url = pendingOAuthUrl ?: return@LaunchedEffect
         viewModel.consumePendingOAuthLaunchUrl()
@@ -156,203 +166,376 @@ fun UnifiedBackupManagerPanel(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Unified Backup & Recovery Overview Card
+        // ============================================================
+        // 1. BACKUP
+        // ============================================================
+        MinimalSectionHeader("Backup")
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = c.surface,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("unified_backup_overview_card")
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                // Auto Backup [Toggle]
+                MinimalSwitchRow(
+                    icon = Icons.Outlined.Autorenew,
+                    title = "Auto Backup",
+                    subtitle = if (config.autoBackupEnabled && nextScheduledEpochMs > 0L) {
+                        "Next: ${formatCompactTimestamp(nextScheduledEpochMs)}"
+                    } else null,
+                    checked = config.autoBackupEnabled,
+                    accentColor = accentColor,
+                    accentContentColor = accentContentColor,
+                    switchTestTag = "unified_auto_backup_switch",
+                    onCheckedChange = { enabled ->
+                        viewModel.updateUnifiedBackupConfig { it.copy(autoBackupEnabled = enabled) }
+                    }
+                )
+
+                SmartFadeDivider()
+
+                // Schedule (expandable inline)
+                val scheduleSummary = remember(config) {
+                    val freqText = if (config.frequency == BackupScheduleFrequency.CUSTOM) {
+                        "Every ${config.customIntervalHours}h"
+                    } else {
+                        config.frequency.label
+                    }
+                    "$freqText • ${config.formattedPreferredTime()} • ${config.destination.label.substringBefore(' ')}"
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable { scheduleExpanded = !scheduleExpanded }
+                        .padding(vertical = 6.dp)
+                        .testTag("unified_schedule_card"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Automatic Backup & Uninstall Recovery",
+                            text = "Schedule",
                             color = c.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Preserves projects, KMZ/KML, chainages, Gallery & settings",
+                            text = scheduleSummary,
                             color = c.textMuted,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Switch(
-                        checked = config.autoBackupEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.updateUnifiedBackupConfig { it.copy(autoBackupEnabled = enabled) }
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = accentContentColor, checkedTrackColor = accentColor),
-                        modifier = Modifier.testTag("unified_auto_backup_switch")
+                    Icon(
+                        imageVector = if (scheduleExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
                     )
+                }
+
+                if (scheduleExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Frequency chips
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            BackupScheduleFrequency.entries.forEach { freq ->
+                                val selected = config.frequency == freq
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.updateUnifiedBackupConfig { it.copy(frequency = freq) } },
+                                    border = null,
+                                    label = { Text(compactFrequencyLabel(freq), fontSize = 10.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = c.secondarySurface,
+                                        selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                        selectedLabelColor = accentColor
+                                    ),
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .testTag("schedule_freq_${freq.key}")
+                                )
+                            }
+                        }
+
+                        if (config.frequency == BackupScheduleFrequency.WEEKLY) {
+                            val days = listOf(
+                                Calendar.SUNDAY to "Sun",
+                                Calendar.MONDAY to "Mon",
+                                Calendar.TUESDAY to "Tue",
+                                Calendar.WEDNESDAY to "Wed",
+                                Calendar.THURSDAY to "Thu",
+                                Calendar.FRIDAY to "Fri",
+                                Calendar.SATURDAY to "Sat"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                days.forEach { (calDay, label) ->
+                                    val active = calDay in config.weeklyDays
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = {
+                                            viewModel.updateUnifiedBackupConfig { current ->
+                                                val next = if (active && current.weeklyDays.size > 1) {
+                                                    current.weeklyDays - calDay
+                                                } else {
+                                                    current.weeklyDays + calDay
+                                                }
+                                                current.copy(weeklyDays = next)
+                                            }
+                                        },
+                                        border = null,
+                                        label = { Text(label, fontSize = 10.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = c.secondarySurface,
+                                            selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                            selectedLabelColor = accentColor
+                                        ),
+                                        modifier = Modifier.height(26.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (config.frequency == BackupScheduleFrequency.CUSTOM) {
+                            CompactStepperRow(
+                                label = "Interval",
+                                valueText = "${config.customIntervalHours}h",
+                                accentColor = accentColor,
+                                onDecrement = {
+                                    viewModel.updateUnifiedBackupConfig {
+                                        it.copy(customIntervalHours = (it.customIntervalHours - 6L).coerceAtLeast(6L))
+                                    }
+                                },
+                                onIncrement = {
+                                    viewModel.updateUnifiedBackupConfig {
+                                        it.copy(customIntervalHours = (it.customIntervalHours + 6L).coerceAtMost(720L))
+                                    }
+                                }
+                            )
+                        }
+
+                        // Preferred time
+                        CompactStepperRow(
+                            label = "Time",
+                            valueText = config.formattedPreferredTime(),
+                            accentColor = accentColor,
+                            onDecrement = {
+                                viewModel.updateUnifiedBackupConfig { it.copy(preferredHour = (it.preferredHour + 23) % 24) }
+                            },
+                            onIncrement = {
+                                viewModel.updateUnifiedBackupConfig { it.copy(preferredHour = (it.preferredHour + 1) % 24) }
+                            }
+                        )
+
+                        // Destination (Local / Cloud / Both)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Destination", color = c.textSecondary, fontSize = 11.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                BackupDestination.entries.forEach { dest ->
+                                    val selected = config.destination == dest
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.updateUnifiedBackupConfig { it.copy(destination = dest) } },
+                                        border = null,
+                                        label = {
+                                            Text(
+                                                text = if (dest == BackupDestination.BOTH) "Both" else dest.label,
+                                                fontSize = 10.sp
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = c.secondarySurface,
+                                            selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                            selectedLabelColor = accentColor
+                                        ),
+                                        modifier = Modifier
+                                            .height(26.dp)
+                                            .testTag("backup_dest_${dest.key}")
+                                    )
+                                }
+                            }
+                        }
+
+                        // Collapsible network & charging conditions
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { conditionsExpanded = !conditionsExpanded }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Conditions & Alerts", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                imageVector = if (conditionsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+
+                        if (conditionsExpanded) {
+                            CompactConditionToggle("Wi-Fi only", config.wifiOnly, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(wifiOnly = v, allowMobileData = if (v) false else it.allowMobileData) }
+                            }
+                            CompactConditionToggle("Mobile data", config.allowMobileData, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(allowMobileData = v, wifiOnly = if (v) false else it.wifiOnly) }
+                            }
+                            CompactConditionToggle("Charging only", config.requireCharging, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(requireCharging = v) }
+                            }
+                            CompactConditionToggle("Device idle", config.requireDeviceIdle, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(requireDeviceIdle = v) }
+                            }
+                            CompactConditionToggle("Auto retry", config.autoRetryOnFailure, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(autoRetryOnFailure = v) }
+                            }
+                            CompactConditionToggle("Success alerts", config.notifyOnSuccess, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(notifyOnSuccess = v) }
+                            }
+                            CompactConditionToggle("Failure alerts", config.notifyOnFailure, accentColor, accentContentColor) { v ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(notifyOnFailure = v) }
+                            }
+                        }
+                    }
                 }
 
                 SmartFadeDivider()
 
-                // Key status metrics: Last Successful, Next Scheduled, Backup Size, Status
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StatusMetricRow("Last Successful Backup", formatUnifiedTimestamp(lastSuccessEpochMs))
-                    StatusMetricRow(
-                        "Next Scheduled Backup",
-                        if (config.autoBackupEnabled && nextScheduledEpochMs > 0L) {
-                            formatUnifiedTimestamp(nextScheduledEpochMs)
-                        } else {
-                            "Disabled"
-                        }
-                    )
-                    StatusMetricRow(
-                        "Backup Size",
-                        if (lastSuccessSizeBytes > 0L) formatUnifiedBytes(lastSuccessSizeBytes) else "No snapshot yet"
-                    )
-                    StatusMetricRow("Status", lastStatusMessage, highlightColor = accentColor)
-                }
-
-                if (progress.isRunning) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "${progress.phase}: ${progress.detail}",
-                            color = accentColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                // Backup Now row
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clickable(enabled = !progress.isRunning) {
+                                if (config.encryptionEnabled) {
+                                    showEncryptionBackupDialog = true
+                                } else {
+                                    viewModel.runUnifiedBackupNow()
+                                }
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudUpload,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Backup Now",
+                                color = c.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (progress.isRunning) {
+                                Text(
+                                    text = progress.phase.ifBlank { "Backing up..." },
+                                    color = accentColor,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                if (config.encryptionEnabled) {
+                                    showEncryptionBackupDialog = true
+                                } else {
+                                    viewModel.runUnifiedBackupNow()
+                                }
+                            },
+                            enabled = !progress.isRunning,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("unified_backup_now_button")
+                        ) {
+                            Text(
+                                text = if (progress.isRunning) "Running" else "Run",
+                                color = accentColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (progress.isRunning) {
                         LinearProgressIndicator(
                             progress = { progress.progressFraction.coerceIn(0.05f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .height(3.dp),
                             color = accentColor,
                             trackColor = c.secondarySurface
-                        )
-                    }
-                }
-
-                // Primary Actions: Backup Now & Restore Backup
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            if (config.encryptionEnabled) {
-                                showEncryptionBackupDialog = true
-                            } else {
-                                viewModel.runUnifiedBackupNow()
-                            }
-                        },
-                        enabled = !progress.isRunning,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accentColor,
-                            contentColor = accentContentColor
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .testTag("unified_backup_now_button")
-                    ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Backup Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val latest = snapshots.firstOrNull()
-                            if (latest != null) {
-                                snapshotPendingRestore = latest
-                            } else {
-                                viewModel.refreshUnifiedBackupState(includeCloud = true)
-                            }
-                        },
-                        enabled = !progress.isRunning,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .testTag("unified_restore_backup_button")
-                    ) {
-                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(17.dp), tint = accentColor)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Restore Backup", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
-                    }
-                }
-
-                // Transparent Android uninstall behavior notice
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = c.secondarySurface
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Shield, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "Uninstalling removes app-private data on Android. CTECS stores backups in shared storage (${config.localFolderDisplayPath}) or your connected cloud so everything can be restored automatically on reinstall.",
-                            color = c.textSecondary,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
                         )
                     }
                 }
             }
         }
 
-        // 2. Destination & Local Storage Location Card
+        // ============================================================
+        // 2. STORAGE
+        // ============================================================
+        MinimalSectionHeader("Storage")
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = c.surface,
             tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("unified_retention_card")
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Storage, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                    Text("Backup Destination & Storage", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                // Local Storage
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    BackupDestination.entries.forEach { dest ->
-                        val selected = config.destination == dest
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.updateUnifiedBackupConfig { it.copy(destination = dest) } },
-                            label = { Text(dest.label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = accentColor.copy(alpha = 0.16f),
-                                selectedLabelColor = accentColor
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("backup_dest_${dest.key}")
-                        )
-                    }
-                }
-
-                SmartFadeDivider()
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable { safFolderLauncher.launch(null) }
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Folder,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Local Storage Location", color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Local Storage", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Text(
                             text = config.localFolderDisplayPath,
                             color = c.textMuted,
@@ -363,301 +546,322 @@ fun UnifiedBackupManagerPanel(
                     }
                     TextButton(
                         onClick = { safFolderLauncher.launch(null) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("change_local_backup_folder_button")
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Choose Folder", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        // 3. Automatic Backup Schedule & Constraints Card
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = c.surface,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("unified_schedule_card")
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Schedule, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                    Text("Backup Schedule", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    BackupScheduleFrequency.entries.forEach { freq ->
-                        val selected = config.frequency == freq
-                        FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.updateUnifiedBackupConfig { it.copy(frequency = freq) } },
-                            label = { Text(freq.label, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = accentColor.copy(alpha = 0.16f),
-                                selectedLabelColor = accentColor
-                            ),
-                            modifier = Modifier.testTag("schedule_freq_${freq.key}")
-                        )
+                        Text("Change", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
-                // Weekly day selector
-                if (config.frequency == BackupScheduleFrequency.WEEKLY) {
-                    val days = listOf(
-                        Calendar.SUNDAY to "Sun",
-                        Calendar.MONDAY to "Mon",
-                        Calendar.TUESDAY to "Tue",
-                        Calendar.WEDNESDAY to "Wed",
-                        Calendar.THURSDAY to "Thu",
-                        Calendar.FRIDAY to "Fri",
-                        Calendar.SATURDAY to "Sat"
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        days.forEach { (calDay, label) ->
-                            val active = calDay in config.weeklyDays
-                            FilterChip(
-                                selected = active,
-                                onClick = {
-                                    viewModel.updateUnifiedBackupConfig { current ->
-                                        val next = if (active && current.weeklyDays.size > 1) {
-                                            current.weeklyDays - calDay
-                                        } else {
-                                            current.weeklyDays + calDay
-                                        }
-                                        current.copy(weeklyDays = next)
-                                    }
-                                },
-                                label = { Text(label, fontSize = 10.sp) }
-                            )
-                        }
-                    }
-                }
+                SmartFadeDivider()
 
-                // Custom interval hours stepper
-                if (config.frequency == BackupScheduleFrequency.CUSTOM) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Custom Interval", color = c.textPrimary, fontSize = 12.sp)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.updateUnifiedBackupConfig {
-                                        it.copy(customIntervalHours = (it.customIntervalHours - 6L).coerceAtLeast(6L))
-                                    }
-                                }
-                            ) { Text("-6h", fontSize = 11.sp) }
-                            Text("${config.customIntervalHours}h", color = accentColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.updateUnifiedBackupConfig {
-                                        it.copy(customIntervalHours = (it.customIntervalHours + 6L).coerceAtMost(720L))
-                                    }
-                                }
-                            ) { Text("+6h", fontSize = 11.sp) }
-                        }
-                    }
-                }
-
-                // Preferred Backup Time quick selector
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Preferred Backup Time", color = c.textPrimary, fontSize = 12.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.updateUnifiedBackupConfig {
-                                    it.copy(preferredHour = (it.preferredHour + 23) % 24)
-                                }
-                            }
-                        ) { Text("-", fontSize = 12.sp) }
-                        Text(config.formattedPreferredTime(), color = accentColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.updateUnifiedBackupConfig {
-                                    it.copy(preferredHour = (it.preferredHour + 1) % 24)
-                                }
-                            }
-                        ) { Text("+", fontSize = 12.sp) }
-                    }
-                }
-
-                TextButton(
-                    onClick = { showScheduleConstraintsExpanded = !showScheduleConstraintsExpanded }
-                ) {
-                    Text(
-                        text = if (showScheduleConstraintsExpanded) "Hide Backup Conditions & Alerts" else "Configure Backup Conditions & Alerts",
-                        color = accentColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                if (showScheduleConstraintsExpanded) {
-                    SmartFadeDivider()
-                    ToggleRow("Backup only when charging", config.requireCharging, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(requireCharging = v) }
-                    }
-                    ToggleRow("Wi-Fi only (cloud uploads)", config.wifiOnly, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(wifiOnly = v, allowMobileData = if (v) false else it.allowMobileData) }
-                    }
-                    ToggleRow("Allow mobile data", config.allowMobileData, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(allowMobileData = v, wifiOnly = if (v) false else it.wifiOnly) }
-                    }
-                    ToggleRow("Backup when device is idle", config.requireDeviceIdle, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(requireDeviceIdle = v) }
-                    }
-                    ToggleRow("Automatic retry after failure", config.autoRetryOnFailure, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(autoRetryOnFailure = v) }
-                    }
-                    ToggleRow("Notify on backup success", config.notifyOnSuccess, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(notifyOnSuccess = v) }
-                    }
-                    ToggleRow("Notify on backup failure", config.notifyOnFailure, accentColor) { v ->
-                        viewModel.updateUnifiedBackupConfig { it.copy(notifyOnFailure = v) }
-                    }
-                }
-            }
-        }
-
-        // 4. Retention Policy & Optional Encryption Card
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = c.surface,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("unified_retention_card")
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("Automatic Retention & Security", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-
-                ToggleRow(
-                    label = "Local Auto-Cleanup (Keep latest ${config.localRetentionCount} backups)",
+                // Keep Last 3 Backups (Local retention)
+                MinimalSwitchRow(
+                    icon = Icons.Outlined.Storage,
+                    title = "Keep Last ${config.localRetentionCount} Backups",
+                    subtitle = "Local auto-cleanup",
                     checked = config.localAutoCleanupEnabled,
                     accentColor = accentColor,
-                    testTag = "local_retention_toggle"
-                ) { enabled ->
-                    viewModel.updateUnifiedBackupConfig { it.copy(localAutoCleanupEnabled = enabled) }
-                }
-                Text(
-                    text = "After verifying a new local backup, CTECS keeps the latest ${config.localRetentionCount} snapshots and removes older ones. Original Gallery photos, KMZ files, projects, and cloud backups are never touched.",
-                    color = c.textMuted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp
+                    accentContentColor = accentContentColor,
+                    switchTestTag = "local_retention_toggle",
+                    onCheckedChange = { enabled ->
+                        viewModel.updateUnifiedBackupConfig { it.copy(localAutoCleanupEnabled = enabled) }
+                    }
                 )
 
                 SmartFadeDivider()
 
-                ToggleRow(
-                    label = "Independent Cloud Retention (Keep latest ${config.cloudRetentionCount})",
-                    checked = config.cloudAutoCleanupEnabled,
-                    accentColor = accentColor,
-                    testTag = "cloud_retention_toggle"
-                ) { enabled ->
-                    viewModel.updateUnifiedBackupConfig { it.copy(cloudAutoCleanupEnabled = enabled) }
-                }
+                // Cloud Retention
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Cloud Snapshots to Keep", color = c.textSecondary, fontSize = 11.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            viewModel.updateUnifiedBackupConfig {
-                                it.copy(cloudRetentionCount = (it.cloudRetentionCount - 1).coerceAtLeast(1))
-                            }
-                        }) { Text("-", fontSize = 11.sp) }
-                        Text("${config.cloudRetentionCount}", color = accentColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        OutlinedButton(onClick = {
-                            viewModel.updateUnifiedBackupConfig {
-                                it.copy(cloudRetentionCount = (it.cloudRetentionCount + 1).coerceAtMost(20))
-                            }
-                        }) { Text("+", fontSize = 11.sp) }
+                    Icon(
+                        imageVector = Icons.Outlined.CloudQueue,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Cloud Retention", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Keep latest ${config.cloudRetentionCount}", color = c.textMuted, fontSize = 11.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(
+                            onClick = {
+                                viewModel.updateUnifiedBackupConfig {
+                                    it.copy(cloudRetentionCount = (it.cloudRetentionCount - 1).coerceAtLeast(1))
+                                }
+                            },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(28.dp)
+                        ) { Text("-", color = c.textSecondary, fontSize = 13.sp) }
+                        Text("${config.cloudRetentionCount}", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        TextButton(
+                            onClick = {
+                                viewModel.updateUnifiedBackupConfig {
+                                    it.copy(cloudRetentionCount = (it.cloudRetentionCount + 1).coerceAtMost(20))
+                                }
+                            },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(28.dp)
+                        ) { Text("+", color = c.textSecondary, fontSize = 13.sp) }
+                        Switch(
+                            checked = config.cloudAutoCleanupEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.updateUnifiedBackupConfig { it.copy(cloudAutoCleanupEnabled = enabled) }
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = accentContentColor, checkedTrackColor = accentColor),
+                            modifier = Modifier
+                                .scale(0.82f)
+                                .testTag("cloud_retention_toggle")
+                        )
                     }
                 }
 
                 SmartFadeDivider()
 
-                ToggleRow(
-                    label = "Optional AES-256 Backup Encryption",
+                // Encryption
+                MinimalSwitchRow(
+                    icon = Icons.Outlined.Lock,
+                    title = "Encrypt Backups",
+                    subtitle = "AES-256",
                     checked = config.encryptionEnabled,
                     accentColor = accentColor,
-                    testTag = "backup_encryption_toggle"
-                ) { enabled ->
-                    viewModel.updateUnifiedBackupConfig { it.copy(encryptionEnabled = enabled) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    accentContentColor = accentContentColor,
+                    switchTestTag = "backup_encryption_toggle",
+                    onCheckedChange = { enabled ->
+                        viewModel.updateUnifiedBackupConfig { it.copy(encryptionEnabled = enabled) }
+                    }
+                )
+
+                SmartFadeDivider()
+
+                // Backup History (collapsible compact list)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable { historyExpanded = !historyExpanded }
+                        .padding(vertical = 4.dp)
+                        .testTag("unified_backup_history_card"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Icon(
-                        imageVector = if (config.encryptionEnabled) Icons.Default.Lock else Icons.Default.LockOpen,
+                        imageVector = Icons.Outlined.History,
                         contentDescription = null,
-                        tint = if (config.encryptionEnabled) c.warning else c.textMuted,
-                        modifier = Modifier.size(14.dp)
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
                     )
-                    Text(
-                        text = if (config.encryptionEnabled) {
-                            "Password is requested on each encrypted backup/restore and never stored in plaintext."
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Backup History", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (snapshots.isEmpty()) "No backups" else "${snapshots.size} saved",
+                            color = c.textMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Icon(
+                        imageVector = if (historyExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                if (historyExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("ALL" to "All", "LOCAL" to "Local", "CLOUD" to "Cloud").forEach { (key, label) ->
+                                FilterChip(
+                                    selected = historyFilter == key,
+                                    onClick = { historyFilter = key },
+                                    border = null,
+                                    label = { Text(label, fontSize = 10.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = c.secondarySurface,
+                                        selectedContainerColor = accentColor.copy(alpha = 0.16f),
+                                        selectedLabelColor = accentColor
+                                    ),
+                                    modifier = Modifier.height(26.dp)
+                                )
+                            }
+                        }
+
+                        val filtered = snapshots.filter {
+                            when (historyFilter) {
+                                "LOCAL" -> it.source == BackupSnapshotSource.LOCAL
+                                "CLOUD" -> it.source == BackupSnapshotSource.CLOUD
+                                else -> true
+                            }
+                        }
+
+                        if (filtered.isEmpty()) {
+                            Text("No backups yet", color = c.textMuted, fontSize = 11.sp, modifier = Modifier.padding(vertical = 4.dp))
                         } else {
-                            "Enable to protect backups with a user-controlled AES-256-GCM password."
-                        },
-                        color = c.textMuted,
-                        fontSize = 10.sp
-                    )
+                            filtered.forEachIndexed { idx, snap ->
+                                if (idx > 0) SmartFadeDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (snap.encrypted) Icons.Outlined.Lock else Icons.Outlined.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = if (snap.integrityValid) c.success else MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = formatCompactTimestamp(snap.completedAtEpochMs),
+                                            color = c.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val origin = if (snap.source == BackupSnapshotSource.CLOUD) {
+                                            val pName = snap.providerType?.displayName ?: "Cloud"
+                                            snap.ownerAccountLabel?.let { "$pName • $it" } ?: pName
+                                        } else {
+                                            "Local"
+                                        }
+                                        Text(
+                                            text = "${snap.projectCount} proj • ${formatUnifiedBytes(snap.totalBytes)} • $origin",
+                                            color = c.textMuted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { snapshotPendingRestore = snap },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Restore", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    IconButton(
+                                        onClick = { snapshotPendingDelete = snap },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = c.textMuted, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (logs.isNotEmpty()) {
+                            SmartFadeDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { logsExpanded = !logsExpanded }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Logs (${logs.size})", color = c.textMuted, fontSize = 11.sp)
+                                Icon(
+                                    imageVector = if (logsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = c.textMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            if (logsExpanded) {
+                                logs.take(8).forEach { log ->
+                                    Text(
+                                        text = "${if (log.success) "✓" else "✕"} ${log.summary}",
+                                        color = if (log.success) c.textSecondary else MaterialTheme.colorScheme.error,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // 5. Cloud Backup Providers Card (Google Drive, Microsoft OneDrive, Dropbox, WebDAV)
+        // ============================================================
+        // 3. CLOUD BACKUP
+        // ============================================================
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Cloud Backup",
+                color = c.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp
+            )
+            IconButton(
+                onClick = { viewModel.refreshUnifiedBackupState(includeCloud = true) },
+                modifier = Modifier.size(26.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "Refresh",
+                    tint = c.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = c.surface,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("cloud_providers_card")
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Cloud, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                        Column {
-                            Text("Cloud Backup Providers", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text("Syncs verified archives into CTECS Backups/", color = c.textMuted, fontSize = 10.sp)
-                        }
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                val cloudErr = lastBackupResult?.errorMessage
+                if (!cloudErr.isNullOrBlank() && lastBackupResult?.cloudUploaded == false) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                            .testTag("cloud_backup_error_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = cloudErr,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    IconButton(onClick = { viewModel.refreshUnifiedBackupState(includeCloud = true) }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh cloud status", tint = accentColor, modifier = Modifier.size(18.dp))
-                    }
+                    SmartFadeDivider()
                 }
 
                 val displayStatuses = cloudStatuses.ifEmpty {
@@ -672,95 +876,112 @@ fun UnifiedBackupManagerPanel(
                 displayStatuses.forEachIndexed { idx, st ->
                     if (idx > 0) SmartFadeDivider()
                     val isSelectedProvider = config.selectedCloudProvider == st.providerType
+                    val providerLabel = when (st.providerType) {
+                        CloudProviderType.GOOGLE_DRIVE -> "Google Drive"
+                        CloudProviderType.ONEDRIVE -> "OneDrive"
+                        CloudProviderType.DROPBOX -> "Dropbox"
+                        CloudProviderType.WEBDAV -> "Other Providers"
+                        CloudProviderType.CUSTOM -> "Other Providers"
+                    }
+                    val secondaryText = when {
+                        st.authExpired -> "Expired"
+                        st.isConnected -> {
+                            val acct = st.accountInfo?.accountEmail?.ifBlank { st.accountInfo.displayName } ?: "Connected"
+                            val quotaPart = st.quota?.takeIf { it.totalBytes > 0L }?.let {
+                                " • ${formatUnifiedBytes(it.availableBytes)} free"
+                            }.orEmpty()
+                            "$acct$quotaPart"
+                        }
+                        st.providerType == CloudProviderType.WEBDAV -> "WebDAV"
+                        else -> "Not connected"
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 46.dp)
                             .clickable {
                                 viewModel.updateUnifiedBackupConfig { it.copy(selectedCloudProvider = st.providerType) }
                             }
                             .padding(vertical = 4.dp)
                             .testTag("cloud_provider_row_${st.providerType.key}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             imageVector = when {
-                                st.authExpired -> Icons.Default.WarningAmber
-                                st.isConnected -> Icons.Default.CloudDone
-                                else -> Icons.Default.CloudOff
+                                st.authExpired -> Icons.Outlined.WarningAmber
+                                st.isConnected -> Icons.Outlined.CloudDone
+                                st.providerType == CloudProviderType.WEBDAV -> Icons.Outlined.Cloud
+                                else -> Icons.Outlined.CloudOff
                             },
                             contentDescription = null,
                             tint = when {
                                 st.authExpired -> c.warning
-                                st.isConnected -> c.success
+                                st.isConnected -> accentColor
                                 else -> c.textMuted
                             },
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
-                                    text = st.providerType.displayName,
+                                    text = providerLabel,
                                     color = c.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (isSelectedProvider) {
-                                    Surface(shape = RoundedCornerShape(6.dp), color = accentColor.copy(alpha = 0.16f)) {
-                                        Text(
-                                            text = "Active",
-                                            color = accentColor,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
+                                if (isSelectedProvider && st.isConnected) {
+                                    Text(
+                                        text = "• Active",
+                                        color = accentColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                             Text(
-                                text = when {
-                                    st.authExpired -> "Session expired — reconnect required"
-                                    st.isConnected -> st.accountInfo?.displayName?.ifBlank { "Connected" } ?: "Connected"
-                                    else -> st.providerType.subtitle
-                                },
-                                color = if (st.authExpired) c.warning else c.textSecondary,
+                                text = secondaryText,
+                                color = if (st.authExpired) c.warning else c.textMuted,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            st.quota?.let { q ->
-                                if (q.totalBytes > 0L) {
-                                    Text(
-                                        text = "Available: ${formatUnifiedBytes(q.availableBytes)} of ${formatUnifiedBytes(q.totalBytes)}",
-                                        color = c.textMuted,
-                                        fontSize = 10.sp
-                                    )
-                                }
-                            }
                         }
 
                         if (st.isConnected && !st.authExpired) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(
                                     onClick = {
-                                        viewModel.runUnifiedBackupNow(
-                                            destinationOverride = BackupDestination.CLOUD,
-                                            cloudProviderOverride = st.providerType
-                                        )
+                                        if (st.providerType == CloudProviderType.WEBDAV) {
+                                            viewModel.disconnectCloudProvider(st.providerType)
+                                            showWebDavDialog = true
+                                        } else {
+                                            viewModel.switchCloudProviderAccount(st.providerType)
+                                        }
                                     },
-                                    enabled = !progress.isRunning
+                                    enabled = !progress.isRunning,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("switch_provider_${st.providerType.key}")
                                 ) {
-                                    Text("Sync", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Switch", color = c.textSecondary, fontSize = 11.sp)
                                 }
                                 TextButton(
                                     onClick = { viewModel.disconnectCloudProvider(st.providerType) },
+                                    enabled = !progress.isRunning,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     modifier = Modifier.testTag("disconnect_provider_${st.providerType.key}")
                                 ) {
                                     Text("Disconnect", color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
                                 }
                             }
                         } else {
-                            OutlinedButton(
+                            TextButton(
                                 onClick = {
                                     if (st.providerType == CloudProviderType.WEBDAV) {
                                         showWebDavDialog = true
@@ -768,13 +989,14 @@ fun UnifiedBackupManagerPanel(
                                         viewModel.startCloudProviderOAuth(st.providerType)
                                     }
                                 },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 modifier = Modifier.testTag("connect_provider_${st.providerType.key}")
                             ) {
                                 Text(
                                     text = if (st.authExpired) "Reconnect" else "Connect",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = accentColor
+                                    color = accentColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -783,128 +1005,91 @@ fun UnifiedBackupManagerPanel(
             }
         }
 
-        // 6. Unified Backup History (Local & Cloud) + Operation Logs Card
+        // ============================================================
+        // 4. RESTORE
+        // ============================================================
+        MinimalSectionHeader("Restore")
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = c.surface,
             tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("unified_backup_history_card")
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                // Restore Backup
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable(enabled = !progress.isRunning) {
+                            val latest = snapshots.firstOrNull()
+                            if (latest != null) {
+                                snapshotPendingRestore = latest
+                            } else {
+                                viewModel.refreshUnifiedBackupState(includeCloud = true)
+                            }
+                        }
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                        Text("Backup History (${snapshots.size})", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("ALL" to "All", "LOCAL" to "Local", "CLOUD" to "Cloud").forEach { (key, label) ->
-                            FilterChip(
-                                selected = historyFilter == key,
-                                onClick = { historyFilter = key },
-                                label = { Text(label, fontSize = 10.sp) }
-                            )
-                        }
-                    }
-                }
-
-                val filtered = snapshots.filter {
-                    when (historyFilter) {
-                        "LOCAL" -> it.source == BackupSnapshotSource.LOCAL
-                        "CLOUD" -> it.source == BackupSnapshotSource.CLOUD
-                        else -> true
-                    }
-                }
-
-                if (filtered.isEmpty()) {
-                    Text(
-                        text = "No full CTECS backups yet. Tap 'Backup Now' to create your first verified local or cloud snapshot.",
-                        color = c.textMuted,
-                        fontSize = 11.sp
+                    Icon(
+                        imageVector = Icons.Outlined.Restore,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp)
                     )
-                } else {
-                    filtered.forEachIndexed { idx, snap ->
-                        if (idx > 0) SmartFadeDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (snap.encrypted) Icons.Default.Lock else Icons.Default.VerifiedUser,
-                                contentDescription = null,
-                                tint = if (snap.integrityValid) c.success else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = formatUnifiedTimestamp(snap.completedAtEpochMs),
-                                    color = c.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${snap.projectCount} proj • ${snap.galleryCount} media • ${formatUnifiedBytes(snap.totalBytes)} • ${snap.snapshotType.label}",
-                                    color = c.textSecondary,
-                                    fontSize = 11.sp
-                                )
-                                Text(
-                                    text = "${if (snap.source == BackupSnapshotSource.CLOUD) snap.providerType?.displayName ?: "Cloud" else "Local"} • v${snap.appVersionName} (${snap.updateChannel.uppercase(Locale.US)})",
-                                    color = c.textMuted,
-                                    fontSize = 10.sp
-                                )
-                            }
-                            TextButton(onClick = { snapshotPendingRestore = snap }) {
-                                Text("Restore", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                            IconButton(onClick = { snapshotPendingDelete = snap }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete backup", tint = c.textMuted, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-
-                // Activity Logs Toggle
-                if (logs.isNotEmpty()) {
-                    SmartFadeDivider()
-                    TextButton(onClick = { showLogsExpanded = !showLogsExpanded }) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Restore Backup", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            text = if (showLogsExpanded) "Hide Backup & Restore Logs" else "View Backup & Restore Logs (${logs.size})",
-                            color = accentColor,
+                            text = snapshots.firstOrNull()?.let { formatCompactTimestamp(it.completedAtEpochMs) } ?: "No backups",
+                            color = c.textMuted,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (showLogsExpanded) {
-                        logs.take(10).forEach { log ->
-                            Column(modifier = Modifier.padding(vertical = 2.dp)) {
-                                Text(
-                                    text = "${if (log.success) "✓" else "✕"} [${log.operation}] ${log.summary}",
-                                    color = if (log.success) c.textPrimary else MaterialTheme.colorScheme.error,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                if (log.details.isNotBlank()) {
-                                    Text(
-                                        text = "${formatUnifiedTimestamp(log.timestampEpochMs)} — ${log.details}",
-                                        color = c.textMuted,
-                                        fontSize = 10.sp
-                                    )
-                                }
+                    TextButton(
+                        onClick = {
+                            val latest = snapshots.firstOrNull()
+                            if (latest != null) {
+                                snapshotPendingRestore = latest
+                            } else {
+                                viewModel.refreshUnifiedBackupState(includeCloud = true)
                             }
-                        }
+                        },
+                        enabled = !progress.isRunning,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("unified_restore_backup_button")
+                    ) {
+                        Text("Restore", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+
+                SmartFadeDivider()
+
+                // Last Backup
+                val lastBackupValue = if (lastSuccessEpochMs > 0L) {
+                    val sizePart = if (lastSuccessSizeBytes > 0L) " • ${formatUnifiedBytes(lastSuccessSizeBytes)}" else ""
+                    "${formatCompactTimestamp(lastSuccessEpochMs)}$sizePart"
+                } else {
+                    "Never"
+                }
+                MinimalKeyValueRow(
+                    icon = Icons.Outlined.Schedule,
+                    label = "Last Backup",
+                    value = lastBackupValue
+                )
+
+                SmartFadeDivider()
+
+                // Backup Status
+                MinimalKeyValueRow(
+                    icon = Icons.Outlined.CheckCircle,
+                    label = "Backup Status",
+                    value = if (progress.isRunning) progress.phase.ifBlank { "Running" } else lastStatusMessage,
+                    valueColor = if (progress.isRunning) accentColor else c.textSecondary
+                )
             }
         }
     }
@@ -917,32 +1102,27 @@ fun UnifiedBackupManagerPanel(
         AlertDialog(
             onDismissRequest = { showWebDavDialog = false },
             containerColor = c.surface,
-            title = { Text("Connect WebDAV Cloud Server", color = c.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Connect WebDAV", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Enter your HTTPS WebDAV endpoint (e.g. Nextcloud, ownCloud, Synology). Credentials are encrypted in Android Keystore and never included in backup files.",
-                        color = c.textSecondary,
-                        fontSize = 11.sp
-                    )
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
-                        label = { Text("HTTPS Server URL") },
+                        label = { Text("HTTPS URL", fontSize = 12.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Username") },
+                        label = { Text("Username", fontSize = 12.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = appToken,
                         onValueChange = { appToken = it },
-                        label = { Text("App Password / Token") },
+                        label = { Text("App Password / Token", fontSize = 12.sp) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -956,10 +1136,10 @@ fun UnifiedBackupManagerPanel(
                         showWebDavDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = accentContentColor)
-                ) { Text("Connect") }
+                ) { Text("Connect", fontSize = 12.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { showWebDavDialog = false }) { Text("Cancel", color = c.textSecondary) }
+                TextButton(onClick = { showWebDavDialog = false }) { Text("Cancel", color = c.textSecondary, fontSize = 12.sp) }
             }
         )
     }
@@ -970,18 +1150,14 @@ fun UnifiedBackupManagerPanel(
         AlertDialog(
             onDismissRequest = { showEncryptionBackupDialog = false },
             containerColor = c.surface,
-            title = { Text("Enter Backup Encryption Password", color = c.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Backup Password", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Minimum 6 characters. Keep this password safe — CTECS never stores your password and cannot recover encrypted backups without it.",
-                        color = c.textSecondary,
-                        fontSize = 11.sp
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Minimum 6 characters.", color = c.textMuted, fontSize = 11.sp)
                     OutlinedTextField(
                         value = pwd,
                         onValueChange = { pwd = it },
-                        label = { Text("Encryption Password") },
+                        label = { Text("Password", fontSize = 12.sp) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -996,10 +1172,10 @@ fun UnifiedBackupManagerPanel(
                     },
                     enabled = pwd.length >= 6,
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = accentContentColor)
-                ) { Text("Start Encrypted Backup") }
+                ) { Text("Backup", fontSize = 12.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { showEncryptionBackupDialog = false }) { Text("Cancel", color = c.textSecondary) }
+                TextButton(onClick = { showEncryptionBackupDialog = false }) { Text("Cancel", color = c.textSecondary, fontSize = 12.sp) }
             }
         )
     }
@@ -1013,26 +1189,26 @@ fun UnifiedBackupManagerPanel(
         AlertDialog(
             onDismissRequest = { snapshotPendingRestore = null },
             containerColor = c.surface,
-            title = { Text("Restore CTECS Backup", color = c.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Restore Backup", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                        .heightIn(max = 340.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "${formatUnifiedTimestamp(snap.completedAtEpochMs)} • ${snap.projectCount} project(s), ${snap.galleryCount} media",
-                        color = c.textSecondary,
-                        fontSize = 12.sp
+                        text = "${formatCompactTimestamp(snap.completedAtEpochMs)} • ${snap.projectCount} proj • ${snap.galleryCount} media",
+                        color = c.textMuted,
+                        fontSize = 11.sp
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.clickable { restoreAll = !restoreAll }
                     ) {
                         Checkbox(checked = restoreAll, onCheckedChange = { restoreAll = it })
-                        Text("Restore Complete App Data (Recommended)", color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Restore All", color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                     if (!restoreAll && snap.projects.isNotEmpty()) {
                         snap.projects.forEach { proj ->
@@ -1041,7 +1217,7 @@ fun UnifiedBackupManagerPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 10.dp)
+                                    .padding(start = 8.dp)
                                     .clickable {
                                         chosenProjectIds = if (checked) chosenProjectIds - proj.projectId else chosenProjectIds + proj.projectId
                                     }
@@ -1053,8 +1229,8 @@ fun UnifiedBackupManagerPanel(
                                     }
                                 )
                                 Column {
-                                    Text(proj.projectName, color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    Text("${proj.originalKmzCount} KMZ • ${proj.calibrationPointCount} calibrations", color = c.textMuted, fontSize = 10.sp)
+                                    Text(proj.projectName, color = c.textPrimary, fontSize = 12.sp)
+                                    Text("${proj.originalKmzCount} KMZ • ${proj.calibrationPointCount} cal", color = c.textMuted, fontSize = 10.sp)
                                 }
                             }
                         }
@@ -1063,7 +1239,7 @@ fun UnifiedBackupManagerPanel(
                         OutlinedTextField(
                             value = restorePassword,
                             onValueChange = { restorePassword = it },
-                            label = { Text("Backup Decryption Password") },
+                            label = { Text("Decryption Password", fontSize = 12.sp) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
@@ -1084,10 +1260,10 @@ fun UnifiedBackupManagerPanel(
                     },
                     enabled = (!snap.encrypted || restorePassword.length >= 6) && (restoreAll || chosenProjectIds.isNotEmpty()),
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = accentContentColor)
-                ) { Text("Restore Now", fontWeight = FontWeight.Bold) }
+                ) { Text("Restore", fontSize = 12.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { snapshotPendingRestore = null }) { Text("Cancel", color = c.textSecondary) }
+                TextButton(onClick = { snapshotPendingRestore = null }) { Text("Cancel", color = c.textSecondary, fontSize = 12.sp) }
             }
         )
     }
@@ -1097,10 +1273,10 @@ fun UnifiedBackupManagerPanel(
         AlertDialog(
             onDismissRequest = { snapshotPendingDelete = null },
             containerColor = c.surface,
-            title = { Text("Delete Backup Snapshot?", color = c.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("Delete Backup?", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    text = "This removes only this backup snapshot (${formatUnifiedTimestamp(snap.completedAtEpochMs)}). Your active projects, Gallery photos, and KMZ files will not be affected.",
+                    text = "Remove snapshot (${formatCompactTimestamp(snap.completedAtEpochMs)})? Active data stays untouched.",
                     color = c.textSecondary,
                     fontSize = 12.sp
                 )
@@ -1112,10 +1288,10 @@ fun UnifiedBackupManagerPanel(
                         viewModel.deleteUnifiedSnapshot(snap)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete Snapshot") }
+                ) { Text("Delete", fontSize = 12.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { snapshotPendingDelete = null }) { Text("Cancel", color = c.textSecondary) }
+                TextButton(onClick = { snapshotPendingDelete = null }) { Text("Cancel", color = c.textSecondary, fontSize = 12.sp) }
             }
         )
     }
@@ -1131,36 +1307,105 @@ fun UnifiedBackupManagerPanel(
 }
 
 @Composable
-private fun StatusMetricRow(
-    label: String,
-    value: String,
-    highlightColor: Color? = null
+internal fun MinimalSectionHeader(title: String) {
+    val c = CtecsTheme.colors
+    Text(
+        text = title,
+        color = c.textMuted,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.4.sp,
+        modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+    )
+}
+
+@Composable
+private fun MinimalSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    accentColor: Color,
+    accentContentColor: Color,
+    switchTestTag: String? = null,
+    onCheckedChange: (Boolean) -> Unit
 ) {
     val c = CtecsTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(label, color = c.textSecondary, fontSize = 11.sp)
-        Text(
-            text = value,
-            color = highlightColor ?: c.textPrimary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = c.textMuted,
+            modifier = Modifier.size(16.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, color = c.textMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = accentContentColor, checkedTrackColor = accentColor),
+            modifier = Modifier
+                .scale(0.84f)
+                .let { if (switchTestTag != null) it.testTag(switchTestTag) else it }
         )
     }
 }
 
 @Composable
-private fun ToggleRow(
+private fun MinimalKeyValueRow(
+    icon: ImageVector,
     label: String,
-    checked: Boolean,
+    value: String,
+    valueColor: Color? = null
+) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = c.textMuted,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(label, color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            color = valueColor ?: c.textMuted,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End
+        )
+    }
+}
+
+@Composable
+private fun CompactStepperRow(
+    label: String,
+    valueText: String,
     accentColor: Color,
-    testTag: String? = null,
-    onCheckedChange: (Boolean) -> Unit
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit
 ) {
     val c = CtecsTheme.colors
     Row(
@@ -1168,12 +1413,42 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, color = c.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(label, color = c.textSecondary, fontSize = 11.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onDecrement, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(28.dp)) {
+                Text("-", color = c.textSecondary, fontSize = 13.sp)
+            }
+            Text(valueText, color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = onIncrement, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(28.dp)) {
+                Text("+", color = c.textSecondary, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactConditionToggle(
+    label: String,
+    checked: Boolean,
+    accentColor: Color,
+    accentContentColor: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 36.dp)
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = c.textSecondary, fontSize = 11.sp)
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = accentColor),
-            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
+            colors = SwitchDefaults.colors(checkedThumbColor = accentContentColor, checkedTrackColor = accentColor),
+            modifier = Modifier.scale(0.76f)
         )
     }
 }
@@ -1190,25 +1465,18 @@ private fun UnifiedRestoreSummaryDialog(
         containerColor = c.surface,
         title = {
             Text(
-                text = if (report.success) "Full CTECS Restore Complete" else "Restore Failed",
-                color = c.textPrimary,
-                fontWeight = FontWeight.Bold
+                text = if (report.success) "Restore Complete" else "Restore Failed",
+                color = if (report.success) c.textPrimary else MaterialTheme.colorScheme.error,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (report.success) {
-                    Text("Projects Restored: ${report.restoredProjectIds.size}", color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text("KMZ/KML Routes Restored: ${report.restoredRoutesCount}", color = c.textSecondary, fontSize = 11.sp)
-                    Text("Calibrations Restored: ${report.restoredCalibrationsCount}", color = c.textSecondary, fontSize = 11.sp)
-                    Text("Gallery Media Restored: ${report.restoredGalleryCount}", color = c.textSecondary, fontSize = 11.sp)
-                    Text("Surveys / DPR / Activities / QC: ${report.restoredSurveySessionsCount} / ${report.restoredDprReportsCount} / ${report.restoredActivitiesCount} / ${report.restoredQcRecordsCount}", color = c.textSecondary, fontSize = 11.sp)
-                    report.restoredUpdateChannel?.let {
-                        Text("Update Channel Restored: ${it.uppercase(Locale.US)}", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (report.postRestoreIntegrity?.isValid == true) {
-                        Text("✓ Post-restore project & chainage integrity verified.", color = c.success, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Text("Projects: ${report.restoredProjectIds.size} • KMZ: ${report.restoredRoutesCount} • Calibrations: ${report.restoredCalibrationsCount}", color = c.textPrimary, fontSize = 12.sp)
+                    Text("Gallery: ${report.restoredGalleryCount} • Survey: ${report.restoredSurveySessionsCount} • DPR: ${report.restoredDprReportsCount}", color = c.textSecondary, fontSize = 11.sp)
+                    Text("Settings: ${report.restoredSettingsCount} • Channel: ${report.restoredUpdateChannel ?: "preserved"}", color = c.textMuted, fontSize = 11.sp)
                 } else {
                     Text(report.errorMessage ?: "Restore failed.", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
@@ -1217,15 +1485,25 @@ private fun UnifiedRestoreSummaryDialog(
         confirmButton = {
             Button(
                 onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor)
-            ) { Text("Done", fontWeight = FontWeight.Bold) }
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White)
+            ) { Text("Done", fontSize = 12.sp) }
         }
     )
 }
 
-private fun formatUnifiedTimestamp(epochMs: Long): String {
+private fun compactFrequencyLabel(freq: BackupScheduleFrequency): String = when (freq) {
+    BackupScheduleFrequency.EVERY_6_HOURS -> "6h"
+    BackupScheduleFrequency.EVERY_12_HOURS -> "12h"
+    BackupScheduleFrequency.DAILY -> "Daily"
+    BackupScheduleFrequency.EVERY_2_DAYS -> "2 Days"
+    BackupScheduleFrequency.WEEKLY -> "Weekly"
+    BackupScheduleFrequency.MONTHLY -> "Monthly"
+    BackupScheduleFrequency.CUSTOM -> "Custom"
+}
+
+private fun formatCompactTimestamp(epochMs: Long): String {
     if (epochMs <= 0L) return "Never"
-    return SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(epochMs))
+    return SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(epochMs))
 }
 
 private fun formatUnifiedBytes(bytes: Long): String {
@@ -1233,6 +1511,6 @@ private fun formatUnifiedBytes(bytes: Long): String {
     val kb = bytes / 1024.0
     if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
     val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.US, "%.2f MB", mb)
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
     return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }

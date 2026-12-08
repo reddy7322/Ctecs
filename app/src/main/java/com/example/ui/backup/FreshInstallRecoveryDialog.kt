@@ -45,8 +45,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
 import com.example.backup.unified.BackupSnapshotSource
 import com.example.backup.unified.BackupSnapshotSummary
+import com.example.backup.unified.CloudProviderType
 import com.example.backup.unified.FreshInstallRecoveryOffer
 import com.example.backup.unified.UnifiedBackupProgress
 import com.example.backup.unified.UnifiedRestoreSelection
@@ -60,12 +64,14 @@ import java.util.Locale
  * when verified CTECS backups are detected in shared local storage (`Documents/CTECS/Backup/`)
  * or an authorized cloud provider (`CTECS Backups/`).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FreshInstallRecoveryDialog(
     offer: FreshInstallRecoveryOffer,
     progress: UnifiedBackupProgress,
     onRestore: (BackupSnapshotSummary, UnifiedRestoreSelection, String?) -> Unit,
-    onStartFresh: () -> Unit
+    onStartFresh: () -> Unit,
+    onConnectCloudProvider: ((CloudProviderType) -> Unit)? = null
 ) {
     val c = CtecsTheme.colors
     var selectedSnapshot by remember(offer) {
@@ -209,7 +215,13 @@ fun FreshInstallRecoveryDialog(
                                     )
                                     Text(
                                         text = if (snap.source == BackupSnapshotSource.CLOUD) {
-                                            "Cloud (${snap.providerType?.displayName ?: "Remote"})"
+                                            val pName = snap.providerType?.displayName ?: "Remote"
+                                            val owner = snap.ownerAccountLabel
+                                            if (!owner.isNullOrBlank()) {
+                                                "Personal Cloud ($pName • $owner)"
+                                            } else {
+                                                "Personal Cloud ($pName • CTECS Backups)"
+                                            }
                                         } else {
                                             "Local Storage (Documents/CTECS/Backup)"
                                         },
@@ -293,6 +305,51 @@ fun FreshInstallRecoveryDialog(
                                 .fillMaxWidth()
                                 .testTag("recovery_password_input")
                         )
+                    }
+
+                    if (onConnectCloudProvider != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = c.secondarySurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("recovery_cloud_reconnect_section")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Reconnect Your Personal Cloud Account",
+                                    color = c.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Sign in to your own Google Drive, OneDrive, or Dropbox to check your personal \"CTECS Backups\" folder.",
+                                    color = c.textMuted,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(
+                                        CloudProviderType.GOOGLE_DRIVE,
+                                        CloudProviderType.ONEDRIVE,
+                                        CloudProviderType.DROPBOX
+                                    ).forEach { provider ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onConnectCloudProvider(provider) },
+                                            label = { Text(provider.displayName, fontSize = 10.sp) },
+                                            modifier = Modifier.testTag("recovery_connect_${provider.key}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

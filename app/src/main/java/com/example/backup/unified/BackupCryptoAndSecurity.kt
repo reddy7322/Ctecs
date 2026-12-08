@@ -334,7 +334,12 @@ class SecureCloudTokenStore(private val context: Context) {
     }
 
     fun clearSession(providerType: CloudProviderType) {
-        prefs.edit().remove("session_${providerType.key}").apply()
+        val resumePrefix = "resume_${providerType.key}_"
+        val editor = prefs.edit().remove("session_${providerType.key}")
+        prefs.all.keys
+            .filter { it.startsWith(resumePrefix) }
+            .forEach { editor.remove(it) }
+        editor.apply()
     }
 
     fun savePendingOAuthPkce(

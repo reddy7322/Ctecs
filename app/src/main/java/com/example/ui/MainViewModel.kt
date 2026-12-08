@@ -5906,14 +5906,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastUnifiedRestoreReport.value = null
     }
 
-    fun startCloudProviderOAuth(providerType: com.example.backup.unified.CloudProviderType) {
+    fun startCloudProviderOAuth(
+        providerType: com.example.backup.unified.CloudProviderType,
+        forceAccountSelection: Boolean = true
+    ) {
         val result = runCatching {
-            unifiedBackupCoordinator.oauthManager.buildAuthorizationRequest(providerType)
+            unifiedBackupCoordinator.oauthManager.buildAuthorizationRequest(
+                providerType = providerType,
+                forceAccountSelection = forceAccountSelection
+            )
         }
         result.onSuccess { req ->
             _pendingOAuthLaunchUrl.value = req.authorizationUrl
         }.onFailure { err ->
             showToast(err.message ?: "${providerType.displayName} OAuth not configured", ToastType.WARNING)
+        }
+    }
+
+    /**
+     * Safely revokes/clears the currently linked personal cloud account (without deleting any
+     * remote backups in that account) and opens the official OAuth 2.0 account chooser so the
+     * user can connect a different personal cloud account.
+     */
+    fun switchCloudProviderAccount(providerType: com.example.backup.unified.CloudProviderType) {
+        viewModelScope.launch {
+            unifiedBackupCoordinator.cloudRegistry.getProvider(providerType)?.disconnect()
+            refreshUnifiedBackupState(includeCloud = true)
+            startCloudProviderOAuth(providerType, forceAccountSelection = true)
         }
     }
 
@@ -5927,7 +5946,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { account ->
                 updateUnifiedBackupConfig { it.copy(selectedCloudProvider = account.providerType) }
                 refreshUnifiedBackupState(includeCloud = true)
-                showToast("Connected ${account.providerType.displayName}", ToastType.SUCCESS)
+                // If the user reconnected their personal cloud account after reinstalling, immediately surface their CTECS Backups
+                val recoveryOffer = freshInstallRecoveryManager.checkForFreshInstallRecovery(
+                    forceScanEvenIfNotEmpty = _freshInstallRecoveryOffer.value != null
+                )
+                if (recoveryOffer != null) {
+                    _freshInstallRecoveryOffer.value = recoveryOffer
+                }
+                val acctLabel = account.accountEmail.ifBlank { account.displayName }
+                showToast(
+                    if (acctLabel.isNotBlank()) {
+                        "Connected ${account.providerType.displayName} ($acctLabel)"
+                    } else {
+                        "Connected ${account.providerType.displayName}"
+                    },
+                    ToastType.SUCCESS
+                )
             }.onFailure { err ->
                 showToast(err.message ?: "Cloud sign-in failed", ToastType.ERROR)
             }
@@ -5937,10 +5971,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun connectWebDavProvider(serverUrl: String, username: String, appTokenOrPassword: String) {
         val provider = unifiedBackupCoordinator.cloudRegistry.getWebDavProvider() ?: return
         val res = provider.connectWebDav(serverUrl, username, appTokenOrPassword)
-        res.onSuccess {
+        res.onSuccess { account ->
             updateUnifiedBackupConfig { it.copy(selectedCloudProvider = com.example.backup.unified.CloudProviderType.WEBDAV) }
             refreshUnifiedBackupState(includeCloud = true)
-            showToast("Connected WebDAV server", ToastType.SUCCESS)
+            viewModelScope.launch {
+                val recoveryOffer = freshInstallRecoveryManager.checkForFreshInstallRecovery(
+                    forceScanEvenIfNotEmpty = _freshInstallRecoveryOffer.value != null
+                )
+                if (recoveryOffer != null) {
+                    _freshInstallRecoveryOffer.value = recoveryOffer
+                }
+            }
+            showToast("Connected WebDAV (${account.displayName})", ToastType.SUCCESS)
         }.onFailure { err ->
             showToast(err.message ?: "Invalid WebDAV configuration", ToastType.ERROR)
         }
@@ -5950,7 +5992,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             unifiedBackupCoordinator.cloudRegistry.getProvider(providerType)?.disconnect()
             refreshUnifiedBackupState(includeCloud = true)
-            showToast("Disconnected ${providerType.displayName}", ToastType.INFO)
+            showToast(
+                "Disconnected ${providerType.displayName}. Your cloud backups remain safe in your account.",
+                ToastType.INFO
+            )
         }
     }
 

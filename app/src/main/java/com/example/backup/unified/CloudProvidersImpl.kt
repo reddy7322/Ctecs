@@ -48,7 +48,8 @@ internal object CloudProviderHelpers {
     fun summaryFromRemoteMeta(
         meta: JSONObject,
         providerType: CloudProviderType,
-        remoteIdOrPath: String
+        remoteIdOrPath: String,
+        ownerAccountLabel: String? = null
     ): BackupSnapshotSummary {
         val projArr = meta.optJSONArray("projects")
         val projects = buildList {
@@ -75,7 +76,8 @@ internal object CloudProviderHelpers {
             galleryCount = meta.optInt("galleryCount", 0),
             projects = projects,
             status = if (encrypted) BackupSnapshotStatus.ENCRYPTED_LOCKED else BackupSnapshotStatus.VERIFIED,
-            integrityValid = true
+            integrityValid = true,
+            ownerAccountLabel = ownerAccountLabel?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -193,12 +195,18 @@ class GoogleDriveBackupProvider(
     }
 
     override suspend fun disconnect() = withContext(Dispatchers.IO) {
-        tokenStore.clearSession(providerType)
+        oauthManager.revokeAndClearSession(providerType)
+        configStore.clearCloudLastSyncEpochMs(providerType)
     }
 
+    /**
+     * Locates or creates the private `CTECS Backups` folder owned exclusively by the signed-in user
+     * (`'me' in owners and 'root' in parents`). Never accesses shared folders or developer-owned folders,
+     * and never creates sharing permissions on the folder or its files.
+     */
     private fun ensureBackupFolderId(token: String): String {
         val query = URLEncoder.encode(
-            "name = '$cloudFolderName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+            "name = '$cloudFolderName' and mimeType = 'application/vnd.google-apps.folder' and 'me' in owners and 'root' in parents and trashed = false",
             "UTF-8"
         )
         val searchReq = Request.Builder()
@@ -217,6 +225,7 @@ class GoogleDriveBackupProvider(
         val createMeta = JSONObject().apply {
             put("name", cloudFolderName)
             put("mimeType", "application/vnd.google-apps.folder")
+            put("parents", JSONArray().put("root"))
         }
         val createReq = Request.Builder()
             .url("https://www.googleapis.com/drive/v3/files?fields=id")
@@ -372,7 +381,8 @@ class GoogleDriveBackupProvider(
     override suspend fun listRemoteSnapshots(): List<BackupSnapshotSummary> = withContext(Dispatchers.IO) {
         val token = oauthManager.requireValidAccessToken(providerType)
         val folderId = ensureBackupFolderId(token)
-        val q = URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
+        val ownerLabel = getAccountInfo()?.let { it.accountEmail.ifBlank { it.displayName } }
+        val q = URLEncoder.encode("'$folderId' in parents and 'me' in owners and trashed = false", "UTF-8")
         val req = Request.Builder()
             .url("https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name,size,description,createdTime,appProperties)&orderBy=createdTime desc")
             .header("Authorization", "Bearer $token")
@@ -389,7 +399,7 @@ class GoogleDriveBackupProvider(
                     val desc = f.optString("description", "")
                     val meta = runCatching { JSONObject(desc) }.getOrNull() ?: continue
                     if (meta.optString("snapshotId", "").isNotBlank()) {
-                        add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, id))
+                        add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, id, ownerLabel))
                     }
                 }
             }.sortedByDescending { it.completedAtEpochMs }
@@ -500,7 +510,8 @@ class OneDriveBackupProvider(
     }
 
     override suspend fun disconnect() = withContext(Dispatchers.IO) {
-        tokenStore.clearSession(providerType)
+        oauthManager.revokeAndClearSession(providerType)
+        configStore.clearCloudLastSyncEpochMs(providerType)
     }
 
     override suspend fun uploadSnapshot(
@@ -615,7 +626,8 @@ class OneDriveBackupProvider(
                     }.getOrNull() ?: continue
                     val meta = runCatching { JSONObject(metaText) }.getOrNull() ?: continue
                     val archivePath = "$cloudFolderName/${name.removeSuffix(CloudProviderHelpers.META_SUFFIX)}${CloudProviderHelpers.ARCHIVE_SUFFIX}"
-                    add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, archivePath))
+                    val ownerLabel = getAccountInfo()?.let { it.accountEmail.ifBlank { it.displayName } }
+                    add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, archivePath, ownerLabel))
                 }
             }.sortedByDescending { it.completedAtEpochMs }
         }
@@ -736,7 +748,8 @@ class DropboxBackupProvider(
     }
 
     override suspend fun disconnect() = withContext(Dispatchers.IO) {
-        tokenStore.clearSession(providerType)
+        oauthManager.revokeAndClearSession(providerType)
+        configStore.clearCloudLastSyncEpochMs(providerType)
     }
 
     override suspend fun uploadSnapshot(
@@ -864,7 +877,8 @@ class DropboxBackupProvider(
                     val metaText = runCatching { httpClient.newCall(dlReq).execute().use { it.body?.string().orEmpty() } }.getOrNull() ?: continue
                     val meta = runCatching { JSONObject(metaText) }.getOrNull() ?: continue
                     val archivePath = "/$cloudFolderName/${name.removeSuffix(CloudProviderHelpers.META_SUFFIX)}${CloudProviderHelpers.ARCHIVE_SUFFIX}"
-                    add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, archivePath))
+                    val ownerLabel = getAccountInfo()?.let { it.accountEmail.ifBlank { it.displayName } }
+                    add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, archivePath, ownerLabel))
                 }
             }.sortedByDescending { it.completedAtEpochMs }
         }
@@ -996,6 +1010,7 @@ class WebDavBackupProvider(
 
     override suspend fun disconnect() = withContext(Dispatchers.IO) {
         tokenStore.clearSession(providerType)
+        configStore.clearCloudLastSyncEpochMs(providerType)
     }
 
     private fun requireSession(): CloudSessionTokens =
@@ -1096,12 +1111,13 @@ class WebDavBackupProvider(
         val session = requireSession()
         val arr = fetchIndexJson(session)
         val folderUrl = baseFolderUrl(session)
+        val ownerLabel = getAccountInfo()?.let { it.displayName.ifBlank { it.accountEmail } }
         buildList {
             for (i in 0 until arr.length()) {
                 val meta = arr.optJSONObject(i) ?: continue
                 val id = meta.optString("snapshotId", "")
                 if (id.isBlank()) continue
-                add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, "$folderUrl/$id${CloudProviderHelpers.ARCHIVE_SUFFIX}"))
+                add(CloudProviderHelpers.summaryFromRemoteMeta(meta, providerType, "$folderUrl/$id${CloudProviderHelpers.ARCHIVE_SUFFIX}", ownerLabel))
             }
         }.sortedByDescending { it.completedAtEpochMs }
     }
