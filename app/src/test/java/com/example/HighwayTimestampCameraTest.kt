@@ -385,11 +385,13 @@ class HighwayTimestampCameraTest {
         assertEquals(com.example.model.LogoShape.ORIGINAL, com.example.model.LogoShape.fromString("invalid"))
 
         val config = com.example.model.OverlayConfig()
-        assertFalse(config.showLogo)
+        assertTrue(config.showLogo)
         assertEquals("custom", config.logoPreset)
         assertEquals(com.example.model.LogoPosition.TOP_RIGHT, config.logoPosition)
         assertEquals(58, config.logoSizeDp)
         assertEquals(0.90f, config.logoOpacity, 0.001f)
+        assertTrue(config.logoCustomTextEnabled)
+        assertEquals("CTECS", config.resolvedLogoCustomText())
     }
 
     // 13. Testing Speed and Direction Hidden By Default (Preview & Capture)
@@ -887,7 +889,7 @@ class HighwayTimestampCameraTest {
         assertEquals(90, rotE)
     }
 
-    // 34. Verify no unwanted CUBE or unconfigured watermark is emitted
+    // 34. Verify disabled logo renders nothing and unconfigured custom logo defaults to CTECS logo + text
     @Test
     fun testNoCubeOrUnwantedWatermark() {
         val configCustomEmpty = com.example.model.OverlayConfig(
@@ -897,15 +899,15 @@ class HighwayTimestampCameraTest {
         )
         // With showLogo false, no logo should be rendered
         assertFalse(configCustomEmpty.showLogo)
+        val disabledLogo = com.example.overlay.LogoProvider.loadRawLogoBitmap(null, configCustomEmpty, 200)
+        assertNull("Disabled logo must return null", disabledLogo)
 
-        val configCustomNoUri = com.example.model.OverlayConfig(
-            showLogo = true,
-            logoPreset = "custom",
-            logoUri = null
-        )
-        // When custom is selected without URI, loadRawLogoBitmap should return null
-        val logo = com.example.overlay.LogoProvider.loadRawLogoBitmap(null, configCustomNoUri, 200)
-        assertNull("Unconfigured custom logo must return null and never emit fallback watermarks", logo)
+        // Default config enables default transparent CTECS logo and default "CTECS" custom text
+        val defaultConfig = com.example.model.OverlayConfig()
+        assertTrue(defaultConfig.showLogo)
+        assertNull(defaultConfig.logoUri)
+        assertTrue(defaultConfig.logoCustomTextEnabled)
+        assertEquals("CTECS", defaultConfig.resolvedLogoCustomText())
     }
 
     // 35. Verify dynamic smart fit ensures text and metadata boundaries fit safely in both orientations

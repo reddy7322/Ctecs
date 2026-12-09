@@ -1659,6 +1659,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val smartCalibrationNavSummary: StateFlow<com.example.model.SmartCalibrationNavSummary> =
         _smartCalibrationNavSummary.asStateFlow()
 
+    private fun resolveIsTravelDecreasingAlongAlignment(
+        route: RouteData?,
+        match: ChainageMatchResult
+    ): Boolean {
+        val targetAlign = route?.let {
+            KmzCalibrationEngine.resolveEffectiveAlignment(
+                routeData = it,
+                alignmentId = match.matchedAlignmentId.takeIf { id -> id.isNotBlank() },
+                alignmentName = match.matchedAlignmentName.takeIf { name -> name.isNotBlank() }
+            )
+        }
+        val isAlignDecreasing = KmzCalibrationEngine.isDecreasingAlignment(route, targetAlign)
+        val isReverseChainage = match.travelDirection == com.example.model.TravelChainageDirection.REVERSE
+        return if (isAlignDecreasing) !isReverseChainage else isReverseChainage
+    }
+
     private fun syncKmzCalibrationDerivedState(
         route: RouteData? = activeRouteData.value,
         calibrations: Map<String, KmzManualCalibration> = _kmzCalibrationsMap.value,
@@ -1673,6 +1689,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeKmzCalibration.value = activeResolved
         _routeKmzCalibrationsList.value = resolveRouteKmzCalibrationsListSnapshot(effRoute, calibrations)
 
+        val previousSummaryForSameRoute = _smartCalibrationNavSummary.value.takeIf { prev ->
+            effRoute != null && prev.activeCalibration?.routeId == effRoute.id
+        }
+        val liveGpsAccuracy = locationTracker.locationState.value.accuracy
+            .takeIf { it.isFinite() && it > 0f }
+            ?: match.gpsAccuracy
+
         val navSummary = KmzCalibrationEngine.resolveCalibrationNavigationSummary(
             routeData = effRoute,
             calibrations = calibrations,
@@ -1680,12 +1703,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectionMode = _calibrationSelectionMode.value,
             manualSelectedCalibrationId = _manualSelectedCalibrationId.value,
             previousActiveCalibrationId = lastActiveCalibrationIdForHysteresis,
+            isTravelDecreasing = resolveIsTravelDecreasingAlongAlignment(effRoute, match),
             activeLaneOrDirection = resolveActiveLaneOrDirectionHint(match),
-            activeProjectId = resolveActiveProjectIdForCalibration()
+            activeProjectId = resolveActiveProjectIdForCalibration(),
+            gpsAccuracyMetres = liveGpsAccuracy,
+            lastValidSummary = previousSummaryForSameRoute
         )
         if (navSummary.isSmartCalibrationActive && navSummary.activeCalibration != null) {
             lastActiveCalibrationIdForHysteresis = navSummary.activeCalibration.id
-        } else if (!navSummary.isSmartCalibrationActive) {
+        } else if (!navSummary.isSmartCalibrationActive && !navSummary.isGpsTemporarilyLostPreserved) {
             lastActiveCalibrationIdForHysteresis = null
         }
         _smartCalibrationNavSummary.value = navSummary
@@ -1730,6 +1756,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             kmzMatch
         }
+        val activeLane = resolveActiveLaneOrDirectionHint(normalizedMatch)
+        val activeProj = resolveActiveProjectIdForCalibration()
+        val isTravelDecreasing = resolveIsTravelDecreasingAlongAlignment(route, normalizedMatch)
         val calibrated = KmzCalibrationEngine.applyCalibrationToMatchResult(
             kmzMatch = normalizedMatch,
             routeData = route,
@@ -1737,8 +1766,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             previousActiveCalibrationId = lastActiveCalibrationIdForHysteresis,
             selectionMode = _calibrationSelectionMode.value,
             manualSelectedCalibrationId = _manualSelectedCalibrationId.value,
-            activeLaneOrDirection = resolveActiveLaneOrDirectionHint(normalizedMatch),
-            activeProjectId = resolveActiveProjectIdForCalibration()
+            activeLaneOrDirection = activeLane,
+            activeProjectId = activeProj,
+            isTravelDecreasingAlongAlignment = isTravelDecreasing
         )
         if (calibrated.source == ChainageSource.CUSTOM_CORRECTION &&
             calibrated.calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE.name
@@ -1752,12 +1782,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 previousActiveCalibrationId = lastActiveCalibrationIdForHysteresis,
                 selectionMode = _calibrationSelectionMode.value,
                 manualSelectedCalibrationId = _manualSelectedCalibrationId.value,
-                activeLaneOrDirection = resolveActiveLaneOrDirectionHint(normalizedMatch),
-                activeProjectId = resolveActiveProjectIdForCalibration()
+                activeLaneOrDirection = activeLane,
+                activeProjectId = activeProj
             ).first
             if (matchedCal != null) {
                 lastActiveCalibrationIdForHysteresis = matchedCal.id
             }
+        } else if (calibrated.calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.OUTSIDE_2KM_RANGE.name ||
+            calibrated.calibrationValidationStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name
+        ) {
+            lastActiveCalibrationIdForHysteresis = null
         }
         return calibrated
     }
@@ -3141,6 +3175,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             originalKmzMetres = resolvedOriginalKmzMetres,
             targetAlignment = targetAlignment
         )
+        val liveMatchedAnchorDist: Double? = when {
+            currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                currentAuto.distanceAlongAlignmentMetres.isFinite() &&
+                (targetAlignment == null || currentAuto.matchedAlignmentId.isBlank() ||
+                    currentAuto.matchedAlignmentId == targetAlignment.id) &&
+                (currentAuto.rawUncorrectedChainage?.metres?.let {
+                    kotlin.math.abs(it - resolvedOriginalKmzMetres) <= 5L
+                } == true) -> currentAuto.distanceAlongAlignmentMetres
+            resolvedFromGps != null &&
+                resolvedFromGps.distanceAlongAlignmentMetres.isFinite() &&
+                kotlin.math.abs(resolvedFromGps.originalKmzMetres - resolvedOriginalKmzMetres) <= 5L ->
+                resolvedFromGps.distanceAlongAlignmentMetres
+            else -> null
+        }
+        val effectiveAnchorDistanceAlongMetres = liveMatchedAnchorDist ?: resolvedPos.distanceAlongAlignmentMetres
 
         val currentLoc = locationTracker.locationState.value
         val effectiveGpsAccuracy = currentLoc.accuracy.takeIf { it > 0f && it.isFinite() } ?: 3.5f
@@ -3205,7 +3254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alignment = targetAlignment,
                 originalKmzMetres = resolvedOriginalKmzMetres,
                 manualReferenceMetres = parsedManualRef.metres,
-                anchorDistanceAlongMetres = resolvedPos.distanceAlongAlignmentMetres,
+                anchorDistanceAlongMetres = effectiveAnchorDistanceAlongMetres,
                 anchorPoint = effectiveGpsPt ?: resolvedPos.point,
                 gpsAccuracyMetres = effectiveGpsAccuracy,
                 signedLateralOffsetMetres = effectiveSignedLateral,
@@ -3608,6 +3657,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _cumulativeExportState = MutableStateFlow(com.example.model.CumulativeExportUiState())
+    val cumulativeExportState: StateFlow<com.example.model.CumulativeExportUiState> =
+        _cumulativeExportState.asStateFlow()
+
     fun exportCalibratedRouteFileToUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val res = routeRepository.exportActiveRouteFileToUri(uri)
@@ -3616,6 +3669,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showToast("Exported calibrated route: ${res.getOrNull()}", ToastType.SUCCESS)
                 } else {
                     showToast("Export failed: ${res.exceptionOrNull()?.message}", ToastType.ERROR)
+                }
+            }
+        }
+    }
+
+    /**
+     * Generates and saves a validated cumulative KMZ or KML export to a user-selected SAF URI
+     * asynchronously without interrupting live GPS tracking, camera capture, or ongoing calibration.
+     */
+    fun exportCumulativeRouteToUri(
+        uri: Uri,
+        format: com.example.model.CumulativeExportFormat,
+        displayDestinationName: String? = null
+    ) {
+        val route = activeRouteData.value
+        if (route == null) {
+            val msg = "No active KMZ/KML route loaded for export."
+            _cumulativeExportState.value = com.example.model.CumulativeExportUiState(
+                isExporting = false,
+                progress = 0f,
+                lastMessage = msg,
+                isError = true,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            showToast(msg, ToastType.WARNING)
+            return
+        }
+        if (_cumulativeExportState.value.isExporting) return
+
+        val verifiedRouteCals = KmzCalibrationEngine.listCalibrationsForRoute(
+            calibrations = _kmzCalibrationsMap.value,
+            routeId = route.id
+        ).filter {
+            it.isEnabled && it.verificationStatus == com.example.model.CalibrationVerificationStatus.VERIFIED
+        }
+        val activeCalId = _activeKmzCalibration.value?.id
+        val projectId = resolveActiveProjectIdForCalibration().orEmpty()
+        val laneOrDir = resolveActiveLaneOrDirectionHint().orEmpty()
+
+        _cumulativeExportState.value = com.example.model.CumulativeExportUiState(
+            isExporting = true,
+            progress = 0.25f,
+            activeFormat = format,
+            lastMessage = "Generating cumulative ${format.displayLabel}...",
+            isError = false,
+            updatedAtMs = System.currentTimeMillis()
+        )
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _cumulativeExportState.value = _cumulativeExportState.value.copy(
+                progress = 0.6f,
+                lastMessage = "Validating geometry & ${verifiedRouteCals.size} verified range(s)..."
+            )
+            val result = routeRepository.exportCumulativeRouteToUri(
+                targetUri = uri,
+                routeData = route,
+                calibrations = verifiedRouteCals,
+                format = format,
+                activeCalibrationId = activeCalId,
+                projectId = projectId,
+                laneOrDirection = laneOrDir,
+                displayDestinationName = displayDestinationName
+            )
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess) {
+                    val outcome = result.getOrThrow()
+                    _cumulativeExportState.value = com.example.model.CumulativeExportUiState(
+                        isExporting = false,
+                        progress = 1f,
+                        activeFormat = format,
+                        lastSavedLocation = outcome.displayLocation,
+                        lastSavedFormat = format,
+                        lastMessage = outcome.message,
+                        isError = false,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    showToast(outcome.message, ToastType.SUCCESS)
+                } else {
+                    val errMsg = "Export failed: ${result.exceptionOrNull()?.message ?: "Unexpected error"}"
+                    _cumulativeExportState.value = _cumulativeExportState.value.copy(
+                        isExporting = false,
+                        progress = 0f,
+                        lastMessage = errMsg,
+                        isError = true,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    showToast(errMsg, ToastType.ERROR)
                 }
             }
         }
@@ -4827,13 +4967,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeCustomLogo() {
         viewModelScope.launch {
+            com.example.overlay.LogoProvider.clearCache()
             preferencesManager.editOverlayConfig { current ->
                 current.copy(
-                    logoPreset = "ctecs",
+                    logoPreset = "custom",
                     logoUri = null
                 )
             }
-            _uiMessages.emit(UiMessage.Info("Custom logo removed. Switched to CTECS preset."))
+            _uiMessages.emit(UiMessage.Info("Custom logo removed. Default CTECS logo restored."))
         }
     }
 
@@ -5340,13 +5481,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 6. Never restarts camera preview or interrupts active video/survey recording.
      */
     fun forceRefreshAll(sourceTag: String = "manual") {
+        // Prevent repeated rapid taps from launching overlapping refresh operations
+        val currentStatus = _smartRefreshStatus.value
+        val nowMs = System.currentTimeMillis()
+        if (currentStatus.isInProgress && (nowMs - currentStatus.updatedAtMs) in 0L..2_800L) {
+            return
+        }
         val genId = forceRefreshGeneration.incrementAndGet()
         _chainageCardRefreshState.value = ChainageCardRefreshState.REFRESHING
         _smartRefreshStatus.value = com.example.model.SmartRefreshStatus(
             stage = com.example.model.SmartRefreshStage.REFRESHING,
             detail = sourceTag,
             generationId = genId,
-            updatedAtMs = System.currentTimeMillis(),
+            updatedAtMs = nowMs,
             isInProgress = true
         )
         val previousReliable = lastCalculatedMatchResult ?: _autoMatchStateFlow.value.takeIf { it.chainage != null }
@@ -6155,6 +6302,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesManager.updateSelectedAlignmentId(project.selectedAlignmentId)
         }
         lastCalculatedMatchResult = null
+        lastActiveCalibrationIdForHysteresis = null
+        _manualSelectedCalibrationId.value = null
+        _calibrationSelectionMode.value = com.example.model.CalibrationSelectionMode.AUTOMATIC
+        _smartCalibrationNavSummary.value = com.example.model.SmartCalibrationNavSummary()
+        KmzCalibrationEngine.clearAnchorCache()
         progressionTracker.resetChainageFilter()
         ChainageMatcher.resetJumpValidationState()
 
@@ -6169,6 +6321,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferencesManager.executeSafeEdit {
             preferencesManager.saveAllKmzCalibrations(project.calibrations)
         }
+        syncKmzCalibrationDerivedState(
+            route = activeRouteData.value,
+            calibrations = project.calibrations,
+            match = _autoMatchStateFlow.value
+        )
 
         // 4. Project-specific GPS & Direction configuration
         val gpsCfg = project.gpsDirectionConfig

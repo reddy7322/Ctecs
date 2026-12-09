@@ -1135,18 +1135,26 @@ fun CameraScreen(
             )
         }
 
-        // 4. Live Custom Logo Overlay on Viewfinder (Portrait standalone positions only; revealed with expanded controls)
-        if (!isLandscape && overlayConfig.showLogo && overlayConfig.logoPosition != LogoPosition.ABOVE_TEXT) {
+        // 4. Live Logo & Custom Text Overlay on Viewfinder (Portrait standalone positions; revealed with expanded controls)
+        if (!isLandscape && (overlayConfig.showLogo || overlayConfig.logoCustomTextEnabled) && overlayConfig.logoPosition != LogoPosition.ABOVE_TEXT) {
             val alignment = when (overlayConfig.logoPosition) {
                 LogoPosition.TOP_RIGHT -> Alignment.TopEnd
                 LogoPosition.TOP_LEFT -> Alignment.TopStart
                 LogoPosition.BOTTOM_LEFT -> Alignment.BottomStart
                 LogoPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+                LogoPosition.TOP_CENTER -> Alignment.TopCenter
+                LogoPosition.BOTTOM_CENTER -> Alignment.BottomCenter
+                LogoPosition.CENTER -> Alignment.Center
                 else -> Alignment.TopEnd
             }
-            val isTop = overlayConfig.logoPosition == LogoPosition.TOP_RIGHT || overlayConfig.logoPosition == LogoPosition.TOP_LEFT
+            val isTop = overlayConfig.logoPosition == LogoPosition.TOP_RIGHT ||
+                overlayConfig.logoPosition == LogoPosition.TOP_LEFT ||
+                overlayConfig.logoPosition == LogoPosition.TOP_CENTER
+            val isBottom = overlayConfig.logoPosition == LogoPosition.BOTTOM_RIGHT ||
+                overlayConfig.logoPosition == LogoPosition.BOTTOM_LEFT ||
+                overlayConfig.logoPosition == LogoPosition.BOTTOM_CENTER
             val padTop = if (isTop) (overlayConfig.logoMarginYDp + 70).dp else 0.dp
-            val padBottom = if (!isTop) (overlayConfig.logoMarginYDp + 210).dp else 0.dp
+            val padBottom = if (isBottom) (overlayConfig.logoMarginYDp + 210).dp else 0.dp
             val padStart = if (overlayConfig.logoPosition == LogoPosition.TOP_LEFT || overlayConfig.logoPosition == LogoPosition.BOTTOM_LEFT) overlayConfig.logoMarginXDp.dp else 0.dp
             val padEnd = if (overlayConfig.logoPosition == LogoPosition.TOP_RIGHT || overlayConfig.logoPosition == LogoPosition.BOTTOM_RIGHT) overlayConfig.logoMarginXDp.dp else 0.dp
 
@@ -2020,8 +2028,8 @@ fun CameraScreen(
                     horizontalAlignment = Alignment.End,
                     modifier = Modifier.background(Color.Transparent)
                 ) {
-                    // Custom Logo (if enabled)
-                    if (overlayConfig.showLogo) {
+                    // Logo & Custom Text Watermark (independent toggles)
+                    if (overlayConfig.showLogo || overlayConfig.logoCustomTextEnabled) {
                         LiveLogoOverlay(
                             config = overlayConfig,
                             modifier = Modifier.padding(bottom = 4.dp)
@@ -5258,23 +5266,90 @@ fun LiveLogoOverlay(
     config: OverlayConfig,
     modifier: Modifier = Modifier
 ) {
-    if (!config.showLogo) return
+    if (!config.showLogo && !config.logoCustomTextEnabled) return
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val targetWidthPx = with(density) { (config.logoSizeDp.dp).roundToPx() }
 
-    val logoBitmap = remember(config, targetWidthPx) {
-        LogoProvider.getProcessedLogo(context, config, targetWidthPx.coerceAtLeast(60))
+    val logoBitmap = remember(
+        config.showLogo,
+        config.logoPreset,
+        config.logoUri,
+        config.logoShape,
+        config.logoBorderWidthDp,
+        config.logoBorderColorHex,
+        config.logoCornerRadiusDp,
+        targetWidthPx
+    ) {
+        if (config.showLogo) {
+            LogoProvider.getProcessedLogo(context, config, targetWidthPx.coerceAtLeast(60))
+        } else {
+            null
+        }
     }
 
-    if (logoBitmap != null) {
-        Image(
-            bitmap = logoBitmap.asImageBitmap(),
-            contentDescription = "Custom Logo Stamp",
-            modifier = modifier
-                .alpha(config.logoOpacity.coerceIn(0.1f, 1f))
-                .testTag("camera_live_logo_overlay")
-        )
+    val horizontalAlign = when (config.logoCustomTextAlignment.trim().lowercase()) {
+        "left" -> Alignment.Start
+        "right" -> Alignment.End
+        else -> Alignment.CenterHorizontally
+    }
+    val textAlign = when (config.logoCustomTextAlignment.trim().lowercase()) {
+        "left" -> androidx.compose.ui.text.style.TextAlign.Left
+        "right" -> androidx.compose.ui.text.style.TextAlign.Right
+        else -> androidx.compose.ui.text.style.TextAlign.Center
+    }
+    val customTextColor = remember(config.logoCustomTextColorHex) {
+        try {
+            Color(android.graphics.Color.parseColor(config.logoCustomTextColorHex))
+        } catch (_: Exception) {
+            Color.White
+        }
+    }
+    val customTextFontFamily = remember(config.logoCustomTextFontFamily) {
+        when (config.logoCustomTextFontFamily.trim().lowercase()) {
+            "serif" -> FontFamily.Serif
+            "monospace" -> FontFamily.Monospace
+            "sans serif", "sans-serif" -> FontFamily.SansSerif
+            "cursive" -> FontFamily.Cursive
+            "condensed" -> FontFamily(LogoProvider.resolveCustomTextTypeface("Condensed"))
+            else -> FontFamily.Default
+        }
+    }
+
+    Column(
+        horizontalAlignment = horizontalAlign,
+        modifier = modifier
+    ) {
+        if (logoBitmap != null) {
+            Image(
+                bitmap = logoBitmap.asImageBitmap(),
+                contentDescription = "Watermark Logo",
+                modifier = Modifier
+                    .alpha(config.logoOpacity.coerceIn(0.1f, 1f))
+                    .testTag("camera_live_logo_overlay")
+            )
+        }
+        if (config.logoCustomTextEnabled) {
+            if (logoBitmap != null && config.logoCustomTextSpacingDp > 0) {
+                Spacer(modifier = Modifier.height(config.logoCustomTextSpacingDp.coerceIn(0, 24).dp))
+            }
+            Text(
+                text = config.resolvedLogoCustomText(),
+                color = customTextColor.copy(alpha = config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)),
+                fontSize = config.logoCustomTextSizeSp.coerceIn(10f, 36f).sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = customTextFontFamily,
+                textAlign = textAlign,
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.72f * config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)),
+                        offset = androidx.compose.ui.geometry.Offset(0f, 1.5f),
+                        blurRadius = 4f
+                    )
+                ),
+                modifier = Modifier.testTag("camera_live_logo_custom_text")
+            )
+        }
     }
 }
 

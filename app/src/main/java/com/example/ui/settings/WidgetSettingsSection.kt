@@ -1,6 +1,7 @@
 package com.example.ui.settings
 
 import android.appwidget.AppWidgetManager
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -334,8 +335,12 @@ fun WidgetSettingsSectionContent(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    val triggerWidgetRefresh = rememberRefreshHapticAction(
+                        isRefreshing = false,
+                        onRefresh = onRefreshWidgetsNow
+                    )
                     TextButton(
-                        onClick = onRefreshWidgetsNow,
+                        onClick = triggerWidgetRefresh,
                         modifier = Modifier.testTag("widget_manual_refresh_btn")
                     ) {
                         Icon(

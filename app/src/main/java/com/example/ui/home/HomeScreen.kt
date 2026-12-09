@@ -1,6 +1,7 @@
 package com.example.ui.home
 
 import android.app.Activity
+import com.example.ui.components.rememberRefreshHapticAction
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -1680,8 +1681,13 @@ private fun HomeChainageRefreshIconButton(
         ChainageCardRefreshState.WARNING -> "GPS or alignment warning"
     }
 
+    val triggerChainageRefresh = rememberRefreshHapticAction(
+        isRefreshing = isRefreshing,
+        onRefresh = onClick
+    )
+
     IconButton(
-        onClick = onClick,
+        onClick = triggerChainageRefresh,
         enabled = !isRefreshing,
         modifier = Modifier
             .size(48.dp)
@@ -3629,6 +3635,10 @@ fun InteractiveSmartMap(
             }
 
             // 3. Refresh GPS Location
+            val triggerMapRefreshLocation = rememberRefreshHapticAction(
+                isRefreshing = false,
+                onRefresh = { onRefreshLocation?.invoke() }
+            )
             Surface(
                 shape = CircleShape,
                 color = controlSurfaceColor,
@@ -3636,7 +3646,7 @@ fun InteractiveSmartMap(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .clickable { onRefreshLocation?.invoke() }
+                    .clickable { triggerMapRefreshLocation() }
                     .testTag("map_refresh_location_btn")
             ) {
                 Box(contentAlignment = Alignment.Center) {

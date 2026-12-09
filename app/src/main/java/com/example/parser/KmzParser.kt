@@ -817,7 +817,8 @@ object KmzParser {
                                 val folderIdAttr = parser.getAttributeValue(null, "id")
                                 if (tagLower == "folder" &&
                                     folderIdAttr != null &&
-                                    folderIdAttr.equals(KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID, ignoreCase = true)
+                                    (folderIdAttr.equals(KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID, ignoreCase = true) ||
+                                        folderIdAttr.equals(KmlKmzCalibrationCodec.CUMULATIVE_FOLDER_ID, ignoreCase = true))
                                 ) {
                                     calibrationFolderDepth = 1
                                 } else {
@@ -1185,7 +1186,8 @@ object KmzParser {
             if (curr is org.w3c.dom.Element) {
                 val tag = curr.nodeName?.lowercase(Locale.ROOT)?.substringAfterLast(':')
                 if (tag == "folder" &&
-                    curr.getAttribute("id").equals(KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID, ignoreCase = true)
+                    (curr.getAttribute("id").equals(KmlKmzCalibrationCodec.CALIBRATION_FOLDER_ID, ignoreCase = true) ||
+                        curr.getAttribute("id").equals(KmlKmzCalibrationCodec.CUMULATIVE_FOLDER_ID, ignoreCase = true))
                 ) {
                     return true
                 }

@@ -1,6 +1,7 @@
 package com.example.ui.weather
 
 import androidx.compose.animation.AnimatedVisibility
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -318,8 +319,12 @@ fun WeatherSettingsPopup(
                                         fontSize = 11.sp
                                     )
                                 }
+                                val triggerSettingsWeatherRefresh = rememberRefreshHapticAction(
+                                    isRefreshing = false,
+                                    onRefresh = onManualRefresh
+                                )
                                 Button(
-                                    onClick = onManualRefresh,
+                                    onClick = triggerSettingsWeatherRefresh,
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
                                     modifier = Modifier.testTag("ws_manual_refresh_btn")

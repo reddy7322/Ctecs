@@ -116,6 +116,14 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_LOGO_MARGIN_Y_DP.name,
                 PreferencesManager.KEY_LOGO_SCALE.name,
                 PreferencesManager.KEY_LOGO_ROTATION.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_ENABLED.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_FONT_FAMILY.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_SIZE_SP.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_COLOR_HEX.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_OPACITY.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_ALIGNMENT.name,
+                PreferencesManager.KEY_LOGO_CUSTOM_TEXT_SPACING_DP.name,
                 PreferencesManager.KEY_FONT_SIZE_SP.name,
                 PreferencesManager.KEY_FONT_SIZE_PRESET.name,
                 PreferencesManager.KEY_HAS_TEXT_SHADOW.name,
@@ -365,6 +373,14 @@ class SettingsBackupManager(
         PreferencesManager.KEY_LOGO_MARGIN_Y_DP.name,
         PreferencesManager.KEY_LOGO_SCALE.name,
         PreferencesManager.KEY_LOGO_ROTATION.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_ENABLED.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_FONT_FAMILY.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_SIZE_SP.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_COLOR_HEX.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_OPACITY.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_ALIGNMENT.name,
+        PreferencesManager.KEY_LOGO_CUSTOM_TEXT_SPACING_DP.name,
         PreferencesManager.KEY_FONT_SIZE_SP.name,
         PreferencesManager.KEY_FONT_SIZE_PRESET.name,
         PreferencesManager.KEY_HAS_TEXT_SHADOW.name,
@@ -530,6 +546,14 @@ class SettingsBackupManager(
         putEntry(PreferencesManager.KEY_LOGO_MARGIN_Y_DP.name, PrefValueType.INT, overlay.logoMarginYDp)
         putEntry(PreferencesManager.KEY_LOGO_SCALE.name, PrefValueType.FLOAT, overlay.logoScale)
         putEntry(PreferencesManager.KEY_LOGO_ROTATION.name, PrefValueType.FLOAT, overlay.logoRotationDegrees)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_ENABLED.name, PrefValueType.BOOLEAN, overlay.logoCustomTextEnabled)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT.name, PrefValueType.STRING, overlay.logoCustomText)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_FONT_FAMILY.name, PrefValueType.STRING, overlay.logoCustomTextFontFamily)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_SIZE_SP.name, PrefValueType.FLOAT, overlay.logoCustomTextSizeSp)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_COLOR_HEX.name, PrefValueType.STRING, overlay.logoCustomTextColorHex)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_OPACITY.name, PrefValueType.FLOAT, overlay.logoCustomTextOpacity)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_ALIGNMENT.name, PrefValueType.STRING, overlay.logoCustomTextAlignment)
+        putEntry(PreferencesManager.KEY_LOGO_CUSTOM_TEXT_SPACING_DP.name, PrefValueType.INT, overlay.logoCustomTextSpacingDp)
         putEntry(PreferencesManager.KEY_FONT_SIZE_SP.name, PrefValueType.FLOAT, overlay.fontSizeSp)
         putEntry(PreferencesManager.KEY_FONT_SIZE_PRESET.name, PrefValueType.STRING, overlay.fontSizePreset)
         putEntry(PreferencesManager.KEY_HAS_TEXT_SHADOW.name, PrefValueType.BOOLEAN, overlay.hasTextShadow)
@@ -1246,6 +1270,7 @@ class SettingsBackupManager(
                 finalMutations.add(entry.copy(value = clamped))
             }
             PreferencesManager.KEY_LOGO_OPACITY.name,
+            PreferencesManager.KEY_LOGO_CUSTOM_TEXT_OPACITY.name,
             PreferencesManager.KEY_TEXT_OPACITY.name,
             PreferencesManager.KEY_BACKGROUND_OPACITY.name -> {
                 val v = (entry.value as? Number)?.toFloat() ?: 1f

@@ -736,4 +736,274 @@ object KmlKmzCalibrationCodec {
             .replace("\"", "&quot;")
             .replace("'", "&apos;")
     }
+
+    const val CUMULATIVE_FOLDER_ID = "ctecs_cumulative_corrected_chainage_folder"
+    const val CUMULATIVE_FOLDER_NAME = "CTECS Cumulative Corrected Chainage"
+    const val CUMULATIVE_BLOCK_START_MARKER = "<!-- CTECS_CUMULATIVE_CHAINAGE_START -->"
+    const val CUMULATIVE_BLOCK_END_MARKER = "<!-- CTECS_CUMULATIVE_CHAINAGE_END -->"
+
+    data class CumulativeExportPayload(
+        val bytes: ByteArray,
+        val format: com.example.model.CumulativeExportFormat,
+        val calibratedSectionCount: Int,
+        val calibratedStationCount: Int,
+        val uncalibratedStationCount: Int
+    )
+
+    /**
+     * Generates a fresh, validated cumulative KML XML document that:
+     * 1. Preserves 100% of the original imported alignment geometry, coordinates, and styles.
+     * 2. Embeds all verified & enabled calibrations cleanly (for future re-import reuse).
+     * 3. Appends a dedicated `CTECS Cumulative Corrected Chainage` folder containing 500 m interval
+     *    stations and exact verified reference markers across the complete alignment, preserving
+     *    original and corrected chainages separately with explicit `CALIBRATED` vs `UNCALIBRATED`
+     *    metadata, Project ID, LHS/RHS carriageway, and route direction.
+     * 4. Never double-applies offsets (every station is evaluated directly from original KMZ chainage).
+     */
+    fun buildCumulativeCalibratedKmlXml(
+        originalKmlXml: String,
+        routeData: RouteData,
+        calibrations: List<KmzManualCalibration>,
+        activeCalibrationId: String? = null,
+        projectId: String = "",
+        laneOrDirection: String = ""
+    ): Triple<String, Int, Int> {
+        val verifiedEnabled = deduplicateCalibrations(
+            calibrations.filter {
+                it.isEnabled && it.verificationStatus == CalibrationVerificationStatus.VERIFIED
+            }
+        )
+        // First upsert the standard CTECS Smart Calibration metadata & color-coded coverage folder
+        val withCalibrationLayer = upsertCalibrationsInKmlXml(
+            originalKmlXml = originalKmlXml,
+            routeData = routeData,
+            calibrations = verifiedEnabled,
+            activeCalibrationId = activeCalibrationId
+        )
+
+        // Strip any previous cumulative corrected folder block so repeated cumulative exports never duplicate
+        val cleaned = stripExistingCumulativeBlock(withCalibrationLayer)
+
+        val calMap = verifiedEnabled.associateBy { KmzCalibrationEngine.recordStorageKey(it) }
+        val alignments = routeData.alignments.ifEmpty {
+            listOfNotNull(KmzCalibrationEngine.resolveEffectiveAlignment(routeData))
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine()
+        sb.appendLine("  $CUMULATIVE_BLOCK_START_MARKER")
+        sb.appendLine("""  <Folder id="$CUMULATIVE_FOLDER_ID">""")
+        sb.appendLine("    <name>${escapeXml(CUMULATIVE_FOLDER_NAME)}</name>")
+        sb.appendLine("    <open>0</open>")
+        sb.appendLine("    <ExtendedData>")
+        appendDataElement(sb, "ctecsCumulativeSchemaVersion", SCHEMA_VERSION.toString())
+        appendDataElement(sb, "routeId", routeData.id)
+        appendDataElement(sb, "routeFileName", routeData.fileName)
+        appendDataElement(sb, "projectId", projectId)
+        appendDataElement(sb, "carriageway", laneOrDirection)
+        appendDataElement(sb, "verifiedCalibrationCount", verifiedEnabled.size.toString())
+        appendDataElement(sb, "exportedAtUtc", formatUtcIso(System.currentTimeMillis()))
+        sb.appendLine("    </ExtendedData>")
+
+        var calibratedCount = 0
+        var uncalibratedCount = 0
+
+        alignments.forEach { align ->
+            val cached = if (align.points.size >= 2) {
+                ChainageMatcher.getOrCreateCachedGeometry(align, routeData.markers)
+            } else null
+            if (cached == null || cached.totalLengthM <= 1.0) return@forEach
+
+            val rows = KmzCalibrationEngine.generateBeforeAfterComparisonRows(
+                routeData = routeData,
+                targetAlignment = align,
+                calibrations = calMap,
+                scope = com.example.model.CalibrationComparisonScope.FULL_ALIGNMENT,
+                activeLaneOrDirection = laneOrDirection.takeIf { it.isNotBlank() },
+                activeProjectId = projectId.takeIf { it.isNotBlank() },
+                intervalMetres = 500L
+            )
+
+            sb.appendLine("""    <Folder>""")
+            sb.appendLine("      <name>${escapeXml(align.name.ifBlank { align.id })} (${escapeXml(align.direction)})</name>")
+            rows.forEach { row ->
+                if (row.isCalibrated) calibratedCount++ else uncalibratedCount++
+                val pt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
+                    cached,
+                    row.distanceAlongMetres.coerceIn(0.0, cached.totalLengthM)
+                )
+                val statusLabel = if (row.isCalibrated) "CALIBRATED" else "UNCALIBRATED"
+                val placemarkTitle = buildString {
+                    append(row.correctedFormatted)
+                    if (row.isVerifiedReference) append(" [REF ${row.calibrationCode.orEmpty()}]")
+                    else if (row.isCalibrated && row.offsetMetres != 0L) append(" (${row.formattedOffset})")
+                }
+                sb.appendLine("      <Placemark>")
+                sb.appendLine("        <name>${escapeXml(placemarkTitle)}</name>")
+                sb.appendLine("        <description>${escapeXml("Original: ${row.originalFormatted} | Corrected: ${row.correctedFormatted} | Offset: ${row.formattedOffset} | Status: $statusLabel")}</description>")
+                sb.appendLine("        <ExtendedData>")
+                appendDataElement(sb, "calibrationStatus", statusLabel)
+                appendDataElement(sb, "originalChainage", row.originalFormatted)
+                appendDataElement(sb, "originalChainageMetres", row.originalKmzMetres.toString())
+                appendDataElement(sb, "correctedChainage", row.correctedFormatted)
+                appendDataElement(sb, "correctedChainageMetres", row.correctedMetres.toString())
+                appendDataElement(sb, "offsetMetres", row.offsetMetres.toString())
+                appendDataElement(sb, "isVerifiedReference", row.isVerifiedReference.toString())
+                appendDataElement(sb, "calibrationCode", row.calibrationCode.orEmpty())
+                appendDataElement(sb, "alignmentId", align.id)
+                appendDataElement(sb, "alignmentName", align.name)
+                appendDataElement(sb, "routeDirection", align.direction)
+                appendDataElement(sb, "projectId", projectId)
+                appendDataElement(sb, "carriageway", laneOrDirection)
+                sb.appendLine("        </ExtendedData>")
+                sb.appendLine("        <Point>")
+                sb.appendLine(
+                    "          <coordinates>${String.format(Locale.US, "%.7f,%.7f,0", pt.longitude, pt.latitude)}</coordinates>"
+                )
+                sb.appendLine("        </Point>")
+                sb.appendLine("      </Placemark>")
+            }
+            sb.appendLine("    </Folder>")
+        }
+
+        sb.appendLine("  </Folder>")
+        sb.appendLine("  $CUMULATIVE_BLOCK_END_MARKER")
+
+        val cumulativeBlock = sb.toString()
+        val finalXml = insertBeforeDocumentClose(cleaned, cumulativeBlock)
+        return Triple(finalXml, calibratedCount, uncalibratedCount)
+    }
+
+    /**
+     * Generates validated cumulative export bytes in either `.kmz` or `.kml` format from raw original
+     * source bytes WITHOUT touching or modifying the original source file.
+     *
+     * Performs full round-trip validation via [KmzParser.parse] before returning so invalid or
+     * corrupted output is never written to storage.
+     */
+    fun generateCumulativeExportBytes(
+        originalFileBytes: ByteArray,
+        originalFileName: String,
+        routeData: RouteData,
+        calibrations: List<KmzManualCalibration>,
+        format: com.example.model.CumulativeExportFormat,
+        activeCalibrationId: String? = null,
+        projectId: String = "",
+        laneOrDirection: String = ""
+    ): Result<CumulativeExportPayload> = runCatching {
+        val verifiedEnabled = deduplicateCalibrations(
+            calibrations.filter {
+                it.isEnabled && it.verificationStatus == CalibrationVerificationStatus.VERIFIED
+            }
+        )
+        val sourceIsZip = originalFileBytes.size >= 2 &&
+            originalFileBytes[0] == 0x50.toByte() &&
+            originalFileBytes[1] == 0x4B.toByte()
+
+        val nonKmlEntries = LinkedHashMap<String, ByteArray>()
+        var primaryKmlName = "doc.kml"
+        val originalKmlXml: String = if (sourceIsZip) {
+            val allEntries = LinkedHashMap<String, ByteArray>()
+            java.util.zip.ZipInputStream(ByteArrayInputStream(originalFileBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        allEntries[entry.name] = zis.readBytes()
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            primaryKmlName = KmzParser.findBestKmlEntryName(allEntries.keys.toList())
+                ?: throw IllegalStateException("Original KMZ contains no readable KML document.")
+            val kmlBytes = allEntries[primaryKmlName]
+                ?: throw IllegalStateException("Unable to read KML content from original KMZ.")
+            allEntries.forEach { (name, bytes) ->
+                if (name != primaryKmlName) nonKmlEntries[name] = bytes
+            }
+            kmlBytes.toString(Charsets.UTF_8)
+        } else {
+            originalFileBytes.toString(Charsets.UTF_8)
+        }
+
+        val baselineParsed = KmzParser.parse(ByteArrayInputStream(originalFileBytes), originalFileName)
+        val (cumulativeXml, calibratedCount, uncalibratedCount) = buildCumulativeCalibratedKmlXml(
+            originalKmlXml = originalKmlXml,
+            routeData = routeData,
+            calibrations = verifiedEnabled,
+            activeCalibrationId = activeCalibrationId,
+            projectId = projectId,
+            laneOrDirection = laneOrDirection
+        )
+
+        val outBytes: ByteArray = when (format) {
+            com.example.model.CumulativeExportFormat.KML -> {
+                cumulativeXml.toByteArray(Charsets.UTF_8)
+            }
+            com.example.model.CumulativeExportFormat.KMZ -> {
+                val baos = ByteArrayOutputStream()
+                ZipOutputStream(baos).use { zos ->
+                    zos.putNextEntry(ZipEntry(primaryKmlName))
+                    zos.write(cumulativeXml.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                    nonKmlEntries.forEach { (name, bytes) ->
+                        zos.putNextEntry(ZipEntry(name))
+                        zos.write(bytes)
+                        zos.closeEntry()
+                    }
+                }
+                baos.toByteArray()
+            }
+        }
+
+        // Strict round-trip validation before confirming export success
+        val validationName = "cumulative_export.${format.extension}"
+        val verifiedParsed = KmzParser.parse(ByteArrayInputStream(outBytes), validationName)
+        if (verifiedParsed.alignments.size != baselineParsed.alignments.size) {
+            throw IllegalStateException(
+                "Validation failed: alignment count mismatch (${verifiedParsed.alignments.size} vs ${baselineParsed.alignments.size})."
+            )
+        }
+        if (verifiedParsed.embeddedCalibrations.size != verifiedEnabled.size) {
+            throw IllegalStateException(
+                "Validation failed: calibration metadata count mismatch (${verifiedParsed.embeddedCalibrations.size} vs ${verifiedEnabled.size})."
+            )
+        }
+
+        CumulativeExportPayload(
+            bytes = outBytes,
+            format = format,
+            calibratedSectionCount = verifiedEnabled.size,
+            calibratedStationCount = calibratedCount,
+            uncalibratedStationCount = uncalibratedCount
+        )
+    }
+
+    private fun stripExistingCumulativeBlock(xml: String): String {
+        val startIdx = xml.indexOf(CUMULATIVE_BLOCK_START_MARKER)
+        val endIdx = xml.indexOf(CUMULATIVE_BLOCK_END_MARKER)
+        return if (startIdx >= 0 && endIdx > startIdx) {
+            xml.removeRange(startIdx, endIdx + CUMULATIVE_BLOCK_END_MARKER.length)
+        } else {
+            xml
+        }
+    }
+
+    private fun insertBeforeDocumentClose(xml: String, block: String): String {
+        val docClose = xml.lastIndexOf("</Document>", ignoreCase = true)
+        if (docClose >= 0) {
+            return xml.substring(0, docClose) + block + xml.substring(docClose)
+        }
+        val kmlClose = xml.lastIndexOf("</kml>", ignoreCase = true)
+        if (kmlClose >= 0) {
+            return xml.substring(0, kmlClose) + block + xml.substring(kmlClose)
+        }
+        return xml + block
+    }
+
+    private fun formatUtcIso(epochMs: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date(epochMs))
+    }
 }

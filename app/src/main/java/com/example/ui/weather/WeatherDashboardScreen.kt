@@ -1,6 +1,8 @@
 package com.example.ui.weather
 
 import androidx.compose.animation.AnimatedVisibility
+import com.example.ui.components.AnimatedRefreshIcon
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -360,26 +362,22 @@ fun WeatherDashboardScreen(
                         )
                     }
 
+                    val triggerDashboardWeatherRefresh = rememberRefreshHapticAction(
+                        isRefreshing = isRefreshing,
+                        onRefresh = onRefreshWeather
+                    )
                     IconButton(
-                        onClick = onRefreshWeather,
+                        onClick = triggerDashboardWeatherRefresh,
                         modifier = Modifier
                             .size(38.dp)
                             .testTag("weather_dashboard_refresh_button")
                     ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = atmosphereColor
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh weather",
-                                tint = c.textPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
+                        AnimatedRefreshIcon(
+                            isRefreshing = isRefreshing,
+                            tint = if (isRefreshing) atmosphereColor else c.textPrimary,
+                            size = 19.dp,
+                            contentDescription = "Refresh weather"
+                        )
                     }
 
                     IconButton(

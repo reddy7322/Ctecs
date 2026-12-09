@@ -369,6 +369,9 @@ jobs:
     name: Update Dynamic Changelog
     runs-on: ubuntu-latest
     continue-on-error: true
+    concurrency:
+      group: ctecs-dynamic-changelog
+      cancel-in-progress: false
     if: >-
       github.actor != 'github-actions[bot]' &&
       !contains(github.event.head_commit.message, '[skip ci]') &&
@@ -386,7 +389,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Resolve Release Version, Channel & Commit Range
+      - name: Resolve Channel, Build Number & Previous Channel Build
         id: meta
         run: |
           git fetch --unshallow || git fetch --tags || true
@@ -440,6 +443,30 @@ jobs:
             fi
           fi
 
+          # 3. Compute build number / versionCode (exact mirror of build-release)
+          compute_build_code() {
+            local ver="$1"
+            local ch="$2"
+            local base_nums major minor patch beta_rev code
+            base_nums=$(echo "$ver" | cut -d'-' -f1)
+            IFS='.' read -r major minor patch <<< "$base_nums"
+            major=${major:-1}
+            minor=${minor:-0}
+            patch=${patch:-0}
+            if [ "$ch" = "beta" ]; then
+              beta_rev=$(echo "$ver" | grep -o -E '[0-9]+$' || echo "1")
+              code=$(( major * 100000 + minor * 1000 + patch * 10 + beta_rev ))
+            else
+              code=$(( major * 100000 + minor * 1000 + patch * 10 ))
+            fi
+            if [ -z "$code" ] || [ "$code" -le 0 ]; then
+              code=1
+            fi
+            echo "$code"
+          }
+
+          NEW_CODE=$(compute_build_code "$NEW_VERSION" "$CHANNEL")
+
           IS_PRERELEASE="false"
           if [ "$CHANNEL" = "beta" ]; then
             IS_PRERELEASE="true"
@@ -447,15 +474,31 @@ jobs:
 
           RELEASE_DATE=$(date -u +%Y-%m-%d)
 
-          # 3. Determine previous tag for commit & PR range
-          PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+          # 4. Identify previous build strictly in the SAME channel (prevents Beta notes leaking into Stable)
+          if [ "$CHANNEL" = "stable" ]; then
+            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -v -i 'beta' | grep -v -i 'alpha' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+          else
+            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -i 'beta' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+            if [ -z "$PREV_TAG" ]; then
+              PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -v -i 'beta' | grep -v -i 'alpha' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+            fi
+          fi
+
+          PREV_VERSION=""
+          PREV_BUILD=""
           if [ -n "$PREV_TAG" ]; then
+            PREV_VERSION="${PREV_TAG#v}"
+            PREV_TAG_CHANNEL="stable"
+            if echo "$PREV_TAG" | grep -iq "beta"; then
+              PREV_TAG_CHANNEL="beta"
+            fi
+            PREV_BUILD=$(compute_build_code "$PREV_VERSION" "$PREV_TAG_CHANNEL")
             COMMIT_RANGE="${PREV_TAG}..HEAD"
           else
             COMMIT_RANGE=""
           fi
 
-          # 4. Determine target branch for committing changelog.json
+          # 5. Determine target branch for committing changelog.json
           TARGET_BRANCH="${{ github.event.repository.default_branch }}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
             TARGET_BRANCH="${{ github.ref_name }}"
@@ -468,21 +511,24 @@ jobs:
             echo "CHANNEL=$CHANNEL"
             echo "NEW_TAG=$NEW_TAG"
             echo "NEW_VERSION=$NEW_VERSION"
+            echo "NEW_CODE=$NEW_CODE"
             echo "IS_PRERELEASE=$IS_PRERELEASE"
             echo "RELEASE_DATE=$RELEASE_DATE"
             echo "PREV_TAG=$PREV_TAG"
+            echo "PREV_VERSION=$PREV_VERSION"
+            echo "PREV_BUILD=$PREV_BUILD"
             echo "COMMIT_RANGE=$COMMIT_RANGE"
             echo "TARGET_BRANCH=$TARGET_BRANCH"
           } >> "$GITHUB_ENV"
 
-          echo "Changelog target: v${NEW_VERSION} (${CHANNEL}) on ${TARGET_BRANCH} [range: ${COMMIT_RANGE:-recent commits}]"
+          echo "Changelog target: [${CHANNEL}] v${NEW_VERSION} (build ${NEW_CODE}) | prev: ${PREV_VERSION:-none} (${PREV_BUILD:-none}) | range: ${COMMIT_RANGE:-recent commits}"
 
-      - name: Collect Merged PR Descriptions & Generate changelog.json
+      - name: Collect Merged PR Descriptions & Generate Dual-Channel changelog.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          # Ensure we build on top of the latest changelog.json from the target branch
+          # Build on top of latest changelog.json from the target branch
           git fetch origin "${TARGET_BRANCH}" || true
           git checkout "origin/${TARGET_BRANCH}" -- changelog.json 2>/dev/null || true
 
@@ -563,13 +609,16 @@ jobs:
             --repo-root . \
             --event release \
             --version "$NEW_VERSION" \
-            --release-type "$CHANNEL" \
+            --build "$NEW_CODE" \
+            --previous-version "$PREV_VERSION" \
+            --previous-build "$PREV_BUILD" \
+            --channel "$CHANNEL" \
             --release-date "$RELEASE_DATE" \
             --commit-range "$COMMIT_RANGE"
 
-          # Validate JSON syntax & CTECS schema before committing
+          # Validate JSON syntax & dual-channel schema before committing
           python3 -m json.tool changelog.json > /dev/null
-          python3 -c "import pathlib, sys; sys.path.insert(0, '.github/scripts'); import update_changelog as uc; uc.validate_changelog(uc.load_changelog(pathlib.Path('changelog.json'))); print('changelog.json validated successfully')"
+          python3 -c "import pathlib, sys; sys.path.insert(0, '.github/scripts'); import update_changelog as uc; uc.validate_changelog(uc.load_changelog(pathlib.Path('changelog.json'))); print('dual-channel changelog.json validated successfully')"
           cp changelog.json /tmp/changelog.updated.json
 
       - name: Commit & Push Updated changelog.json
@@ -588,10 +637,10 @@ jobs:
             fi
 
             git add changelog.json
-            git commit -m "chore(changelog): update changelog.json for ${NEW_TAG} [skip ci]"
+            git commit -m "chore(changelog): update ${CHANNEL} changelog.json for ${NEW_TAG} [skip ci]"
 
             if git push origin "HEAD:refs/heads/${TARGET_BRANCH}"; then
-              echo "Pushed updated changelog.json for ${NEW_TAG} to ${TARGET_BRANCH}."
+              echo "Pushed updated changelog.json for ${NEW_TAG} (${CHANNEL}) to ${TARGET_BRANCH}."
               exit 0
             fi
 
@@ -605,7 +654,10 @@ jobs:
               --repo-root . \
               --event release \
               --version "$NEW_VERSION" \
-              --release-type "$CHANNEL" \
+              --build "$NEW_CODE" \
+              --previous-version "$PREV_VERSION" \
+              --previous-build "$PREV_BUILD" \
+              --channel "$CHANNEL" \
               --release-date "$RELEASE_DATE" \
               --commit-range "$COMMIT_RANGE"
             python3 -m json.tool changelog.json > /dev/null

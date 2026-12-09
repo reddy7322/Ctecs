@@ -1,6 +1,7 @@
 package com.example.ui.settings
 
 import android.content.Intent
+import com.example.ui.components.rememberRefreshHapticAction
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -815,8 +816,12 @@ fun UnifiedBackupManagerPanel(
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.4.sp
             )
+            val triggerCloudBackupRefresh = rememberRefreshHapticAction(
+                isRefreshing = false,
+                onRefresh = { viewModel.refreshUnifiedBackupState(includeCloud = true) }
+            )
             IconButton(
-                onClick = { viewModel.refreshUnifiedBackupState(includeCloud = true) },
+                onClick = triggerCloudBackupRefresh,
                 modifier = Modifier.size(26.dp)
             ) {
                 Icon(

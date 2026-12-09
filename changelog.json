@@ -1,79 +1,100 @@
 {
   "app": "CTECS",
-  "latest_version": "1.0.36",
   "last_updated": "2026-12-09T00:22:29Z",
-  "releases": [
-    {
-      "version": "1.0.38-beta.5",
-      "release_date": "2026-12-09",
-      "release_type": "beta",
-      "changes": [
-        {
-          "category": "New Features",
-          "items": [
-            "Add once-daily WhatsApp community invitation popup."
-          ]
-        }
-      ]
-    },
-    {
-      "version": "1.0.38-beta.4",
-      "release_date": "2026-12-08",
-      "release_type": "beta",
-      "changes": [
-        {
-          "category": "Bug Fixes",
-          "items": [
-            "Minor Bugs Fixed."
-          ]
-        },
-        {
-          "category": "New Features",
-          "items": [
-            "New features and enhancement added."
-          ]
-        }
-      ]
-    },
-    {
-      "version": "1.0.36",
-      "release_date": "2026-12-07",
-      "release_type": "stable",
-      "changes": [
-        {
-          "category": "New Features",
-          "items": [
-            "Moved KMZ / KML Converter into the Highway Tools section with standalone navigation.",
-            "Connected What's New and in-app update notifications to a unified dynamic GitHub changelog."
-          ]
-        },
-        {
-          "category": "Bug Fixes",
-          "items": [
-            "Resolved large multi-geometry KMZ/KML highway alignment import failures.",
-            "Added automatic default changelog fallback so release notes are never blank."
-          ]
-        }
-      ]
-    },
-    {
-      "version": "1.0.35",
-      "release_date": "2026-12-06",
-      "release_type": "stable",
-      "changes": [
-        {
-          "category": "Enhancements",
-          "items": [
-            "Added single continuous centreline generation and global chainage calibration in KMZ / KML Converter."
-          ]
-        },
-        {
-          "category": "Performance Improvements",
-          "items": [
-            "Optimized streaming KML/KMZ parsing for complex highway alignments."
-          ]
-        }
-      ]
-    }
-  ]
+  "stable": {
+    "latest_version": "1.0.36",
+    "latest_build": "100360",
+    "releases": [
+      {
+        "version": "1.0.36",
+        "build": "100360",
+        "previous_version": "1.0.35",
+        "previous_build": "100350",
+        "date": "2026-12-07",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Moved KMZ / KML Converter into the Highway Tools section with standalone navigation.",
+              "Connected What's New and in-app update notifications to a unified dynamic GitHub changelog."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Resolved large multi-geometry KMZ/KML highway alignment import failures.",
+              "Added automatic default changelog fallback so release notes are never blank."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.35",
+        "build": "100350",
+        "previous_version": "",
+        "previous_build": "",
+        "date": "2026-12-06",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "Enhancements",
+            "items": [
+              "Added single continuous centreline generation and global chainage calibration in KMZ / KML Converter."
+            ]
+          },
+          {
+            "category": "Performance Improvements",
+            "items": [
+              "Optimized streaming KML/KMZ parsing for complex highway alignments."
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "beta": {
+    "latest_version": "1.0.38-beta.5",
+    "latest_build": "100385",
+    "releases": [
+      {
+        "version": "1.0.38-beta.5",
+        "build": "100385",
+        "previous_version": "1.0.38-beta.4",
+        "previous_build": "100384",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add once-daily WhatsApp community invitation popup."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.38-beta.4",
+        "build": "100384",
+        "previous_version": "",
+        "previous_build": "",
+        "date": "2026-12-08",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "New features and enhancement added."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Minor Bugs Fixed."
+            ]
+          }
+        ]
+      }
+    ]
+  }
 }

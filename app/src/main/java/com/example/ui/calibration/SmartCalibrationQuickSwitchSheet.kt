@@ -1,6 +1,8 @@
 package com.example.ui.calibration
 
 import androidx.compose.animation.AnimatedVisibility
+import com.example.ui.components.AnimatedRefreshIcon
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -681,8 +683,12 @@ fun SmartCalibrationQuickSwitchDialog(
                         Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
 
+                    val triggerQuickForceRefresh = rememberRefreshHapticAction(
+                        isRefreshing = refreshStatus.isInProgress,
+                        onRefresh = onForceRefreshAll
+                    )
                     Button(
-                        onClick = onForceRefreshAll,
+                        onClick = triggerQuickForceRefresh,
                         enabled = !refreshStatus.isInProgress,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         shape = RoundedCornerShape(10.dp),
@@ -694,15 +700,12 @@ fun SmartCalibrationQuickSwitchDialog(
                             .weight(1.25f)
                             .testTag("quick_switch_force_refresh_all_button")
                     ) {
-                        if (refreshStatus.isInProgress) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = c.onAccent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                        }
+                        AnimatedRefreshIcon(
+                            isRefreshing = refreshStatus.isInProgress,
+                            tint = c.onAccent,
+                            size = 15.dp,
+                            contentDescription = null
+                        )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Force Refresh", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }

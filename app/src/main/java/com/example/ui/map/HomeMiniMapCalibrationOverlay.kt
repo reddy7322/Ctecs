@@ -256,6 +256,10 @@ object HomeMiniMapCalibrationEngine {
         } else null
         val isDecreasing = KmzCalibrationEngine.isDecreasingAlignment(routeData, targetAlign)
 
+        val effectiveActiveAnchorDist = authoritativeActiveCal?.let { cal ->
+            KmzCalibrationEngine.resolveEffectiveAnchorDistanceAlongMetres(cal, routeData, targetAlign)
+        }
+
         val distanceFromRef: Double? = when {
             authoritativeActiveCal == null -> null
             navSummary?.distanceFromActiveAnchorMetres != null &&
@@ -263,24 +267,22 @@ object HomeMiniMapCalibrationEngine {
                 navSummary.distanceFromActiveAnchorMetres
             matchResult?.distanceFromCalibrationAnchorMetres != null ->
                 matchResult.distanceFromCalibrationAnchorMetres
-            currentDistAlong != null ->
-                abs(currentDistAlong - authoritativeActiveCal.anchorDistanceAlongMetres)
+            currentDistAlong != null && effectiveActiveAnchorDist != null ->
+                abs(currentDistAlong - effectiveActiveAnchorDist)
             else -> null
         }
 
         val remainingCoverageM: Double? = if (authoritativeActiveCal != null) {
-            if (currentDistAlong != null) {
-                val beforeM = authoritativeActiveCal.coverageBeforeMetres.takeIf { it.isFinite() && it > 0.0 }
-                    ?: authoritativeActiveCal.coverageRadiusMetres
-                val afterM = authoritativeActiveCal.coverageAfterMetres.takeIf { it.isFinite() && it > 0.0 }
-                    ?: authoritativeActiveCal.coverageRadiusMetres
-                val delta = currentDistAlong - authoritativeActiveCal.anchorDistanceAlongMetres
-                val sideRadius = if (!isDecreasing) {
-                    if (delta < 0.0) beforeM else afterM
-                } else {
-                    if (delta < 0.0) afterM else beforeM
-                }
-                max(0.0, sideRadius - abs(delta))
+            if (navSummary?.remainingCoverageMetres != null &&
+                navSummary.activeCalibration?.id == authoritativeActiveCal.id
+            ) {
+                navSummary.remainingCoverageMetres
+            } else if (currentDistAlong != null && effectiveActiveAnchorDist != null) {
+                authoritativeActiveCal.computeRemainingCoverageMetres(
+                    currentDistanceAlongMetres = currentDistAlong,
+                    effectiveAnchorDistanceAlongMetres = effectiveActiveAnchorDist,
+                    isDecreasingAlignment = isDecreasing
+                )
             } else if (distanceFromRef != null) {
                 max(0.0, authoritativeActiveCal.coverageRadiusMetres - distanceFromRef)
             } else {
@@ -289,17 +291,27 @@ object HomeMiniMapCalibrationEngine {
         } else null
 
         val coverageProgress: Float = if (authoritativeActiveCal != null) {
-            if (currentDistAlong != null) {
-                authoritativeActiveCal.computeCoverageProgress(currentDistAlong, isDecreasing)
+            if (currentDistAlong != null && effectiveActiveAnchorDist != null) {
+                authoritativeActiveCal.computeCoverageProgress(
+                    currentDistanceAlongMetres = currentDistAlong,
+                    isDecreasingAlignment = isDecreasing,
+                    effectiveAnchorDistanceAlongMetres = effectiveActiveAnchorDist
+                )
             } else {
                 (navSummary?.coverageProgressFraction ?: 0.5f).coerceIn(0f, 1f)
             }
         } else 0f
 
-        // Detect approaching calibration when outside active coverage & GPS is available
+        // Detect approaching calibration when outside active coverage OR approaching next verified range ahead
         var approachingCal: KmzManualCalibration? = null
         var distToApproachM: Double? = null
-        if (!isGpsUnavailable && authoritativeActiveCal == null && currentDistAlong != null && enabledVerifiedCals.isNotEmpty()) {
+        if (!isGpsUnavailable && authoritativeActiveCal != null &&
+            navSummary?.dynamicStatus == com.example.model.CalibrationDynamicStatus.APPROACHING_NEXT_RANGE &&
+            navSummary.nextCalibration != null
+        ) {
+            approachingCal = navSummary.nextCalibration
+            distToApproachM = navSummary.distanceToNextRangeMetres ?: remainingCoverageM
+        } else if (!isGpsUnavailable && authoritativeActiveCal == null && currentDistAlong != null && enabledVerifiedCals.isNotEmpty()) {
             val activeAlignId = targetAlign?.id ?: routeData?.id
             val sameAlignCals = enabledVerifiedCals.filter { cal ->
                 activeAlignId == null ||
@@ -310,8 +322,9 @@ object HomeMiniMapCalibrationEngine {
             var bestDist = Double.MAX_VALUE
             var bestCal: KmzManualCalibration? = null
             for (cal in sameAlignCals) {
-                val covStart = cal.anchorDistanceAlongMetres - cal.coverageBeforeMetres
-                val covEnd = cal.anchorDistanceAlongMetres + cal.coverageAfterMetres
+                val anchorDist = KmzCalibrationEngine.resolveEffectiveAnchorDistanceAlongMetres(cal, routeData, targetAlign)
+                val covStart = anchorDist - cal.coverageBeforeMetres
+                val covEnd = anchorDist + cal.coverageAfterMetres
                 val distToBoundary = when {
                     currentDistAlong < covStart -> covStart - currentDistAlong
                     currentDistAlong > covEnd -> currentDistAlong - covEnd

@@ -1,6 +1,7 @@
 package com.example.ui.map
 
 import androidx.compose.foundation.gestures.awaitEachGesture
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
@@ -1002,8 +1003,12 @@ fun OfflineMapSyncStatusStrip(
                     OfflineSyncStatus.PARTIAL_ERROR,
                     OfflineSyncStatus.COMPLETE -> {
                         if (syncState.totalTiles > 0) {
+                            val triggerRetrySync = rememberRefreshHapticAction(
+                                isRefreshing = false,
+                                onRefresh = onRetrySync
+                            )
                             IconButton(
-                                onClick = onRetrySync,
+                                onClick = triggerRetrySync,
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .testTag("offline_sync_action_button")

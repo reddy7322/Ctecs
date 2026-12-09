@@ -162,8 +162,8 @@ object OverlayRenderer {
             )
         }
 
-        // 4. Render Custom Logo / Image Overlay with 4-side padding boundaries
-        if (config.showLogo) {
+        // 4. Render Logo & Additional Custom Text Watermark with 4-side padding boundaries
+        if (config.showLogo || config.logoCustomTextEnabled) {
             renderLogo(
                 context = context,
                 canvas = canvas,
@@ -621,56 +621,159 @@ object OverlayRenderer {
         try {
             val maxLogoDim = min((width * 0.45f).toInt(), (height * 0.38f).toInt()).coerceAtLeast(60)
             val targetWidthPx = (config.logoSizeDp * 3.2f * scale).toInt().coerceIn(60, maxLogoDim)
-            val processedLogo = LogoProvider.getProcessedLogo(context, config, targetWidthPx) ?: return
+            val processedLogo = if (config.showLogo) {
+                LogoProvider.getProcessedLogo(context, config, targetWidthPx)
+            } else {
+                null
+            }
 
-            val logoWidth = processedLogo.width.toFloat()
-            val logoHeight = processedLogo.height.toFloat()
+            val logoWidth = processedLogo?.width?.toFloat() ?: 0f
+            val logoHeight = processedLogo?.height?.toFloat() ?: 0f
+
+            // Independent Custom Text Watermark below logo
+            val showCustomText = config.logoCustomTextEnabled
+            val customTextLines: List<String> = if (showCustomText) {
+                config.resolvedLogoCustomText()
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .ifEmpty { listOf(OverlayConfig.DEFAULT_LOGO_CUSTOM_TEXT) }
+            } else {
+                emptyList()
+            }
+
+            if (processedLogo == null && customTextLines.isEmpty()) return
+
+            val textAlpha = (config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f) * 255).toInt()
+            val textBaseColor = try {
+                Color.parseColor(config.logoCustomTextColorHex)
+            } catch (_: Exception) {
+                Color.WHITE
+            }
+            val customTextPaint = if (customTextLines.isNotEmpty()) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = textBaseColor
+                    alpha = textAlpha
+                    textSize = (config.logoCustomTextSizeSp.coerceIn(10f, 36f) * 2.4f * scale).coerceAtLeast(16f)
+                    typeface = LogoProvider.resolveCustomTextTypeface(config.logoCustomTextFontFamily)
+                    setShadowLayer(3.5f * scale, 0f, 1.5f * scale, Color.argb((textAlpha * 0.72f).toInt(), 0, 0, 0))
+                }
+            } else {
+                null
+            }
+            val customStrokePaint = if (customTextPaint != null) {
+                Paint(customTextPaint).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = (2.0f * scale).coerceAtLeast(1.2f)
+                    color = Color.argb((textAlpha * 0.65f).toInt(), 0, 0, 0)
+                    clearShadowLayer()
+                }
+            } else {
+                null
+            }
+
+            val fm = customTextPaint?.fontMetrics
+            val singleLineHeight = if (fm != null) (fm.descent - fm.ascent) else 0f
+            val lineGapPx = if (fm != null) (singleLineHeight * 0.14f) else 0f
+            val maxTextLineWidth = if (customTextPaint != null) {
+                customTextLines.maxOfOrNull { customTextPaint.measureText(it) } ?: 0f
+            } else {
+                0f
+            }
+            val textBlockHeight = if (customTextLines.isNotEmpty()) {
+                singleLineHeight * customTextLines.size + lineGapPx * (customTextLines.size - 1)
+            } else {
+                0f
+            }
+            val spacingBelowLogoPx = if (processedLogo != null && customTextLines.isNotEmpty()) {
+                config.logoCustomTextSpacingDp.coerceIn(0, 24) * 2.4f * scale
+            } else {
+                0f
+            }
+
+            val blockWidth = max(logoWidth, maxTextLineWidth).coerceAtMost((width - padLeftPx - padRightPx).coerceAtLeast(40f))
+            val blockHeight = logoHeight + spacingBelowLogoPx + textBlockHeight
 
             val customMarginX = (config.logoMarginXDp * scale).coerceAtLeast(4f * scale)
             val customMarginY = (config.logoMarginYDp * scale).coerceAtLeast(4f * scale)
 
             val (rawPosX, rawPosY) = when (config.logoPosition) {
                 LogoPosition.TOP_RIGHT -> {
-                    Pair(width - padRightPx - customMarginX - logoWidth, padTopPx + customMarginY)
+                    Pair(width - padRightPx - customMarginX - blockWidth, padTopPx + customMarginY)
                 }
                 LogoPosition.TOP_LEFT -> {
                     Pair(padLeftPx + customMarginX, padTopPx + customMarginY)
                 }
                 LogoPosition.BOTTOM_LEFT -> {
                     val bottomY = if (mapInsetRect != null) {
-                        mapInsetRect.top - customMarginY - logoHeight
+                        mapInsetRect.top - customMarginY - blockHeight
                     } else {
-                        height - padBottomPx - customMarginY - logoHeight
+                        height - padBottomPx - customMarginY - blockHeight
                     }
                     Pair(padLeftPx + customMarginX, bottomY.coerceAtLeast(padTopPx + customMarginY))
                 }
                 LogoPosition.BOTTOM_RIGHT -> {
-                    Pair(width - padRightPx - customMarginX - logoWidth, height - padBottomPx - customMarginY - logoHeight)
+                    Pair(width - padRightPx - customMarginX - blockWidth, height - padBottomPx - customMarginY - blockHeight)
                 }
                 LogoPosition.ABOVE_TEXT -> {
-                    Pair(width - padRightPx - customMarginX - logoWidth, (infoBlockTopY - customMarginY - logoHeight).coerceAtLeast(padTopPx + customMarginY))
+                    Pair(width - padRightPx - customMarginX - blockWidth, (infoBlockTopY - customMarginY - blockHeight).coerceAtLeast(padTopPx + customMarginY))
                 }
                 LogoPosition.TOP_CENTER -> {
-                    Pair((width - logoWidth) / 2f, padTopPx + customMarginY)
+                    Pair((width - blockWidth) / 2f, padTopPx + customMarginY)
                 }
                 LogoPosition.BOTTOM_CENTER -> {
-                    Pair((width - logoWidth) / 2f, height - padBottomPx - customMarginY - logoHeight)
+                    Pair((width - blockWidth) / 2f, height - padBottomPx - customMarginY - blockHeight)
                 }
                 LogoPosition.CENTER -> {
-                    Pair((width - logoWidth) / 2f, (height - logoHeight) / 2f)
+                    Pair((width - blockWidth) / 2f, (height - blockHeight) / 2f)
                 }
             }
 
-            val maxPosX = (width - padRightPx - logoWidth).coerceAtLeast(padLeftPx)
-            val maxPosY = (height - padBottomPx - logoHeight).coerceAtLeast(padTopPx)
-            val posX = rawPosX.coerceIn(padLeftPx, maxPosX)
-            val posY = rawPosY.coerceIn(padTopPx, maxPosY)
+            val maxPosX = (width - padRightPx - blockWidth).coerceAtLeast(padLeftPx)
+            val maxPosY = (height - padBottomPx - blockHeight).coerceAtLeast(padTopPx)
+            val blockPosX = rawPosX.coerceIn(padLeftPx, maxPosX)
+            val blockPosY = rawPosY.coerceIn(padTopPx, maxPosY)
 
-            val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                alpha = (config.logoOpacity.coerceIn(0.1f, 1f) * 255).toInt()
+            // Draw logo anchored cleanly inside blockWidth (preserves exact edge alignment with existing logo positions)
+            var logoDrawX = blockPosX
+            if (processedLogo != null) {
+                logoDrawX = when (config.logoPosition) {
+                    LogoPosition.TOP_RIGHT, LogoPosition.BOTTOM_RIGHT, LogoPosition.ABOVE_TEXT ->
+                        blockPosX + (blockWidth - logoWidth)
+                    LogoPosition.TOP_LEFT, LogoPosition.BOTTOM_LEFT ->
+                        blockPosX
+                    LogoPosition.TOP_CENTER, LogoPosition.BOTTOM_CENTER, LogoPosition.CENTER ->
+                        blockPosX + (blockWidth - logoWidth) / 2f
+                }
+                val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    alpha = (config.logoOpacity.coerceIn(0.1f, 1f) * 255).toInt()
+                }
+                canvas.drawBitmap(processedLogo, logoDrawX, blockPosY, logoPaint)
             }
 
-            canvas.drawBitmap(processedLogo, posX, posY, logoPaint)
+            // Draw independent custom text directly below the logo
+            if (customTextPaint != null && fm != null && customTextLines.isNotEmpty()) {
+                val refLeft = if (processedLogo != null && maxTextLineWidth <= logoWidth) logoDrawX else blockPosX
+                val refWidth = if (processedLogo != null && maxTextLineWidth <= logoWidth) logoWidth else blockWidth
+                val textTopY = blockPosY + logoHeight + spacingBelowLogoPx
+
+                customTextLines.forEachIndexed { idx, line ->
+                    val lineW = customTextPaint.measureText(line)
+                    val rawLineX = when (config.logoCustomTextAlignment.trim().lowercase()) {
+                        "left" -> refLeft
+                        "right" -> refLeft + refWidth - lineW
+                        else -> refLeft + (refWidth - lineW) / 2f
+                    }
+                    val safeMaxLineX = (width - padRightPx - lineW).coerceAtLeast(padLeftPx)
+                    val lineX = rawLineX.coerceIn(padLeftPx, safeMaxLineX)
+                    val baselineY = textTopY + idx * (singleLineHeight + lineGapPx) - fm.ascent
+
+                    if (customStrokePaint != null) {
+                        canvas.drawText(line, lineX, baselineY, customStrokePaint)
+                    }
+                    canvas.drawText(line, lineX, baselineY, customTextPaint)
+                }
+            }
         } catch (ignored: Exception) {}
     }
 

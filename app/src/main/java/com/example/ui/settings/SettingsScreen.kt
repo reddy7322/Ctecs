@@ -1,6 +1,7 @@
 package com.example.ui.settings
 
 import android.net.Uri
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -270,6 +271,7 @@ fun SettingsScreen(
                         inStream.copyTo(outStream)
                     }
                 }
+                com.example.overlay.LogoProvider.clearCache()
                 viewModel.saveOverlayConfigSilent(
                     currentOverlay.copy(
                         showLogo = true,
@@ -904,11 +906,15 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
-                                    onClick = {
+                                val triggerLocationNameRefresh = rememberRefreshHapticAction(
+                                    isRefreshing = false,
+                                    onRefresh = {
                                         viewModel.refreshLocationName()
                                         viewModel.showToast("Refreshing location name...", ToastType.INFO)
-                                    },
+                                    }
+                                )
+                                IconButton(
+                                    onClick = triggerLocationNameRefresh,
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
@@ -2426,8 +2432,9 @@ fun SettingsScreen(
                                     IconButton(
                                         onClick = {
                                             try { logoFile.delete() } catch (ignored: Exception) {}
-                                            viewModel.saveOverlayConfigSilent(currentOverlay.copy(logoUri = null, showLogo = false))
-                                            viewModel.showToast("Custom logo removed")
+                                            com.example.overlay.LogoProvider.clearCache()
+                                            viewModel.saveOverlayConfigSilent(currentOverlay.copy(logoUri = null))
+                                            viewModel.showToast("Custom logo removed. Default CTECS logo restored.")
                                         },
                                         modifier = Modifier.testTag("remove_logo_button")
                                     ) {
@@ -2440,8 +2447,9 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
 
-                        CompactSwitchRow(
+                    CompactSwitchRow(
                             title = "Show Logo Stamp",
                             checked = currentOverlay.showLogo,
                             onCheckedChange = { viewModel.saveOverlayConfigSilent(currentOverlay.copy(showLogo = it)) },
@@ -2540,7 +2548,18 @@ fun SettingsScreen(
                                 valueText = "${currentOverlay.logoCornerRadiusDp} dp"
                             )
                         }
-                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SmartFadeDivider()
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Additional independent Custom Text Watermark below logo
+                    LogoCustomTextWatermarkSection(
+                        config = currentOverlay,
+                        primaryAccent = primaryAccent,
+                        primaryAccentContent = primaryAccentContent,
+                        onUpdateConfig = { updated -> viewModel.saveOverlayConfigSilent(updated) }
+                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
                     SmartFadeDivider()

@@ -1,6 +1,8 @@
 package com.example.ui.home
 
 import androidx.compose.animation.AnimatedContent
+import com.example.ui.components.AnimatedRefreshIcon
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -333,26 +335,22 @@ fun HomeLiveWeatherCard(
                                         .testTag("weather_hourly_expand_indicator")
                                 )
                             }
+                            val triggerWeatherCardRefresh = rememberRefreshHapticAction(
+                                isRefreshing = isRefreshing,
+                                onRefresh = onRefresh
+                            )
                             IconButton(
-                                onClick = onRefresh,
+                                onClick = triggerWeatherCardRefresh,
                                 modifier = Modifier
                                     .size(36.dp)
                                     .testTag("weather_refresh_button")
                             ) {
-                                if (isRefreshing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(15.dp),
-                                        strokeWidth = 2.dp,
-                                        color = glowColor
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh live weather",
-                                        tint = subTextColor,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
+                                AnimatedRefreshIcon(
+                                    isRefreshing = isRefreshing,
+                                    tint = if (isRefreshing) glowColor else subTextColor,
+                                    size = 17.dp,
+                                    contentDescription = "Refresh live weather"
+                                )
                             }
                         }
                     }
@@ -527,26 +525,22 @@ fun HomeLiveWeatherCard(
                             )
                         }
                     }
+                    val triggerEmptyWeatherRefresh = rememberRefreshHapticAction(
+                        isRefreshing = isRefreshing,
+                        onRefresh = onRefresh
+                    )
                     IconButton(
-                        onClick = onRefresh,
+                        onClick = triggerEmptyWeatherRefresh,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("weather_refresh_button")
                     ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = glowColor
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh live weather",
-                                tint = subTextColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                        AnimatedRefreshIcon(
+                            isRefreshing = isRefreshing,
+                            tint = if (isRefreshing) glowColor else subTextColor,
+                            size = 18.dp,
+                            contentDescription = "Refresh live weather"
+                        )
                     }
                 }
             }

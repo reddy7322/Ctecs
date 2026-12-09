@@ -1,9 +1,10 @@
 package com.example.ui.calibration
 
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,18 +21,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -39,12 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,12 +57,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.geo.ChainageMatcher
 import com.example.geo.KmzCalibrationEngine
+import com.example.model.AlignmentStoneState
 import com.example.model.CalibrationVerificationStatus
 import com.example.model.CenterlineOffsetZone
 import com.example.model.ChainageMatchResult
@@ -92,27 +89,27 @@ import com.example.ui.theme.CtecsTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
-import kotlin.math.sqrt
+import kotlin.math.sin
 
 /**
- * Interactive Animated Road Alignment Tracking Canvas & Parallel Centerline Offset HUD.
+ * Minimalist 2D Schematic Highway Alignment Line Map.
  *
- * Displays:
- * - Actual loaded KMZ/KML road centerline (100% offline geometry).
- * - Uncalibrated vs Active ±2 km calibrated road sections in both directions.
- * - Left and right parallel centerline offset guides & perpendicular GPS-to-centerline connector.
- * - Current GPS location with scaled GPS uncertainty halo.
- * - Projected GPS position on the centerline.
- * - Calibration reference markers (with active-reference highlight and tap-to-inspect details).
- * - Corrected chainage, forward/reverse movement direction, and signed lateral offset badge.
+ * Displays ONLY essential chainage-monitoring geometry:
+ * - Thin continuous highway centreline (remaining alignment in subtle grey).
+ * - Active ±2.5 KM calibration range highlighted in CTECS blue.
+ * - Verified reference marker(s) with distinct diamond/ring geometry & tap-to-inspect.
+ * - Every 1 KM stone with compact chainage labels (distinguishing passed / current / upcoming).
+ * - Subtle 500 m intermediate ticks along the centreline.
+ * - Smoothly animated directional vehicle arrow + lightweight GPS pulse.
+ * - Minimal zoom-in, zoom-out, and recenter controls.
  *
- * Strictly avoids fabricating any animated position when GPS or alignment data is unavailable,
- * pauses moving-track animation when stationary, and respects system reduced-motion settings.
+ * Strictly flat 2D schematic — zero satellite tiles, 3D terrain, buildings, POIs, or street clutter.
  */
 @Composable
 fun SmartAnimatedAlignmentTrack(
@@ -128,6 +125,7 @@ fun SmartAnimatedAlignmentTrack(
 ) {
     val c = CtecsTheme.colors
     val context = LocalContext.current
+    val density = LocalDensity.current
     val reducedMotion = remember(context) { isSystemReducedMotionEnabled(context) }
 
     val cachedGeometry = remember(activeRoute?.id, effectiveAlignment?.id, effectiveAlignment?.points?.size) {
@@ -144,7 +142,7 @@ fun SmartAnimatedAlignmentTrack(
         matchResult.confidence != MatchConfidence.NO_MATCH &&
         matchResult.projectedPoint != null
 
-    // Track forward/reverse movement & stationary state from actual distanceAlongAlignment changes and GPS speed
+    // Track real movement direction from actual centreline progress
     var previousDistanceAlongM by remember(activeRoute?.id, effectiveAlignment?.id) {
         mutableDoubleStateOf(Double.NaN)
     }
@@ -181,10 +179,11 @@ fun SmartAnimatedAlignmentTrack(
         else -> TravelChainageDirection.STATIONARY
     }
 
-    val isMoving = hasValidGpsOnAlignment && (
-        (speedMps != null && speedMps >= 0.45f) ||
-            (lastMovementTimestampMs > 0L && System.currentTimeMillis() - lastMovementTimestampMs <= 3_500L)
-        )
+    val isTravelDecreasingAlongAlignment = remember(cachedGeometry?.direction, effectiveTravelDir) {
+        val isAlignDecreasing = cachedGeometry?.direction == "DECREASING"
+        val isReverse = effectiveTravelDir == TravelChainageDirection.REVERSE
+        if (isAlignDecreasing) !isReverse else isReverse
+    }
 
     // Smoothly animate projected distance along the real alignment polyline
     val targetDistFloat = if (hasValidGpsOnAlignment && cachedGeometry != null) {
@@ -194,25 +193,24 @@ fun SmartAnimatedAlignmentTrack(
     }
     val animatedDistanceAlongM by animateFloatAsState(
         targetValue = targetDistFloat,
-        animationSpec = if (reducedMotion) tween(0) else tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        animationSpec = if (reducedMotion) tween(0) else tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "animated_alignment_distance"
     )
 
-    // Subtle moving track dash phase (active ONLY when vehicle is moving and reducedMotion is false)
-    val trackFlowPhase: Float = if (isMoving && !reducedMotion) {
-        val infinite = rememberInfiniteTransition(label = "alignment_track_flow")
-        val phase by infinite.animateFloat(
+    // Lightweight GPS pulse (read deferred to Canvas draw phase to prevent per-frame recomposition)
+    val gpsPulseFractionState = if (hasValidGpsOnAlignment && !reducedMotion) {
+        val infinite = rememberInfiniteTransition(label = "gps_pulse_transition")
+        infinite.animateFloat(
             initialValue = 0f,
-            targetValue = 36f,
+            targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "track_flow_phase"
+            label = "gps_pulse_fraction"
         )
-        if (effectiveTravelDir == TravelChainageDirection.REVERSE) -phase else phase
     } else {
-        0f
+        null
     }
 
     var zoomFactor by remember(activeRoute?.id, effectiveAlignment?.id) { mutableFloatStateOf(1.0f) }
@@ -246,6 +244,29 @@ fun SmartAnimatedAlignmentTrack(
         }
     }
 
+    val calMapForStones = remember(alignmentCalibrations) {
+        alignmentCalibrations.associateBy { KmzCalibrationEngine.recordStorageKey(it) }
+    }
+
+    val stoneMarkers = remember(
+        activeRoute?.id,
+        effectiveAlignment?.id,
+        calMapForStones,
+        (matchResult.distanceAlongAlignmentMetres / 50.0).roundToLong(),
+        hasValidGpsOnAlignment,
+        isTravelDecreasingAlongAlignment
+    ) {
+        if (!hasValidAlignment) emptyList()
+        else KmzCalibrationEngine.generateAlignmentStoneMarkers(
+            routeData = activeRoute,
+            targetAlignment = effectiveAlignment,
+            calibrations = calMapForStones,
+            currentDistanceAlongMetres = matchResult.distanceAlongAlignmentMetres.takeIf { hasValidGpsOnAlignment },
+            isTravelDecreasingAlongAlignment = isTravelDecreasingAlongAlignment,
+            includeHalfKmMarkers = true
+        )
+    }
+
     val orderedCalibrations = remember(alignmentCalibrations) {
         alignmentCalibrations.sortedBy { it.manualReferenceMetres }
     }
@@ -260,10 +281,44 @@ fun SmartAnimatedAlignmentTrack(
         orderedCalibrations.first()
     } else null
 
+    val isDark = c.isDark
+    val mapCanvasBg = if (isDark) Color(0xFF000000) else Color(0xFFF6F8FA)
+    val baseLineColor = if (isDark) Color(0xFF4B5563) else Color(0xFF9CA3AF)
+    val passedStoneColor = if (isDark) Color(0xFF6B7280) else Color(0xFF9CA3AF)
+    val upcomingStoneColor = if (isDark) Color(0xFFE5E7EB) else Color(0xFF1F2937)
+    val labelTextColor = if (isDark) Color(0xFFD1D5DB) else Color(0xFF374151)
+    val refMarkerColor = SmartCalibrationColors.ReferenceOrange
+    val ctecsBlue = c.accent
+
+    val stoneLabelPaint = remember(density, labelTextColor) {
+        Paint().apply {
+            isAntiAlias = true
+            textSize = with(density) { 9.5.sp.toPx() }
+            typeface = Typeface.MONOSPACE
+            color = labelTextColor.toArgb()
+        }
+    }
+    val currentStoneLabelPaint = remember(density, ctecsBlue) {
+        Paint().apply {
+            isAntiAlias = true
+            textSize = with(density) { 10.sp.toPx() }
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            color = ctecsBlue.toArgb()
+        }
+    }
+    val refLabelPaint = remember(density, refMarkerColor) {
+        Paint().apply {
+            isAntiAlias = true
+            textSize = with(density) { 9.5.sp.toPx() }
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            color = refMarkerColor.toArgb()
+        }
+    }
+
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = c.secondarySurface,
-        border = BorderStroke(1.dp, c.subtleSeparator),
+        shape = RoundedCornerShape(10.dp),
+        color = if (isDark) Color(0xFF07090D) else c.secondarySurface,
+        border = BorderStroke(0.8.dp, c.subtleSeparator.copy(alpha = 0.7f)),
         modifier = modifier
             .fillMaxWidth()
             .testTag("smart_animated_alignment_track_card")
@@ -271,10 +326,10 @@ fun SmartAnimatedAlignmentTrack(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            // Compact Top Telemetry & Parallel Centerline Offset Header (Zero Truncation)
+            // Minimal single-line header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -283,69 +338,59 @@ fun SmartAnimatedAlignmentTrack(
                 Icon(
                     imageVector = Icons.Default.Timeline,
                     contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(15.dp)
+                    tint = ctecsBlue,
+                    modifier = Modifier.size(14.dp)
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Centerline & Parallel Offset Map",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = when {
-                            !hasValidAlignment -> "Load KMZ/KML alignment to view road track"
-                            !hasValidGpsOnAlignment -> "Offline geometry loaded · Waiting for on-route GPS"
-                            else -> "${effectiveAlignment?.name ?: activeRoute?.name.orEmpty()} · Tangent ${parallelOffset.localTangentBearingDegrees.roundToLong()}°"
-                        },
-                        fontSize = 10.sp,
-                        color = c.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = if (hasValidAlignment) {
+                        effectiveAlignment?.name?.ifBlank { activeRoute?.name.orEmpty() } ?: "2D Line Map"
+                    } else {
+                        "2D Line Map"
+                    },
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
-                // Parallel Centerline Offset Badge ("L 4.2 m", "R 6.5 m", "ON LINE", "OUTSIDE")
                 val offsetBadgeColor by animateColorAsState(
                     targetValue = when (parallelOffset.zone) {
                         CenterlineOffsetZone.ON_LINE -> c.success
-                        CenterlineOffsetZone.LEFT -> c.accent
+                        CenterlineOffsetZone.LEFT -> ctecsBlue
                         CenterlineOffsetZone.RIGHT -> c.accentSecondary
                         CenterlineOffsetZone.OUTSIDE -> c.warning
                     },
-                    animationSpec = tween(200),
+                    animationSpec = tween(180),
                     label = "parallel_offset_badge_color"
                 )
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = offsetBadgeColor.copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, offsetBadgeColor.copy(alpha = 0.35f))
+                    shape = RoundedCornerShape(5.dp),
+                    color = offsetBadgeColor.copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = parallelOffset.formattedBadge,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = offsetBadgeColor,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                             .testTag("parallel_centerline_offset_badge")
                     )
                 }
             }
 
-            // Interactive Alignment Canvas
+            // Flat 2D Schematic Line Map Canvas
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(156.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.background.copy(alpha = 0.88f))
+                    .height(172.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(mapCanvasBg)
                     .testTag("smart_animated_alignment_canvas_box")
             ) {
                 if (!hasValidAlignment || cachedGeometry == null) {
@@ -354,8 +399,9 @@ fun SmartAnimatedAlignmentTrack(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No KMZ/KML road alignment geometry available",
+                            text = "Load KMZ/KML alignment",
                             style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
                             color = c.textSecondary,
                             modifier = Modifier.testTag("alignment_track_empty_state")
                         )
@@ -368,7 +414,7 @@ fun SmartAnimatedAlignmentTrack(
                             .fillMaxSize()
                             .pointerInput(cachedGeometry.alignmentId) {
                                 detectTransformGestures { _, pan, zoom, _ ->
-                                    zoomFactor = (zoomFactor * zoom).coerceIn(1.0f, 8.0f)
+                                    zoomFactor = (zoomFactor * zoom).coerceIn(0.65f, 8.0f)
                                     panOffset += pan
                                 }
                             }
@@ -377,7 +423,7 @@ fun SmartAnimatedAlignmentTrack(
                                     val hit = markerHitPositions.minByOrNull { (_, pos) ->
                                         (pos - tapOffset).getDistance()
                                     }
-                                    if (hit != null && (hit.second - tapOffset).getDistance() <= 44f) {
+                                    if (hit != null && (hit.second - tapOffset).getDistance() <= 40f) {
                                         inspectedCalibration = if (inspectedCalibration?.id == hit.first.id) {
                                             null
                                         } else {
@@ -388,59 +434,90 @@ fun SmartAnimatedAlignmentTrack(
                             }
                     ) {
                         val pts = cachedGeometry.points
-                        val minLat = pts.minOf { it.latitude }
-                        val maxLat = pts.maxOf { it.latitude }
-                        val minLng = pts.minOf { it.longitude }
-                        val maxLng = pts.maxOf { it.longitude }
+                        val decreasing = KmzCalibrationEngine.isDecreasingAlignment(activeRoute, effectiveAlignment)
+
+                        // Determine viewport framing: automatically center around current GPS & keep active ±2.5 km range visible
+                        val viewPoints: List<GeoPoint> = run {
+                            val activeCal = activeCalibration?.takeIf {
+                                it.isEnabled && it.verificationStatus == CalibrationVerificationStatus.VERIFIED
+                            }
+                            if (activeCal != null) {
+                                val effAnchor = KmzCalibrationEngine.resolveEffectiveAnchorDistanceAlongMetres(
+                                    activeCal,
+                                    activeRoute,
+                                    effectiveAlignment
+                                )
+                                val lo = (effAnchor - activeCal.coverageBeforeMetres - 400.0).coerceIn(0.0, cachedGeometry.totalLengthM)
+                                val hi = (effAnchor + activeCal.coverageAfterMetres + 400.0).coerceIn(0.0, cachedGeometry.totalLengthM)
+                                samplePointsInRange(cachedGeometry, lo, hi)
+                            } else if (hasValidGpsOnAlignment) {
+                                val lo = (animatedDistanceAlongM.toDouble() - 2_800.0).coerceIn(0.0, cachedGeometry.totalLengthM)
+                                val hi = (animatedDistanceAlongM.toDouble() + 2_800.0).coerceIn(0.0, cachedGeometry.totalLengthM)
+                                samplePointsInRange(cachedGeometry, lo, hi)
+                            } else {
+                                pts
+                            }
+                        }.ifEmpty { pts }
+
+                        val minLat = viewPoints.minOf { it.latitude }
+                        val maxLat = viewPoints.maxOf { it.latitude }
+                        val minLng = viewPoints.minOf { it.longitude }
+                        val maxLng = viewPoints.maxOf { it.longitude }
                         val midLatRad = Math.toRadians((minLat + maxLat) * 0.5)
                         val cosLat = cos(midLatRad).coerceAtLeast(0.1)
 
-                        val spanX = ((maxLng - minLng) * cosLat).coerceAtLeast(1e-5)
-                        val spanY = (maxLat - minLat).coerceAtLeast(1e-5)
-                        val pad = 26.dp.toPx()
-                        val availW = (size.width - pad * 2f).coerceAtLeast(10f)
-                        val availH = (size.height - pad * 2f).coerceAtLeast(10f)
+                        val spanX = ((maxLng - minLng) * cosLat).coerceAtLeast(1e-4)
+                        val spanY = (maxLat - minLat).coerceAtLeast(1e-4)
+                        val padH = 26.dp.toPx()
+                        val padV = 28.dp.toPx()
+                        val availW = (size.width - padH * 2f).coerceAtLeast(10f)
+                        val availH = (size.height - padV * 2f).coerceAtLeast(10f)
                         val baseScale = min(availW / spanX.toFloat(), availH / spanY.toFloat()) * zoomFactor
 
-                        val centerLng = (minLng + maxLng) * 0.5
-                        val centerLat = (minLat + maxLat) * 0.5
+                        // Center viewport on live vehicle position (or active range midpoint) smoothly
+                        val focusGeo = if (hasValidGpsOnAlignment) {
+                            ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
+                                cachedGeometry,
+                                animatedDistanceAlongM.toDouble()
+                            )
+                        } else {
+                            GeoPoint((minLat + maxLat) * 0.5, (minLng + maxLng) * 0.5)
+                        }
                         val cx = size.width * 0.5f + panOffset.x
-                        val cy = size.height * 0.5f + panOffset.y
+                        val cy = (size.height - 20.dp.toPx()) * 0.5f + panOffset.y
 
                         fun geoToCanvas(pt: GeoPoint): Offset {
-                            val dx = ((pt.longitude - centerLng) * cosLat).toFloat() * baseScale
-                            val dy = -(pt.latitude - centerLat).toFloat() * baseScale
+                            val dx = ((pt.longitude - focusGeo.longitude) * cosLat).toFloat() * baseScale
+                            val dy = -(pt.latitude - focusGeo.latitude).toFloat() * baseScale
                             return Offset(cx + dx, cy + dy)
                         }
 
-                        // 1. Draw uncalibrated full road centerline
+                        // 1. Subtle grey continuous highway centreline (remaining uncalibrated alignment)
                         val fullPath = Path()
                         pts.forEachIndexed { idx, pt ->
                             val pos = geoToCanvas(pt)
                             if (idx == 0) fullPath.moveTo(pos.x, pos.y)
                             else fullPath.lineTo(pos.x, pos.y)
                         }
-
-                        // Parallel Left & Right offset corridor rails
                         drawPath(
                             path = fullPath,
-                            color = c.textMuted.copy(alpha = 0.16f),
-                            style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                        drawPath(
-                            path = fullPath,
-                            color = c.textSecondary.copy(alpha = 0.45f),
-                            style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            color = baseLineColor,
+                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
 
-                        // 2. Highlight calibrated ±2.5 km (5 km total) sections along the real road centerline
+                        // 2. Highlight active ±2.5 KM range in CTECS Blue (other saved verified ranges in muted blue)
                         alignmentCalibrations.forEach { cal ->
-                            val isDisabledOrUnverified = !cal.isEnabled ||
-                                cal.verificationStatus != CalibrationVerificationStatus.VERIFIED
-                            val isThisActive = activeCalibration?.id == cal.id && !isDisabledOrUnverified
-                            val covStart = (cal.anchorDistanceAlongMetres - cal.coverageBeforeMetres)
+                            val isVerifiedEnabled = cal.isEnabled &&
+                                cal.verificationStatus == CalibrationVerificationStatus.VERIFIED
+                            val isThisActive = activeCalibration?.id == cal.id && isVerifiedEnabled
+                            val effAnchor = KmzCalibrationEngine.resolveEffectiveAnchorDistanceAlongMetres(
+                                cal,
+                                activeRoute,
+                                effectiveAlignment
+                            )
+                            val covStart = (effAnchor - if (!decreasing) cal.coverageBeforeMetres else cal.coverageAfterMetres)
                                 .coerceIn(0.0, cachedGeometry.totalLengthM)
-                            val covEnd = (cal.anchorDistanceAlongMetres + cal.coverageAfterMetres)
+                            val covEnd = (effAnchor + if (!decreasing) cal.coverageAfterMetres else cal.coverageBeforeMetres)
                                 .coerceIn(0.0, cachedGeometry.totalLengthM)
                             if (covEnd > covStart + 1.0) {
                                 val covPath = buildSubPolylinePath(
@@ -449,155 +526,253 @@ fun SmartAnimatedAlignmentTrack(
                                     endDistM = covEnd,
                                     geoToCanvas = ::geoToCanvas
                                 )
-                                val sectionColor = when {
-                                    isDisabledOrUnverified -> SmartCalibrationColors.DisabledGrey
-                                    isThisActive -> SmartCalibrationColors.ActiveGreen
-                                    else -> SmartCalibrationColors.SavedCyan
+                                val rangeColor = when {
+                                    !isVerifiedEnabled -> SmartCalibrationColors.DisabledGrey.copy(alpha = 0.45f)
+                                    isThisActive -> ctecsBlue
+                                    else -> ctecsBlue.copy(alpha = 0.42f)
+                                }
+                                if (isThisActive) {
+                                    drawPath(
+                                        path = covPath,
+                                        color = ctecsBlue.copy(alpha = 0.22f),
+                                        style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
                                 }
                                 drawPath(
                                     path = covPath,
-                                    color = sectionColor.copy(alpha = if (isThisActive) 0.30f else 0.16f),
-                                    style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
-                                drawPath(
-                                    path = covPath,
-                                    color = sectionColor,
-                                    style = Stroke(width = if (isThisActive) 4.5.dp.toPx() else 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
-                            }
-                        }
-
-                        // 3. Subtle moving track flow pulse when vehicle is moving
-                        if (isMoving && !reducedMotion) {
-                            drawPath(
-                                path = fullPath,
-                                color = c.accent.copy(alpha = 0.65f),
-                                style = Stroke(
-                                    width = 2.5.dp.toPx(),
-                                    cap = StrokeCap.Round,
-                                    pathEffect = PathEffect.dashPathEffect(
-                                        intervals = floatArrayOf(12f, 24f),
-                                        phase = trackFlowPhase
+                                    color = rangeColor,
+                                    style = Stroke(
+                                        width = if (isThisActive) 3.8.dp.toPx() else 2.6.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
                                     )
                                 )
-                            )
+
+                                // Clean start & end boundary ticks for the active ±2.5 KM range
+                                if (isThisActive) {
+                                    listOf(covStart, covEnd).forEach { edgeDist ->
+                                        val edgePt = geoToCanvas(
+                                            ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cachedGeometry, edgeDist)
+                                        )
+                                        val tangentAngle = computeCanvasTangentAngle(cachedGeometry, edgeDist, ::geoToCanvas)
+                                        val perpAngle = tangentAngle + (PI / 2.0).toFloat()
+                                        val tickHalf = 5.5.dp.toPx()
+                                        drawLine(
+                                            color = ctecsBlue,
+                                            start = Offset(
+                                                edgePt.x - cos(perpAngle) * tickHalf,
+                                                edgePt.y - sin(perpAngle) * tickHalf
+                                            ),
+                                            end = Offset(
+                                                edgePt.x + cos(perpAngle) * tickHalf,
+                                                edgePt.y + sin(perpAngle) * tickHalf
+                                            ),
+                                            strokeWidth = 1.6.dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+                            }
                         }
 
-                        // 4. Draw calibration reference markers along alignment (Orange reference point)
+                        // 3. Draw 500 m intermediate markers (subtle ticks) and 1 KM stones with compact labels
+                        val drawnLabelRects = mutableListOf<Offset>()
+                        val minLabelDistPx = 44.dp.toPx()
+
+                        stoneMarkers.forEach { stone ->
+                            val pos = geoToCanvas(stone.point)
+                            if (pos.x < -24f || pos.x > size.width + 24f || pos.y < -24f || pos.y > size.height + 24f) {
+                                return@forEach
+                            }
+                            val tangentAngle = computeCanvasTangentAngle(cachedGeometry, stone.distanceAlongMetres, ::geoToCanvas)
+                            val perpAngle = tangentAngle + (PI / 2.0).toFloat()
+
+                            if (!stone.isKmStone) {
+                                // Subtle 500 m intermediate perpendicular tick
+                                val halfTick = 3.2.dp.toPx()
+                                drawLine(
+                                    color = passedStoneColor.copy(alpha = 0.65f),
+                                    start = Offset(pos.x - cos(perpAngle) * halfTick, pos.y - sin(perpAngle) * halfTick),
+                                    end = Offset(pos.x + cos(perpAngle) * halfTick, pos.y + sin(perpAngle) * halfTick),
+                                    strokeWidth = 1.1.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            } else {
+                                // 1 KM stone: passed / current / upcoming distinction
+                                val stoneColor = when (stone.state) {
+                                    AlignmentStoneState.CURRENT -> ctecsBlue
+                                    AlignmentStoneState.PASSED -> passedStoneColor
+                                    AlignmentStoneState.UPCOMING -> upcomingStoneColor
+                                }
+                                if (stone.state == AlignmentStoneState.CURRENT) {
+                                    drawCircle(
+                                        color = ctecsBlue.copy(alpha = 0.28f),
+                                        radius = 7.5.dp.toPx(),
+                                        center = pos
+                                    )
+                                }
+                                drawCircle(
+                                    color = mapCanvasBg,
+                                    radius = if (stone.state == AlignmentStoneState.CURRENT) 4.4.dp.toPx() else 3.4.dp.toPx(),
+                                    center = pos
+                                )
+                                drawCircle(
+                                    color = stoneColor,
+                                    radius = if (stone.state == AlignmentStoneState.CURRENT) 3.2.dp.toPx() else 2.4.dp.toPx(),
+                                    center = pos
+                                )
+
+                                // Compact kilometre label beside the stone (with collision avoidance)
+                                val labelOffset = Offset(
+                                    pos.x + cos(perpAngle) * 11.dp.toPx(),
+                                    pos.y + sin(perpAngle) * 11.dp.toPx()
+                                )
+                                val canDrawLabel = stone.state == AlignmentStoneState.CURRENT ||
+                                    drawnLabelRects.none { (it - labelOffset).getDistance() < minLabelDistPx }
+                                if (canDrawLabel &&
+                                    labelOffset.x in 4f..(size.width - 42.dp.toPx()) &&
+                                    labelOffset.y in 12.dp.toPx()..(size.height - 24.dp.toPx())
+                                ) {
+                                    drawnLabelRects.add(labelOffset)
+                                    val kmLabel = stone.label.substringBefore("+") + "K"
+                                    val paint = if (stone.state == AlignmentStoneState.CURRENT) {
+                                        currentStoneLabelPaint
+                                    } else {
+                                        stoneLabelPaint
+                                    }
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        if (zoomFactor >= 1.5f || stone.state == AlignmentStoneState.CURRENT) stone.label else kmLabel,
+                                        labelOffset.x,
+                                        labelOffset.y + 3.dp.toPx(),
+                                        paint
+                                    )
+                                }
+                            }
+                        }
+
+                        // 4. Verified calibration reference markers (distinct diamond + code label)
                         markerHitPositions.clear()
                         alignmentCalibrations.forEach { cal ->
-                            val refGeo = if (cal.anchorLatitude != null && cal.anchorLongitude != null) {
-                                GeoPoint(cal.anchorLatitude, cal.anchorLongitude)
-                            } else {
-                                ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
-                                    cachedGeometry,
-                                    cal.anchorDistanceAlongMetres
-                                )
-                            }
+                            val effAnchor = KmzCalibrationEngine.resolveEffectiveAnchorDistanceAlongMetres(
+                                cal,
+                                activeRoute,
+                                effectiveAlignment
+                            )
+                            val refGeo = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
+                                cachedGeometry,
+                                effAnchor.coerceIn(0.0, cachedGeometry.totalLengthM)
+                            )
                             val refCanvasPos = geoToCanvas(refGeo)
                             markerHitPositions.add(cal to refCanvasPos)
 
-                            val isDisabledOrUnverified = !cal.isEnabled ||
-                                cal.verificationStatus != CalibrationVerificationStatus.VERIFIED
-                            val isThisActive = activeCalibration?.id == cal.id && !isDisabledOrUnverified
+                            val isVerifiedEnabled = cal.isEnabled &&
+                                cal.verificationStatus == CalibrationVerificationStatus.VERIFIED
+                            val isThisActive = activeCalibration?.id == cal.id && isVerifiedEnabled
                             val isThisInspected = inspectedCalibration?.id == cal.id
-                            val markerColor = if (isDisabledOrUnverified) {
+                            val markerColor = if (!isVerifiedEnabled) {
                                 SmartCalibrationColors.DisabledGrey
                             } else {
-                                SmartCalibrationColors.ReferenceOrange
+                                refMarkerColor
                             }
 
+                            val r = if (isThisActive || isThisInspected) 6.dp.toPx() else 4.8.dp.toPx()
+                            val diamond = Path().apply {
+                                moveTo(refCanvasPos.x, refCanvasPos.y - r)
+                                lineTo(refCanvasPos.x + r, refCanvasPos.y)
+                                lineTo(refCanvasPos.x, refCanvasPos.y + r)
+                                lineTo(refCanvasPos.x - r, refCanvasPos.y)
+                                close()
+                            }
                             if (isThisActive || isThisInspected) {
                                 drawCircle(
-                                    color = (if (isThisActive) SmartCalibrationColors.ActiveGreen else markerColor).copy(alpha = 0.30f),
-                                    radius = 12.dp.toPx(),
+                                    color = markerColor.copy(alpha = 0.25f),
+                                    radius = 10.dp.toPx(),
                                     center = refCanvasPos
                                 )
                             }
-                            drawCircle(
-                                color = c.surface,
-                                radius = 7.dp.toPx(),
-                                center = refCanvasPos
+                            drawPath(path = diamond, color = markerColor)
+                            drawPath(
+                                path = diamond,
+                                color = mapCanvasBg,
+                                style = Stroke(width = 1.2.dp.toPx())
                             )
-                            drawCircle(
-                                color = markerColor,
-                                radius = 5.5.dp.toPx(),
-                                center = refCanvasPos
-                            )
+
+                            if (refCanvasPos.x in 4f..(size.width - 36.dp.toPx()) &&
+                                refCanvasPos.y in 16.dp.toPx()..(size.height - 24.dp.toPx())
+                            ) {
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    cal.displayCode,
+                                    refCanvasPos.x + 8.dp.toPx(),
+                                    refCanvasPos.y - 4.dp.toPx(),
+                                    refLabelPaint
+                                )
+                            }
                         }
 
-                        // 5. Draw live Projected Centerline Point, Perpendicular Lateral Offset Vector, and Actual GPS Point
-                        // NEVER fabricate a position when GPS or alignment match is unavailable
+                        // 5. Current vehicle directional arrow + lightweight GPS pulse on centreline
                         if (hasValidGpsOnAlignment && currentGpsPoint != null) {
-                            val animatedProjectedGeo = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
-                                cached = cachedGeometry,
-                                distanceAlongMetres = animatedDistanceAlongM.toDouble()
-                            )
-                            val projCanvasPos = geoToCanvas(animatedProjectedGeo)
-                            val rawGpsCanvasPos = geoToCanvas(currentGpsPoint)
-
-                            // Ensure visible lateral separation on canvas when offset >= 1m so engineer can clearly see Left/Right offset
-                            val vec = rawGpsCanvasPos - projCanvasPos
-                            val distPx = vec.getDistance()
-                            val minVisualLateralPx = if (parallelOffset.zone == CenterlineOffsetZone.LEFT ||
-                                parallelOffset.zone == CenterlineOffsetZone.RIGHT
-                            ) {
-                                (parallelOffset.perpendicularDistanceMetres.toFloat().coerceIn(2f, 28f)) * 1.15f
-                            } else 0f
-
-                            val gpsCanvasPos = if (distPx in 0.01f..<minVisualLateralPx) {
-                                projCanvasPos + (vec / distPx) * minVisualLateralPx
-                            } else {
-                                rawGpsCanvasPos
+                            val vehDist = animatedDistanceAlongM.toDouble().coerceIn(0.0, cachedGeometry.totalLengthM)
+                            val vehGeo = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cachedGeometry, vehDist)
+                            val vehPos = geoToCanvas(vehGeo)
+                            var headingAngle = computeCanvasTangentAngle(cachedGeometry, vehDist, ::geoToCanvas)
+                            if (isTravelDecreasingAlongAlignment) {
+                                headingAngle += PI.toFloat()
                             }
 
-                            // Perpendicular offset line connecting projected centerline point and GPS point
-                            drawLine(
-                                color = when (parallelOffset.zone) {
-                                    CenterlineOffsetZone.LEFT -> c.accent
-                                    CenterlineOffsetZone.RIGHT -> c.accentSecondary
-                                    else -> c.success
-                                },
-                                start = projCanvasPos,
-                                end = gpsCanvasPos,
-                                strokeWidth = 2.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                            )
+                            // Lightweight GPS pulse ring
+                            if (!reducedMotion && gpsPulseFractionState != null) {
+                                val pulseFraction = gpsPulseFractionState.value
+                                val pulseRadius = (6.dp.toPx() + pulseFraction * 12.dp.toPx())
+                                drawCircle(
+                                    color = ctecsBlue.copy(alpha = (1f - pulseFraction) * 0.45f),
+                                    radius = pulseRadius,
+                                    center = vehPos,
+                                    style = Stroke(width = 1.4.dp.toPx())
+                                )
+                            }
 
-                            // Projected point on centerline
-                            drawCircle(
-                                color = c.success,
-                                radius = 5.dp.toPx(),
-                                center = projCanvasPos
+                            // Crisp directional vehicle arrow aligned to centreline heading
+                            val tipLen = 8.5.dp.toPx()
+                            val wingLen = 6.dp.toPx()
+                            val wingSpread = 2.35f // ~135 deg
+                            val tip = Offset(
+                                vehPos.x + cos(headingAngle) * tipLen,
+                                vehPos.y + sin(headingAngle) * tipLen
                             )
-
-                            // GPS uncertainty halo scaled by accuracy
-                            val haloRadiusDp = (currentGpsAccuracy.coerceIn(3f, 35f) * 0.75f).dp
-                            val haloColor = if (matchResult.isUncertain) c.warning else c.accent
-                            drawCircle(
-                                color = haloColor.copy(alpha = 0.20f),
-                                radius = haloRadiusDp.toPx(),
-                                center = gpsCanvasPos
+                            val leftWing = Offset(
+                                vehPos.x + cos(headingAngle + wingSpread) * wingLen,
+                                vehPos.y + sin(headingAngle + wingSpread) * wingLen
                             )
-                            drawCircle(
-                                color = Color.White,
-                                radius = 6.5.dp.toPx(),
-                                center = gpsCanvasPos
+                            val tailNotch = Offset(
+                                vehPos.x - cos(headingAngle) * (tipLen * 0.28f),
+                                vehPos.y - sin(headingAngle) * (tipLen * 0.28f)
                             )
-                            drawCircle(
-                                color = haloColor,
-                                radius = 4.8.dp.toPx(),
-                                center = gpsCanvasPos
+                            val rightWing = Offset(
+                                vehPos.x + cos(headingAngle - wingSpread) * wingLen,
+                                vehPos.y + sin(headingAngle - wingSpread) * wingLen
+                            )
+                            val arrowPath = Path().apply {
+                                moveTo(tip.x, tip.y)
+                                lineTo(leftWing.x, leftWing.y)
+                                lineTo(tailNotch.x, tailNotch.y)
+                                lineTo(rightWing.x, rightWing.y)
+                                close()
+                            }
+                            drawPath(path = arrowPath, color = Color.White)
+                            drawPath(
+                                path = arrowPath,
+                                color = ctecsBlue,
+                                style = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
                             )
                         }
                     }
 
-                    // Canvas Zoom & Recenter Overlay Controls (top-right)
+                    // Minimal Zoom & Recenter Controls (top-right)
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         SmallCanvasControlIcon(
                             icon = Icons.Default.Add,
@@ -609,7 +784,7 @@ fun SmartAnimatedAlignmentTrack(
                             icon = Icons.Default.Remove,
                             contentDescription = "Zoom out alignment track",
                             testTag = "alignment_track_zoom_out_button",
-                            onClick = { zoomFactor = (zoomFactor / 1.35f).coerceAtLeast(1.0f) }
+                            onClick = { zoomFactor = (zoomFactor / 1.35f).coerceAtLeast(0.65f) }
                         )
                         SmallCanvasControlIcon(
                             icon = Icons.Default.CenterFocusStrong,
@@ -622,13 +797,13 @@ fun SmartAnimatedAlignmentTrack(
                         )
                     }
 
-                    // Bottom Overlay Telemetry Strip inside Canvas
+                    // Minimal bottom telemetry strip
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(c.surface.copy(alpha = 0.88f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .background(mapCanvasBg.copy(alpha = 0.85f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -636,22 +811,22 @@ fun SmartAnimatedAlignmentTrack(
                             text = "CH ${matchResult.displayChainage}",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             color = c.textPrimary,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.testTag("alignment_track_chainage_text")
                         )
                         val dirText = when (effectiveTravelDir) {
-                            TravelChainageDirection.FORWARD -> "▲ FORWARD"
-                            TravelChainageDirection.REVERSE -> "▼ REVERSE"
-                            else -> "• STATIONARY"
+                            TravelChainageDirection.FORWARD -> "▲ FWD"
+                            TravelChainageDirection.REVERSE -> "▼ REV"
+                            else -> "• IDLE"
                         }
                         Text(
                             text = dirText,
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = c.accent,
+                            color = ctecsBlue,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.testTag("alignment_track_direction_text")
@@ -659,13 +834,14 @@ fun SmartAnimatedAlignmentTrack(
                         val gpsUncertaintyText = if (currentGpsPoint == null) {
                             "No GPS"
                         } else if (matchResult.isUncertain) {
-                            "Uncertain ±${currentGpsAccuracy.toInt()}m"
+                            "±${currentGpsAccuracy.toInt()}m"
                         } else {
                             "GPS ±${String.format(Locale.US, "%.1f", currentGpsAccuracy)}m"
                         }
                         Text(
                             text = gpsUncertaintyText,
-                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
                             color = if (matchResult.isUncertain) c.warning else c.textSecondary,
                             maxLines = 1,
                             softWrap = false,
@@ -675,18 +851,17 @@ fun SmartAnimatedAlignmentTrack(
                 }
             }
 
-            // Parallel Centerline Offset Detailed Position Row
+            // Compact Lateral Position Row (preserves existing tags)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("parallel_centerline_offset_detail_row"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = parallelOffset.formattedPositionLabel,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
                     color = c.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -695,30 +870,29 @@ fun SmartAnimatedAlignmentTrack(
                         .testTag("parallel_centerline_position_label")
                 )
                 Text(
-                    text = "Lateral: ${parallelOffset.formattedBadge}",
-                    fontSize = 11.sp,
+                    text = "${stoneMarkers.count { it.isKmStone }} KM stones",
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    color = c.textPrimary,
+                    color = c.textSecondary,
                     maxLines = 1,
                     softWrap = false
                 )
             }
 
-            // Previous / Next & Selectable Calibration Reference Strip
+            // Compact Reference Switcher Strip
             if (orderedCalibrations.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (orderedCalibrations.size > 1) {
                         Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = c.surface,
-                            border = BorderStroke(1.dp, c.subtleSeparator),
+                            shape = RoundedCornerShape(6.dp),
+                            color = mapCanvasBg,
+                            border = BorderStroke(0.8.dp, c.subtleSeparator),
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clickable(enabled = previousReferenceCal != null) {
                                     previousReferenceCal?.let { inspectedCalibration = it }
                                 }
@@ -729,7 +903,7 @@ fun SmartAnimatedAlignmentTrack(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                     contentDescription = "Previous calibration reference",
                                     tint = if (previousReferenceCal != null) c.textPrimary else c.textSecondary.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -739,18 +913,18 @@ fun SmartAnimatedAlignmentTrack(
                         modifier = Modifier
                             .weight(1f)
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         orderedCalibrations.forEach { cal ->
                             val isSelected = inspectedCalibration?.id == cal.id
                             val isActive = activeCalibration?.id == cal.id
-                            val chipColor = if (isActive) c.success else c.accent
+                            val chipColor = if (isActive) ctecsBlue else refMarkerColor
                             Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (isSelected) chipColor.copy(alpha = 0.22f) else c.surface,
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isSelected || isActive) chipColor.copy(alpha = 0.16f) else mapCanvasBg,
                                 border = BorderStroke(
-                                    1.dp,
+                                    0.8.dp,
                                     if (isSelected || isActive) chipColor else c.subtleSeparator
                                 ),
                                 modifier = Modifier
@@ -760,21 +934,21 @@ fun SmartAnimatedAlignmentTrack(
                                     .testTag("alignment_track_marker_chip_${cal.id}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Place,
                                         contentDescription = null,
                                         tint = chipColor,
-                                        modifier = Modifier.size(11.dp)
+                                        modifier = Modifier.size(10.dp)
                                     )
                                     Text(
-                                        text = "${cal.displayCode} · ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
-                                        fontSize = 10.sp,
+                                        text = "${cal.displayCode} ${cal.manualReferenceChainage.format()} (${cal.formattedOffset})",
+                                        fontSize = 9.5.sp,
                                         fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = c.textPrimary,
                                         maxLines = 1,
                                         softWrap = false
@@ -786,11 +960,11 @@ fun SmartAnimatedAlignmentTrack(
 
                     if (orderedCalibrations.size > 1) {
                         Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = c.surface,
-                            border = BorderStroke(1.dp, c.subtleSeparator),
+                            shape = RoundedCornerShape(6.dp),
+                            color = mapCanvasBg,
+                            border = BorderStroke(0.8.dp, c.subtleSeparator),
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clickable(enabled = nextReferenceCal != null) {
                                     nextReferenceCal?.let { inspectedCalibration = it }
                                 }
@@ -801,7 +975,7 @@ fun SmartAnimatedAlignmentTrack(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = "Next calibration reference",
                                     tint = if (nextReferenceCal != null) c.textPrimary else c.textSecondary.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -809,60 +983,50 @@ fun SmartAnimatedAlignmentTrack(
                 }
             }
 
-            // Inspected Reference Marker Details Popup Card
+            // Compact Reference Inspection Strip (only shown on tap)
             AnimatedVisibility(visible = inspectedCalibration != null) {
                 inspectedCalibration?.let { inspected ->
                     val sdf = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
-                    val inspectedSpanKm = String.format(Locale.US, "%.1f km", inspected.totalCoverageMetres / 1000.0)
                     Surface(
-                        shape = RoundedCornerShape(9.dp),
-                        color = c.surface,
-                        border = BorderStroke(1.dp, c.accent.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(7.dp),
+                        color = mapCanvasBg,
+                        border = BorderStroke(0.8.dp, ctecsBlue.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("inspected_calibration_marker_card")
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = "${inspected.displayCode} · Ref ${inspected.manualReferenceChainage.format()} (${inspected.formattedOffset})",
-                                    fontSize = 11.sp,
+                                    fontSize = 10.5.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
-                                    color = c.accent,
+                                    color = ctecsBlue,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Close marker inspection",
-                                    tint = c.textSecondary,
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .clickable { inspectedCalibration = null }
+                                Text(
+                                    text = "${inspected.formattedBoundarySpan} · Orig ${inspected.originalKmzChainage.format()} · ${sdf.format(Date(inspected.updatedAtMs))}",
+                                    fontSize = 9.5.sp,
+                                    color = c.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = "Range: ${inspected.formattedBoundarySpan} ($inspectedSpanKm) · Orig: ${inspected.originalKmzChainage.format()}",
-                                fontSize = 10.5.sp,
-                                color = c.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "GPS ${inspected.formattedGpsAccuracy} · Lateral ${inspected.formattedLateralOffset} · ${sdf.format(Date(inspected.updatedAtMs))}",
-                                fontSize = 10.sp,
-                                color = c.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close marker inspection",
+                                tint = c.textSecondary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { inspectedCalibration = null }
                             )
                         }
                     }
@@ -881,11 +1045,11 @@ private fun SmallCanvasControlIcon(
 ) {
     val c = CtecsTheme.colors
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = c.surface.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, c.subtleSeparator),
+        shape = RoundedCornerShape(6.dp),
+        color = if (c.isDark) Color(0xCC0D1117) else c.surface.copy(alpha = 0.90f),
+        border = BorderStroke(0.8.dp, c.subtleSeparator),
         modifier = Modifier
-            .size(30.dp)
+            .size(26.dp)
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
@@ -894,10 +1058,40 @@ private fun SmallCanvasControlIcon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = c.textPrimary,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(13.dp)
             )
         }
     }
+}
+
+private fun samplePointsInRange(
+    cached: ChainageMatcher.CachedAlignmentGeometry,
+    startDistM: Double,
+    endDistM: Double
+): List<GeoPoint> {
+    if (endDistM <= startDistM || cached.points.size < 2) return cached.points
+    val out = mutableListOf<GeoPoint>()
+    val steps = 24
+    for (i in 0..steps) {
+        val d = startDistM + (endDistM - startDistM) * (i.toDouble() / steps)
+        out.add(ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, d))
+    }
+    return out
+}
+
+private fun computeCanvasTangentAngle(
+    cached: ChainageMatcher.CachedAlignmentGeometry,
+    distM: Double,
+    geoToCanvas: (GeoPoint) -> Offset
+): Float {
+    val eps = 15.0
+    val d0 = (distM - eps).coerceIn(0.0, cached.totalLengthM)
+    val d1 = (distM + eps).coerceIn(0.0, cached.totalLengthM)
+    val p0 = geoToCanvas(ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, d0))
+    val p1 = geoToCanvas(ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, d1))
+    val dx = p1.x - p0.x
+    val dy = p1.y - p0.y
+    return if (dx == 0f && dy == 0f) 0f else atan2(dy, dx)
 }
 
 private fun buildSubPolylinePath(
@@ -910,19 +1104,19 @@ private fun buildSubPolylinePath(
     if (endDistM <= startDistM || cached.points.size < 2) return path
 
     val startPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, startDistM)
-    val startPos = geoToCanvas(startPt)
-    path.moveTo(startPos.x, startPos.y)
+    val startCanvas = geoToCanvas(startPt)
+    path.moveTo(startCanvas.x, startCanvas.y)
 
-    for (i in 1 until cached.points.size - 1) {
+    for (i in cached.points.indices) {
         val d = cached.cumulativeDistances[i]
-        if (d in startDistM..endDistM) {
-            val pos = geoToCanvas(cached.points[i])
-            path.lineTo(pos.x, pos.y)
+        if (d > startDistM && d < endDistM) {
+            val ptCanvas = geoToCanvas(cached.points[i])
+            path.lineTo(ptCanvas.x, ptCanvas.y)
         }
     }
 
     val endPt = ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, endDistM)
-    val endPos = geoToCanvas(endPt)
-    path.lineTo(endPos.x, endPos.y)
+    val endCanvas = geoToCanvas(endPt)
+    path.lineTo(endCanvas.x, endCanvas.y)
     return path
 }

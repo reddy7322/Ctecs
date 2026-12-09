@@ -142,7 +142,10 @@ class WhatsNewManager(private val context: Context) {
             installedVersion: String = BuildConfig.VERSION_NAME,
             channel: AppReleaseChannel = AppReleaseChannel.current()
         ): StableReleaseNoteEntry {
-            val matched = entries.firstOrNull { entry ->
+            val targetIsBeta = channel == AppReleaseChannel.BETA ||
+                installedVersion.contains("beta", ignoreCase = true)
+            val channelFiltered = entries.filter { it.isBeta == targetIsBeta }
+            val matched = channelFiltered.firstOrNull { entry ->
                 AppUpdateManager.versionsMatch(entry.versionName, installedVersion) ||
                     AppUpdateManager.versionsMatch(entry.tagName, installedVersion)
             }
@@ -168,7 +171,7 @@ class WhatsNewManager(private val context: Context) {
                 )
                 else -> buildDefaultReleaseEntry(
                     versionName = installedVersion,
-                    releaseType = channel.key
+                    releaseType = if (targetIsBeta) "beta" else "stable"
                 )
             }
         }
@@ -179,9 +182,11 @@ class WhatsNewManager(private val context: Context) {
         ): List<StableReleaseNoteEntry> {
             val map = linkedMapOf<String, StableReleaseNoteEntry>()
             for (entry in entries) {
-                val key = AppUpdateManager.canonicalVersionKey(entry.versionName).ifBlank {
+                val verKey = AppUpdateManager.canonicalVersionKey(entry.versionName).ifBlank {
                     entry.versionName.lowercase(Locale.ROOT)
                 }
+                val chPrefix = if (entry.isBeta) "beta" else "stable"
+                val key = "$chPrefix|$verKey"
                 val existing = map[key]
                 if (existing == null || entry.fetchedAtMs >= existing.fetchedAtMs) {
                     map[key] = entry
@@ -632,6 +637,9 @@ class WhatsNewManager(private val context: Context) {
                         put("fetchedAtMs", entry.fetchedAtMs)
                         put("releaseType", entry.releaseType)
                         put("sourceStatus", entry.sourceStatus.name)
+                        put("buildNumber", entry.buildNumber)
+                        put("previousVersion", entry.previousVersion)
+                        put("previousBuild", entry.previousBuild)
                         put("categories", serializeCategoryGroups(entry.categories))
                         put("newFeatures", serializeFeatureList(entry.newFeatures))
                         put("improvements", serializeFeatureList(entry.improvements))
@@ -750,7 +758,10 @@ class WhatsNewManager(private val context: Context) {
                             fetchedAtMs = obj.optLong("fetchedAtMs", 0L),
                             releaseType = releaseType,
                             categories = categories,
-                            sourceStatus = sourceStatus
+                            sourceStatus = sourceStatus,
+                            buildNumber = obj.optString("buildNumber", ""),
+                            previousVersion = obj.optString("previousVersion", ""),
+                            previousBuild = obj.optString("previousBuild", "")
                         )
                     )
                 }

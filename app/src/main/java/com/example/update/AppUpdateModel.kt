@@ -65,7 +65,10 @@ data class StableReleaseNoteEntry(
     val fetchedAtMs: Long = System.currentTimeMillis(),
     val releaseType: String = "stable",
     val categories: List<ChangelogCategoryGroup> = emptyList(),
-    val sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE
+    val sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE,
+    val buildNumber: String = "",
+    val previousVersion: String = "",
+    val previousBuild: String = ""
 ) {
     val isBeta: Boolean
         get() = releaseType.equals("beta", ignoreCase = true) ||

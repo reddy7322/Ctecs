@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import com.example.R
 import com.example.model.LogoPosition
 import com.example.model.LogoShape
 import com.example.model.OverlayConfig
@@ -67,7 +68,10 @@ object LogoProvider {
     }
 
     /**
-     * Loads raw logo bitmap either from custom user URI or generates preset.
+     * Loads raw logo bitmap either from custom user URI or default official transparent CTECS logo.
+     * - If custom logo is uploaded and readable: returns the custom logo.
+     * - If no custom logo is uploaded or it was removed: automatically returns the default transparent CTECS logo.
+     * - If showLogo is false: returns null (respecting existing logo visibility setting).
      */
     fun loadRawLogoBitmap(
         context: Context?,
@@ -83,16 +87,64 @@ object LogoProvider {
                     return customBitmap
                 }
             }
-            // If custom logo is selected but no image URI is provided, do NOT draw any unwanted fallback watermark
-            return null
+            // Automatically display the default official transparent CTECS logo when no custom logo is uploaded
+            return loadDefaultCtecsLogo(context, targetWidthPx)
         }
 
-        // Return or generate preset bitmap ONLY if explicitly configured by the user
         return when (config.logoPreset.lowercase()) {
             "nhai" -> generateNhaiPreset(targetWidthPx)
             "survey_seal" -> generateSurveySealPreset(targetWidthPx)
-            "ctecs" -> generateCtecsPreset(targetWidthPx)
-            else -> null
+            "ctecs" -> loadDefaultCtecsLogo(context, targetWidthPx)
+            else -> loadDefaultCtecsLogo(context, targetWidthPx)
+        }
+    }
+
+    /**
+     * Decodes the official transparent CTECS logo (`R.drawable.app_logo`) with safe downsampling.
+     * Falls back cleanly to transparent vector preset if context or resources are unavailable (e.g. JVM tests).
+     */
+    fun loadDefaultCtecsLogo(context: Context?, targetWidthPx: Int): Bitmap {
+        val safeTarget = targetWidthPx.coerceAtLeast(64)
+        if (context != null) {
+            try {
+                val res = context.resources
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeResource(res, R.drawable.app_logo, boundsOpts)
+                val maxDim = (safeTarget * 2).coerceIn(192, 1024)
+                var sampleSize = 1
+                if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                    while ((boundsOpts.outWidth / (sampleSize * 2)) >= maxDim ||
+                        (boundsOpts.outHeight / (sampleSize * 2)) >= maxDim
+                    ) {
+                        sampleSize *= 2
+                    }
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = BitmapFactory.decodeResource(res, R.drawable.app_logo, decodeOpts)
+                if (decoded != null) {
+                    return decoded
+                }
+            } catch (_: Throwable) {
+                // Fall through to vector transparent CTECS emblem
+            }
+        }
+        return generateCtecsPreset(safeTarget)
+    }
+
+    /**
+     * Resolves Android Typeface for the independent Custom Text Watermark below the logo.
+     */
+    fun resolveCustomTextTypeface(fontFamily: String): Typeface {
+        return when (fontFamily.trim().lowercase()) {
+            "serif" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "monospace" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            "sans serif", "sans-serif" -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            "condensed" -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            "cursive" -> Typeface.create("cursive", Typeface.BOLD)
+            else -> Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
     }
 

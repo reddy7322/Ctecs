@@ -62,9 +62,9 @@ data class OverlayConfig(
     val showDirectionOnPreview: Boolean = false,
     val includeDirectionInCapture: Boolean = false,
 
-    // Custom Logo & Manual Settings (Disabled by default, no prefill)
-    val showLogo: Boolean = false,
-    val logoPreset: String = "custom",           // "custom"
+    // Logo & Watermark Settings (Default official transparent CTECS logo when no custom logo uploaded)
+    val showLogo: Boolean = true,
+    val logoPreset: String = "custom",           // "custom" (uses custom logoUri when present, else default transparent CTECS logo)
     val logoUri: String? = null,
     val logoPosition: LogoPosition = LogoPosition.TOP_RIGHT,
     val logoSizeDp: Int = 58,                   // 32 to 140 dp
@@ -77,6 +77,16 @@ data class OverlayConfig(
     val logoMarginYDp: Int = 20,
     val logoScale: Float = 1.0f,
     val logoRotationDegrees: Float = 0f,
+
+    // Additional Independent Custom Text Watermark (directly below logo)
+    val logoCustomTextEnabled: Boolean = true,
+    val logoCustomText: String = DEFAULT_LOGO_CUSTOM_TEXT, // Default "CTECS"
+    val logoCustomTextFontFamily: String = "Default",      // Default, Sans Serif, Serif, Monospace, Cursive
+    val logoCustomTextSizeSp: Float = 14f,                 // 10f to 36f
+    val logoCustomTextColorHex: String = "#FFFFFF",
+    val logoCustomTextOpacity: Float = 0.95f,              // 0.10f to 1.0f
+    val logoCustomTextAlignment: String = "Center",        // Left, Center, Right
+    val logoCustomTextSpacingDp: Int = 4,                  // 0 to 24 dp
 
     // Typography & Styling
     val fontSizeSp: Float = 24f,
@@ -175,6 +185,13 @@ data class OverlayConfig(
         return showMapInset &&
             template != OverlayTemplate.MINIMAL_TIMESTAMP &&
             getEffectiveMiniMapConfig(isVideo).enabled
+    }
+
+    fun resolvedLogoCustomText(): String =
+        logoCustomText.trim().ifBlank { DEFAULT_LOGO_CUSTOM_TEXT }
+
+    companion object {
+        const val DEFAULT_LOGO_CUSTOM_TEXT = "CTECS"
     }
 }
 

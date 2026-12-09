@@ -287,7 +287,8 @@ class AppUpdateManager(private val context: Context) {
 
         /**
          * Parses and validates repository root `changelog.json` into structured release entries.
-         * Supports both `stable` and `beta` releases and preserves all categories
+         * Supports the dual-channel schema (`stable.releases` + `beta.releases`) as well as
+         * legacy root-level `releases`, preserving all 5 categories
          * (`New Features`, `Bug Fixes`, `Enhancements`, `Performance Improvements`, `UI/UX Improvements`).
          */
         fun parseChangelogJson(
@@ -302,112 +303,134 @@ class AppUpdateManager(private val context: Context) {
             if (appName.isNotBlank() && !appName.equals("CTECS", ignoreCase = true)) {
                 throw IllegalArgumentException("Unexpected changelog app identifier: $appName")
             }
-            val releasesArray = root.optJSONArray("releases")
-                ?: throw IllegalArgumentException("Missing 'releases' array in changelog.json")
+
+            val buckets = mutableListOf<Pair<String?, JSONArray>>()
+            root.optJSONObject("stable")?.optJSONArray("releases")?.let { buckets.add("stable" to it) }
+            root.optJSONObject("beta")?.optJSONArray("releases")?.let { buckets.add("beta" to it) }
+            if (buckets.isEmpty()) {
+                val legacyReleases = root.optJSONArray("releases")
+                    ?: throw IllegalArgumentException("Missing 'stable'/'beta' or 'releases' array in changelog.json")
+                buckets.add(null to legacyReleases)
+            }
 
             val result = mutableListOf<StableReleaseNoteEntry>()
             val seenKeys = mutableSetOf<String>()
 
-            for (i in 0 until releasesArray.length()) {
-                val relObj = releasesArray.optJSONObject(i) ?: continue
-                val rawVersion = relObj.optString("version", "").trim()
-                val versionName = normalizeVersion(rawVersion)
-                if (!isValidSemanticVersion(versionName)) continue
+            for ((forcedChannel, releasesArray) in buckets) {
+                for (i in 0 until releasesArray.length()) {
+                    val relObj = releasesArray.optJSONObject(i) ?: continue
+                    val rawVersion = relObj.optString("version", "").trim()
+                    val versionName = normalizeVersion(rawVersion)
+                    if (!isValidSemanticVersion(versionName)) continue
 
-                val key = canonicalVersionKey(versionName).ifBlank { versionName.lowercase(Locale.ROOT) }
-                if (!seenKeys.add(key)) continue
+                    val rawType = forcedChannel
+                        ?: relObj.optString("channel", "").trim().ifBlank {
+                            relObj.optString("release_type", "").trim()
+                        }.lowercase(Locale.ROOT)
+                    val releaseType = when {
+                        rawType == "beta" || rawType == "stable" -> rawType
+                        versionName.contains("beta", ignoreCase = true) -> "beta"
+                        else -> "stable"
+                    }
 
-                val releaseDate = relObj.optString("release_date", "").trim()
-                val rawType = relObj.optString("release_type", "").trim().lowercase(Locale.ROOT)
-                val releaseType = when {
-                    rawType == "beta" || rawType == "stable" -> rawType
-                    versionName.contains("beta", ignoreCase = true) -> "beta"
-                    else -> "stable"
-                }
+                    val canonicalVer = canonicalVersionKey(versionName).ifBlank { versionName.lowercase(Locale.ROOT) }
+                    val key = "$releaseType|$canonicalVer"
+                    if (!seenKeys.add(key)) continue
 
-                val changesArr = relObj.optJSONArray("changes")
-                val categoryGroups = mutableListOf<ChangelogCategoryGroup>()
-                val newFeatures = mutableListOf<WhatsNewFeature>()
-                val bugFixes = mutableListOf<WhatsNewFeature>()
-                val seenItemKeys = mutableSetOf<String>()
+                    val releaseDate = relObj.optString("date", "").trim().ifBlank {
+                        relObj.optString("release_date", "").trim()
+                    }
+                    val buildNumber = relObj.optString("build", "").trim()
+                    val previousVersion = normalizeVersion(relObj.optString("previous_version", "").trim())
+                    val previousBuild = relObj.optString("previous_build", "").trim()
 
-                if (changesArr != null) {
-                    for (cIdx in 0 until changesArr.length()) {
-                        val groupObj = changesArr.optJSONObject(cIdx) ?: continue
-                        val categoryName = groupObj.optString("category", "").trim().ifBlank { "Enhancements" }
-                        val itemsArr = groupObj.optJSONArray("items") ?: continue
-                        val cleanedItems = mutableListOf<String>()
-                        for (itemIdx in 0 until itemsArr.length()) {
-                            val rawItem = itemsArr.optString(itemIdx, "").trim()
-                            if (rawItem.isBlank()) continue
-                            val itemDedupe = rawItem.lowercase(Locale.ROOT).trimEnd('.')
-                            if (!seenItemKeys.add(itemDedupe)) continue
-                            cleanedItems.add(rawItem)
+                    val changesArr = relObj.optJSONArray("changes")
+                    val categoryGroups = mutableListOf<ChangelogCategoryGroup>()
+                    val newFeatures = mutableListOf<WhatsNewFeature>()
+                    val bugFixes = mutableListOf<WhatsNewFeature>()
+                    val seenItemKeys = mutableSetOf<String>()
 
-                            val lowerCat = categoryName.lowercase(Locale.ROOT)
-                            val mappedCat = if (
-                                lowerCat.contains("fix") ||
-                                lowerCat.contains("perf") ||
-                                lowerCat.contains("enhanc") ||
-                                lowerCat.contains("improv") ||
-                                lowerCat.contains("ui") ||
-                                lowerCat.contains("ux")
-                            ) {
-                                ReleaseChangeCategory.BUG_FIXES.key
-                            } else {
-                                ReleaseChangeCategory.NEW_FEATURES.key
-                            }
-                            val feature = WhatsNewFeature(
-                                title = rawItem,
-                                description = "",
-                                category = mappedCat
-                            )
-                            if (mappedCat == ReleaseChangeCategory.BUG_FIXES.key) {
-                                bugFixes.add(feature)
-                            } else {
-                                newFeatures.add(feature)
-                            }
-                        }
-                        if (cleanedItems.isNotEmpty()) {
-                            categoryGroups.add(
-                                ChangelogCategoryGroup(
-                                    category = categoryName,
-                                    items = cleanedItems
+                    if (changesArr != null) {
+                        for (cIdx in 0 until changesArr.length()) {
+                            val groupObj = changesArr.optJSONObject(cIdx) ?: continue
+                            val categoryName = groupObj.optString("category", "").trim().ifBlank { "Enhancements" }
+                            val itemsArr = groupObj.optJSONArray("items") ?: continue
+                            val cleanedItems = mutableListOf<String>()
+                            for (itemIdx in 0 until itemsArr.length()) {
+                                val rawItem = itemsArr.optString(itemIdx, "").trim()
+                                if (rawItem.isBlank()) continue
+                                val itemDedupe = rawItem.lowercase(Locale.ROOT).trimEnd('.')
+                                if (!seenItemKeys.add(itemDedupe)) continue
+                                cleanedItems.add(rawItem)
+
+                                val lowerCat = categoryName.lowercase(Locale.ROOT)
+                                val mappedCat = if (
+                                    lowerCat.contains("fix") ||
+                                    lowerCat.contains("perf") ||
+                                    lowerCat.contains("enhanc") ||
+                                    lowerCat.contains("improv") ||
+                                    lowerCat.contains("ui") ||
+                                    lowerCat.contains("ux")
+                                ) {
+                                    ReleaseChangeCategory.BUG_FIXES.key
+                                } else {
+                                    ReleaseChangeCategory.NEW_FEATURES.key
+                                }
+                                val feature = WhatsNewFeature(
+                                    title = rawItem,
+                                    description = "",
+                                    category = mappedCat
                                 )
-                            )
+                                if (mappedCat == ReleaseChangeCategory.BUG_FIXES.key) {
+                                    bugFixes.add(feature)
+                                } else {
+                                    newFeatures.add(feature)
+                                }
+                            }
+                            if (cleanedItems.isNotEmpty()) {
+                                categoryGroups.add(
+                                    ChangelogCategoryGroup(
+                                        category = categoryName,
+                                        items = cleanedItems
+                                    )
+                                )
+                            }
                         }
                     }
-                }
 
-                val effectiveCategories = if (categoryGroups.isNotEmpty()) {
-                    categoryGroups
-                } else {
-                    WhatsNewManager.buildDefaultCategoryGroups()
-                }
-                val effectiveSource = if (categoryGroups.isNotEmpty()) {
-                    sourceStatus
-                } else {
-                    ChangelogSourceStatus.DEFAULT
-                }
+                    val effectiveCategories = if (categoryGroups.isNotEmpty()) {
+                        categoryGroups
+                    } else {
+                        WhatsNewManager.buildDefaultCategoryGroups()
+                    }
+                    val effectiveSource = if (categoryGroups.isNotEmpty()) {
+                        sourceStatus
+                    } else {
+                        ChangelogSourceStatus.DEFAULT
+                    }
 
-                result.add(
-                    StableReleaseNoteEntry(
-                        versionName = versionName,
-                        tagName = "v$versionName",
-                        releaseName = "CTECS v$versionName",
-                        publishedAt = releaseDate,
-                        formattedDate = formatReleaseDate(releaseDate),
-                        rawNotes = "",
-                        newFeatures = newFeatures,
-                        improvements = emptyList(),
-                        bugFixes = bugFixes,
-                        htmlUrl = "$REPO_URL/releases/tag/v$versionName",
-                        fetchedAtMs = fetchedAtMs,
-                        releaseType = releaseType,
-                        categories = effectiveCategories,
-                        sourceStatus = effectiveSource
+                    result.add(
+                        StableReleaseNoteEntry(
+                            versionName = versionName,
+                            tagName = "v$versionName",
+                            releaseName = "CTECS v$versionName",
+                            publishedAt = releaseDate,
+                            formattedDate = formatReleaseDate(releaseDate),
+                            rawNotes = "",
+                            newFeatures = newFeatures,
+                            improvements = emptyList(),
+                            bugFixes = bugFixes,
+                            htmlUrl = "$REPO_URL/releases/tag/v$versionName",
+                            fetchedAtMs = fetchedAtMs,
+                            releaseType = releaseType,
+                            categories = effectiveCategories,
+                            sourceStatus = effectiveSource,
+                            buildNumber = buildNumber,
+                            previousVersion = previousVersion,
+                            previousBuild = previousBuild
+                        )
                     )
-                )
+                }
             }
 
             if (result.isEmpty()) {
@@ -430,7 +453,12 @@ class AppUpdateManager(private val context: Context) {
             changelogEntries: List<StableReleaseNoteEntry>,
             sourceStatus: ChangelogSourceStatus
         ): AppReleaseInfo {
-            val matched = changelogEntries.firstOrNull { entry ->
+            val targetIsBeta = releaseInfo.isBeta ||
+                releaseInfo.channel.equals("beta", ignoreCase = true) ||
+                releaseInfo.versionName.contains("beta", ignoreCase = true) ||
+                releaseInfo.tagName.contains("beta", ignoreCase = true)
+            val channelPool = changelogEntries.filter { it.isBeta == targetIsBeta }
+            val matched = channelPool.firstOrNull { entry ->
                 versionsMatch(entry.versionName, releaseInfo.versionName) ||
                     versionsMatch(entry.tagName, releaseInfo.tagName)
             }

@@ -165,6 +165,16 @@ class PreferencesManager(context: Context) {
         val KEY_LOGO_SCALE = floatPreferencesKey("logo_scale")
         val KEY_LOGO_ROTATION = floatPreferencesKey("logo_rotation")
 
+        // Additional independent Custom Text Watermark (below logo)
+        val KEY_LOGO_CUSTOM_TEXT_ENABLED = booleanPreferencesKey("logo_custom_text_enabled")
+        val KEY_LOGO_CUSTOM_TEXT = stringPreferencesKey("logo_custom_text")
+        val KEY_LOGO_CUSTOM_TEXT_FONT_FAMILY = stringPreferencesKey("logo_custom_text_font_family")
+        val KEY_LOGO_CUSTOM_TEXT_SIZE_SP = floatPreferencesKey("logo_custom_text_size_sp")
+        val KEY_LOGO_CUSTOM_TEXT_COLOR_HEX = stringPreferencesKey("logo_custom_text_color_hex")
+        val KEY_LOGO_CUSTOM_TEXT_OPACITY = floatPreferencesKey("logo_custom_text_opacity")
+        val KEY_LOGO_CUSTOM_TEXT_ALIGNMENT = stringPreferencesKey("logo_custom_text_alignment")
+        val KEY_LOGO_CUSTOM_TEXT_SPACING_DP = intPreferencesKey("logo_custom_text_spacing_dp")
+
         // Typography, Colors & Watermark styling
         val KEY_FONT_SIZE_SP = floatPreferencesKey("font_size_sp")
         val KEY_FONT_SIZE_PRESET = stringPreferencesKey("font_size_preset")
@@ -957,8 +967,8 @@ class PreferencesManager(context: Context) {
             showDirectionOnPreview = prefs[KEY_SHOW_DIRECTION_PREVIEW] ?: false,
             includeDirectionInCapture = prefs[KEY_INCLUDE_DIRECTION_CAPTURE] ?: false,
 
-            // Logo manual settings (No prefill, default disabled)
-            showLogo = prefs[KEY_SHOW_LOGO] ?: false,
+            // Logo settings (default transparent CTECS logo shown when no custom logo uploaded)
+            showLogo = prefs[KEY_SHOW_LOGO] ?: true,
             logoPreset = prefs[KEY_LOGO_PRESET] ?: "custom",
             logoUri = prefs[KEY_LOGO_URI],
             logoPosition = LogoPosition.fromString(prefs[KEY_LOGO_POSITION]),
@@ -972,6 +982,16 @@ class PreferencesManager(context: Context) {
             logoMarginYDp = prefs[KEY_LOGO_MARGIN_Y_DP] ?: 20,
             logoScale = prefs[KEY_LOGO_SCALE] ?: 1.0f,
             logoRotationDegrees = prefs[KEY_LOGO_ROTATION] ?: 0f,
+
+            // Independent Custom Text Watermark below logo
+            logoCustomTextEnabled = prefs[KEY_LOGO_CUSTOM_TEXT_ENABLED] ?: true,
+            logoCustomText = prefs[KEY_LOGO_CUSTOM_TEXT] ?: OverlayConfig.DEFAULT_LOGO_CUSTOM_TEXT,
+            logoCustomTextFontFamily = prefs[KEY_LOGO_CUSTOM_TEXT_FONT_FAMILY] ?: "Default",
+            logoCustomTextSizeSp = (prefs[KEY_LOGO_CUSTOM_TEXT_SIZE_SP] ?: 14f).coerceIn(10f, 36f),
+            logoCustomTextColorHex = prefs[KEY_LOGO_CUSTOM_TEXT_COLOR_HEX] ?: "#FFFFFF",
+            logoCustomTextOpacity = (prefs[KEY_LOGO_CUSTOM_TEXT_OPACITY] ?: 0.95f).coerceIn(0.10f, 1.0f),
+            logoCustomTextAlignment = prefs[KEY_LOGO_CUSTOM_TEXT_ALIGNMENT] ?: "Center",
+            logoCustomTextSpacingDp = (prefs[KEY_LOGO_CUSTOM_TEXT_SPACING_DP] ?: 4).coerceIn(0, 24),
 
             fontSizeSp = prefs[KEY_FONT_SIZE_SP] ?: 24f,
             fontSizePreset = prefs[KEY_FONT_SIZE_PRESET] ?: "Medium",
@@ -1207,6 +1227,16 @@ class PreferencesManager(context: Context) {
         prefs[KEY_LOGO_MARGIN_Y_DP] = config.logoMarginYDp
         prefs[KEY_LOGO_SCALE] = config.logoScale
         prefs[KEY_LOGO_ROTATION] = config.logoRotationDegrees
+
+        // Independent Custom Text Watermark below logo
+        prefs[KEY_LOGO_CUSTOM_TEXT_ENABLED] = config.logoCustomTextEnabled
+        prefs[KEY_LOGO_CUSTOM_TEXT] = config.logoCustomText
+        prefs[KEY_LOGO_CUSTOM_TEXT_FONT_FAMILY] = config.logoCustomTextFontFamily
+        prefs[KEY_LOGO_CUSTOM_TEXT_SIZE_SP] = config.logoCustomTextSizeSp.coerceIn(10f, 36f)
+        prefs[KEY_LOGO_CUSTOM_TEXT_COLOR_HEX] = config.logoCustomTextColorHex
+        prefs[KEY_LOGO_CUSTOM_TEXT_OPACITY] = config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)
+        prefs[KEY_LOGO_CUSTOM_TEXT_ALIGNMENT] = config.logoCustomTextAlignment
+        prefs[KEY_LOGO_CUSTOM_TEXT_SPACING_DP] = config.logoCustomTextSpacingDp.coerceIn(0, 24)
 
         prefs[KEY_FONT_SIZE_SP] = config.fontSizeSp
         prefs[KEY_FONT_SIZE_PRESET] = config.fontSizePreset

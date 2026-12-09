@@ -1,6 +1,8 @@
 package com.example.ui.update
 
 import androidx.compose.animation.AnimatedVisibility
+import com.example.ui.components.AnimatedRefreshIcon
+import com.example.ui.components.rememberRefreshHapticAction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -580,12 +582,16 @@ fun WhatsNewDialog(
                 }
 
                 if (hasCategorizedItems && onRefresh != null && effectiveStatus != ChangelogSourceStatus.LIVE) {
+                    val triggerWhatsNewRefresh = rememberRefreshHapticAction(
+                        isRefreshing = false,
+                        onRefresh = onRefresh
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
                         TextButton(
-                            onClick = onRefresh,
+                            onClick = triggerWhatsNewRefresh,
                             modifier = Modifier.testTag("whats_new_retry_btn")
                         ) {
                             Icon(
@@ -732,26 +738,21 @@ fun ReleaseHistoryDialog(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier
-                                    .padding(horizontal = 10.dp)
-                                    .size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = c.accent
+                        val triggerReleaseHistoryRefresh = rememberRefreshHapticAction(
+                            isRefreshing = isLoading,
+                            onRefresh = onRefresh
+                        )
+                        IconButton(
+                            onClick = triggerReleaseHistoryRefresh,
+                            enabled = !isLoading,
+                            modifier = Modifier.testTag("release_history_refresh_btn")
+                        ) {
+                            AnimatedRefreshIcon(
+                                isRefreshing = isLoading,
+                                tint = c.accent,
+                                size = 19.dp,
+                                contentDescription = "Refresh release notes"
                             )
-                        } else {
-                            IconButton(
-                                onClick = onRefresh,
-                                modifier = Modifier.testTag("release_history_refresh_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Refresh release notes",
-                                    tint = c.accent,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
                         }
                         IconButton(
                             onClick = onDismiss,
@@ -909,8 +910,12 @@ private fun DefaultChangelogFallbackBlock(
             }
 
             if (onRefresh != null) {
+                val triggerFallbackRefresh = rememberRefreshHapticAction(
+                    isRefreshing = false,
+                    onRefresh = onRefresh
+                )
                 TextButton(
-                    onClick = onRefresh,
+                    onClick = triggerFallbackRefresh,
                     modifier = Modifier
                         .defaultMinSize(minHeight = 34.dp)
                         .then(if (refreshButtonTag != null) Modifier.testTag(refreshButtonTag) else Modifier)

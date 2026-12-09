@@ -679,6 +679,75 @@ class RouteRepository(
         }
     }
 
+    /**
+     * Generates a fresh, round-trip-validated cumulative corrected KMZ or KML export directly to
+     * the user-selected Android SAF [targetUri] without ever modifying the original imported file.
+     */
+    suspend fun exportCumulativeRouteToUri(
+        targetUri: Uri,
+        routeData: RouteData,
+        calibrations: List<com.example.model.KmzManualCalibration>,
+        format: com.example.model.CumulativeExportFormat,
+        activeCalibrationId: String? = null,
+        projectId: String = "",
+        laneOrDirection: String = "",
+        displayDestinationName: String? = null
+    ): Result<com.example.model.CumulativeExportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytesPair = getActiveRouteBytes()
+                ?: throw IllegalStateException("No active KML/KMZ file available for cumulative export.")
+            val payload = com.example.parser.KmlKmzCalibrationCodec.generateCumulativeExportBytes(
+                originalFileBytes = bytesPair.second,
+                originalFileName = bytesPair.first,
+                routeData = routeData,
+                calibrations = calibrations,
+                format = format,
+                activeCalibrationId = activeCalibrationId,
+                projectId = projectId,
+                laneOrDirection = laneOrDirection
+            ).getOrThrow()
+
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                out.write(payload.bytes)
+                out.flush()
+            } ?: throw IllegalStateException("Unable to open destination file for cumulative export.")
+
+            val resolvedDisplay = displayDestinationName?.takeIf { it.isNotBlank() }
+                ?: resolveDisplayNameFromUri(targetUri)
+                ?: targetUri.lastPathSegment?.substringAfterLast('/')
+                ?: "${routeData.fileName.substringBeforeLast('.')}_cumulative.${format.extension}"
+
+            com.example.model.CumulativeExportResult(
+                success = true,
+                format = format,
+                displayLocation = resolvedDisplay,
+                calibratedSectionCount = payload.calibratedSectionCount,
+                calibratedStationCount = payload.calibratedStationCount,
+                uncalibratedStationCount = payload.uncalibratedStationCount,
+                message = "Saved ${format.displayLabel} ($resolvedDisplay) · ${payload.calibratedSectionCount} verified range(s)"
+            )
+        }
+    }
+
+    private fun resolveDisplayNameFromUri(uri: Uri): String? {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun importRouteFromUrl(
         rawUrl: String,
         httpClient: okhttp3.OkHttpClient = com.example.parser.KmlUrlImporter.defaultClient,
