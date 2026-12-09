@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-09T00:22:29Z",
+  "last_updated": "2026-12-09T09:37:32Z",
   "stable": {
     "latest_version": "1.0.36",
     "latest_build": "100360",
@@ -54,9 +54,31 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.38-beta.5",
-    "latest_build": "100385",
+    "latest_version": "1.0.38-beta.6",
+    "latest_build": "100386",
     "releases": [
+      {
+        "version": "1.0.38-beta.6",
+        "build": "100386",
+        "previous_version": "1.0.38-beta.5",
+        "previous_build": "100385",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add custom text watermark and update release workflow."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Move developer credit footer to main list."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.38-beta.5",
         "build": "100385",
