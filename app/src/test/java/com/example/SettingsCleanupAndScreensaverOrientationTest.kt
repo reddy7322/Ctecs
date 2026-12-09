@@ -121,9 +121,11 @@ class SettingsCleanupAndScreensaverOrientationTest {
         composeTestRule.onAllNodesWithText(app.packageName, substring = true).assertCountEquals(0)
         composeTestRule.onAllNodesWithText("9 Categories", substring = true).assertCountEquals(0)
 
-        // Preserved App Info details: version, release channel, developer credit
+        // Preserved App Info details: version & developer credit; Update Channel and STABLE/BETA tags omitted
         composeTestRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Update Channel:", substring = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Update Channel:", substring = true).assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("STABLE").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("BETA").assertCountEquals(0)
         composeTestRule.onNodeWithTag("settings_category_index")
             .performScrollToKey("settings_developer_credit_footer")
         composeTestRule.waitForIdle()

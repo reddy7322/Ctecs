@@ -78,15 +78,35 @@ data class OverlayConfig(
     val logoScale: Float = 1.0f,
     val logoRotationDegrees: Float = 0f,
 
-    // Additional Independent Custom Text Watermark (directly below logo)
+    // Additional Independent Custom Text Watermark (default directly below logo)
     val logoCustomTextEnabled: Boolean = true,
     val logoCustomText: String = DEFAULT_LOGO_CUSTOM_TEXT, // Default "CTECS"
-    val logoCustomTextFontFamily: String = "Default",      // Default, Sans Serif, Serif, Monospace, Cursive
-    val logoCustomTextSizeSp: Float = 14f,                 // 10f to 36f
+    val logoCustomTextFontFamily: String = "Default",      // Default, Sans Serif, Serif, Monospace, Condensed, Cursive, or Device font
+    val logoCustomTextSizeSp: Float = 14f,                 // 10f to 48f (independent of weight)
+    val logoCustomTextWeight: Int = 700,                   // 400 Normal, 500 Medium, 600 Semi-Bold, 700 Bold, 800 Extra-Bold
+    val logoCustomTextItalic: Boolean = false,
     val logoCustomTextColorHex: String = "#FFFFFF",
     val logoCustomTextOpacity: Float = 0.95f,              // 0.10f to 1.0f
+    val logoCustomTextLetterSpacingEm: Float = 0.0f,       // -0.05f to 0.30f em
+    val logoCustomTextLineSpacingMultiplier: Float = 1.14f,// 0.90f to 2.00f
     val logoCustomTextAlignment: String = "Center",        // Left, Center, Right
-    val logoCustomTextSpacingDp: Int = 4,                  // 0 to 24 dp
+    val logoCustomTextSpacingDp: Int = 4,                  // 0 to 32 dp distance from logo
+    val logoCustomTextPosition: String = "Below",          // Below (default), Above, Left, Right
+    val logoCustomTextOverallAlignment: String = "Auto",   // Auto, Left, Center, Right
+    val logoCustomTextBorderEnabled: Boolean = false,
+    val logoCustomTextBorderStyle: String = "None",        // None, Thin, Medium, Thick, Custom
+    val logoCustomTextBorderWidthDp: Float = 1.5f,         // 0.5f to 8.0f dp (used when Custom)
+    val logoCustomTextBorderColorHex: String = "#000000",
+    val logoCustomTextBorderOpacity: Float = 0.85f,        // 0.10f to 1.0f
+    val logoCustomTextBorderJoinStyle: String = "Rounded", // Rounded, Square
+    val logoCustomTextBgEnabled: Boolean = false,          // false = Transparent, true = Solid
+    val logoCustomTextBgColorHex: String = "#000000",
+    val logoCustomTextBgOpacity: Float = 0.55f,            // 0.05f to 1.0f
+    val logoCustomTextBgCornerRadiusDp: Int = 6,           // 0 to 24 dp
+    val logoCustomTextShadowEnabled: Boolean = true,
+    val logoCustomTextShadowColorHex: String = "#000000",
+    val logoCustomTextShadowBlurDp: Float = 3.5f,          // 0f to 16f dp
+    val logoCustomTextShadowOpacity: Float = 0.72f,        // 0.05f to 1.0f
 
     // Typography & Styling
     val fontSizeSp: Float = 24f,
@@ -189,6 +209,52 @@ data class OverlayConfig(
 
     fun resolvedLogoCustomText(): String =
         logoCustomText.trim().ifBlank { DEFAULT_LOGO_CUSTOM_TEXT }
+
+    fun effectiveLogoCustomTextBorderWidthDp(): Float {
+        if (!logoCustomTextBorderEnabled) return 0f
+        return when (logoCustomTextBorderStyle.trim().lowercase()) {
+            "none", "no border" -> 0f
+            "thin", "thin border" -> 1.0f
+            "medium", "medium border" -> 2.0f
+            "thick", "thick border" -> 3.5f
+            else -> logoCustomTextBorderWidthDp.coerceIn(0.5f, 8.0f)
+        }
+    }
+
+    /**
+     * Resets ONLY custom text watermark settings back to their clean minimal defaults.
+     * Existing logo configuration (logoUri, preset, size, opacity, shape, position, borders) is untouched.
+     */
+    fun resetCustomTextWatermarkOnly(): OverlayConfig = copy(
+        logoCustomTextEnabled = true,
+        logoCustomText = DEFAULT_LOGO_CUSTOM_TEXT,
+        logoCustomTextFontFamily = "Default",
+        logoCustomTextSizeSp = 14f,
+        logoCustomTextWeight = 700,
+        logoCustomTextItalic = false,
+        logoCustomTextColorHex = "#FFFFFF",
+        logoCustomTextOpacity = 0.95f,
+        logoCustomTextLetterSpacingEm = 0.0f,
+        logoCustomTextLineSpacingMultiplier = 1.14f,
+        logoCustomTextAlignment = "Center",
+        logoCustomTextSpacingDp = 4,
+        logoCustomTextPosition = "Below",
+        logoCustomTextOverallAlignment = "Auto",
+        logoCustomTextBorderEnabled = false,
+        logoCustomTextBorderStyle = "None",
+        logoCustomTextBorderWidthDp = 1.5f,
+        logoCustomTextBorderColorHex = "#000000",
+        logoCustomTextBorderOpacity = 0.85f,
+        logoCustomTextBorderJoinStyle = "Rounded",
+        logoCustomTextBgEnabled = false,
+        logoCustomTextBgColorHex = "#000000",
+        logoCustomTextBgOpacity = 0.55f,
+        logoCustomTextBgCornerRadiusDp = 6,
+        logoCustomTextShadowEnabled = true,
+        logoCustomTextShadowColorHex = "#000000",
+        logoCustomTextShadowBlurDp = 3.5f,
+        logoCustomTextShadowOpacity = 0.72f
+    )
 
     companion object {
         const val DEFAULT_LOGO_CUSTOM_TEXT = "CTECS"

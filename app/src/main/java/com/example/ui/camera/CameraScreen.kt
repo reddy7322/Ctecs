@@ -5266,91 +5266,12 @@ fun LiveLogoOverlay(
     config: OverlayConfig,
     modifier: Modifier = Modifier
 ) {
-    if (!config.showLogo && !config.logoCustomTextEnabled) return
-    val context = LocalContext.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val targetWidthPx = with(density) { (config.logoSizeDp.dp).roundToPx() }
-
-    val logoBitmap = remember(
-        config.showLogo,
-        config.logoPreset,
-        config.logoUri,
-        config.logoShape,
-        config.logoBorderWidthDp,
-        config.logoBorderColorHex,
-        config.logoCornerRadiusDp,
-        targetWidthPx
-    ) {
-        if (config.showLogo) {
-            LogoProvider.getProcessedLogo(context, config, targetWidthPx.coerceAtLeast(60))
-        } else {
-            null
-        }
-    }
-
-    val horizontalAlign = when (config.logoCustomTextAlignment.trim().lowercase()) {
-        "left" -> Alignment.Start
-        "right" -> Alignment.End
-        else -> Alignment.CenterHorizontally
-    }
-    val textAlign = when (config.logoCustomTextAlignment.trim().lowercase()) {
-        "left" -> androidx.compose.ui.text.style.TextAlign.Left
-        "right" -> androidx.compose.ui.text.style.TextAlign.Right
-        else -> androidx.compose.ui.text.style.TextAlign.Center
-    }
-    val customTextColor = remember(config.logoCustomTextColorHex) {
-        try {
-            Color(android.graphics.Color.parseColor(config.logoCustomTextColorHex))
-        } catch (_: Exception) {
-            Color.White
-        }
-    }
-    val customTextFontFamily = remember(config.logoCustomTextFontFamily) {
-        when (config.logoCustomTextFontFamily.trim().lowercase()) {
-            "serif" -> FontFamily.Serif
-            "monospace" -> FontFamily.Monospace
-            "sans serif", "sans-serif" -> FontFamily.SansSerif
-            "cursive" -> FontFamily.Cursive
-            "condensed" -> FontFamily(LogoProvider.resolveCustomTextTypeface("Condensed"))
-            else -> FontFamily.Default
-        }
-    }
-
-    Column(
-        horizontalAlignment = horizontalAlign,
-        modifier = modifier
-    ) {
-        if (logoBitmap != null) {
-            Image(
-                bitmap = logoBitmap.asImageBitmap(),
-                contentDescription = "Watermark Logo",
-                modifier = Modifier
-                    .alpha(config.logoOpacity.coerceIn(0.1f, 1f))
-                    .testTag("camera_live_logo_overlay")
-            )
-        }
-        if (config.logoCustomTextEnabled) {
-            if (logoBitmap != null && config.logoCustomTextSpacingDp > 0) {
-                Spacer(modifier = Modifier.height(config.logoCustomTextSpacingDp.coerceIn(0, 24).dp))
-            }
-            Text(
-                text = config.resolvedLogoCustomText(),
-                color = customTextColor.copy(alpha = config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)),
-                fontSize = config.logoCustomTextSizeSp.coerceIn(10f, 36f).sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = customTextFontFamily,
-                textAlign = textAlign,
-                style = androidx.compose.ui.text.TextStyle(
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = 0.72f * config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)),
-                        offset = androidx.compose.ui.geometry.Offset(0f, 1.5f),
-                        blurRadius = 4f
-                    )
-                ),
-                modifier = Modifier.testTag("camera_live_logo_custom_text")
-            )
-        }
-    }
+    com.example.ui.components.LogoAndCustomTextWatermarkOverlay(
+        config = config,
+        modifier = modifier,
+        logoTestTag = "camera_live_logo_overlay",
+        textTestTag = "camera_live_logo_custom_text"
+    )
 }
 
 /**

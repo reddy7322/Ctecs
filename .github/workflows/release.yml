@@ -482,7 +482,7 @@ jobs:
           output = sys.argv[1]
           os.makedirs("supabase/migrations", exist_ok=True)
           for line in output.splitlines():
-              parts = [p.strip() for p in line.split("|")]
+              parts = [p.strip(" `\t") for p in line.split("|")]
               if len(parts) >= 2:
                   local_ver, remote_ver = parts[0], parts[1]
                   if re.fullmatch(r"\d{8,14}", remote_ver) and not local_ver:
@@ -494,7 +494,7 @@ jobs:
                           print(f"Created temporary local baseline marker for remote migration: {remote_ver}")
           PYEOF
 
-          supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --include-all --yes
+          supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --yes
 
           # Sync server-side Edge Function secrets without echoing values to logs.
           # CTECS_ADMIN_PASSCODE validates admin dashboard login server-side.
@@ -502,12 +502,15 @@ jobs:
           umask 077
           SECRET_TMP=$(mktemp)
           trap 'rm -f "$SECRET_TMP"' EXIT
-          CLEAN_PASSCODE=$(printf '%s' "$CTECS_ADMIN_PASSCODE" | tr -d '\r\n')
-          CLEAN_SECRET_KEY=$(printf '%s' "$SUPABASE_SECRET_KEY" | tr -d '\r\n')
-          {
-            printf 'CTECS_ADMIN_PASSCODE=%s\n' "$CLEAN_PASSCODE"
-            printf 'CTECS_SUPABASE_SECRET_KEY=%s\n' "$CLEAN_SECRET_KEY"
-          } > "$SECRET_TMP"
+          python3 - "$SECRET_TMP" <<'PYEOF'
+          import json, os, sys
+          path = sys.argv[1]
+          passcode = os.environ["CTECS_ADMIN_PASSCODE"].strip("\r\n")
+          secret_key = os.environ["SUPABASE_SECRET_KEY"].strip("\r\n")
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(f"CTECS_ADMIN_PASSCODE={json.dumps(passcode)}\n")
+              f.write(f"CTECS_SUPABASE_SECRET_KEY={json.dumps(secret_key)}\n")
+          PYEOF
           supabase secrets set --env-file "$SECRET_TMP" --project-ref "$SUPABASE_PROJECT_REF"
           rm -f "$SECRET_TMP"
 

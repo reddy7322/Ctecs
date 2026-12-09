@@ -518,6 +518,20 @@ fun SettingsScreen(
                         val analyticsLocConsent by viewModel.analyticsLocationConsent.collectAsStateWithLifecycle()
                         val guideUiState by viewModel.beginnerGuideController.uiState.collectAsStateWithLifecycle()
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            AlwaysVisibleAppInfoSection(
+                                isCheckingUpdate = isCheckingUpdate,
+                                availableUpdate = availableUpdate,
+                                isDownloadingUpdate = isDownloadingUpdate,
+                                updateDownloadProgress = updateDownloadProgress,
+                                onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
+                                onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                                onRequestResetDefaults = { showRestoreDialog = true },
+                                releaseHistory = releaseHistory,
+                                isLoadingReleaseNotes = isLoadingReleaseNotes,
+                                releaseNotesError = releaseNotesError,
+                                changelogSourceStatus = changelogSourceStatus,
+                                onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
+                            )
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = c.surface,
@@ -589,20 +603,6 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            AlwaysVisibleAppInfoSection(
-                                isCheckingUpdate = isCheckingUpdate,
-                                availableUpdate = availableUpdate,
-                                isDownloadingUpdate = isDownloadingUpdate,
-                                updateDownloadProgress = updateDownloadProgress,
-                                onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
-                                onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                                onRequestResetDefaults = { showRestoreDialog = true },
-                                releaseHistory = releaseHistory,
-                                isLoadingReleaseNotes = isLoadingReleaseNotes,
-                                releaseNotesError = releaseNotesError,
-                                changelogSourceStatus = changelogSourceStatus,
-                                onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
-                            )
                         }
                     },
                     modifier = Modifier

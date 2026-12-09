@@ -768,25 +768,6 @@ fun HomeScreen(
                 )
             }
 
-            // Compact alert-only MoRTH Compliance Hint (non-cluttering: shown only on revision/weather alert)
-            val activeProjectForMorth by viewModel.activeManagedProject.collectAsStateWithLifecycle()
-            val activeSiteMeasuresForMorth by viewModel.actualSiteMeasurements.collectAsStateWithLifecycle()
-            val homeMorthBanner = remember(activeProjectForMorth, weatherForecastBundle?.current, activeSiteMeasuresForMorth) {
-                com.example.morth.MorthComplianceEngine.buildModuleComplianceBanner(
-                    moduleKey = "HOME",
-                    project = activeProjectForMorth,
-                    observation = weatherForecastBundle?.current,
-                    siteMeasurements = activeSiteMeasuresForMorth
-                )
-            }
-            if (homeMorthBanner.isAlert) {
-                com.example.ui.components.MorthComplianceHintStrip(
-                    banner = homeMorthBanner,
-                    actionLabel = "Weather",
-                    onActionClick = onNavigateToWeather
-                )
-            }
-
             // 4. Interactive Smart KMZ Map with Smart Dynamic Sizing & Edge Fades (Borderless)
             if (screensaverSettings.miniMapVisible) {
                 Box(

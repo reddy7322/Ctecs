@@ -297,10 +297,10 @@ fun AlwaysVisibleAppInfoSection(
             .testTag("settings_app_info_section"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // App Icon + CTECS Name + Channel Badge + Animated Share App + Version & Build
+        // App Icon + CTECS Name + Animated Share App + Version & Build
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (appIconBitmap != null) {
@@ -337,33 +337,17 @@ fun AlwaysVisibleAppInfoSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) {
-                        Text(
-                            text = if (appName.equals("Ctecs", ignoreCase = true)) "CTECS" else appName,
-                            color = c.textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("app_info_name")
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = channelColor.copy(alpha = 0.15f)
-                        ) {
-                            Text(
-                                text = if (isBetaApp) "BETA" else "STABLE",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = channelColor,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (appName.equals("Ctecs", ignoreCase = true)) "CTECS" else appName,
+                        color = c.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("app_info_name")
+                    )
                     CompactAnimatedShareAppButton(
                         onClick = {
                             if (!showSharePopup) {
@@ -378,11 +362,6 @@ fun AlwaysVisibleAppInfoSection(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.testTag("app_info_version")
-                )
-                Text(
-                    text = if (isBetaApp) "Update Channel: Beta" else "Update Channel: Stable",
-                    color = c.textMuted,
-                    fontSize = 11.sp
                 )
             }
         }

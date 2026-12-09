@@ -13,17 +13,31 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import com.example.R
 import com.example.model.LogoPosition
 import com.example.model.LogoShape
 import com.example.model.OverlayConfig
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
+
+data class DeviceFontOption(
+    val id: String,
+    val displayName: String,
+    val isBuiltIn: Boolean = true,
+    val systemFamilyName: String? = null,
+    val fontFilePath: String? = null
+)
 
 object LogoProvider {
 
     private val processedLogoCache = object : android.util.LruCache<String, Bitmap>(4) {}
+    private val customTextTypefaceCache = ConcurrentHashMap<String, Typeface>()
+    @Volatile
+    private var cachedDeviceFontOptions: List<DeviceFontOption>? = null
 
     fun clearCache() {
         processedLogoCache.evictAll()
@@ -135,17 +149,164 @@ object LogoProvider {
     }
 
     /**
-     * Resolves Android Typeface for the independent Custom Text Watermark below the logo.
+     * Safely enumerates curated system font families plus publicly accessible device fonts
+     * (via Android's SystemFonts API on API 29+). Never accesses private or unreadable font files.
+     * Result is cached in-memory so camera preview and video recording incur zero disk overhead.
+     */
+    fun getAvailableCustomTextFonts(): List<DeviceFontOption> {
+        cachedDeviceFontOptions?.let { return it }
+
+        val builtIn = listOf(
+            DeviceFontOption("Default", "Default", isBuiltIn = true, systemFamilyName = null),
+            DeviceFontOption("Sans Serif", "Sans Serif", isBuiltIn = true, systemFamilyName = "sans-serif"),
+            DeviceFontOption("Serif", "Serif", isBuiltIn = true, systemFamilyName = "serif"),
+            DeviceFontOption("Monospace", "Monospace", isBuiltIn = true, systemFamilyName = "monospace"),
+            DeviceFontOption("Condensed", "Condensed", isBuiltIn = true, systemFamilyName = "sans-serif-condensed"),
+            DeviceFontOption("Light", "Light", isBuiltIn = true, systemFamilyName = "sans-serif-light"),
+            DeviceFontOption("Medium", "Medium", isBuiltIn = true, systemFamilyName = "sans-serif-medium"),
+            DeviceFontOption("Black", "Heavy Sans", isBuiltIn = true, systemFamilyName = "sans-serif-black"),
+            DeviceFontOption("Casual", "Casual", isBuiltIn = true, systemFamilyName = "casual"),
+            DeviceFontOption("Cursive", "Cursive", isBuiltIn = true, systemFamilyName = "cursive"),
+            DeviceFontOption("Serif Monospace", "Serif Mono", isBuiltIn = true, systemFamilyName = "serif-monospace")
+        )
+
+        val discovered = linkedMapOf<String, DeviceFontOption>()
+        val builtInKeys = builtIn.map { it.id.lowercase(Locale.US) }.toSet()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val availableFonts = android.graphics.fonts.SystemFonts.getAvailableFonts()
+                val excludedTokens = listOf(
+                    "emoji", "symbol", "math", "braille", "cjk", "noto", "color",
+                    "clock", "fallback", "lastresort", "androidclock", "comingsoon"
+                )
+                val weightSuffixRegex = Regex(
+                    "[-_ ](Regular|Bold|Italic|BoldItalic|Medium|Light|Thin|Black|ExtraBold|SemiBold|ExtraLight|Heavy|Book|Demi|Condensed|Variable|Static|VF|ItalicVF)$",
+                    RegexOption.IGNORE_CASE
+                )
+                val candidates = mutableMapOf<String, Pair<Int, DeviceFontOption>>()
+                for (font in availableFonts) {
+                    val file = try { font.file } catch (_: Throwable) { null } ?: continue
+                    val readable = try { file.exists() && file.isFile && file.canRead() } catch (_: Throwable) { false }
+                    if (!readable) continue
+                    val rawStem = file.nameWithoutExtension
+                    if (rawStem.isBlank()) continue
+                    val lowerStem = rawStem.lowercase(Locale.US)
+                    if (excludedTokens.any { lowerStem.contains(it) }) continue
+
+                    var cleanFamily = rawStem
+                    repeat(2) {
+                        cleanFamily = cleanFamily.replace(weightSuffixRegex, "")
+                    }
+                    cleanFamily = cleanFamily
+                        .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+                        .replace('_', ' ')
+                        .replace('-', ' ')
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    if (cleanFamily.length < 3 || cleanFamily.length > 28) continue
+                    val key = cleanFamily.lowercase(Locale.US)
+                    if (key in builtInKeys) continue
+
+                    val style = try { font.style } catch (_: Throwable) { null }
+                    val weightDist = kotlin.math.abs((style?.weight ?: 400) - 400)
+                    val slantPenalty = if ((style?.slant ?: 0) != 0) 500 else 0
+                    val score = weightDist + slantPenalty
+
+                    val existing = candidates[key]
+                    if (existing == null || score < existing.first) {
+                        candidates[key] = score to DeviceFontOption(
+                            id = cleanFamily,
+                            displayName = cleanFamily,
+                            isBuiltIn = false,
+                            systemFamilyName = null,
+                            fontFilePath = file.absolutePath
+                        )
+                    }
+                }
+                candidates.values
+                    .map { it.second }
+                    .sortedBy { it.displayName.lowercase(Locale.US) }
+                    .take(36)
+                    .forEach { opt -> discovered[opt.id.lowercase(Locale.US)] = opt }
+            } catch (_: Throwable) {
+                // Safe fallback to curated built-in system fonts
+            }
+        }
+
+        val combined = builtIn + discovered.values
+        cachedDeviceFontOptions = combined
+        return combined
+    }
+
+    /**
+     * Resolves Android Typeface for the independent Custom Text Watermark (default bold).
      */
     fun resolveCustomTextTypeface(fontFamily: String): Typeface {
-        return when (fontFamily.trim().lowercase()) {
-            "serif" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            "monospace" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            "sans serif", "sans-serif" -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            "condensed" -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-            "cursive" -> Typeface.create("cursive", Typeface.BOLD)
-            else -> Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        return resolveCustomTextTypeface(fontFamily = fontFamily, weight = 700, italic = false)
+    }
+
+    /**
+     * Resolves a cached Android Typeface for the given font family, independent numeric weight (400..800),
+     * and italic flag. Fast O(1) cache hit during live camera preview and video recording.
+     */
+    fun resolveCustomTextTypeface(fontFamily: String, weight: Int, italic: Boolean): Typeface {
+        val safeWeight = weight.coerceIn(100, 900)
+        val normalized = fontFamily.trim().lowercase(Locale.US)
+        val cacheKey = "$normalized|$safeWeight|$italic"
+        customTextTypefaceCache[cacheKey]?.let { return it }
+
+        val baseTypeface: Typeface = when (normalized) {
+            "", "default" -> Typeface.DEFAULT
+            "serif" -> Typeface.SERIF
+            "monospace" -> Typeface.MONOSPACE
+            "sans serif", "sans-serif" -> Typeface.SANS_SERIF
+            "condensed", "sans-serif-condensed" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+            "light", "sans-serif-light" -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+            "medium", "sans-serif-medium" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            "black", "heavy sans", "sans-serif-black" -> Typeface.create("sans-serif-black", Typeface.NORMAL)
+            "casual" -> Typeface.create("casual", Typeface.NORMAL)
+            "cursive" -> Typeface.create("cursive", Typeface.NORMAL)
+            "serif monospace", "serif mono", "serif-monospace" -> Typeface.create("serif-monospace", Typeface.NORMAL)
+            else -> {
+                val matched = getAvailableCustomTextFonts().firstOrNull {
+                    it.id.equals(fontFamily.trim(), ignoreCase = true) ||
+                        it.displayName.equals(fontFamily.trim(), ignoreCase = true)
+                }
+                val fromFile = matched?.fontFilePath?.let { path ->
+                    try {
+                        val f = File(path)
+                        if (f.exists() && f.canRead()) Typeface.createFromFile(f) else null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                fromFile ?: try {
+                    Typeface.create(matched?.systemFamilyName ?: fontFamily.trim(), Typeface.NORMAL)
+                } catch (_: Throwable) {
+                    Typeface.DEFAULT
+                }
+            }
         }
+
+        val resolved: Typeface = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Typeface.create(baseTypeface, safeWeight, italic)
+            } else {
+                val style = when {
+                    safeWeight >= 600 && italic -> Typeface.BOLD_ITALIC
+                    safeWeight >= 600 -> Typeface.BOLD
+                    italic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                Typeface.create(baseTypeface, style)
+            }
+        } catch (_: Throwable) {
+            baseTypeface
+        }
+
+        customTextTypefaceCache[cacheKey] = resolved
+        return resolved
     }
 
     /**

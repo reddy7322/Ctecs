@@ -630,7 +630,7 @@ object OverlayRenderer {
             val logoWidth = processedLogo?.width?.toFloat() ?: 0f
             val logoHeight = processedLogo?.height?.toFloat() ?: 0f
 
-            // Independent Custom Text Watermark below logo
+            // Independent Custom Text Watermark (default below logo; supports Below/Above/Left/Right)
             val showCustomText = config.logoCustomTextEnabled
             val customTextLines: List<String> = if (showCustomText) {
                 config.resolvedLogoCustomText()
@@ -644,28 +644,68 @@ object OverlayRenderer {
 
             if (processedLogo == null && customTextLines.isEmpty()) return
 
-            val textAlpha = (config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f) * 255).toInt()
+            val textOpacity = config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)
+            val textAlpha = (textOpacity * 255).toInt().coerceIn(0, 255)
             val textBaseColor = try {
                 Color.parseColor(config.logoCustomTextColorHex)
             } catch (_: Exception) {
                 Color.WHITE
             }
+            val resolvedTypeface = if (customTextLines.isNotEmpty()) {
+                LogoProvider.resolveCustomTextTypeface(
+                    fontFamily = config.logoCustomTextFontFamily,
+                    weight = config.logoCustomTextWeight,
+                    italic = config.logoCustomTextItalic
+                )
+            } else {
+                null
+            }
+
+            val shadowEnabled = config.logoCustomTextShadowEnabled && config.logoCustomTextShadowBlurDp > 0f
+            val shadowColorInt = try {
+                val base = Color.parseColor(config.logoCustomTextShadowColorHex)
+                val sAlpha = (config.logoCustomTextShadowOpacity.coerceIn(0.05f, 1.0f) * textOpacity * 255f).toInt().coerceIn(0, 255)
+                Color.argb(sAlpha, Color.red(base), Color.green(base), Color.blue(base))
+            } catch (_: Exception) {
+                Color.argb((textAlpha * 0.72f).toInt().coerceIn(0, 255), 0, 0, 0)
+            }
+
             val customTextPaint = if (customTextLines.isNotEmpty()) {
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = textBaseColor
                     alpha = textAlpha
-                    textSize = (config.logoCustomTextSizeSp.coerceIn(10f, 36f) * 2.4f * scale).coerceAtLeast(16f)
-                    typeface = LogoProvider.resolveCustomTextTypeface(config.logoCustomTextFontFamily)
-                    setShadowLayer(3.5f * scale, 0f, 1.5f * scale, Color.argb((textAlpha * 0.72f).toInt(), 0, 0, 0))
+                    textSize = (config.logoCustomTextSizeSp.coerceIn(10f, 48f) * 2.4f * scale).coerceAtLeast(16f)
+                    typeface = resolvedTypeface
+                    // Preserve independent weight distinction even on API < 28 or single-weight device fonts
+                    isFakeBoldText = config.logoCustomTextWeight >= 650 && (resolvedTypeface?.isBold != true)
+                    letterSpacing = config.logoCustomTextLetterSpacingEm.coerceIn(-0.05f, 0.30f)
+                    if (shadowEnabled) {
+                        val blurPx = (config.logoCustomTextShadowBlurDp.coerceIn(0f, 16f) * scale).coerceAtLeast(0.5f)
+                        setShadowLayer(blurPx, 0f, 1.5f * scale, shadowColorInt)
+                    } else {
+                        clearShadowLayer()
+                    }
                 }
             } else {
                 null
             }
-            val customStrokePaint = if (customTextPaint != null) {
+
+            val effectiveBorderDp = config.effectiveLogoCustomTextBorderWidthDp()
+            val customStrokePaint = if (customTextPaint != null && effectiveBorderDp > 0f) {
+                val borderBase = try {
+                    Color.parseColor(config.logoCustomTextBorderColorHex)
+                } catch (_: Exception) {
+                    Color.BLACK
+                }
+                val borderAlpha = (config.logoCustomTextBorderOpacity.coerceIn(0.10f, 1.0f) * textOpacity * 255f).toInt().coerceIn(0, 255)
+                val isSquareJoin = config.logoCustomTextBorderJoinStyle.equals("Square", ignoreCase = true)
                 Paint(customTextPaint).apply {
                     style = Paint.Style.STROKE
-                    strokeWidth = (2.0f * scale).coerceAtLeast(1.2f)
-                    color = Color.argb((textAlpha * 0.65f).toInt(), 0, 0, 0)
+                    strokeWidth = (effectiveBorderDp * 2.0f * scale).coerceAtLeast(1.2f)
+                    strokeJoin = if (isSquareJoin) Paint.Join.MITER else Paint.Join.ROUND
+                    strokeCap = if (isSquareJoin) Paint.Cap.SQUARE else Paint.Cap.ROUND
+                    strokeMiter = 4f
+                    color = Color.argb(borderAlpha, Color.red(borderBase), Color.green(borderBase), Color.blue(borderBase))
                     clearShadowLayer()
                 }
             } else {
@@ -674,25 +714,46 @@ object OverlayRenderer {
 
             val fm = customTextPaint?.fontMetrics
             val singleLineHeight = if (fm != null) (fm.descent - fm.ascent) else 0f
-            val lineGapPx = if (fm != null) (singleLineHeight * 0.14f) else 0f
+            val lineSpacingMult = config.logoCustomTextLineSpacingMultiplier.coerceIn(0.90f, 2.00f)
+            val lineStepPx = if (fm != null) singleLineHeight * lineSpacingMult else 0f
+            val strokePadPx = if (customStrokePaint != null) customStrokePaint.strokeWidth * 0.6f else 0f
             val maxTextLineWidth = if (customTextPaint != null) {
-                customTextLines.maxOfOrNull { customTextPaint.measureText(it) } ?: 0f
+                (customTextLines.maxOfOrNull { customTextPaint.measureText(it) } ?: 0f) + strokePadPx * 2f
             } else {
                 0f
             }
-            val textBlockHeight = if (customTextLines.isNotEmpty()) {
-                singleLineHeight * customTextLines.size + lineGapPx * (customTextLines.size - 1)
-            } else {
-                0f
-            }
-            val spacingBelowLogoPx = if (processedLogo != null && customTextLines.isNotEmpty()) {
-                config.logoCustomTextSpacingDp.coerceIn(0, 24) * 2.4f * scale
+            val rawTextBlockHeight = if (customTextLines.isNotEmpty()) {
+                singleLineHeight + lineStepPx * (customTextLines.size - 1) + strokePadPx * 2f
             } else {
                 0f
             }
 
-            val blockWidth = max(logoWidth, maxTextLineWidth).coerceAtMost((width - padLeftPx - padRightPx).coerceAtLeast(40f))
-            val blockHeight = logoHeight + spacingBelowLogoPx + textBlockHeight
+            val bgPadH = if (config.logoCustomTextBgEnabled && customTextLines.isNotEmpty()) 8f * 2.0f * scale else 0f
+            val bgPadV = if (config.logoCustomTextBgEnabled && customTextLines.isNotEmpty()) 4f * 2.0f * scale else 0f
+            val textBoxWidth = if (customTextLines.isNotEmpty()) maxTextLineWidth + bgPadH * 2f else 0f
+            val textBoxHeight = if (customTextLines.isNotEmpty()) rawTextBlockHeight + bgPadV * 2f else 0f
+
+            val spacingPx = if (processedLogo != null && customTextLines.isNotEmpty()) {
+                config.logoCustomTextSpacingDp.coerceIn(0, 32) * 2.4f * scale
+            } else {
+                0f
+            }
+
+            val positionMode = config.logoCustomTextPosition.trim().lowercase()
+            val isHorizontalLayout = processedLogo != null && customTextLines.isNotEmpty() &&
+                (positionMode == "left" || positionMode == "right")
+
+            val maxAvailW = (width - padLeftPx - padRightPx).coerceAtLeast(40f)
+            val blockWidth = if (isHorizontalLayout) {
+                (logoWidth + spacingPx + textBoxWidth).coerceAtMost(maxAvailW)
+            } else {
+                max(logoWidth, textBoxWidth).coerceAtMost(maxAvailW)
+            }
+            val blockHeight = if (isHorizontalLayout) {
+                max(logoHeight, textBoxHeight)
+            } else {
+                logoHeight + spacingPx + textBoxHeight
+            }
 
             val customMarginX = (config.logoMarginXDp * scale).coerceAtLeast(4f * scale)
             val customMarginY = (config.logoMarginYDp * scale).coerceAtLeast(4f * scale)
@@ -734,39 +795,106 @@ object OverlayRenderer {
             val blockPosX = rawPosX.coerceIn(padLeftPx, maxPosX)
             val blockPosY = rawPosY.coerceIn(padTopPx, maxPosY)
 
-            // Draw logo anchored cleanly inside blockWidth (preserves exact edge alignment with existing logo positions)
-            var logoDrawX = blockPosX
-            if (processedLogo != null) {
-                logoDrawX = when (config.logoPosition) {
-                    LogoPosition.TOP_RIGHT, LogoPosition.BOTTOM_RIGHT, LogoPosition.ABOVE_TEXT ->
-                        blockPosX + (blockWidth - logoWidth)
-                    LogoPosition.TOP_LEFT, LogoPosition.BOTTOM_LEFT ->
-                        blockPosX
-                    LogoPosition.TOP_CENTER, LogoPosition.BOTTOM_CENTER, LogoPosition.CENTER ->
-                        blockPosX + (blockWidth - logoWidth) / 2f
+            // Resolve overall horizontal alignment of logo + text block
+            val overallAlignMode = when (config.logoCustomTextOverallAlignment.trim().lowercase()) {
+                "left" -> "left"
+                "center" -> "center"
+                "right" -> "right"
+                else -> when (config.logoPosition) {
+                    LogoPosition.TOP_RIGHT, LogoPosition.BOTTOM_RIGHT, LogoPosition.ABOVE_TEXT -> "right"
+                    LogoPosition.TOP_LEFT, LogoPosition.BOTTOM_LEFT -> "left"
+                    LogoPosition.TOP_CENTER, LogoPosition.BOTTOM_CENTER, LogoPosition.CENTER -> "center"
                 }
+            }
+
+            // Compute non-overlapping logo and text box origins
+            var logoDrawX = blockPosX
+            var logoDrawY = blockPosY
+            var textBoxLeft = blockPosX
+            var textBoxTop = blockPosY
+
+            if (isHorizontalLayout) {
+                logoDrawY = blockPosY + (blockHeight - logoHeight) / 2f
+                textBoxTop = blockPosY + (blockHeight - textBoxHeight) / 2f
+                if (positionMode == "left") {
+                    textBoxLeft = blockPosX
+                    logoDrawX = blockPosX + textBoxWidth + spacingPx
+                } else {
+                    logoDrawX = blockPosX
+                    textBoxLeft = blockPosX + logoWidth + spacingPx
+                }
+            } else {
+                logoDrawX = when (overallAlignMode) {
+                    "left" -> blockPosX
+                    "right" -> blockPosX + (blockWidth - logoWidth)
+                    else -> blockPosX + (blockWidth - logoWidth) / 2f
+                }
+                val textRefLeft = if (processedLogo != null && textBoxWidth <= logoWidth) logoDrawX else blockPosX
+                val textRefWidth = if (processedLogo != null && textBoxWidth <= logoWidth) logoWidth else blockWidth
+                textBoxLeft = when (config.logoCustomTextAlignment.trim().lowercase()) {
+                    "left" -> textRefLeft
+                    "right" -> textRefLeft + textRefWidth - textBoxWidth
+                    else -> textRefLeft + (textRefWidth - textBoxWidth) / 2f
+                }
+                if (positionMode == "above" && processedLogo != null && customTextLines.isNotEmpty()) {
+                    textBoxTop = blockPosY
+                    logoDrawY = blockPosY + textBoxHeight + spacingPx
+                } else {
+                    logoDrawY = blockPosY
+                    textBoxTop = blockPosY + logoHeight + spacingPx
+                }
+            }
+
+            if (processedLogo != null) {
                 val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     alpha = (config.logoOpacity.coerceIn(0.1f, 1f) * 255).toInt()
                 }
-                canvas.drawBitmap(processedLogo, logoDrawX, blockPosY, logoPaint)
+                val safeLogoX = logoDrawX.coerceIn(padLeftPx, (width - padRightPx - logoWidth).coerceAtLeast(padLeftPx))
+                val safeLogoY = logoDrawY.coerceIn(padTopPx, (height - padBottomPx - logoHeight).coerceAtLeast(padTopPx))
+                canvas.drawBitmap(processedLogo, safeLogoX, safeLogoY, logoPaint)
             }
 
-            // Draw independent custom text directly below the logo
+            // Draw independent custom text watermark
             if (customTextPaint != null && fm != null && customTextLines.isNotEmpty()) {
-                val refLeft = if (processedLogo != null && maxTextLineWidth <= logoWidth) logoDrawX else blockPosX
-                val refWidth = if (processedLogo != null && maxTextLineWidth <= logoWidth) logoWidth else blockWidth
-                val textTopY = blockPosY + logoHeight + spacingBelowLogoPx
+                val safeBoxLeft = textBoxLeft.coerceIn(padLeftPx, (width - padRightPx - textBoxWidth).coerceAtLeast(padLeftPx))
+                val safeBoxTop = textBoxTop.coerceIn(padTopPx, (height - padBottomPx - textBoxHeight).coerceAtLeast(padTopPx))
+
+                // Optional solid rounded background box
+                if (config.logoCustomTextBgEnabled) {
+                    val bgBase = try {
+                        Color.parseColor(config.logoCustomTextBgColorHex)
+                    } catch (_: Exception) {
+                        Color.BLACK
+                    }
+                    val bgAlpha = (config.logoCustomTextBgOpacity.coerceIn(0.05f, 1.0f) * 255f).toInt().coerceIn(0, 255)
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.FILL
+                        color = Color.argb(bgAlpha, Color.red(bgBase), Color.green(bgBase), Color.blue(bgBase))
+                    }
+                    val cornerPx = config.logoCustomTextBgCornerRadiusDp.coerceIn(0, 24) * 2.0f * scale
+                    val bgRect = RectF(
+                        safeBoxLeft,
+                        safeBoxTop,
+                        safeBoxLeft + textBoxWidth,
+                        safeBoxTop + textBoxHeight
+                    )
+                    canvas.drawRoundRect(bgRect, cornerPx, cornerPx, bgPaint)
+                }
+
+                val innerLeft = safeBoxLeft + bgPadH + strokePadPx
+                val innerWidth = (textBoxWidth - bgPadH * 2f - strokePadPx * 2f).coerceAtLeast(1f)
+                val innerTop = safeBoxTop + bgPadV + strokePadPx
 
                 customTextLines.forEachIndexed { idx, line ->
                     val lineW = customTextPaint.measureText(line)
                     val rawLineX = when (config.logoCustomTextAlignment.trim().lowercase()) {
-                        "left" -> refLeft
-                        "right" -> refLeft + refWidth - lineW
-                        else -> refLeft + (refWidth - lineW) / 2f
+                        "left" -> innerLeft
+                        "right" -> innerLeft + innerWidth - lineW
+                        else -> innerLeft + (innerWidth - lineW) / 2f
                     }
                     val safeMaxLineX = (width - padRightPx - lineW).coerceAtLeast(padLeftPx)
                     val lineX = rawLineX.coerceIn(padLeftPx, safeMaxLineX)
-                    val baselineY = textTopY + idx * (singleLineHeight + lineGapPx) - fm.ascent
+                    val baselineY = innerTop + idx * lineStepPx - fm.ascent
 
                     if (customStrokePaint != null) {
                         canvas.drawText(line, lineX, baselineY, customStrokePaint)
