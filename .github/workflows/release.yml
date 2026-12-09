@@ -330,6 +330,16 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
+          # Guard against stale retired cloud-backup files if left behind in repo history
+          for legacy_file in \
+            app/src/main/java/com/example/backup/unified/CloudBackupProvider.kt \
+            app/src/main/java/com/example/backup/unified/CloudOAuthPkceManager.kt \
+            app/src/main/java/com/example/backup/unified/CloudProvidersImpl.kt; do
+            if [ -f "$legacy_file" ] && grep -qE "CloudProviderType|SecureCloudTokenStore|CloudAccountInfo" "$legacy_file"; then
+              echo "Removing stale legacy file: $legacy_file"
+              rm -f "$legacy_file"
+            fi
+          done
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
             ./gradlew :app:assembleRelease :app:bundleRelease -PbuildChannel=${{ env.CHANNEL }} --no-daemon
