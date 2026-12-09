@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-09T21:09:26Z",
+  "last_updated": "2026-12-09T21:36:18Z",
   "stable": {
     "latest_version": "1.0.38",
     "latest_build": "100380",
@@ -94,7 +94,8 @@
           {
             "category": "New Features",
             "items": [
-              "Integrate Supabase backend and admin dashboard."
+              "Integrate Supabase backend and admin dashboard.",
+              "Remove legacy cloud backup providers and add CI cleanup step."
             ]
           }
         ]
