@@ -1,10 +1,36 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-09T09:37:32Z",
+  "last_updated": "2026-12-09T15:59:52Z",
   "stable": {
-    "latest_version": "1.0.36",
-    "latest_build": "100360",
+    "latest_version": "1.0.38",
+    "latest_build": "100380",
     "releases": [
+      {
+        "version": "1.0.38",
+        "build": "100380",
+        "previous_version": "1.0.37",
+        "previous_build": "100370",
+        "date": "2026-12-09",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add custom text watermark and update release workflow.",
+              "Add once-daily WhatsApp community invitation popup.",
+              "Implement validation range logic.",
+              "Add cloud account switching and OAuth flow.",
+              "Add unified cloud backup and recovery system."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Move developer credit footer to main list."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.36",
         "build": "100360",
