@@ -2,6 +2,7 @@ package com.example.ui.settings
 
 import android.net.Uri
 import com.example.ui.components.rememberRefreshHapticAction
+import com.example.ui.guide.guideAnchor
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -14,6 +15,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Image
@@ -74,6 +76,8 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -157,6 +161,9 @@ import java.util.Locale
 fun SettingsScreen(
     viewModel: MainViewModel,
     onNavigateBack: () -> Unit = {},
+    onOpenAdminDashboard: () -> Unit = {},
+    onOpenBeginnerGuide: () -> Unit = {},
+    onOpenHelp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedDestination by remember { mutableStateOf<SettingsDestination?>(null) }
@@ -419,6 +426,51 @@ fun SettingsScreen(
                                     tint = primaryAccent
                                 )
                             }
+                        } else if (selectedDestination == null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (onOpenHelp != null) {
+                                    com.example.ui.guide.ContextualHelpIconButton(
+                                        onClick = onOpenHelp,
+                                        tag = "settings_help_button"
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = c.surface,
+                                    border = BorderStroke(1.dp, c.subtleSeparator),
+                                    modifier = Modifier
+                                        .padding(end = 10.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            onOpenAdminDashboard()
+                                        }
+                                        .testTag("settings_admin_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AdminPanelSettings,
+                                            contentDescription = "Admin",
+                                            tint = primaryAccent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Admin",
+                                            color = c.textPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -463,24 +515,100 @@ fun SettingsScreen(
                         focusManager.clearFocus()
                     },
                     appInfoContent = {
-                        AlwaysVisibleAppInfoSection(
-                            isCheckingUpdate = isCheckingUpdate,
-                            availableUpdate = availableUpdate,
-                            isDownloadingUpdate = isDownloadingUpdate,
-                            updateDownloadProgress = updateDownloadProgress,
-                            onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
-                            onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
-                            onRequestResetDefaults = { showRestoreDialog = true },
-                            releaseHistory = releaseHistory,
-                            isLoadingReleaseNotes = isLoadingReleaseNotes,
-                            releaseNotesError = releaseNotesError,
-                            changelogSourceStatus = changelogSourceStatus,
-                            onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
-                        )
+                        val analyticsLocConsent by viewModel.analyticsLocationConsent.collectAsStateWithLifecycle()
+                        val guideUiState by viewModel.beginnerGuideController.uiState.collectAsStateWithLifecycle()
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.subtleSeparator),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenBeginnerGuide() }
+                                    .guideAnchor("settings_beginner_guide_card")
+                                    .testTag("settings_beginner_guide_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.School,
+                                            contentDescription = null,
+                                            tint = primaryAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Beginner Guide",
+                                                color = c.textPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Interactive tutorials • ${guideUiState.completedStepCount}/${guideUiState.totalStepCount} done • v${guideUiState.catalog.catalogVersion}",
+                                                color = c.textMuted,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Open",
+                                        color = primaryAccent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.subtleSeparator),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_analytics_location_privacy_card")
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                    CompactSwitchRow(
+                                        title = "Approximate Location Analytics",
+                                        subtitle = "Optional foreground city/region analytics only. Revoking clears saved location records.",
+                                        checked = analyticsLocConsent,
+                                        onCheckedChange = { viewModel.setAnalyticsLocationConsent(it) },
+                                        tag = "switch_analytics_location_consent"
+                                    )
+                                }
+                            }
+                            AlwaysVisibleAppInfoSection(
+                                isCheckingUpdate = isCheckingUpdate,
+                                availableUpdate = availableUpdate,
+                                isDownloadingUpdate = isDownloadingUpdate,
+                                updateDownloadProgress = updateDownloadProgress,
+                                onCheckForUpdate = { viewModel.checkForAppUpdate(isManual = true) },
+                                onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                                onRequestResetDefaults = { showRestoreDialog = true },
+                                releaseHistory = releaseHistory,
+                                isLoadingReleaseNotes = isLoadingReleaseNotes,
+                                releaseNotesError = releaseNotesError,
+                                changelogSourceStatus = changelogSourceStatus,
+                                onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
+                            )
+                        }
                     },
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 720.dp)
+                        .guideAnchor("settings_categories")
                 )
             } else {
                 androidx.compose.runtime.CompositionLocalProvider(

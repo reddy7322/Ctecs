@@ -8,11 +8,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Persistent app-private configuration and telemetry store for CTECS Unified Backup & Restore.
- * Stores schedule settings, retention policy, destination preferences, last/next backup timestamps,
- * non-secret cloud account display metadata, and operation logs.
- *
- * Strictly NEVER stores passwords or OAuth tokens (those live exclusively in [SecureCloudTokenStore]).
+ * Persistent app-private configuration and telemetry store for CTECS Local Backup & Restore.
+ * Stores schedule settings, local retention policy, last/next backup timestamps, and operation logs.
+ * Strictly local-only; NEVER stores passwords or cloud credentials.
  */
 class BackupConfigStore(context: Context) {
 
@@ -27,7 +25,6 @@ class BackupConfigStore(context: Context) {
         private const val KEY_SNAPSHOT_COUNTER = "incremental_snapshot_counter"
         private const val KEY_OPERATION_LOGS_JSON = "operation_logs_json"
         private const val KEY_RECOVERY_PROMPT_DISMISSED = "fresh_install_recovery_dismissed"
-        private const val KEY_CLOUD_LAST_SYNC_PREFIX = "cloud_last_sync_"
         private const val MAX_LOG_ENTRIES = 60
     }
 
@@ -108,19 +105,6 @@ class BackupConfigStore(context: Context) {
 
     fun getLastSuccessSnapshotId(): String? =
         prefs.getString(KEY_LAST_SUCCESS_SNAPSHOT_ID, null)?.takeIf { it.isNotBlank() }
-
-    fun setCloudLastSyncEpochMs(providerType: CloudProviderType, epochMs: Long) {
-        prefs.edit().putLong("${KEY_CLOUD_LAST_SYNC_PREFIX}${providerType.key}", epochMs).apply()
-    }
-
-    fun getCloudLastSyncEpochMs(providerType: CloudProviderType): Long? {
-        val value = prefs.getLong("${KEY_CLOUD_LAST_SYNC_PREFIX}${providerType.key}", 0L)
-        return value.takeIf { it > 0L }
-    }
-
-    fun clearCloudLastSyncEpochMs(providerType: CloudProviderType) {
-        prefs.edit().remove("${KEY_CLOUD_LAST_SYNC_PREFIX}${providerType.key}").apply()
-    }
 
     fun isFreshInstallRecoveryDismissed(): Boolean =
         prefs.getBoolean(KEY_RECOVERY_PROMPT_DISMISSED, false)

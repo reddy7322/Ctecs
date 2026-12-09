@@ -810,9 +810,11 @@ data class ContractSpecificationConfig(
  */
 data class ActualSiteMeasurements(
     val pavementSurfaceTempC: Double? = null,
+    val siteAirTempC: Double? = null,
     val baseMoistureCondition: SurfaceMoistureCondition = SurfaceMoistureCondition.UNKNOWN,
     val hasStandingWater: Boolean = false,
     val bituminousMixTempC: Double? = null,
+    val mixTransportTempC: Double? = null,
     val layingTempC: Double? = null,
     val rollingTempC: Double? = null,
     val surfaceConditionNote: String = "",
@@ -822,18 +824,22 @@ data class ActualSiteMeasurements(
 ) {
     val hasAnyMeasurement: Boolean
         get() = pavementSurfaceTempC != null ||
+            siteAirTempC != null ||
             baseMoistureCondition != SurfaceMoistureCondition.UNKNOWN ||
             hasStandingWater ||
             bituminousMixTempC != null ||
+            mixTransportTempC != null ||
             layingTempC != null ||
             rollingTempC != null ||
             tackCoatCondition != TackCoatCondition.UNKNOWN
 
     fun toJsonString(): String = JSONObject().apply {
         pavementSurfaceTempC?.let { put("pavementSurfaceTempC", it) }
+        siteAirTempC?.let { put("siteAirTempC", it) }
         put("baseMoistureCondition", baseMoistureCondition.name)
         put("hasStandingWater", hasStandingWater)
         bituminousMixTempC?.let { put("bituminousMixTempC", it) }
+        mixTransportTempC?.let { put("mixTransportTempC", it) }
         layingTempC?.let { put("layingTempC", it) }
         rollingTempC?.let { put("rollingTempC", it) }
         put("surfaceConditionNote", surfaceConditionNote)
@@ -849,9 +855,11 @@ data class ActualSiteMeasurements(
                 val obj = JSONObject(raw)
                 ActualSiteMeasurements(
                     pavementSurfaceTempC = if (obj.has("pavementSurfaceTempC") && !obj.isNull("pavementSurfaceTempC")) obj.optDouble("pavementSurfaceTempC") else null,
+                    siteAirTempC = if (obj.has("siteAirTempC") && !obj.isNull("siteAirTempC")) obj.optDouble("siteAirTempC") else null,
                     baseMoistureCondition = SurfaceMoistureCondition.fromName(obj.optString("baseMoistureCondition", "")),
                     hasStandingWater = obj.optBoolean("hasStandingWater", false),
                     bituminousMixTempC = if (obj.has("bituminousMixTempC") && !obj.isNull("bituminousMixTempC")) obj.optDouble("bituminousMixTempC") else null,
+                    mixTransportTempC = if (obj.has("mixTransportTempC") && !obj.isNull("mixTransportTempC")) obj.optDouble("mixTransportTempC") else null,
                     layingTempC = if (obj.has("layingTempC") && !obj.isNull("layingTempC")) obj.optDouble("layingTempC") else null,
                     rollingTempC = if (obj.has("rollingTempC") && !obj.isNull("rollingTempC")) obj.optDouble("rollingTempC") else null,
                     surfaceConditionNote = obj.optString("surfaceConditionNote", ""),

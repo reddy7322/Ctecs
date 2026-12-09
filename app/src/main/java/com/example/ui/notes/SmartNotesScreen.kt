@@ -1375,11 +1375,22 @@ fun SmartNotesScreen(
                         }
                     }
                 } else {
+                    val activeManagedProjForNotes by viewModel.activeManagedProject.collectAsStateWithLifecycle()
+                    val notesMorthBanner = remember(activeManagedProjForNotes, selectedActivity) {
+                        com.example.morth.MorthComplianceEngine.buildModuleComplianceBanner(
+                            moduleKey = "NOTES",
+                            project = activeManagedProjForNotes,
+                            activityHint = selectedActivity
+                        )
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        item(key = "notes_morth_hint") {
+                            com.example.ui.components.MorthComplianceHintStrip(banner = notesMorthBanner)
+                        }
                         items(filteredActivities, key = { it.id }) { act ->
                         val isChecked = selectedActivityIds.contains(act.id)
                         val parsedSubs = remember(act) {

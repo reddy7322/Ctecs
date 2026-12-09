@@ -84,6 +84,16 @@ import com.example.ui.home.HomeScreen
 import com.example.ui.photos.PhotosScreen
 import com.example.ui.routes.RoutesScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.guide.GuideScreenId
+import com.example.ui.guide.BeginnerGuideHubScreen
+import com.example.ui.guide.FirstLaunchWelcomeDialog
+import com.example.ui.guide.GuideAnchorRegistry
+import com.example.ui.guide.GuideCompletionBanner
+import com.example.ui.guide.GuideSpotlightOverlay
+import com.example.ui.guide.LocalGuideAnchorRegistry
+import com.example.ui.guide.ScreenContextualHelpDialog
+import com.example.ui.guide.WhatsNewGuideDialog
+import com.example.ui.guide.guideAnchor
 import com.example.ui.theme.DarkYellowSurface
 import com.example.ui.theme.HighlightYellow
 import com.example.ui.theme.PrimaryBackground
@@ -97,6 +107,8 @@ fun MainScreen(
     modifier: Modifier = Modifier
 ) {
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
+    val guideUiState by viewModel.beginnerGuideController.uiState.collectAsStateWithLifecycle()
+    val guideAnchorRegistry = remember { GuideAnchorRegistry() }
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -113,6 +125,7 @@ fun MainScreen(
 
     LaunchedEffect(Unit) {
         viewModel.checkForFreshInstallRecoveryOnLaunch()
+        viewModel.syncAnonymousInstallationOnLaunch()
         permissionsLauncher.launch(
             arrayOf(
                 Manifest.permission.CAMERA,
@@ -120,6 +133,43 @@ fun MainScreen(
                 Manifest.permission.ACCESS_COARSE_LOCATION
             )
         )
+    }
+
+    LaunchedEffect(currentTab) {
+        viewModel.trackSafeTabNavigation(currentTab)
+        val screenId = when (currentTab) {
+            AppTab.HOME -> GuideScreenId.HOME
+            AppTab.PROJECTS -> GuideScreenId.PROJECTS
+            AppTab.ROUTES -> GuideScreenId.CALIBRATION
+            AppTab.CAMERA -> GuideScreenId.CAMERA
+            AppTab.PHOTOS -> GuideScreenId.PHOTOS
+            AppTab.SURVEY -> GuideScreenId.SURVEY
+            AppTab.SMART_NOTES -> GuideScreenId.NOTES
+            AppTab.WEATHER -> GuideScreenId.WEATHER
+            AppTab.HIGHWAY_TOOLS -> GuideScreenId.TOOLS
+            AppTab.SETTINGS -> GuideScreenId.SETTINGS
+        }
+        viewModel.beginnerGuideController.onScreenVisited(screenId)
+    }
+
+    LaunchedEffect(guideUiState.pendingNavigationScreen) {
+        val target = guideUiState.pendingNavigationScreen ?: return@LaunchedEffect
+        when (target) {
+            GuideScreenId.HOME -> viewModel.setTab(AppTab.HOME)
+            GuideScreenId.PROJECTS -> viewModel.openProjectManagement()
+            GuideScreenId.CALIBRATION -> viewModel.openProjectManagement(
+                projectId = viewModel.activeManagedProject.value?.id,
+                section = com.example.model.ProjectDashboardSection.ROUTES
+            )
+            GuideScreenId.CAMERA -> viewModel.setTab(AppTab.CAMERA)
+            GuideScreenId.PHOTOS -> viewModel.setTab(AppTab.PHOTOS)
+            GuideScreenId.SURVEY -> viewModel.setTab(AppTab.SURVEY)
+            GuideScreenId.NOTES -> viewModel.setTab(AppTab.SMART_NOTES)
+            GuideScreenId.WEATHER -> viewModel.setTab(AppTab.WEATHER)
+            GuideScreenId.TOOLS -> viewModel.setTab(AppTab.HIGHWAY_TOOLS)
+            GuideScreenId.SETTINGS -> viewModel.setTab(AppTab.SETTINGS)
+        }
+        viewModel.beginnerGuideController.consumePendingNavigation()
     }
 
     // True lifecycle-aware GPS & sensor management: starts on ON_START and cleanly stops
@@ -155,9 +205,10 @@ fun MainScreen(
 
     var previousTabBeforeTools by remember { mutableStateOf<AppTab?>(null) }
     var showDocumentScanner by remember { mutableStateOf(false) }
+    var showAdminPortal by remember { mutableStateOf(false) }
 
     // BackHandler to return to Home or previous tab if on another tab
-    if (currentTab != AppTab.HOME && !showDocumentScanner) {
+    if (currentTab != AppTab.HOME && !showDocumentScanner && !showAdminPortal) {
         BackHandler {
             when {
                 currentTab == AppTab.HIGHWAY_TOOLS && previousTabBeforeTools != null ->
@@ -168,6 +219,9 @@ fun MainScreen(
         }
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalGuideAnchorRegistry provides guideAnchorRegistry
+    ) {
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
@@ -183,6 +237,7 @@ fun MainScreen(
                         .fillMaxWidth()
                         .background(c.background)
                         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                        .guideAnchor("main_bottom_nav")
                 ) {
                     // Subtle smart fade top transition into seamless bottom navigation
                     com.example.ui.theme.SmartFadeDivider(
@@ -337,7 +392,8 @@ fun MainScreen(
                 )
                 AppTab.HIGHWAY_TOOLS -> SmartHighwayToolsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { viewModel.setTab(previousTabBeforeTools ?: AppTab.HOME) }
+                    onNavigateBack = { viewModel.setTab(previousTabBeforeTools ?: AppTab.HOME) },
+                    onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.TOOLS) }
                 )
                 AppTab.SMART_NOTES -> SmartNotesScreen(
                     viewModel = viewModel,
@@ -363,6 +419,7 @@ fun MainScreen(
                     val locState by viewModel.locationState.collectAsStateWithLifecycle()
                     val projProfile by viewModel.projectProfile.collectAsStateWithLifecycle()
                     val activeRoute by viewModel.activeRouteData.collectAsStateWithLifecycle()
+                    val activeManagedProj by viewModel.activeManagedProject.collectAsStateWithLifecycle()
                     val weatherExpandedSections by viewModel.weatherExpandedSections.collectAsStateWithLifecycle()
 
                     var lastValidHighwaySnapshot by remember {
@@ -416,12 +473,24 @@ fun MainScreen(
                         liveHighwayLocation = liveHighwayLocation,
                         expandedSections = weatherExpandedSections,
                         onToggleSection = { viewModel.toggleWeatherSection(it) },
-                        onUpdateWeatherSettings = { viewModel.updateWeatherIntelligenceSettings(it) }
+                        onUpdateWeatherSettings = { viewModel.updateWeatherIntelligenceSettings(it) },
+                        activeRoute = activeRoute,
+                        vehicleBearingDegrees = locState.bearing,
+                        projectMorthProfile = activeManagedProj?.morthSpecProfile
+                            ?: com.example.morth.ProjectMorthSpecProfile(),
+                        activeProjectName = activeManagedProj?.name.orEmpty(),
+                        onConfirmSixthRevision = activeManagedProj?.let { proj ->
+                            { viewModel.confirmProjectSixthRevisionAdoption(proj.id) }
+                        },
+                        onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.WEATHER) }
                     )
                 }
                 AppTab.SETTINGS -> SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { viewModel.setTab(AppTab.HOME) }
+                    onNavigateBack = { viewModel.setTab(AppTab.HOME) },
+                    onOpenAdminDashboard = { showAdminPortal = true },
+                    onOpenBeginnerGuide = { viewModel.beginnerGuideController.openGuideHub() },
+                    onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.SETTINGS) }
                 )
             }
 
@@ -502,23 +571,10 @@ fun MainScreen(
         )
     }
 
-    // Automatic Post-Reinstall Backup Recovery Dialog
+    // Automatic Post-Reinstall Local Backup Recovery Dialog
     val freshInstallOffer by viewModel.freshInstallRecoveryOffer.collectAsStateWithLifecycle()
     val unifiedBackupProgress by viewModel.unifiedBackupProgress.collectAsStateWithLifecycle()
-    val pendingRecoveryOAuthUrl by viewModel.pendingOAuthLaunchUrl.collectAsStateWithLifecycle()
     val recoveryContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(freshInstallOffer, pendingRecoveryOAuthUrl) {
-        val url = pendingRecoveryOAuthUrl
-        if (url != null && freshInstallOffer != null) {
-            viewModel.consumePendingOAuthLaunchUrl()
-            runCatching {
-                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                recoveryContext.startActivity(intent)
-            }
-        }
-    }
     freshInstallOffer?.let { offer ->
         com.example.ui.backup.FreshInstallRecoveryDialog(
             offer = offer,
@@ -526,10 +582,7 @@ fun MainScreen(
             onRestore = { snap, sel, pwd ->
                 viewModel.restoreFromFreshInstallOffer(snap, sel, pwd)
             },
-            onStartFresh = { viewModel.dismissFreshInstallRecovery() },
-            onConnectCloudProvider = { provider ->
-                viewModel.startCloudProviderOAuth(provider, forceAccountSelection = true)
-            }
+            onStartFresh = { viewModel.dismissFreshInstallRecovery() }
         )
     }
 
@@ -584,10 +637,125 @@ fun MainScreen(
         )
     }
 
+    LaunchedEffect(startupLoaderState.isVisible, showAdminPortal) {
+        if (!startupLoaderState.isVisible && !showAdminPortal) {
+            viewModel.beginnerGuideController.evaluateOnStartup()
+        }
+    }
+
+    // Dynamic Beginner Guide Hub (7 categories, replay/reset, preferences)
+    if (guideUiState.showGuideHub && !showAdminPortal) {
+        BackHandler {
+            viewModel.beginnerGuideController.closeGuideHub()
+        }
+        BeginnerGuideHubScreen(
+            uiState = guideUiState,
+            categoryCompletion = { cat -> viewModel.beginnerGuideController.categoryCompletion(cat) },
+            onStartCategory = { cat, replay -> viewModel.beginnerGuideController.startCategoryWalkthrough(cat, replay) },
+            onRestartAll = { viewModel.beginnerGuideController.restartAllTutorials() },
+            onResetProgress = { viewModel.beginnerGuideController.resetTutorialProgress() },
+            onToggleAutoHints = { viewModel.beginnerGuideController.setAutoHintsEnabled(it) },
+            onToggleUpdateIntro = { viewModel.beginnerGuideController.setUpdateIntroEnabled(it) },
+            onCheckUpdates = { viewModel.beginnerGuideController.checkForRemoteGuideUpdates() },
+            onClose = { viewModel.beginnerGuideController.closeGuideHub() }
+        )
+    }
+
+    // Contextual "?" Screen Help Dialog
+    val contextualHelpScreen = guideUiState.contextualHelpScreen
+    if (contextualHelpScreen != null && !showAdminPortal && !isRecordingVideo && !isCapturingPhoto) {
+        ScreenContextualHelpDialog(
+            screenId = contextualHelpScreen,
+            steps = viewModel.beginnerGuideController.stepsForScreen(contextualHelpScreen),
+            onStartScreenWalkthrough = { viewModel.beginnerGuideController.startScreenWalkthrough(contextualHelpScreen) },
+            onOpenFullGuide = { viewModel.beginnerGuideController.openGuideHub() },
+            onDismiss = { viewModel.beginnerGuideController.closeContextualHelp() }
+        )
+    }
+
+    // First-Launch Compact Welcome Introduction
+    if (
+        guideUiState.showWelcomePrompt &&
+        !isCriticalOrCaptureActive &&
+        !showAdminPortal &&
+        !showWhatsAppInvitePopup &&
+        !guideUiState.showGuideHub &&
+        guideUiState.activeWalkthrough == null
+    ) {
+        FirstLaunchWelcomeDialog(
+            onStartGuide = { viewModel.beginnerGuideController.startGuideFromWelcome() },
+            onSkip = { viewModel.beginnerGuideController.skipWelcome() }
+        )
+    }
+
+    // Dynamic Version-Based "What's New in This Version" Guide
+    val guideDelta = guideUiState.deltaReport
+    if (
+        guideUiState.showWhatsNewPrompt &&
+        guideDelta != null &&
+        guideDelta.newOrModifiedSteps.isNotEmpty() &&
+        !isCriticalOrCaptureActive &&
+        !showAdminPortal &&
+        !showWhatsAppInvitePopup &&
+        !guideUiState.showGuideHub &&
+        guideUiState.activeWalkthrough == null
+    ) {
+        WhatsNewGuideDialog(
+            installedVersion = guideDelta.installedVersion,
+            installedChannel = guideDelta.installedChannel,
+            changedSteps = guideDelta.newOrModifiedSteps,
+            onShowMe = { step -> viewModel.beginnerGuideController.showSingleWhatsNewFeature(step) },
+            onExploreUpdates = { viewModel.beginnerGuideController.exploreWhatsNew() },
+            onMaybeLater = { viewModel.beginnerGuideController.dismissWhatsNewLater() }
+        )
+    }
+
+    // Interactive Adaptive Spotlight Walkthrough Overlay (never blocks active capture/recording)
+    val activeWalkthrough = guideUiState.activeWalkthrough
+    if (
+        activeWalkthrough != null &&
+        !showAdminPortal &&
+        !isRecordingVideo &&
+        !isCapturingPhoto
+    ) {
+        BackHandler {
+            viewModel.beginnerGuideController.skipActiveWalkthrough()
+        }
+        GuideSpotlightOverlay(
+            session = activeWalkthrough,
+            anchorRegistry = guideAnchorRegistry,
+            onNext = { viewModel.beginnerGuideController.nextWalkthroughStep() },
+            onBack = { viewModel.beginnerGuideController.previousWalkthroughStep() },
+            onSkip = { viewModel.beginnerGuideController.skipActiveWalkthrough() }
+        )
+    }
+
+    // Brief Completion Confirmation Banner
+    GuideCompletionBanner(
+        completedTitle = guideUiState.completedTourBannerTitle,
+        onDismiss = { viewModel.beginnerGuideController.dismissCompletedBanner() }
+    )
+
     com.example.ui.loader.CtecsStartupLoader(
         state = startupLoaderState,
         onRetry = { viewModel.retryStartupInitialization() }
     )
+
+    // Completely separate Admin Portal (Passcode Login -> Admin Dashboard; not in regular nav)
+    if (showAdminPortal) {
+        BackHandler {
+            viewModel.adminDashboardController.logout()
+            showAdminPortal = false
+        }
+        com.example.ui.admin.AdminPortalOverlay(
+            controller = viewModel.adminDashboardController,
+            onExit = {
+                viewModel.adminDashboardController.logout()
+                showAdminPortal = false
+            }
+        )
+    }
+    }
 }
 
 @Composable

@@ -306,6 +306,8 @@ class SmartHourlyHighwayPredictionTest {
         }
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("weather_forecast_tab_list")
+            .performScrollToNode(hasTestTag("highway_work_suitability_section"))
         // Default is BC Laying with Suitable card
         composeRule.onNodeWithTag("hourly_prediction_activity_0").assertTextContains("BC Laying", substring = true)
         composeRule.onNodeWithTag("hourly_prediction_status_0").assertTextContains("Suitable", substring = true)
@@ -426,6 +428,8 @@ class SmartHourlyHighwayPredictionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("weather_provider_status_bar")
             .assertTextContains("CACHED", substring = true)
+        composeRule.onNodeWithTag("weather_forecast_tab_list")
+            .performScrollToNode(hasTestTag("highway_work_suitability_section"))
         composeRule.onNodeWithTag("hourly_prediction_cache_badge")
             .assertIsDisplayed()
             .assertTextContains("Cached", substring = true)

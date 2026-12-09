@@ -848,7 +848,6 @@ class UnifiedBackupRestoreEngine(
             val summary = BackupSnapshotSummary(
                 snapshotId = signedManifest.snapshotId,
                 source = BackupSnapshotSource.LOCAL,
-                providerType = null,
                 locationPathOrId = committedDir.absolutePath,
                 createdAtEpochMs = signedManifest.createdAtEpochMs,
                 completedAtEpochMs = signedManifest.completedAtEpochMs,
@@ -881,7 +880,6 @@ class UnifiedBackupRestoreEngine(
                 success = true,
                 snapshotSummary = summary,
                 localSnapshotPath = committedDir.absolutePath,
-                cloudUploaded = false,
                 localPrunedCount = prunedLocal,
                 incrementalReusedCount = reusedFilesCount,
                 integrityReport = integrity

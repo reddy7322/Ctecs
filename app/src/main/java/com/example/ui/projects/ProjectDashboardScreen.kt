@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -226,6 +227,7 @@ fun ProjectDashboardScreen(
             when (selectedSection) {
                 null -> {
                     ProjectDashboardCategoryIndex(
+                        project = project,
                         alignmentsCount = projectKmzRoutes.size,
                         calibrationsCount = project.calibrations.size,
                         routesCount = project.savedRoutes.size,
@@ -246,6 +248,12 @@ fun ProjectDashboardScreen(
                     onSave = { updated -> viewModel.updateManagedProject(updated) },
                     isProjectIdAvailable = { candidate ->
                         viewModel.isProjectIdAvailable(candidate, excludeInternalId = project.id)
+                    }
+                )
+                ProjectDashboardSection.MORTH_SPECIFICATIONS -> ProjectMorthSettingsSection(
+                    project = project,
+                    onSaveProfile = { profile ->
+                        viewModel.updateProjectMorthSpecProfile(project.id, profile)
                     }
                 )
                 ProjectDashboardSection.HIGHWAY_ALIGNMENT -> HighwayAlignmentSystemSection(
@@ -332,6 +340,7 @@ fun ProjectDashboardScreen(
 
 @Composable
 private fun ProjectDashboardCategoryIndex(
+    project: ManagedProject,
     alignmentsCount: Int,
     calibrationsCount: Int,
     routesCount: Int,
@@ -341,6 +350,12 @@ private fun ProjectDashboardCategoryIndex(
     onSelectSection: (ProjectDashboardSection) -> Unit
 ) {
     val c = CtecsTheme.colors
+    val projectMorthBanner = remember(project.id, project.morthSpecProfile) {
+        com.example.morth.MorthComplianceEngine.buildModuleComplianceBanner(
+            moduleKey = "PROJECTS",
+            project = project
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -368,6 +383,20 @@ private fun ProjectDashboardCategoryIndex(
                 SummaryStatCell("Documents", documentsCount, Modifier.weight(1f))
             }
             HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+        }
+
+        item(key = "morth_compliance_strip") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                com.example.ui.components.MorthComplianceHintStrip(
+                    banner = projectMorthBanner,
+                    actionLabel = "Specs",
+                    onActionClick = { onSelectSection(ProjectDashboardSection.MORTH_SPECIFICATIONS) }
+                )
+            }
         }
 
         // Exactly 5 Compact Expandable Category Rows
@@ -525,6 +554,7 @@ private fun categoryIcon(category: ProjectDashboardCategory): ImageVector = when
 
 private fun sectionIcon(section: ProjectDashboardSection): ImageVector = when (section) {
     ProjectDashboardSection.PROJECT_INFO -> Icons.Default.Info
+    ProjectDashboardSection.MORTH_SPECIFICATIONS -> Icons.Default.VerifiedUser
     ProjectDashboardSection.HIGHWAY_ALIGNMENT -> Icons.Default.Map
     ProjectDashboardSection.KMZ_KML_MANAGEMENT -> Icons.Default.LinearScale
     ProjectDashboardSection.CAMERA_CONFIG -> Icons.Default.CameraAlt

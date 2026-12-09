@@ -5903,10 +5903,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val unifiedSnapshots: StateFlow<List<com.example.backup.unified.BackupSnapshotSummary>> =
         _unifiedSnapshots.asStateFlow()
 
-    private val _cloudProviderStatuses = MutableStateFlow<List<com.example.backup.unified.CloudProviderStatus>>(emptyList())
-    val cloudProviderStatuses: StateFlow<List<com.example.backup.unified.CloudProviderStatus>> =
-        _cloudProviderStatuses.asStateFlow()
-
     private val _lastUnifiedBackupResult = MutableStateFlow<com.example.backup.unified.UnifiedBackupResult?>(null)
     val lastUnifiedBackupResult: StateFlow<com.example.backup.unified.UnifiedBackupResult?> =
         _lastUnifiedBackupResult.asStateFlow()
@@ -5919,13 +5915,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val freshInstallRecoveryOffer: StateFlow<com.example.backup.unified.FreshInstallRecoveryOffer?> =
         _freshInstallRecoveryOffer.asStateFlow()
 
-    private val _pendingOAuthLaunchUrl = MutableStateFlow<String?>(null)
-    val pendingOAuthLaunchUrl: StateFlow<String?> = _pendingOAuthLaunchUrl.asStateFlow()
-
-    fun refreshUnifiedBackupState(includeCloud: Boolean = true) {
+    fun refreshUnifiedBackupState() {
         viewModelScope.launch {
-            _unifiedSnapshots.value = unifiedBackupCoordinator.listAllSnapshots(includeCloud = includeCloud)
-            _cloudProviderStatuses.value = unifiedBackupCoordinator.getAllCloudProviderStatuses()
+            _unifiedSnapshots.value = unifiedBackupCoordinator.listAllSnapshots()
         }
     }
 
@@ -5959,7 +5951,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _lastUnifiedRestoreReport.value = report
             if (report.success) {
                 _freshInstallRecoveryOffer.value = null
-                refreshUnifiedBackupState(includeCloud = false)
+                refreshUnifiedBackupState()
                 showToast("Restored ${report.restoredProjectIds.size} project(s) & ${report.restoredGalleryCount} media", ToastType.SUCCESS)
             } else {
                 showToast(report.errorMessage ?: "Restore failed", ToastType.ERROR)
@@ -5985,29 +5977,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 localFolderDisplayPath = displayPath.ifBlank { "Custom Folder" }
             )
         }
-        refreshUnifiedBackupState(includeCloud = false)
+        refreshUnifiedBackupState()
         showToast("Backup folder updated", ToastType.SETTINGS_SAVED)
     }
 
     fun runUnifiedBackupNow(
-        destinationOverride: com.example.backup.unified.BackupDestination? = null,
-        cloudProviderOverride: com.example.backup.unified.CloudProviderType? = null,
         forceFullSnapshot: Boolean = false,
         encryptionPassword: String? = null
     ) {
         if (_unifiedBackupProgress.value.isRunning) return
         viewModelScope.launch {
             val res = unifiedBackupCoordinator.runBackupNow(
-                destinationOverride = destinationOverride,
-                cloudProviderOverride = cloudProviderOverride,
                 forceFullSnapshot = forceFullSnapshot,
                 encryptionPassword = encryptionPassword,
                 onProgress = { _unifiedBackupProgress.value = it }
             )
             _lastUnifiedBackupResult.value = res
-            refreshUnifiedBackupState(includeCloud = true)
+            refreshUnifiedBackupState()
             if (res.success) {
-                showToast("Backup verified & saved", ToastType.SUCCESS)
+                showToast("Local backup verified & saved", ToastType.SUCCESS)
             } else {
                 showToast(res.errorMessage ?: "Backup failed", ToastType.ERROR)
             }
@@ -6028,7 +6016,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onProgress = { _unifiedBackupProgress.value = it }
             )
             _lastUnifiedRestoreReport.value = report
-            refreshUnifiedBackupState(includeCloud = false)
+            refreshUnifiedBackupState()
             if (report.success) {
                 showToast("Restored ${report.restoredProjectIds.size} project(s) & ${report.restoredGalleryCount} media", ToastType.SUCCESS)
             } else {
@@ -6040,7 +6028,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteUnifiedSnapshot(snapshot: com.example.backup.unified.BackupSnapshotSummary) {
         viewModelScope.launch {
             val deleted = unifiedBackupCoordinator.deleteSnapshot(snapshot)
-            refreshUnifiedBackupState(includeCloud = true)
+            refreshUnifiedBackupState()
             if (deleted) {
                 showToast("Backup removed", ToastType.INFO)
             } else {
@@ -6051,99 +6039,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearLastUnifiedRestoreReport() {
         _lastUnifiedRestoreReport.value = null
-    }
-
-    fun startCloudProviderOAuth(
-        providerType: com.example.backup.unified.CloudProviderType,
-        forceAccountSelection: Boolean = true
-    ) {
-        val result = runCatching {
-            unifiedBackupCoordinator.oauthManager.buildAuthorizationRequest(
-                providerType = providerType,
-                forceAccountSelection = forceAccountSelection
-            )
-        }
-        result.onSuccess { req ->
-            _pendingOAuthLaunchUrl.value = req.authorizationUrl
-        }.onFailure { err ->
-            showToast(err.message ?: "${providerType.displayName} OAuth not configured", ToastType.WARNING)
-        }
-    }
-
-    /**
-     * Safely revokes/clears the currently linked personal cloud account (without deleting any
-     * remote backups in that account) and opens the official OAuth 2.0 account chooser so the
-     * user can connect a different personal cloud account.
-     */
-    fun switchCloudProviderAccount(providerType: com.example.backup.unified.CloudProviderType) {
-        viewModelScope.launch {
-            unifiedBackupCoordinator.cloudRegistry.getProvider(providerType)?.disconnect()
-            refreshUnifiedBackupState(includeCloud = true)
-            startCloudProviderOAuth(providerType, forceAccountSelection = true)
-        }
-    }
-
-    fun consumePendingOAuthLaunchUrl() {
-        _pendingOAuthLaunchUrl.value = null
-    }
-
-    fun handleCloudOAuthRedirect(callbackUri: Uri) {
-        viewModelScope.launch {
-            val result = unifiedBackupCoordinator.oauthManager.handleOAuthRedirectUri(callbackUri)
-            result.onSuccess { account ->
-                updateUnifiedBackupConfig { it.copy(selectedCloudProvider = account.providerType) }
-                refreshUnifiedBackupState(includeCloud = true)
-                // If the user reconnected their personal cloud account after reinstalling, immediately surface their CTECS Backups
-                val recoveryOffer = freshInstallRecoveryManager.checkForFreshInstallRecovery(
-                    forceScanEvenIfNotEmpty = _freshInstallRecoveryOffer.value != null
-                )
-                if (recoveryOffer != null) {
-                    _freshInstallRecoveryOffer.value = recoveryOffer
-                }
-                val acctLabel = account.accountEmail.ifBlank { account.displayName }
-                showToast(
-                    if (acctLabel.isNotBlank()) {
-                        "Connected ${account.providerType.displayName} ($acctLabel)"
-                    } else {
-                        "Connected ${account.providerType.displayName}"
-                    },
-                    ToastType.SUCCESS
-                )
-            }.onFailure { err ->
-                showToast(err.message ?: "Cloud sign-in failed", ToastType.ERROR)
-            }
-        }
-    }
-
-    fun connectWebDavProvider(serverUrl: String, username: String, appTokenOrPassword: String) {
-        val provider = unifiedBackupCoordinator.cloudRegistry.getWebDavProvider() ?: return
-        val res = provider.connectWebDav(serverUrl, username, appTokenOrPassword)
-        res.onSuccess { account ->
-            updateUnifiedBackupConfig { it.copy(selectedCloudProvider = com.example.backup.unified.CloudProviderType.WEBDAV) }
-            refreshUnifiedBackupState(includeCloud = true)
-            viewModelScope.launch {
-                val recoveryOffer = freshInstallRecoveryManager.checkForFreshInstallRecovery(
-                    forceScanEvenIfNotEmpty = _freshInstallRecoveryOffer.value != null
-                )
-                if (recoveryOffer != null) {
-                    _freshInstallRecoveryOffer.value = recoveryOffer
-                }
-            }
-            showToast("Connected WebDAV (${account.displayName})", ToastType.SUCCESS)
-        }.onFailure { err ->
-            showToast(err.message ?: "Invalid WebDAV configuration", ToastType.ERROR)
-        }
-    }
-
-    fun disconnectCloudProvider(providerType: com.example.backup.unified.CloudProviderType) {
-        viewModelScope.launch {
-            unifiedBackupCoordinator.cloudRegistry.getProvider(providerType)?.disconnect()
-            refreshUnifiedBackupState(includeCloud = true)
-            showToast(
-                "Disconnected ${providerType.displayName}. Your cloud backups remain safe in your account.",
-                ToastType.INFO
-            )
-        }
     }
 
     // ====================================================
@@ -6355,6 +6250,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesManager.updateOverlayConfig(nextOverlayConfig)
         }
 
+        // 4b. Sync project-specific MoRTH specification profile to Weather & Quality Inspection engines
+        val syncedContractSpec = project.morthSpecProfile.toContractSpecificationConfig(
+            projectName = project.name,
+            base = weatherIntelligenceSettings.value.contractSpec
+        )
+        preferencesManager.executeSafeEdit {
+            preferencesManager.updateWeatherIntelligenceSettings(
+                weatherIntelligenceSettings.value.copy(contractSpec = syncedContractSpec)
+            )
+        }
+        com.example.ui.tools.MorthIrcStandardsRepository.syncFromProjectProfile(project.morthSpecProfile)
+
         // 5. Recompute live chainage match against the newly active project's alignment & calibrations
         val activeRoute = activeRouteData.value?.let { r ->
             project.selectedAlignmentId?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
@@ -6550,6 +6457,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Saved '${saved.name}'", ToastType.SETTINGS_SAVED)
             }
         }
+    }
+
+    /**
+     * Updates the project-specific MoRTH/IRC/IS compliance profile and syncs Weather & QC tools.
+     */
+    fun updateProjectMorthSpecProfile(
+        projectId: String,
+        profile: com.example.morth.ProjectMorthSpecProfile
+    ) {
+        viewModelScope.launch {
+            val existing = centralizedProjectRepository.getProjectById(projectId) ?: return@launch
+            val saved = updateManagedProjectSync(
+                existing.copy(
+                    morthSpecProfile = profile
+                )
+            )
+            showToast(
+                "Saved MoRTH specs (${saved.morthSpecProfile.selectedRevision.shortLabel}) for '${saved.name}'",
+                ToastType.SETTINGS_SAVED
+            )
+        }
+    }
+
+    /**
+     * Explicitly records authorised confirmation to adopt MoRTH Sixth Revision (Oct 2026)
+     * per Circular No. 407.29 dated 29 October 2026 (NH effective 1 January 2027).
+     * Never triggered silently.
+     */
+    fun confirmProjectSixthRevisionAdoption(
+        projectId: String,
+        verifiedBy: String = "Authorised Engineer"
+    ) {
+        val existing = centralizedProjectRepository.getProjectById(projectId) ?: return
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date())
+        val updatedProfile = existing.morthSpecProfile.copy(
+            selectedRevision = com.example.model.MoRTHRevision.SIXTH_REVISION_2026,
+            sixthRevisionConfirmedByAuthority = true,
+            contractSpecification = "MoRTH Specifications for Road and Bridge Works (6th Revision, Oct 2026)",
+            lastVerifiedDate = existing.morthSpecProfile.lastVerifiedDate.ifBlank { today },
+            verifiedByAuthority = existing.morthSpecProfile.verifiedByAuthority.ifBlank { verifiedBy }
+        )
+        updateProjectMorthSpecProfile(projectId, updatedProfile)
     }
 
     /**
@@ -7150,8 +7100,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lastProjectImportReport.value = null
     }
 
+    // ============================================================================
+    // Anonymous Installation Telemetry & Standalone Admin Dashboard Controller
+    // ============================================================================
+    val anonymousInstallationTracker = com.example.admin.AnonymousInstallationTracker(application)
+
+    val adminDashboardController = com.example.ui.admin.AdminDashboardController(
+        scope = viewModelScope
+    )
+
+    // Dynamic App-wide Version-Aware Beginner Guide
+    val beginnerGuideManager = com.example.guide.BeginnerGuideManager(application)
+    val beginnerGuideController = com.example.ui.guide.BeginnerGuideController(
+        manager = beginnerGuideManager,
+        scope = viewModelScope
+    )
+
+    private val _analyticsLocationConsent = MutableStateFlow(
+        anonymousInstallationTracker.isLocationAnalyticsConsentGranted()
+    )
+    val analyticsLocationConsent: StateFlow<Boolean> = _analyticsLocationConsent.asStateFlow()
+
+    private var hasSyncedStartupTelemetry = false
+
+    fun syncAnonymousInstallationOnLaunch() {
+        if (hasSyncedStartupTelemetry) return
+        hasSyncedStartupTelemetry = true
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val updateReady = availableUpdate.value != null
+                anonymousInstallationTracker.syncForegroundLaunch(updateAvailable = updateReady)
+                anonymousInstallationTracker.trackSafeEvent("app_launch", featureArea = "lifecycle")
+                if (_analyticsLocationConsent.value) {
+                    anonymousInstallationTracker.syncForegroundCoarseLocationIfPermitted(force = false)
+                }
+            }
+        }
+    }
+
+    fun trackSafeTabNavigation(tab: AppTab) {
+        val eventName = when (tab) {
+            AppTab.HOME -> "tab_home"
+            AppTab.CAMERA -> "tab_camera"
+            AppTab.PHOTOS -> "tab_photos"
+            AppTab.PROJECTS -> "tab_projects"
+            AppTab.ROUTES -> "tab_routes"
+            AppTab.SURVEY -> "tab_survey"
+            AppTab.HIGHWAY_TOOLS -> "tab_tools"
+            AppTab.SMART_NOTES -> "tab_notes"
+            AppTab.WEATHER -> "tab_weather"
+            AppTab.SETTINGS -> "tab_settings"
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                anonymousInstallationTracker.trackSafeEvent(eventName, featureArea = tab.name.lowercase())
+            }
+        }
+    }
+
+    fun setAnalyticsLocationConsent(enabled: Boolean) {
+        _analyticsLocationConsent.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            if (enabled) {
+                anonymousInstallationTracker.setLocationAnalyticsConsent(true)
+                anonymousInstallationTracker.trackSafeEvent("location_permission_granted", featureArea = "privacy")
+                anonymousInstallationTracker.syncForegroundCoarseLocationIfPermitted(force = true)
+            } else {
+                anonymousInstallationTracker.revokeLocationConsentAndDeleteRecords()
+                anonymousInstallationTracker.trackSafeEvent("location_permission_revoked", featureArea = "privacy")
+            }
+        }
+        showToast(
+            if (enabled) "Approximate region analytics enabled" else "Analytics location revoked & cleared",
+            ToastType.INFO
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
+        adminDashboardController.logout()
         stopLocationIfIdle()
         calibrationMatchingScope.cancel()
     }

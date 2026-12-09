@@ -299,7 +299,7 @@ fun BackupRestoreContent(
             }
         }
 
-        // Minimalist Unified Backup, Storage, Cloud Backup & Restore Sections
+        // Minimalist Unified Local Backup, Storage & Restore Sections
         UnifiedBackupManagerPanel(
             viewModel = viewModel,
             accentColor = accentColor,

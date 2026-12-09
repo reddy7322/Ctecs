@@ -178,7 +178,6 @@ class LocalBackupStorageAdapter(
                 results += BackupSnapshotSummary(
                     snapshotId = manifest.snapshotId,
                     source = BackupSnapshotSource.LOCAL,
-                    providerType = null,
                     locationPathOrId = dir.absolutePath,
                     createdAtEpochMs = manifest.createdAtEpochMs,
                     completedAtEpochMs = manifest.completedAtEpochMs.takeIf { it > 0L } ?: manifest.createdAtEpochMs,
@@ -440,7 +439,6 @@ class LocalBackupStorageAdapter(
                 discovered += BackupSnapshotSummary(
                     snapshotId = manifest.snapshotId,
                     source = BackupSnapshotSource.LOCAL,
-                    providerType = null,
                     locationPathOrId = unpackDir.absolutePath,
                     createdAtEpochMs = manifest.createdAtEpochMs,
                     completedAtEpochMs = manifest.completedAtEpochMs,

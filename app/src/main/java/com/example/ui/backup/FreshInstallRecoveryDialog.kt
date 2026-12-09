@@ -10,12 +10,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Restore
@@ -45,12 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.FilterChip
-import com.example.backup.unified.BackupSnapshotSource
 import com.example.backup.unified.BackupSnapshotSummary
-import com.example.backup.unified.CloudProviderType
 import com.example.backup.unified.FreshInstallRecoveryOffer
 import com.example.backup.unified.UnifiedBackupProgress
 import com.example.backup.unified.UnifiedRestoreSelection
@@ -61,17 +54,14 @@ import java.util.Locale
 
 /**
  * Automatic Uninstall/Reinstall Recovery Dialog shown on first launch after a fresh install
- * when verified CTECS backups are detected in shared local storage (`Documents/CTECS/Backup/`)
- * or an authorized cloud provider (`CTECS Backups/`).
+ * when verified CTECS local backups are detected in shared local storage (`Documents/CTECS/Backup/`).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FreshInstallRecoveryDialog(
     offer: FreshInstallRecoveryOffer,
     progress: UnifiedBackupProgress,
     onRestore: (BackupSnapshotSummary, UnifiedRestoreSelection, String?) -> Unit,
-    onStartFresh: () -> Unit,
-    onConnectCloudProvider: ((CloudProviderType) -> Unit)? = null
+    onStartFresh: () -> Unit
 ) {
     val c = CtecsTheme.colors
     var selectedSnapshot by remember(offer) {
@@ -147,7 +137,7 @@ fun FreshInstallRecoveryDialog(
                     )
                 } else {
                     Text(
-                        text = "We detected ${offer.detectedSnapshots.size} verified CTECS backup(s) saved before reinstall. Choose Restore All for instant recovery or select a specific backup.",
+                        text = "We detected ${offer.detectedSnapshots.size} verified CTECS local backup(s) saved before reinstall. Choose Restore All for instant recovery or select a specific backup.",
                         color = c.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
@@ -187,7 +177,7 @@ fun FreshInstallRecoveryDialog(
                                     )
                                 }
                                 Icon(
-                                    imageVector = if (snap.source == BackupSnapshotSource.CLOUD) Icons.Default.CloudDone else Icons.Default.FolderCopy,
+                                    imageVector = Icons.Default.FolderCopy,
                                     contentDescription = null,
                                     tint = c.accent,
                                     modifier = Modifier.size(20.dp)
@@ -214,17 +204,7 @@ fun FreshInstallRecoveryDialog(
                                         fontSize = 11.sp
                                     )
                                     Text(
-                                        text = if (snap.source == BackupSnapshotSource.CLOUD) {
-                                            val pName = snap.providerType?.displayName ?: "Remote"
-                                            val owner = snap.ownerAccountLabel
-                                            if (!owner.isNullOrBlank()) {
-                                                "Personal Cloud ($pName • $owner)"
-                                            } else {
-                                                "Personal Cloud ($pName • CTECS Backups)"
-                                            }
-                                        } else {
-                                            "Local Storage (Documents/CTECS/Backup)"
-                                        },
+                                        text = "Local Storage (Documents/CTECS/Backup)",
                                         color = c.textMuted,
                                         fontSize = 10.sp
                                     )
@@ -305,51 +285,6 @@ fun FreshInstallRecoveryDialog(
                                 .fillMaxWidth()
                                 .testTag("recovery_password_input")
                         )
-                    }
-
-                    if (onConnectCloudProvider != null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = c.secondarySurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("recovery_cloud_reconnect_section")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Reconnect Your Personal Cloud Account",
-                                    color = c.textPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Sign in to your own Google Drive, OneDrive, or Dropbox to check your personal \"CTECS Backups\" folder.",
-                                    color = c.textMuted,
-                                    fontSize = 10.sp,
-                                    lineHeight = 14.sp
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    listOf(
-                                        CloudProviderType.GOOGLE_DRIVE,
-                                        CloudProviderType.ONEDRIVE,
-                                        CloudProviderType.DROPBOX
-                                    ).forEach { provider ->
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = { onConnectCloudProvider(provider) },
-                                            label = { Text(provider.displayName, fontSize = 10.sp) },
-                                            modifier = Modifier.testTag("recovery_connect_${provider.key}")
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }

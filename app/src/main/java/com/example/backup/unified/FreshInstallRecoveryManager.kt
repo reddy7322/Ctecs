@@ -9,12 +9,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
- * Automatic Uninstall/Reinstall Recovery Manager for CTECS.
+ * Automatic Uninstall/Reinstall Local Recovery Manager for CTECS.
  *
- * Platform behavior note (communicated transparently to users):
- * Android removes app-private data upon uninstall; this manager automatically detects backups
- * previously stored in shared device storage (`Documents/CTECS/Backup/`) or an authorized cloud
- * provider (`CTECS Backups/`) on fresh launch and guides seamless restoration.
+ * Platform behavior note:
+ * Android removes app-private data upon uninstall; this manager automatically detects local backups
+ * previously stored in shared device storage (`Documents/CTECS/Backup/`) on fresh launch and guides
+ * seamless restoration.
  */
 class FreshInstallRecoveryManager(
     private val context: Context,
@@ -23,7 +23,7 @@ class FreshInstallRecoveryManager(
 
     /**
      * Checks whether this launch is a fresh installation with empty local app data and
-     * scans shared storage + connected cloud providers for valid recoverable CTECS backups.
+     * scans local shared storage for valid recoverable CTECS backups.
      */
     suspend fun checkForFreshInstallRecovery(
         forceScanEvenIfNotEmpty: Boolean = false
@@ -46,7 +46,7 @@ class FreshInstallRecoveryManager(
             }
         }
 
-        val discovered = coordinator.listAllSnapshots(includeCloud = true)
+        val discovered = coordinator.listAllSnapshots()
             .filter {
                 it.integrityValid &&
                     (it.status == BackupSnapshotStatus.VERIFIED || it.status == BackupSnapshotStatus.ENCRYPTED_LOCKED)
@@ -60,8 +60,7 @@ class FreshInstallRecoveryManager(
         FreshInstallRecoveryOffer(
             detectedSnapshots = discovered,
             latestRecommended = discovered.firstOrNull(),
-            hasLocalBackups = discovered.any { it.source == BackupSnapshotSource.LOCAL },
-            hasCloudBackups = discovered.any { it.source == BackupSnapshotSource.CLOUD }
+            hasLocalBackups = discovered.isNotEmpty()
         )
     }
 

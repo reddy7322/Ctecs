@@ -56,9 +56,22 @@ data class ComplianceAssessment(
 
 object MorthIrcStandardsRepository {
 
-    // Edition selection support
+    // Edition selection support (synced from active project's ProjectMorthSpecProfile)
     var selectedMorthEdition: String = "5th Revision (2013)"
+    var activeCircularReference: String = com.example.morth.MorthCircularConstants.CIRCULAR_407_29_FULL
     var enableProjectOverrides: Boolean = false
+
+    fun syncFromProjectProfile(profile: com.example.morth.ProjectMorthSpecProfile) {
+        selectedMorthEdition = when (profile.selectedRevision) {
+            com.example.model.MoRTHRevision.SIXTH_REVISION_2026 ->
+                "6th Revision (Oct 2026 · Circular 407.29)"
+            com.example.model.MoRTHRevision.FIFTH_REVISION_2013 ->
+                "5th Revision (2013)"
+        }
+        enableProjectOverrides = profile.projectSpecificRequirements.isNotBlank() ||
+            profile.approvedDeviations.isNotBlank() ||
+            profile.amendments.isNotBlank()
+    }
 
     // Verified MoRTH & IRC standard clauses library
     val allClauses: List<StandardClause> = listOf(

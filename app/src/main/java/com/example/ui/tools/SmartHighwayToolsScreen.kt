@@ -2,6 +2,7 @@ package com.example.ui.tools
 
 import android.content.Context
 import android.widget.Toast
+import com.example.ui.guide.guideAnchor
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -88,7 +89,8 @@ private data class ToolGridItem(
 @Composable
 fun SmartHighwayToolsScreen(
     viewModel: MainViewModel,
-    onNavigateBack: () -> Unit = {}
+    onNavigateBack: () -> Unit = {},
+    onOpenHelp: (() -> Unit)? = null
 ) {
     var activeToolId by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -465,7 +467,8 @@ fun SmartHighwayToolsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .guideAnchor("tools_header"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -546,6 +549,12 @@ fun SmartHighwayToolsScreen(
                             imageVector = Icons.Default.EditNote,
                             contentDescription = "Site Activity DPR",
                             tint = headerTextColor
+                        )
+                    }
+                    if (onOpenHelp != null) {
+                        com.example.ui.guide.ContextualHelpIconButton(
+                            onClick = onOpenHelp,
+                            tag = "tools_help_button"
                         )
                     }
                 }
@@ -811,7 +820,7 @@ fun StandardsLibraryBrowserScreen(context: Context) {
     ) {
         ToolSectionCard(
             title = "MoRTH & IRC Standards Library",
-            subtitle = "Verified clauses, sampling frequencies & acceptance criteria for Indian highway works",
+            subtitle = "Active: ${MorthIrcStandardsRepository.selectedMorthEdition} · ${MorthIrcStandardsRepository.activeCircularReference}",
             icon = Icons.Default.MenuBook
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

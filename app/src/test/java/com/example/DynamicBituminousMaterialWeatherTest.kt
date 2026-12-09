@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.PreferencesManager
@@ -350,6 +351,8 @@ class DynamicBituminousMaterialWeatherTest {
         }
 
         // Initial default state: BC Laying + VG-30 + measured surface temp on first card
+        composeRule.onNodeWithTag("weather_forecast_tab_list")
+            .performScrollToNode(androidx.compose.ui.test.hasTestTag("highway_work_suitability_section"))
         composeRule.onNodeWithTag("weather_suitability_activity_name").assertTextContains("BC", substring = true)
         composeRule.onNodeWithTag("hourly_prediction_binder_0").assertTextContains("VG-30", substring = true)
         composeRule.onNodeWithTag("hourly_prediction_surface_temp_0").assertExists()

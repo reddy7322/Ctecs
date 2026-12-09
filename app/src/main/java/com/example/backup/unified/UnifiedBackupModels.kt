@@ -30,70 +30,18 @@ enum class BackupScheduleFrequency(
 }
 
 enum class BackupDestination(val key: String, val label: String) {
-    LOCAL("local", "Local"),
-    CLOUD("cloud", "Cloud"),
-    BOTH("both", "Both (Local + Cloud)");
+    LOCAL("local", "Local");
 
     companion object {
-        fun fromKey(raw: String?): BackupDestination {
-            val clean = raw?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.key == clean } ?: LOCAL
-        }
-    }
-}
-
-enum class CloudProviderType(
-    val key: String,
-    val displayName: String,
-    val subtitle: String,
-    val supportsOAuth: Boolean
-) {
-    GOOGLE_DRIVE(
-        key = "google_drive",
-        displayName = "Google Drive",
-        subtitle = "Your personal Google Drive (OAuth 2.0 • CTECS Backups)",
-        supportsOAuth = true
-    ),
-    ONEDRIVE(
-        key = "onedrive",
-        displayName = "Microsoft OneDrive",
-        subtitle = "Your personal OneDrive (OAuth 2.0 • CTECS Backups)",
-        supportsOAuth = true
-    ),
-    DROPBOX(
-        key = "dropbox",
-        displayName = "Dropbox",
-        subtitle = "Your personal Dropbox (OAuth 2.0 PKCE • CTECS Backups)",
-        supportsOAuth = true
-    ),
-    WEBDAV(
-        key = "webdav",
-        displayName = "WebDAV Server",
-        subtitle = "Your private Nextcloud, ownCloud, Synology or HTTPS WebDAV",
-        supportsOAuth = false
-    ),
-    CUSTOM(
-        key = "custom",
-        displayName = "Custom Cloud Provider",
-        subtitle = "Extensible personal or private cloud endpoint",
-        supportsOAuth = false
-    );
-
-    companion object {
-        fun fromKey(raw: String?): CloudProviderType {
-            val clean = raw?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.key == clean } ?: GOOGLE_DRIVE
-        }
+        fun fromKey(raw: String?): BackupDestination = LOCAL
     }
 }
 
 enum class BackupSnapshotSource(val key: String, val label: String) {
-    LOCAL("local", "Local"),
-    CLOUD("cloud", "Cloud");
+    LOCAL("local", "Local");
 
     companion object {
-        fun fromKey(raw: String?): BackupSnapshotSource =
-            if (raw.equals("cloud", ignoreCase = true)) CLOUD else LOCAL
+        fun fromKey(raw: String?): BackupSnapshotSource = LOCAL
     }
 }
 
@@ -123,9 +71,9 @@ enum class BackupSnapshotStatus(val key: String, val label: String) {
 }
 
 /**
- * Complete user configuration for CTECS Automatic Backup, Scheduling, Retention,
- * Local Storage, Cloud Destination, and Encryption preference.
- * Strictly contains NO passwords or OAuth secrets.
+ * Complete user configuration for CTECS Automatic Local Backup, Scheduling, Retention,
+ * Local Storage (SAF), and optional Encryption preference.
+ * Strictly local-only; contains NO passwords or cloud credentials.
  */
 data class BackupScheduleConfig(
     val autoBackupEnabled: Boolean = false,
@@ -135,8 +83,6 @@ data class BackupScheduleConfig(
     val preferredMinute: Int = 0,
     val weeklyDays: Set<Int> = setOf(Calendar.SUNDAY),
     val requireCharging: Boolean = false,
-    val wifiOnly: Boolean = true,
-    val allowMobileData: Boolean = false,
     val requireDeviceIdle: Boolean = false,
     val autoRetryOnFailure: Boolean = true,
     val notifyOnSuccess: Boolean = true,
@@ -146,9 +92,6 @@ data class BackupScheduleConfig(
     val localFolderDisplayPath: String = "Documents/CTECS/Backup",
     val localAutoCleanupEnabled: Boolean = true,
     val localRetentionCount: Int = DEFAULT_LOCAL_RETENTION_COUNT,
-    val cloudAutoCleanupEnabled: Boolean = true,
-    val cloudRetentionCount: Int = DEFAULT_CLOUD_RETENTION_COUNT,
-    val selectedCloudProvider: CloudProviderType = CloudProviderType.GOOGLE_DRIVE,
     val encryptionEnabled: Boolean = false,
     val fullSnapshotEveryN: Int = 5,
     val preferredUpdateChannel: String = "stable"
@@ -169,20 +112,15 @@ data class BackupScheduleConfig(
         put("preferredMinute", preferredMinute)
         put("weeklyDays", JSONArray(weeklyDays.sorted()))
         put("requireCharging", requireCharging)
-        put("wifiOnly", wifiOnly)
-        put("allowMobileData", allowMobileData)
         put("requireDeviceIdle", requireDeviceIdle)
         put("autoRetryOnFailure", autoRetryOnFailure)
         put("notifyOnSuccess", notifyOnSuccess)
         put("notifyOnFailure", notifyOnFailure)
-        put("destination", destination.key)
+        put("destination", BackupDestination.LOCAL.key)
         put("localFolderUri", localFolderUri ?: "")
         put("localFolderDisplayPath", localFolderDisplayPath)
         put("localAutoCleanupEnabled", localAutoCleanupEnabled)
         put("localRetentionCount", localRetentionCount)
-        put("cloudAutoCleanupEnabled", cloudAutoCleanupEnabled)
-        put("cloudRetentionCount", cloudRetentionCount)
-        put("selectedCloudProvider", selectedCloudProvider.key)
         put("encryptionEnabled", encryptionEnabled)
         put("fullSnapshotEveryN", fullSnapshotEveryN)
         put("preferredUpdateChannel", preferredUpdateChannel)
@@ -190,7 +128,6 @@ data class BackupScheduleConfig(
 
     companion object {
         const val DEFAULT_LOCAL_RETENTION_COUNT = 3
-        const val DEFAULT_CLOUD_RETENTION_COUNT = 5
 
         fun fromJson(obj: JSONObject?): BackupScheduleConfig {
             if (obj == null) return BackupScheduleConfig()
@@ -210,21 +147,16 @@ data class BackupScheduleConfig(
                 preferredMinute = obj.optInt("preferredMinute", 0).coerceIn(0, 59),
                 weeklyDays = if (parsedDays.isEmpty()) setOf(Calendar.SUNDAY) else parsedDays,
                 requireCharging = obj.optBoolean("requireCharging", false),
-                wifiOnly = obj.optBoolean("wifiOnly", true),
-                allowMobileData = obj.optBoolean("allowMobileData", false),
                 requireDeviceIdle = obj.optBoolean("requireDeviceIdle", false),
                 autoRetryOnFailure = obj.optBoolean("autoRetryOnFailure", true),
                 notifyOnSuccess = obj.optBoolean("notifyOnSuccess", true),
                 notifyOnFailure = obj.optBoolean("notifyOnFailure", true),
-                destination = BackupDestination.fromKey(obj.optString("destination", "local")),
+                destination = BackupDestination.LOCAL,
                 localFolderUri = obj.optString("localFolderUri", "").ifBlank { null },
                 localFolderDisplayPath = obj.optString("localFolderDisplayPath", "Documents/CTECS/Backup")
                     .ifBlank { "Documents/CTECS/Backup" },
                 localAutoCleanupEnabled = obj.optBoolean("localAutoCleanupEnabled", true),
                 localRetentionCount = obj.optInt("localRetentionCount", DEFAULT_LOCAL_RETENTION_COUNT).coerceIn(1, 20),
-                cloudAutoCleanupEnabled = obj.optBoolean("cloudAutoCleanupEnabled", true),
-                cloudRetentionCount = obj.optInt("cloudRetentionCount", DEFAULT_CLOUD_RETENTION_COUNT).coerceIn(1, 50),
-                selectedCloudProvider = CloudProviderType.fromKey(obj.optString("selectedCloudProvider", "google_drive")),
                 encryptionEnabled = obj.optBoolean("encryptionEnabled", false),
                 fullSnapshotEveryN = obj.optInt("fullSnapshotEveryN", 5).coerceIn(1, 30),
                 preferredUpdateChannel = obj.optString("preferredUpdateChannel", "stable").ifBlank { "stable" }
@@ -451,8 +383,7 @@ data class UnifiedBackupManifest(
 
 data class BackupSnapshotSummary(
     val snapshotId: String,
-    val source: BackupSnapshotSource,
-    val providerType: CloudProviderType? = null,
+    val source: BackupSnapshotSource = BackupSnapshotSource.LOCAL,
     val locationPathOrId: String,
     val createdAtEpochMs: Long,
     val completedAtEpochMs: Long,
@@ -465,8 +396,7 @@ data class BackupSnapshotSummary(
     val galleryCount: Int,
     val projects: List<BackupProjectIndexEntry>,
     val status: BackupSnapshotStatus,
-    val integrityValid: Boolean,
-    val ownerAccountLabel: String? = null
+    val integrityValid: Boolean
 )
 
 data class BackupIntegrityIssue(
@@ -527,9 +457,7 @@ data class UnifiedBackupResult(
     val success: Boolean,
     val snapshotSummary: BackupSnapshotSummary? = null,
     val localSnapshotPath: String? = null,
-    val cloudUploaded: Boolean = false,
     val localPrunedCount: Int = 0,
-    val cloudPrunedCount: Int = 0,
     val incrementalReusedCount: Int = 0,
     val integrityReport: BackupIntegrityReport? = null,
     val errorMessage: String? = null
@@ -568,56 +496,5 @@ data class UnifiedRestoreReport(
 data class FreshInstallRecoveryOffer(
     val detectedSnapshots: List<BackupSnapshotSummary>,
     val latestRecommended: BackupSnapshotSummary?,
-    val hasLocalBackups: Boolean,
-    val hasCloudBackups: Boolean
-)
-
-data class CloudAccountInfo(
-    val providerType: CloudProviderType,
-    val accountEmail: String,
-    val displayName: String,
-    val connectedAtEpochMs: Long,
-    val endpointUrl: String = ""
-) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("providerType", providerType.key)
-        put("accountEmail", accountEmail)
-        put("displayName", displayName)
-        put("connectedAtEpochMs", connectedAtEpochMs)
-        put("endpointUrl", endpointUrl)
-    }
-
-    companion object {
-        fun fromJson(obj: JSONObject?): CloudAccountInfo? {
-            if (obj == null) return null
-            val email = obj.optString("accountEmail", "")
-            val name = obj.optString("displayName", "")
-            if (email.isBlank() && name.isBlank()) return null
-            return CloudAccountInfo(
-                providerType = CloudProviderType.fromKey(obj.optString("providerType")),
-                accountEmail = email,
-                displayName = name.ifBlank { email },
-                connectedAtEpochMs = obj.optLong("connectedAtEpochMs", 0L),
-                endpointUrl = obj.optString("endpointUrl", "")
-            )
-        }
-    }
-}
-
-data class CloudStorageQuota(
-    val totalBytes: Long,
-    val usedBytes: Long,
-    val availableBytes: Long = (totalBytes - usedBytes).coerceAtLeast(0L)
-)
-
-data class CloudProviderStatus(
-    val providerType: CloudProviderType,
-    val isConnected: Boolean,
-    val isConfigured: Boolean,
-    val accountInfo: CloudAccountInfo? = null,
-    val quota: CloudStorageQuota? = null,
-    val remoteBackupCount: Int = 0,
-    val lastSyncedEpochMs: Long? = null,
-    val authExpired: Boolean = false,
-    val statusMessage: String = ""
+    val hasLocalBackups: Boolean
 )

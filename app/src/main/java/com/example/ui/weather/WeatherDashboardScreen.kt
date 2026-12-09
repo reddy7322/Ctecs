@@ -3,6 +3,7 @@ package com.example.ui.weather
 import androidx.compose.animation.AnimatedVisibility
 import com.example.ui.components.AnimatedRefreshIcon
 import com.example.ui.components.rememberRefreshHapticAction
+import com.example.ui.guide.guideAnchor
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -89,6 +90,13 @@ import com.example.model.WeatherForecastBundle
 import com.example.model.WeatherIntelligenceSettings
 import com.example.model.WeatherObservation
 import com.example.model.WeatherUiState
+import androidx.compose.foundation.border
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.example.model.RouteData
+import com.example.morth.MorthComplianceEngine
+import com.example.morth.ProjectMorthSpecProfile
 import com.example.ui.home.AnimatedWeatherIcon
 import com.example.ui.home.weatherAtmosphereColor
 import com.example.ui.theme.CtecsTheme
@@ -142,7 +150,13 @@ fun WeatherDashboardScreen(
     liveHighwayLocation: LiveHighwayLocationSnapshot = LiveHighwayLocationSnapshot(),
     expandedSections: Set<String>? = null,
     onToggleSection: ((String) -> Unit)? = null,
-    onUpdateWeatherSettings: (((WeatherIntelligenceSettings) -> WeatherIntelligenceSettings) -> Unit)? = null
+    onUpdateWeatherSettings: (((WeatherIntelligenceSettings) -> WeatherIntelligenceSettings) -> Unit)? = null,
+    activeRoute: RouteData? = null,
+    vehicleBearingDegrees: Float? = null,
+    projectMorthProfile: ProjectMorthSpecProfile = ProjectMorthSpecProfile(),
+    activeProjectName: String = "",
+    onConfirmSixthRevision: (() -> Unit)? = null,
+    onOpenHelp: (() -> Unit)? = null
 ) {
     val c = CtecsTheme.colors
     val isDark = c.isDark
@@ -276,6 +290,50 @@ fun WeatherDashboardScreen(
         forecastBundle?.daily.orEmpty().take(activeSettings.forecastDaysCount.coerceIn(1, 7))
     }
 
+    val effectiveMorthProfile = remember(projectMorthProfile, activeSettings.contractSpec) {
+        if (projectMorthProfile == ProjectMorthSpecProfile() &&
+            activeSettings.contractSpec.morthRevision != projectMorthProfile.selectedRevision
+        ) {
+            projectMorthProfile.copy(
+                selectedRevision = activeSettings.contractSpec.morthRevision,
+                sixthRevisionConfirmedByAuthority = activeSettings.contractSpec.sixthRevisionContractVerified
+            )
+        } else {
+            projectMorthProfile
+        }
+    }
+
+    val revisionApplicability = remember(effectiveMorthProfile, nowMs) {
+        MorthComplianceEngine.evaluateRevisionApplicability(effectiveMorthProfile, nowMs)
+    }
+
+    val rainAdvisory = remember(forecastBundle, effectiveMorthProfile, is24HourFormat, nowMs) {
+        MorthComplianceEngine.buildRainAdvisory(
+            bundle = forecastBundle,
+            profile = effectiveMorthProfile,
+            is24HourFormat = is24HourFormat,
+            nowMs = nowMs
+        )
+    }
+
+    val activityWorkCautions = remember(
+        activeObservation,
+        nextHours,
+        siteMeasurements,
+        effectiveMorthProfile,
+        activeProjectName,
+        activeSettings.bituminousConfig
+    ) {
+        MorthComplianceEngine.evaluateWeatherWorkCautions(
+            observation = activeObservation,
+            upcomingHours = nextHours,
+            siteMeasurements = siteMeasurements,
+            profile = effectiveMorthProfile,
+            projectName = activeProjectName.ifBlank { liveHighwayLocation.roadOrProjectName },
+            bituminousConfig = activeSettings.bituminousConfig
+        )
+    }
+
     val statusBadgeText = when {
         activeObservation == null && weatherUiState is WeatherUiState.WaitingForGps -> "GPS"
         activeObservation == null -> "OFFLINE"
@@ -380,6 +438,13 @@ fun WeatherDashboardScreen(
                         )
                     }
 
+                    if (onOpenHelp != null) {
+                        com.example.ui.guide.ContextualHelpIconButton(
+                            onClick = onOpenHelp,
+                            tag = "weather_help_button"
+                        )
+                    }
+
                     IconButton(
                         onClick = { showWeatherSettingsPopup = true },
                         modifier = Modifier
@@ -420,7 +485,7 @@ fun WeatherDashboardScreen(
                     ) {
                         LazyColumn(
                             modifier = Modifier
-                                .weight(0.92f)
+                                .weight(0.94f)
                                 .fillMaxHeight()
                                 .testTag("weather_left_column_list"),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
@@ -433,12 +498,28 @@ fun WeatherDashboardScreen(
                                     locationLabel = displayLocation,
                                     liveHighwayLocation = liveHighwayLocation,
                                     temperatureUnit = unit,
+                                    windSpeedUnit = activeSettings.windSpeedUnit,
+                                    fallbackRainProbability = nextHours.firstOrNull()?.rainProbabilityPercent,
+                                    updatedLabel = updatedLabel,
                                     atmosphereColor = atmosphereColor,
                                     isDark = isDark,
                                     shouldAnimate = shouldAnimate,
                                     alerts = uniqueAlerts,
                                     isAlertsExpanded = isAlertsExpanded,
                                     onToggleAlerts = { toggleSection(WeatherSectionKeys.WEATHER_ALERTS) }
+                                )
+                            }
+                            if (rainAdvisory != null) {
+                                item(key = "rain_advisory") {
+                                    WeatherRainAdvisoryCard(advisory = rainAdvisory)
+                                }
+                            }
+                            item(key = "live_mini_map") {
+                                WeatherLiveMiniMapCard(
+                                    activeRoute = activeRoute,
+                                    liveHighwayLocation = liveHighwayLocation,
+                                    vehicleBearingDegrees = vehicleBearingDegrees,
+                                    shouldAnimate = shouldAnimate
                                 )
                             }
                             if (activeObservation != null) {
@@ -456,12 +537,22 @@ fun WeatherDashboardScreen(
 
                         LazyColumn(
                             modifier = Modifier
-                                .weight(1.08f)
+                                .weight(1.06f)
                                 .fillMaxHeight()
                                 .testTag("weather_forecast_tab_list"),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            item(key = "activity_work_cautions") {
+                                WeatherActivityCautionsSection(
+                                    cautions = activityWorkCautions,
+                                    siteMeasurements = siteMeasurements,
+                                    onUpdateSiteMeasurements = onUpdateSiteMeasurements,
+                                    revisionApplicability = revisionApplicability,
+                                    onConfirmSixthRevision = onConfirmSixthRevision,
+                                    shouldAnimate = shouldAnimate
+                                )
+                            }
                             if (activeSettings.activityPredictionEnabled) {
                                 item(key = "smart_hourly_prediction") {
                                     SmartHourlyHighwayPredictionSection(
@@ -508,7 +599,14 @@ fun WeatherDashboardScreen(
                         }
                     }
                 } else {
-                    // Compact Portrait Single-Column Layout: More weather info in less space
+                    // Compact Portrait Single-Column Layout — Strict Fieldwork Order:
+                    // 1. Minimal Weather Header (above)
+                    // 2. Larger Project Chainage + 3. Compact Weather Information (Hero Card)
+                    // 4. Rain Advisory Card (when relevant)
+                    // 5. Compact Live 2D Centreline Mini Map
+                    // 6. Activity-based Work Cautions (tap-to-expand MoRTH details)
+                    // 7. Hourly Weather & Work Planning
+                    // 8. Compact Weather Details & 7-Day Forecast
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -526,12 +624,41 @@ fun WeatherDashboardScreen(
                                 locationLabel = displayLocation,
                                 liveHighwayLocation = liveHighwayLocation,
                                 temperatureUnit = unit,
+                                windSpeedUnit = activeSettings.windSpeedUnit,
+                                fallbackRainProbability = nextHours.firstOrNull()?.rainProbabilityPercent,
+                                updatedLabel = updatedLabel,
                                 atmosphereColor = atmosphereColor,
                                 isDark = isDark,
                                 shouldAnimate = shouldAnimate,
                                 alerts = uniqueAlerts,
                                 isAlertsExpanded = isAlertsExpanded,
                                 onToggleAlerts = { toggleSection(WeatherSectionKeys.WEATHER_ALERTS) }
+                            )
+                        }
+
+                        if (rainAdvisory != null) {
+                            item(key = "rain_advisory") {
+                                WeatherRainAdvisoryCard(advisory = rainAdvisory)
+                            }
+                        }
+
+                        item(key = "live_mini_map") {
+                            WeatherLiveMiniMapCard(
+                                activeRoute = activeRoute,
+                                liveHighwayLocation = liveHighwayLocation,
+                                vehicleBearingDegrees = vehicleBearingDegrees,
+                                shouldAnimate = shouldAnimate
+                            )
+                        }
+
+                        item(key = "activity_work_cautions") {
+                            WeatherActivityCautionsSection(
+                                cautions = activityWorkCautions,
+                                siteMeasurements = siteMeasurements,
+                                onUpdateSiteMeasurements = onUpdateSiteMeasurements,
+                                revisionApplicability = revisionApplicability,
+                                onConfirmSixthRevision = onConfirmSixthRevision,
+                                shouldAnimate = shouldAnimate
                             )
                         }
 
@@ -559,18 +686,6 @@ fun WeatherDashboardScreen(
                             }
                         }
 
-                        if (activeObservation != null) {
-                            item(key = "essential_details") {
-                                EssentialWeatherDetailsGrid(
-                                    observation = activeObservation,
-                                    fallbackRainProbability = nextHours.firstOrNull()?.rainProbabilityPercent,
-                                    windSpeedUnit = activeSettings.windSpeedUnit,
-                                    timeFmt = timeFmt,
-                                    isDark = isDark
-                                )
-                            }
-                        }
-
                         if (activeSettings.showHourlyForecastSection && nextHours.isNotEmpty()) {
                             item(key = "hourly") {
                                 CompactHourlyForecastSection(
@@ -579,6 +694,18 @@ fun WeatherDashboardScreen(
                                     is24HourFormat = is24HourFormat,
                                     isDark = isDark,
                                     shouldAnimate = shouldAnimate
+                                )
+                            }
+                        }
+
+                        if (activeObservation != null) {
+                            item(key = "essential_details") {
+                                EssentialWeatherDetailsGrid(
+                                    observation = activeObservation,
+                                    fallbackRainProbability = nextHours.firstOrNull()?.rainProbabilityPercent,
+                                    windSpeedUnit = activeSettings.windSpeedUnit,
+                                    timeFmt = timeFmt,
+                                    isDark = isDark
                                 )
                             }
                         }
@@ -624,6 +751,9 @@ private fun CurrentWeatherMainSection(
     locationLabel: String,
     liveHighwayLocation: LiveHighwayLocationSnapshot,
     temperatureUnit: TemperatureUnit,
+    windSpeedUnit: com.example.model.WindSpeedUnit,
+    fallbackRainProbability: Int?,
+    updatedLabel: String,
     atmosphereColor: Color,
     isDark: Boolean,
     shouldAnimate: Boolean,
@@ -632,12 +762,16 @@ private fun CurrentWeatherMainSection(
     onToggleAlerts: () -> Unit
 ) {
     val c = CtecsTheme.colors
+    val cardBg = if (isDark) Color(0xFF000000) else c.surface
+    val subtleBorder = if (isDark) Color(0xFF1A2230) else c.subtleSeparator
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(c.surface)
+            .background(cardBg)
+            .border(0.75.dp, subtleBorder, RoundedCornerShape(16.dp))
+            .guideAnchor("weather_main_card")
             .testTag("weather_dashboard_hero_card")
     ) {
         // Dynamic fluid sky & weather animation layer (sunshine, clouds, rain, storm, snow, fog, night)
@@ -654,10 +788,10 @@ private fun CurrentWeatherMainSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Compact Location + optional Highway Chainage
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // Compact Project Location + Prominent Larger Project Chainage directly below
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -665,14 +799,14 @@ private fun CurrentWeatherMainSection(
                     Icon(
                         imageVector = Icons.Rounded.LocationOn,
                         contentDescription = null,
-                        tint = atmosphereColor,
+                        tint = c.accent,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = locationLabel,
-                        color = c.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = c.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("weather_dashboard_location")
@@ -682,27 +816,83 @@ private fun CurrentWeatherMainSection(
                 if (liveHighwayLocation.hasHighwayLine) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.testTag("weather_live_highway_location_banner")
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("weather_live_highway_location_banner")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Route,
-                            contentDescription = null,
-                            tint = if (liveHighwayLocation.isChainageStale) c.warning else c.textMuted,
-                            modifier = Modifier.size(11.dp)
-                        )
+                        val projectPart = liveHighwayLocation.roadOrProjectName.trim()
+                        val chainagePart = liveHighwayLocation.currentChainageText.trim()
+                        val sidePart = liveHighwayLocation.sideOfRoad.trim()
+                        val prominentChainageText = buildAnnotatedString {
+                            if (projectPart.isNotEmpty()) {
+                                withStyle(
+                                    SpanStyle(
+                                        color = c.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                ) {
+                                    append(projectPart)
+                                }
+                            }
+                            if (chainagePart.isNotEmpty()) {
+                                if (projectPart.isNotEmpty()) {
+                                    withStyle(
+                                        SpanStyle(
+                                            color = c.textMuted,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Normal
+                                        )
+                                    ) {
+                                        append(" | ")
+                                    }
+                                }
+                                withStyle(
+                                    SpanStyle(
+                                        color = c.accent,
+                                        fontSize = 21.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                ) {
+                                    append(chainagePart)
+                                }
+                            }
+                            if (sidePart.isNotEmpty()) {
+                                if (projectPart.isNotEmpty() || chainagePart.isNotEmpty()) {
+                                    withStyle(
+                                        SpanStyle(
+                                            color = c.textMuted,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Normal
+                                        )
+                                    ) {
+                                        append(" | ")
+                                    }
+                                }
+                                withStyle(
+                                    SpanStyle(
+                                        color = c.textPrimary,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append(sidePart)
+                                }
+                            }
+                        }
+
                         Text(
-                            text = liveHighwayLocation.formattedHighwayLine,
-                            color = c.textSecondary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = FontFamily.Monospace,
+                            text = if (prominentChainageText.text.isNotBlank()) prominentChainageText
+                            else buildAnnotatedString { append(liveHighwayLocation.formattedHighwayLine) },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f, fill = false)
                                 .testTag("weather_live_chainage_line")
                         )
+
                         if (liveHighwayLocation.isChainageStale) {
                             Text(
                                 text = "STALE",
@@ -734,10 +924,10 @@ private fun CurrentWeatherMainSection(
                         Text(
                             text = observation.formatTemperature(temperatureUnit),
                             color = c.textPrimary,
-                            fontSize = 40.sp,
+                            fontSize = 38.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-1.6).sp,
-                            lineHeight = 42.sp,
+                            letterSpacing = (-1.5).sp,
+                            lineHeight = 40.sp,
                             modifier = Modifier.testTag("weather_dashboard_temp")
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -765,8 +955,51 @@ private fun CurrentWeatherMainSection(
                         isDark = isDark,
                         isAnimating = shouldAnimate,
                         isHeavyRain = observation.isHeavyRain,
-                        size = 54.dp
+                        size = 50.dp
                     )
+                }
+
+                // Compact Inline Telemetry Strip inside Main Weather Card (Rain %, Wind & dir, Humidity, Updated)
+                val inlineRain = observation.rainProbabilityPercent ?: fallbackRainProbability
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (inlineRain != null) {
+                        Text(
+                            text = "Rain ${inlineRain.coerceIn(0, 100)}%",
+                            color = if (inlineRain >= 35) c.accent else c.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = "Wind ${windSpeedUnit.format(observation.windSpeedKmh)} ${observation.windDirectionCompass}",
+                        color = c.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Hum ${observation.formatHumidity()}",
+                        color = c.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    if (updatedLabel.isNotBlank()) {
+                        Text(
+                            text = updatedLabel,
+                            color = c.textMuted,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
+                    }
                 }
             } else {
                 Row(
@@ -1103,6 +1336,7 @@ private fun CompactHourlyForecastSection(
             .clip(RoundedCornerShape(14.dp))
             .background(c.surface)
             .padding(vertical = 8.dp)
+            .guideAnchor("weather_hourly_section")
             .testTag("weather_dashboard_24h_section"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

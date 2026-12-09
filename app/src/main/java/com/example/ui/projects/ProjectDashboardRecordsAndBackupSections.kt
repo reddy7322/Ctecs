@@ -205,6 +205,16 @@ fun ProjectSurveyDprSection(
         }
 
         item {
+            val dprBanner = remember(project.id, project.morthSpecProfile) {
+                com.example.morth.MorthComplianceEngine.buildModuleComplianceBanner(
+                    moduleKey = "DPR",
+                    project = project
+                )
+            }
+            com.example.ui.components.MorthComplianceHintStrip(banner = dprBanner)
+        }
+
+        item {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = c.surface),

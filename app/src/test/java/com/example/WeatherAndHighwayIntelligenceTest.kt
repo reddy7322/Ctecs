@@ -890,6 +890,8 @@ class WeatherAndHighwayIntelligenceTest {
         composeRule.onNodeWithTag("weather_detail_uv").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_detail_visibility").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_detail_sun").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_forecast_tab_list")
+            .performScrollToNode(hasTestTag("weather_dashboard_24h_section"))
         composeRule.onNodeWithTag("weather_dashboard_24h_section").assertIsDisplayed()
     }
 

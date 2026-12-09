@@ -16,6 +16,27 @@ android {
       ?: System.getenv("BUILD_CHANNEL")
       ?: "stable"
 
+  val localEnvValues: Map<String, String> = run {
+    val envFile = rootProject.file(".env")
+    if (!envFile.exists()) emptyMap()
+    else envFile.readLines()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
+      .associate { line ->
+        val idx = line.indexOf('=')
+        line.substring(0, idx).trim() to line.substring(idx + 1).trim().trim('"', '\'')
+      }
+  }
+
+  fun safeBuildConfigString(key: String): String {
+    val raw = (project.findProperty(key) as? String)
+      ?: System.getenv(key)
+      ?: localEnvValues[key]
+      ?: ""
+    val escaped = raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
+  }
+
   defaultConfig {
     applicationId = "com.aistudio.ctecshighwaycam.pqzrt"
     minSdk = 26
@@ -24,18 +45,9 @@ android {
     versionName = "1.0"
 
     buildConfigField("String", "BUILD_CHANNEL", "\"$buildChannel\"")
-    val googleDriveClientId = (project.findProperty("GOOGLE_DRIVE_OAUTH_CLIENT_ID") as? String)
-        ?: System.getenv("GOOGLE_DRIVE_OAUTH_CLIENT_ID")
-        ?: ""
-    val oneDriveClientId = (project.findProperty("ONEDRIVE_OAUTH_CLIENT_ID") as? String)
-        ?: System.getenv("ONEDRIVE_OAUTH_CLIENT_ID")
-        ?: ""
-    val dropboxClientId = (project.findProperty("DROPBOX_OAUTH_CLIENT_ID") as? String)
-        ?: System.getenv("DROPBOX_OAUTH_CLIENT_ID")
-        ?: ""
-    buildConfigField("String", "GOOGLE_DRIVE_OAUTH_CLIENT_ID", "\"$googleDriveClientId\"")
-    buildConfigField("String", "ONEDRIVE_OAUTH_CLIENT_ID", "\"$oneDriveClientId\"")
-    buildConfigField("String", "DROPBOX_OAUTH_CLIENT_ID", "\"$dropboxClientId\"")
+    // Client-safe public Supabase config only. Privileged secrets are NEVER included in APK/AAB.
+    buildConfigField("String", "SUPABASE_URL", safeBuildConfigString("SUPABASE_URL"))
+    buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", safeBuildConfigString("SUPABASE_PUBLISHABLE_KEY"))
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -94,9 +106,14 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-  ignoreList.add("GOOGLE_DRIVE_OAUTH_CLIENT_ID")
-  ignoreList.add("ONEDRIVE_OAUTH_CLIENT_ID")
-  ignoreList.add("DROPBOX_OAUTH_CLIENT_ID")
+  // Explicitly block privileged server-only secrets from ever entering Android BuildConfig.
+  ignoreList.add("CTECS_ADMIN_PASSCODE")
+  ignoreList.add("SUPABASE_SECRET_KEY")
+  ignoreList.add("SUPABASE_ACCESS_TOKEN")
+  ignoreList.add("SUPABASE_DB_PASSWORD")
+  // Managed explicitly above via safeBuildConfigString to avoid duplicate fields.
+  ignoreList.add("SUPABASE_URL")
+  ignoreList.add("SUPABASE_PUBLISHABLE_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

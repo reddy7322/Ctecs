@@ -279,6 +279,7 @@ data class ManagedProject(
     val gpsDirectionConfig: ProjectGpsDirectionConfig = ProjectGpsDirectionConfig(),
     val cameraConfig: ProjectCameraConfig = ProjectCameraConfig(),
     val surveyDprConfig: ProjectSurveyDprConfig = ProjectSurveyDprConfig(),
+    val morthSpecProfile: com.example.morth.ProjectMorthSpecProfile = com.example.morth.ProjectMorthSpecProfile(),
     val relatedLinks: List<ProjectRelatedLink> = emptyList(),
     val lastExportedAtMs: Long? = null,
     val lastImportedAtMs: Long? = null
@@ -349,6 +350,7 @@ data class ManagedProject(
         put("gpsDirectionConfig", gpsDirectionConfig.toJson())
         put("cameraConfig", cameraConfig.toJson())
         put("surveyDprConfig", surveyDprConfig.toJson())
+        put("morthSpecProfile", morthSpecProfile.toJson())
         val linksArr = JSONArray()
         relatedLinks.forEach { linksArr.put(it.toJson()) }
         put("relatedLinks", linksArr)
@@ -521,6 +523,7 @@ data class ManagedProject(
                 gpsDirectionConfig = ProjectGpsDirectionConfig.fromJson(obj.optJSONObject("gpsDirectionConfig")),
                 cameraConfig = cameraCfg,
                 surveyDprConfig = ProjectSurveyDprConfig.fromJson(obj.optJSONObject("surveyDprConfig")),
+                morthSpecProfile = com.example.morth.ProjectMorthSpecProfile.fromJson(obj.optJSONObject("morthSpecProfile")),
                 relatedLinks = links,
                 lastExportedAtMs = if (obj.has("lastExportedAtMs")) obj.optLong("lastExportedAtMs") else null,
                 lastImportedAtMs = if (obj.has("lastImportedAtMs")) obj.optLong("lastImportedAtMs") else null
@@ -546,6 +549,7 @@ enum class ProjectDashboardCategory(
         title = "Project Setup",
         sections = listOf(
             ProjectDashboardSection.PROJECT_INFO,
+            ProjectDashboardSection.MORTH_SPECIFICATIONS,
             ProjectDashboardSection.HIGHWAY_ALIGNMENT,
             ProjectDashboardSection.KMZ_KML_MANAGEMENT,
             ProjectDashboardSection.CAMERA_CONFIG
@@ -599,5 +603,6 @@ enum class ProjectDashboardSection(val id: String, val number: Int, val title: S
     QC_RECORDS("qc_records", 10, "QC Records", ""),
     DOCUMENTS_LINKS("links", 11, "Documents & Links", ""),
     EXPORT_PROJECT("export", 12, "Export Project", ""),
-    IMPORT_PROJECT("import", 13, "Import Project", "")
+    IMPORT_PROJECT("import", 13, "Import Project", ""),
+    MORTH_SPECIFICATIONS("morth_specs", 14, "MoRTH Specifications", "")
 }

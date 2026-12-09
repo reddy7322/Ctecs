@@ -69,7 +69,6 @@ class MainActivity : ComponentActivity() {
             } catch (_: Throwable) {}
         }
         handleWidgetLaunchIntent(intent)
-        handleCloudOAuthIntent(intent)
         setContent {
             val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
             val deviceOrientation by viewModel.deviceOrientation.collectAsStateWithLifecycle()
@@ -206,17 +205,6 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleWidgetLaunchIntent(intent)
-        handleCloudOAuthIntent(intent)
-    }
-
-    private fun handleCloudOAuthIntent(intent: Intent?) {
-        val dataUri = intent?.data ?: return
-        if (dataUri.scheme == com.example.backup.unified.CloudOAuthPkceManager.OAUTH_REDIRECT_SCHEME &&
-            dataUri.path == "/${com.example.backup.unified.CloudOAuthPkceManager.OAUTH_REDIRECT_HOST}"
-        ) {
-            viewModel.handleCloudOAuthRedirect(dataUri)
-            intent.data = null
-        }
     }
 
     fun handleWidgetLaunchIntent(intent: Intent?) {

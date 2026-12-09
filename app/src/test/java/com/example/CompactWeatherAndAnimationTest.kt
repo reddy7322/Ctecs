@@ -290,7 +290,9 @@ class CompactWeatherAndAnimationTest {
         composeRule.onNodeWithTag("weather_dashboard_temp").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_condition_label").assertIsDisplayed()
 
-        // 2. Highlighted BC / DBM / Tack Coat highway work prediction section
+        // 2. Highlighted BC / DBM / Tack Coat highway work prediction section (below Live Mini Map & Work Cautions)
+        composeRule.onNodeWithTag("weather_forecast_tab_list")
+            .performScrollToNode(hasTestTag("highway_work_suitability_section"))
         composeRule.onNodeWithTag("highway_work_suitability_section").assertIsDisplayed()
         composeRule.onNodeWithTag("activity_chip_bc_laying").assertIsDisplayed()
         composeRule.onNodeWithTag("activity_chip_dbm_laying").assertIsDisplayed()

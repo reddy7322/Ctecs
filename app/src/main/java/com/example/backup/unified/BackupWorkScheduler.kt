@@ -88,15 +88,11 @@ object BackupWorkScheduler {
 
     /**
      * Builds WorkManager [Constraints] from [BackupScheduleConfig].
+     * Local-only backups never require network connectivity.
      */
     fun buildWorkConstraints(config: BackupScheduleConfig): Constraints {
-        val networkType = when {
-            config.destination == BackupDestination.LOCAL -> NetworkType.NOT_REQUIRED
-            config.wifiOnly && !config.allowMobileData -> NetworkType.UNMETERED
-            else -> NetworkType.CONNECTED
-        }
         return Constraints.Builder()
-            .setRequiredNetworkType(networkType)
+            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
             .setRequiresCharging(config.requireCharging)
             .setRequiresDeviceIdle(config.requireDeviceIdle)
             .setRequiresStorageNotLow(true)

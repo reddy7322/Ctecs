@@ -235,6 +235,7 @@ import com.example.ui.map.MiniMapOfflineCoverageBadge
 import com.example.ui.map.MiniMapViewportMath
 import com.example.ui.map.drawCalibrationCoverageOverlays
 import com.example.ui.map.miniMapNavigationGestures
+import com.example.ui.guide.guideAnchor
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.ctecsBorderlessInputColors
@@ -738,28 +739,53 @@ fun HomeScreen(
             val currentWeatherLocalHour = remember(weatherForecastBundle) {
                 weatherForecastBundle?.currentLocalHour() ?: -1
             }
-            HomeLiveWeatherCard(
-                weatherUiState = weatherUiState,
-                resolvedLocationName = vmLocationName,
-                is24HourFormat = cameraSettings.is24HourFormat,
-                isDark = isDark,
-                mainTextColor = mainTextColor,
-                subTextColor = subTextColor,
-                isCompact = isCompactHeight || isUltraCompact,
-                isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
-                onRefresh = {
-                    viewModel.refreshWeather(force = true)
-                },
-                hourlyForecast = todayHourlyForecast,
-                currentLocalHour = currentWeatherLocalHour,
-                temperatureUnit = weatherIntelligenceSettings.temperatureUnit,
-                animationsEnabled = weatherIntelligenceSettings.animationsEnabled,
-                showHourlyStrip = weatherIntelligenceSettings.showHomeHourlyStrip,
-                showRainProbability = weatherIntelligenceSettings.showRainProbabilityOnHomeCard,
-                isHourlyExpanded = isWeatherHourlyExpanded,
-                onToggleHourlyExpanded = { isWeatherHourlyExpanded = !isWeatherHourlyExpanded },
-                onOpenWeatherDashboard = onNavigateToWeather
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .guideAnchor("home_weather_shortcut")
+            ) {
+                HomeLiveWeatherCard(
+                    weatherUiState = weatherUiState,
+                    resolvedLocationName = vmLocationName,
+                    is24HourFormat = cameraSettings.is24HourFormat,
+                    isDark = isDark,
+                    mainTextColor = mainTextColor,
+                    subTextColor = subTextColor,
+                    isCompact = isCompactHeight || isUltraCompact,
+                    isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
+                    onRefresh = {
+                        viewModel.refreshWeather(force = true)
+                    },
+                    hourlyForecast = todayHourlyForecast,
+                    currentLocalHour = currentWeatherLocalHour,
+                    temperatureUnit = weatherIntelligenceSettings.temperatureUnit,
+                    animationsEnabled = weatherIntelligenceSettings.animationsEnabled,
+                    showHourlyStrip = weatherIntelligenceSettings.showHomeHourlyStrip,
+                    showRainProbability = weatherIntelligenceSettings.showRainProbabilityOnHomeCard,
+                    isHourlyExpanded = isWeatherHourlyExpanded,
+                    onToggleHourlyExpanded = { isWeatherHourlyExpanded = !isWeatherHourlyExpanded },
+                    onOpenWeatherDashboard = onNavigateToWeather
+                )
+            }
+
+            // Compact alert-only MoRTH Compliance Hint (non-cluttering: shown only on revision/weather alert)
+            val activeProjectForMorth by viewModel.activeManagedProject.collectAsStateWithLifecycle()
+            val activeSiteMeasuresForMorth by viewModel.actualSiteMeasurements.collectAsStateWithLifecycle()
+            val homeMorthBanner = remember(activeProjectForMorth, weatherForecastBundle?.current, activeSiteMeasuresForMorth) {
+                com.example.morth.MorthComplianceEngine.buildModuleComplianceBanner(
+                    moduleKey = "HOME",
+                    project = activeProjectForMorth,
+                    observation = weatherForecastBundle?.current,
+                    siteMeasurements = activeSiteMeasuresForMorth
+                )
+            }
+            if (homeMorthBanner.isAlert) {
+                com.example.ui.components.MorthComplianceHintStrip(
+                    banner = homeMorthBanner,
+                    actionLabel = "Weather",
+                    onActionClick = onNavigateToWeather
+                )
+            }
 
             // 4. Interactive Smart KMZ Map with Smart Dynamic Sizing & Edge Fades (Borderless)
             if (screensaverSettings.miniMapVisible) {
@@ -779,6 +805,7 @@ fun HomeScreen(
                         .onGloballyPositioned { coords ->
                             miniMapBoundsInRoot = coords.boundsInRoot()
                         }
+                        .guideAnchor("home_mini_map")
                         .testTag("home_interactive_map_container")
                 ) {
                     InteractiveSmartMap(
@@ -985,19 +1012,25 @@ fun HomeScreen(
             }
 
             // 6. Survey, Tools & DPR Notes Quick Action Buttons (Flush above bottom bar with zero gap)
-            HomeQuickActionButtons(
-                onNavigateToTools = onNavigateToTools,
-                onNavigateToNotes = onNavigateToNotes,
-                onNavigateToSurvey = onNavigateToSurvey,
-                onNavigateToCamera = onNavigateToCamera,
-                onNavigateToPhotos = onNavigateToPhotos,
-                onNavigateToRoutes = onNavigateToRoutes,
-                onNavigateToSettings = onNavigateToSettings,
-                cardBgColor = cardBgColor,
-                cardBorderColor = cardBorderColor,
-                isDark = isDark,
-                isCompact = isCompactHeight
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .guideAnchor("home_quick_actions")
+            ) {
+                HomeQuickActionButtons(
+                    onNavigateToTools = onNavigateToTools,
+                    onNavigateToNotes = onNavigateToNotes,
+                    onNavigateToSurvey = onNavigateToSurvey,
+                    onNavigateToCamera = onNavigateToCamera,
+                    onNavigateToPhotos = onNavigateToPhotos,
+                    onNavigateToRoutes = onNavigateToRoutes,
+                    onNavigateToSettings = onNavigateToSettings,
+                    cardBgColor = cardBgColor,
+                    cardBorderColor = cardBorderColor,
+                    isDark = isDark,
+                    isCompact = isCompactHeight
+                )
+            }
             }
         }
     }
@@ -1074,7 +1107,8 @@ fun TopTelemetryHeaderRow(
                     edgeAlpha = 0.72f,
                     centerAlpha = 1f
                 )
-                .padding(horizontal = 9.dp),
+                .padding(horizontal = 9.dp)
+                .guideAnchor("home_gps_badge"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1174,6 +1208,7 @@ fun TopTelemetryHeaderRow(
                 )
                 .clickable(onClick = onEditProjectStretch)
                 .padding(horizontal = 10.dp)
+                .guideAnchor("home_project_selector")
                 .testTag("home_card_project"),
             contentAlignment = Alignment.Center
         ) {
@@ -1265,6 +1300,7 @@ fun CentralChainageDisplay(
                 centerAlpha = if (isDark) 0.72f else 0.85f
             )
             .clickable { onClick() }
+            .guideAnchor("home_chainage_card")
             .testTag("central_chainage_card")
     ) {
         BoxWithConstraints(
