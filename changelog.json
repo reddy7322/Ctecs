@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-09T21:36:18Z",
+  "last_updated": "2026-12-09T21:55:29Z",
   "stable": {
     "latest_version": "1.0.38",
     "latest_build": "100380",
@@ -80,9 +80,31 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.39-beta.1",
-    "latest_build": "100391",
+    "latest_version": "1.0.39-beta.2",
+    "latest_build": "100392",
     "releases": [
+      {
+        "version": "1.0.39-beta.2",
+        "build": "100392",
+        "previous_version": "1.0.39-beta.1",
+        "previous_build": "100391",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "New features and enhancement added."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Minor Bugs Fixed."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.39-beta.1",
         "build": "100391",
