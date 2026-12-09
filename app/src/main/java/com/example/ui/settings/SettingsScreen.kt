@@ -3372,6 +3372,20 @@ private fun SettingsCategoryIndex(
         }
     }
 
+    val settingsContext = LocalContext.current
+    val whatsAppInviteManager = remember(settingsContext) {
+        com.example.community.WhatsAppCommunityInvitationManager(settingsContext)
+    }
+    var dailyWhatsAppInviteEnabled by remember(whatsAppInviteManager) {
+        mutableStateOf(whatsAppInviteManager.isDailyInvitationEnabled())
+    }
+    val matchesWhatsAppSetting = remember(trimmedQuery) {
+        trimmedQuery.isNotEmpty() && matchesSearch(
+            "whatsapp community invitation show daily invitation group",
+            trimmedQuery
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .background(c.background)
@@ -3439,7 +3453,7 @@ private fun SettingsCategoryIndex(
         }
 
         if (trimmedQuery.isNotEmpty()) {
-            if (filteredDestinations.isEmpty()) {
+            if (filteredDestinations.isEmpty() && !matchesWhatsAppSetting) {
                 item(key = "search_empty") {
                     Text(
                         text = "No matching settings",
@@ -3456,6 +3470,18 @@ private fun SettingsCategoryIndex(
                         onClick = { onOpenDestination(destination) }
                     )
                     HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+                }
+                if (matchesWhatsAppSetting) {
+                    item(key = "settings_whatsapp_community_search") {
+                        com.example.ui.community.WhatsAppCommunitySettingsRow(
+                            enabled = dailyWhatsAppInviteEnabled,
+                            onToggle = { enabled ->
+                                dailyWhatsAppInviteEnabled = enabled
+                                whatsAppInviteManager.setDailyInvitationEnabled(enabled)
+                            }
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+                    }
                 }
             }
         } else {
@@ -3531,6 +3557,17 @@ private fun SettingsCategoryIndex(
 
                     HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
                 }
+            }
+
+            item(key = "settings_whatsapp_community_invitation") {
+                com.example.ui.community.WhatsAppCommunitySettingsRow(
+                    enabled = dailyWhatsAppInviteEnabled,
+                    onToggle = { enabled ->
+                        dailyWhatsAppInviteEnabled = enabled
+                        whatsAppInviteManager.setDailyInvitationEnabled(enabled)
+                    }
+                )
+                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
             }
         }
     }

@@ -536,6 +536,54 @@ fun MainScreen(
     // Minimalist Transparent CTECS Startup Loader (appears only once during app startup)
     val startupLoaderState by viewModel.startupLoaderState.collectAsStateWithLifecycle()
 
+    // Once-daily WhatsApp Community Startup Invitation (never during camera/video/critical operations)
+    val isRecordingVideo by viewModel.isRecording.collectAsStateWithLifecycle()
+    val isCapturingPhoto by viewModel.isCapturing.collectAsStateWithLifecycle()
+    val whatsAppInviteManager = remember(recoveryContext) {
+        com.example.community.WhatsAppCommunityInvitationManager(recoveryContext)
+    }
+    var whatsAppStartupEvaluated by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showWhatsAppInvitePopup by remember { mutableStateOf(false) }
+
+    val isCriticalOrCaptureActive = isRecordingVideo ||
+        isCapturingPhoto ||
+        currentTab == AppTab.CAMERA ||
+        currentTab == AppTab.SURVEY ||
+        showDocumentScanner ||
+        startupLoaderState.isVisible ||
+        availableUpdate != null ||
+        showWhatsNewDialog ||
+        interruptedSession != null ||
+        routeImportProgress != null ||
+        unsupportedImportPrompt != null ||
+        freshInstallOffer != null
+
+    LaunchedEffect(isCriticalOrCaptureActive, whatsAppStartupEvaluated) {
+        if (isCriticalOrCaptureActive) {
+            if (showWhatsAppInvitePopup) {
+                showWhatsAppInvitePopup = false
+            }
+            return@LaunchedEffect
+        }
+        if (!whatsAppStartupEvaluated) {
+            whatsAppStartupEvaluated = true
+            if (whatsAppInviteManager.shouldShowToday()) {
+                whatsAppInviteManager.markShownToday()
+                showWhatsAppInvitePopup = true
+            }
+        }
+    }
+
+    if (showWhatsAppInvitePopup) {
+        com.example.ui.community.WhatsAppCommunityPopup(
+            onJoinGroup = {
+                showWhatsAppInvitePopup = false
+                com.example.community.WhatsAppCommunityInvitationManager.openWhatsAppGroupInvite(recoveryContext)
+            },
+            onDismiss = { showWhatsAppInvitePopup = false }
+        )
+    }
+
     com.example.ui.loader.CtecsStartupLoader(
         state = startupLoaderState,
         onRetry = { viewModel.retryStartupInitialization() }
