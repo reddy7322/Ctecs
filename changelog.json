@@ -1,8 +1,21 @@
 {
   "app": "CTECS",
   "latest_version": "1.0.36",
-  "last_updated": "2026-12-08T16:55:46Z",
+  "last_updated": "2026-12-09T00:22:29Z",
   "releases": [
+    {
+      "version": "1.0.38-beta.5",
+      "release_date": "2026-12-09",
+      "release_type": "beta",
+      "changes": [
+        {
+          "category": "New Features",
+          "items": [
+            "Add once-daily WhatsApp community invitation popup."
+          ]
+        }
+      ]
+    },
     {
       "version": "1.0.38-beta.4",
       "release_date": "2026-12-08",
