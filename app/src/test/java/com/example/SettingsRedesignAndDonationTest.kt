@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -129,8 +130,10 @@ class SettingsRedesignAndDonationTest {
         composeRule.onNodeWithTag("settings_app_info_section").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("app_info_name").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_category_index")
+            .performScrollToKey("settings_developer_credit_footer")
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("app_info_developer_credit")
-            .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("Made with ❤️ madhureddyainala")
         composeRule.onAllNodesWithTag("buy_me_a_coffee_button").assertCountEquals(0)

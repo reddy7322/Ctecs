@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -123,7 +124,10 @@ class SettingsCleanupAndScreensaverOrientationTest {
         // Preserved App Info details: version, release channel, developer credit
         composeTestRule.onNodeWithTag("app_info_version").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Update Channel:", substring = true).performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Made with ❤️ madhureddyainala").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_category_index")
+            .performScrollToKey("settings_developer_credit_footer")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Made with ❤️ madhureddyainala").assertIsDisplayed()
         composeTestRule.onNodeWithTag("buy_me_a_coffee_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("settings_done_button").assertDoesNotExist()
         composeTestRule.onAllNodesWithText("Preferences saved automatically", substring = true, ignoreCase = true).assertCountEquals(0)

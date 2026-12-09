@@ -608,20 +608,6 @@ fun AlwaysVisibleAppInfoSection(
                 )
             }
         }
-
-        SmartFadeDivider(color = c.subtleSeparator)
-
-        // Preserved exact Developer Credit
-        Text(
-            text = "Made with ❤️ madhureddyainala",
-            color = c.textSecondary,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("app_info_developer_credit")
-        )
     }
 
     if (showSharePopup) {
