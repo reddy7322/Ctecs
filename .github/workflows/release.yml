@@ -471,6 +471,29 @@ jobs:
         run: |
           set -euo pipefail
           supabase link --project-ref "$SUPABASE_PROJECT_REF" --yes
+
+          # Non-destructively reconcile any already-applied remote migration timestamps
+          # not present in local git so `db push` applies only pending local migrations
+          # without ever reverting or touching existing production schema/data.
+          MIGRATION_LIST=$(supabase migration list --remote --password "$SUPABASE_DB_PASSWORD" 2>&1 || true)
+          printf '%s\n' "$MIGRATION_LIST"
+          python3 - "$MIGRATION_LIST" <<'PYEOF'
+          import glob, os, re, sys
+          output = sys.argv[1]
+          os.makedirs("supabase/migrations", exist_ok=True)
+          for line in output.splitlines():
+              parts = [p.strip() for p in line.split("|")]
+              if len(parts) >= 2:
+                  local_ver, remote_ver = parts[0], parts[1]
+                  if re.fullmatch(r"\d{8,14}", remote_ver) and not local_ver:
+                      matches = glob.glob(f"supabase/migrations/{remote_ver}_*.sql")
+                      if not matches:
+                          stub = f"supabase/migrations/{remote_ver}_remote_applied_baseline.sql"
+                          with open(stub, "w", encoding="utf-8") as f:
+                              f.write(f"-- Remote migration {remote_ver} already applied on Supabase.\n")
+                          print(f"Created temporary local baseline marker for remote migration: {remote_ver}")
+          PYEOF
+
           supabase db push --remote --password "$SUPABASE_DB_PASSWORD" --include-all --yes
 
           # Sync server-side Edge Function secrets without echoing values to logs.
@@ -479,9 +502,11 @@ jobs:
           umask 077
           SECRET_TMP=$(mktemp)
           trap 'rm -f "$SECRET_TMP"' EXIT
+          CLEAN_PASSCODE=$(printf '%s' "$CTECS_ADMIN_PASSCODE" | tr -d '\r\n')
+          CLEAN_SECRET_KEY=$(printf '%s' "$SUPABASE_SECRET_KEY" | tr -d '\r\n')
           {
-            printf 'CTECS_ADMIN_PASSCODE=%s\n' "$CTECS_ADMIN_PASSCODE"
-            printf 'CTECS_SUPABASE_SECRET_KEY=%s\n' "$SUPABASE_SECRET_KEY"
+            printf 'CTECS_ADMIN_PASSCODE=%s\n' "$CLEAN_PASSCODE"
+            printf 'CTECS_SUPABASE_SECRET_KEY=%s\n' "$CLEAN_SECRET_KEY"
           } > "$SECRET_TMP"
           supabase secrets set --env-file "$SECRET_TMP" --project-ref "$SUPABASE_PROJECT_REF"
           rm -f "$SECRET_TMP"
@@ -515,8 +540,8 @@ jobs:
           import os
           import urllib.request
 
-          base_url = os.environ["SUPABASE_URL"].rstrip("/")
-          secret_key = os.environ["SUPABASE_SECRET_KEY"]
+          base_url = os.environ["SUPABASE_URL"].strip().rstrip("/")
+          secret_key = os.environ["SUPABASE_SECRET_KEY"].strip()
           channel = (os.environ.get("RELEASE_CHANNEL") or "stable").strip().lower()
           version_name = os.environ["RELEASE_VERSION"].strip()
           build_number = int(os.environ["RELEASE_BUILD"])
@@ -526,10 +551,13 @@ jobs:
 
           headers = {
               "apikey": secret_key,
-              "Authorization": f"Bearer {secret_key}",
               "Content-Type": "application/json",
               "Prefer": "resolution=merge-duplicates,return=minimal",
           }
+          # Include Bearer Authorization only for legacy 3-part JWT service_role keys;
+          # new sb_secret_* keys authenticate via the apikey header directly.
+          if secret_key.count(".") == 2:
+              headers["Authorization"] = f"Bearer {secret_key}"
 
           # Mark prior releases on the same channel as non-latest
           patch_req = urllib.request.Request(

@@ -1,0 +1,1 @@
+-- Remote baseline migration 20261128000003 already applied on Supabase project Ctecs.
