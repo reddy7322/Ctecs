@@ -85,6 +85,16 @@ object MiniMapViewportMath {
     const val DEFAULT_GROUND_VIEW_RANGE_METRES = 250.0
 
     /**
+     * Default top-down smart navigation viewing range (~1 km surrounding road & route context)
+     * for the CTECS Home, Weather, and Live Preview Mini Maps.
+     */
+    const val DEFAULT_TOP_VIEW_GROUND_RANGE_METRES = 1_000.0
+
+    /** Smooth pinch-zoom bounds for display-only mini maps (~40 m close-up to ~25 km overview). */
+    const val MIN_MINI_MAP_PINCH_ZOOM = 10.5f
+    const val MAX_MINI_MAP_PINCH_ZOOM = 19.5f
+
+    /**
      * Vertical screen fraction where the live vehicle marker is framed during Follow + Direction-Up mode.
      * 0.62 places the vehicle slightly below vertical center so ~62% of the viewport looks ahead.
      */
@@ -334,6 +344,53 @@ object MiniMapViewportMath {
     }
 
     /**
+     * Pure two-finger pinch-zoom calculation without any single-finger panning.
+     * Zooms smoothly around the pinch midpoint ([focalX], [focalY]) while clamping zoom within
+     * [[minZoom], [maxZoom]] and returning `(updatedCenter, updatedZoom)`.
+     * Strictly visual — never mutates GPS, chainage, calibration, or route coordinates.
+     */
+    fun applyTwoFingerPinchZoom(
+        currentCenter: GeoPoint,
+        currentZoom: Float,
+        zoomFactor: Float,
+        focalX: Float,
+        focalY: Float,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        mapRotationDeg: Float = 0f,
+        minZoom: Float = MIN_MINI_MAP_PINCH_ZOOM,
+        maxZoom: Float = MAX_MINI_MAP_PINCH_ZOOM
+    ): Pair<GeoPoint, Float> {
+        val safeFactor = if (zoomFactor.isFinite() && zoomFactor > 0.01f) zoomFactor else 1f
+        val safeMin = minZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val safeMax = maxZoom.coerceIn(safeMin, MAX_ZOOM)
+        val zoomDelta = (ln(safeFactor.toDouble()) / ln(2.0)).toFloat()
+        val newZoom = (currentZoom + zoomDelta).coerceIn(safeMin, safeMax)
+        val actualScaleRatio = 2.0.pow((newZoom - currentZoom).toDouble()).toFloat()
+
+        var updatedCenter = currentCenter
+        if (abs(actualScaleRatio - 1f) > 0.0005f && viewportWidthPx > 1f && viewportHeightPx > 1f) {
+            val offsetFromCenterX = focalX - viewportWidthPx / 2f
+            val offsetFromCenterY = focalY - viewportHeightPx / 2f
+            val screenShiftX = offsetFromCenterX * (1f - actualScaleRatio)
+            val screenShiftY = offsetFromCenterY * (1f - actualScaleRatio)
+            val (worldShiftX, worldShiftY) = screenDeltaToWorldDelta(
+                screenDx = screenShiftX,
+                screenDy = screenShiftY,
+                mapRotationDeg = mapRotationDeg,
+                fractionalScale = 1f
+            )
+            updatedCenter = offsetGeoPointContinuous(
+                center = currentCenter,
+                worldDeltaPxX = worldShiftX,
+                worldDeltaPxY = worldShiftY,
+                continuousZoom = newZoom
+            )
+        }
+        return Pair(updatedCenter, newZoom)
+    }
+
+    /**
      * Computes camera center in Follow + Direction-Up mode so the live vehicle marker sits at
      * [followYFraction] down the viewport (default 0.62), leaving generous road-ahead viewing space.
      */
@@ -481,6 +538,59 @@ enum class MiniMapViewDistanceMode(
             return entries.firstOrNull { it.storageKey.equals(key.trim(), ignoreCase = true) }
                 ?: entries.firstOrNull { it.name.equals(key.trim(), ignoreCase = true) }
                 ?: DEFAULT
+        }
+    }
+}
+
+/**
+ * Strict two-finger-only pinch-zoom modifier for CTECS Mini Maps (Home, Weather, Camera/Preview).
+ *
+ * Guarantees:
+ * - Recognizes ONLY genuine two-finger pinch gestures (`pressedCount >= 2`).
+ * - Single-finger taps, drags, and swipes are completely ignored and NEVER consumed,
+ *   ensuring single-finger touches never pan, zoom, or trigger any map/app action.
+ * - Strictly visual — caller must apply zoom only to local viewport scale/framing and never
+ *   mutate GPS, chainage, calibration, KMZ/KML geometry, Survey, or project data.
+ */
+fun Modifier.miniMapTwoFingerPinchZoom(
+    enabled: Boolean = true,
+    onPinchZoom: (centroid: Offset, zoomFactor: Float) -> Unit
+): Modifier = composed {
+    if (!enabled) return@composed this
+    val latestOnPinchZoom by rememberUpdatedState(onPinchZoom)
+
+    pointerInput(enabled) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var pinchActive = false
+            do {
+                val event = awaitPointerEvent()
+                val pressedCount = event.changes.count { it.pressed }
+                if (pressedCount >= 2) {
+                    pinchActive = true
+                    val zoomChange = event.calculateZoom()
+                    val centroid = event.calculateCentroid(useCurrent = true)
+                    if (zoomChange.isFinite() && abs(zoomChange - 1f) > 0.0005f) {
+                        val safeCentroid = if (centroid != Offset.Unspecified) {
+                            centroid
+                        } else {
+                            Offset(size.width / 2f, size.height / 2f)
+                        }
+                        latestOnPinchZoom(safeCentroid, zoomChange)
+                    }
+                    event.changes.forEach { change ->
+                        if (change.positionChanged() || change.pressed) {
+                            change.consume()
+                        }
+                    }
+                } else if (pinchActive && pressedCount == 1) {
+                    // Consume trailing single-finger lift right after a pinch so it doesn't trigger
+                    // accidental parent scroll jumps, while NEVER panning or zooming on 1 finger.
+                    event.changes.forEach { change ->
+                        if (change.positionChanged()) change.consume()
+                    }
+                }
+            } while (event.changes.any { it.pressed })
         }
     }
 }

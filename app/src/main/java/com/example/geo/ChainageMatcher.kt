@@ -17,6 +17,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -360,11 +361,28 @@ object ChainageMatcher {
         previousResult: ChainageMatchResult? = null,
         maxMatchOffsetMetres: Double = DEFAULT_MAX_MATCH_OFFSET_METRES,
         highConfidenceOffsetMetres: Double = DEFAULT_HIGH_CONFIDENCE_OFFSET_METRES,
-        fixTimeMs: Long = System.currentTimeMillis()
+        fixTimeMs: Long = System.currentTimeMillis(),
+        preferredCarriagewaySide: String? = null,
+        configuredLhsOffsetMetres: Double = 0.0,
+        configuredRhsOffsetMetres: Double = 0.0
     ): ChainageMatchResult {
         val startNs = System.nanoTime()
         val effectiveFixTimeMs = if (fixTimeMs > 0L) fixTimeMs else System.currentTimeMillis()
         val effectiveGpsAccuracy = if (gpsAccuracy.isFinite() && gpsAccuracy >= 0f) gpsAccuracy else 999.0f
+        val normalizedPreferredSide = preferredCarriagewaySide
+            ?.trim()
+            ?.uppercase(Locale.ROOT)
+            ?.takeIf { it == "LHS" || it == "RHS" }
+        val safeLhsOffsetM = if (configuredLhsOffsetMetres.isFinite() && configuredLhsOffsetMetres > 0.0) {
+            configuredLhsOffsetMetres.coerceAtMost(60.0)
+        } else {
+            0.0
+        }
+        val safeRhsOffsetM = if (configuredRhsOffsetMetres.isFinite() && configuredRhsOffsetMetres > 0.0) {
+            configuredRhsOffsetMetres.coerceAtMost(60.0)
+        } else {
+            0.0
+        }
         try {
             if (gpsPoint.latitude.isNaN() || gpsPoint.longitude.isNaN() ||
                 gpsPoint.latitude.isInfinite() || gpsPoint.longitude.isInfinite() ||
@@ -383,12 +401,39 @@ object ChainageMatcher {
             val prevDistAlongM = previousResult?.distanceAlongAlignmentMetres
                 ?.takeIf { previousResult.matchedSegmentIndex >= 0 && it.isFinite() }
 
-            // 1. Determine candidate alignments to match against
-            val alignments = if (routeData.selectedAlignmentId != null) {
+            // 1. Determine candidate alignments to match against.
+            // Strict Priority:
+            //   1) Dedicated imported KMZ/KML LHS/RHS carriageway geometry when Direct LHS or Direct RHS is selected.
+            //   2) Explicitly selected alignment ID or common centreline with project-configured lateral offset.
+            //   3) Automatic multi-alignment geometric matching in AUTO mode.
+            val baseAlignments = if (routeData.selectedAlignmentId != null) {
                 val selected = routeData.alignments.filter { it.id == routeData.selectedAlignmentId }
                 if (selected.isNotEmpty()) selected else routeData.alignments
             } else {
                 routeData.alignments
+            }
+
+            val dedicatedSideAlignments = if (normalizedPreferredSide != null) {
+                routeData.alignments.filter { align ->
+                    align.points.size >= 2 &&
+                        align.carriagewayType.trim().equals(normalizedPreferredSide, ignoreCase = true)
+                }
+            } else {
+                emptyList()
+            }
+
+            val hasDedicatedSideGeometry = dedicatedSideAlignments.isNotEmpty()
+            val alignments = when {
+                hasDedicatedSideGeometry -> dedicatedSideAlignments
+                normalizedPreferredSide != null -> {
+                    // No dedicated LHS/RHS polyline exists -> prefer common MAIN/BHS centreline over opposite side
+                    val oppositeSide = if (normalizedPreferredSide == "LHS") "RHS" else "LHS"
+                    val nonOpposite = baseAlignments.filterNot {
+                        it.carriagewayType.trim().equals(oppositeSide, ignoreCase = true)
+                    }
+                    if (nonOpposite.isNotEmpty()) nonOpposite else baseAlignments
+                }
+                else -> baseAlignments
             }
 
             if (alignments.isEmpty()) {
@@ -396,11 +441,24 @@ object ChainageMatcher {
                     .copy(timestamp = effectiveFixTimeMs)
             }
 
+            // Target signed lateral offset from a common centreline when no dedicated LHS/RHS polyline exists:
+            // +offset = LEFT of local increasing direction (LHS), -offset = RIGHT of local increasing direction (RHS).
+            val configuredTargetSignedLateralM: Double? = if (!hasDedicatedSideGeometry && normalizedPreferredSide != null) {
+                when (normalizedPreferredSide) {
+                    "LHS" -> if (safeLhsOffsetM > 0.0) safeLhsOffsetM else null
+                    "RHS" -> if (safeRhsOffsetM > 0.0) -safeRhsOffsetM else null
+                    else -> null
+                }
+            } else {
+                null
+            }
+
             // 2. Perform O(1) spatial-grid nearest-segment projection across alignments
             var bestProj: SegmentProjection? = null
             var bestAlignment: CachedAlignmentGeometry? = null
             var bestSegIdx = -1
             var bestDistanceAlongM = 0.0
+            var bestEffectiveLateralErrorM = Double.MAX_VALUE
             var minScore = Double.MAX_VALUE
 
             val queryCellLat = latToCell(gpsPoint.latitude)
@@ -419,6 +477,21 @@ object ChainageMatcher {
                 val proj = GeoUtils.projectPointToSegment(gpsPoint, p1, p2)
                 val distAlong = cached.cumulativeDistances[segIdx] + proj.t * cached.segmentLengths[segIdx]
 
+                // When matching against a common centreline with an explicit configured LHS/RHS lateral offset,
+                // compute distance to the bounded virtual offset segment (clamped to [p1, p2] longitudinally
+                // and shifted laterally respecting alignment direction) without modifying KMZ/KML coordinates.
+                val effectivePerpDist = if (configuredTargetSignedLateralM != null) {
+                    calculateOffsetSegmentDistanceMetres(
+                        point = gpsPoint,
+                        p1 = p1,
+                        p2 = p2,
+                        targetSignedLateralMetres = configuredTargetSignedLateralM,
+                        isDecreasingAlignment = cached.direction.equals("DECREASING", ignoreCase = true)
+                    )
+                } else {
+                    proj.perpendicularDistance
+                }
+
                 // Parallel carriageway continuity hysteresis (balanced so GPS bearing switches LHS/RHS cleanly)
                 val isPrevAlignment = prevAlignmentName.isNotBlank() && alignName == prevAlignmentName
                 val alignmentContinuityBonus = if (isPrevAlignment) {
@@ -433,7 +506,7 @@ object ChainageMatcher {
                     val deltaAlong = abs(distAlong - prevDistAlongM)
                     longitudinalBonus = when {
                         deltaAlong <= 60.0 -> 2.5 * (1.0 - deltaAlong / 60.0)
-                        deltaAlong > 300.0 && proj.perpendicularDistance <= 35.0 -> -3.5
+                        deltaAlong > 300.0 && effectivePerpDist <= 35.0 -> -3.5
                         else -> 0.0
                     }
                 }
@@ -466,13 +539,14 @@ object ChainageMatcher {
                     }
                 }
 
-                val score = proj.perpendicularDistance - alignmentContinuityBonus - longitudinalBonus - bearingBonus
+                val score = effectivePerpDist - alignmentContinuityBonus - longitudinalBonus - bearingBonus
                 if (score < minScore) {
                     minScore = score
                     bestProj = proj
                     bestAlignment = cached
                     bestSegIdx = segIdx
                     bestDistanceAlongM = distAlong
+                    bestEffectiveLateralErrorM = effectivePerpDist
                 }
             }
 
@@ -502,7 +576,7 @@ object ChainageMatcher {
                 }
 
                 // Fallback bounded scan ONLY if vehicle is farther away (>~220m) and grid had no close hit
-                if (!checkedAnyGridSegment || (bestProj != null && bestProj!!.perpendicularDistance > MAXIMUM_OFF_ROUTE_DISTANCE_METRES)) {
+                if (!checkedAnyGridSegment || (bestProj != null && bestEffectiveLateralErrorM > MAXIMUM_OFF_ROUTE_DISTANCE_METRES)) {
                     val pts = cached.points
                     for (i in 0 until cached.segmentCount) {
                         if (seenSegments.contains(i)) continue
@@ -526,7 +600,11 @@ object ChainageMatcher {
                     .copy(timestamp = effectiveFixTimeMs)
             }
 
-            val effectiveOffset = bestProj.perpendicularDistance
+            val effectiveOffset = if (configuredTargetSignedLateralM != null && bestEffectiveLateralErrorM.isFinite()) {
+                bestEffectiveLateralErrorM
+            } else {
+                bestProj.perpendicularDistance
+            }
             val finalProjectionPoint = bestProj.projectedPoint
             val segLength = if (bestSegIdx in bestAlignment.segmentLengths.indices) bestAlignment.segmentLengths[bestSegIdx] else 0.0
 
@@ -1256,6 +1334,43 @@ object ChainageMatcher {
 
         val cross = segDx * ptDy - segDy * ptDx
         return cross / segLen
+    }
+
+    /**
+     * Computes Euclidean distance in the local tangent plane from [point] to the bounded virtual
+     * carriageway segment shifted laterally by [targetSignedLateralMetres] relative to [p1] -> [p2].
+     * Combines lateral error with longitudinal endpoint overflow so collinear segments do not tie.
+     */
+    fun calculateOffsetSegmentDistanceMetres(
+        point: GeoPoint,
+        p1: GeoPoint,
+        p2: GeoPoint,
+        targetSignedLateralMetres: Double,
+        isDecreasingAlignment: Boolean
+    ): Double {
+        val midLat = Math.toRadians((p1.latitude + p2.latitude + point.latitude) / 3.0)
+        val cosMidLat = cos(midLat)
+
+        val segDx = Math.toRadians(p2.longitude - p1.longitude) * GeoUtils.EARTH_RADIUS_METRES * cosMidLat
+        val segDy = Math.toRadians(p2.latitude - p1.latitude) * GeoUtils.EARTH_RADIUS_METRES
+        val segLen = sqrt(segDx * segDx + segDy * segDy)
+        if (segLen < 1e-4) return GeoUtils.distanceMetres(point, p1)
+
+        val ptDx = Math.toRadians(point.longitude - p1.longitude) * GeoUtils.EARTH_RADIUS_METRES * cosMidLat
+        val ptDy = Math.toRadians(point.latitude - p1.latitude) * GeoUtils.EARTH_RADIUS_METRES
+
+        val cross = segDx * ptDy - segDy * ptDx
+        val rawSignedLat = cross / segLen
+        val orientedSignedLat = if (isDecreasingAlignment) -rawSignedLat else rawSignedLat
+        val lateralError = abs(orientedSignedLat - targetSignedLateralMetres)
+
+        val u = (segDx * ptDx + segDy * ptDy) / segLen
+        val longitudinalOverflow = when {
+            u < 0.0 -> -u
+            u > segLen -> u - segLen
+            else -> 0.0
+        }
+        return hypot(longitudinalOverflow, lateralError)
     }
 
     /**

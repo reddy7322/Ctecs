@@ -758,19 +758,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = preferencesManager.getInitialMapType()
     )
 
+    /**
+     * Effective mini-map background layer ("standard" Normal OSM or "satellite" Satellite imagery),
+     * preserving the selected mode per active project while defaulting to the global mapTypePreference.
+     */
+    val effectiveMiniMapLayer: StateFlow<String> = combine(
+        mapTypePreference,
+        centralizedProjectRepository.activeProject
+    ) { globalType, activeProj ->
+        val projLayer = activeProj?.gpsDirectionConfig?.preferredMapLayer?.trim()?.lowercase().orEmpty()
+        when (projLayer) {
+            "satellite", "standard" -> projLayer
+            else -> if (globalType.equals("satellite", ignoreCase = true)) "satellite" else "standard"
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = if (preferencesManager.getInitialMapType().equals("satellite", ignoreCase = true)) "satellite" else "standard"
+    )
+
     fun setMapType(type: String) {
+        val normalized = if (type.equals("satellite", ignoreCase = true)) "satellite" else "standard"
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "map_type",
             sectionKey = "offline_maps",
-            valueSignature = type.lowercase().hashCode()
+            valueSignature = normalized.hashCode()
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateMapType(type)
+                preferencesManager.updateMapType(normalized)
             }
         }
         viewModelScope.launch {
-            val label = if (type.equals("satellite", ignoreCase = true)) "Satellite" else "Standard (Street)"
+            val label = if (normalized == "satellite") "Satellite" else "Standard (Street)"
             _uiMessages.emit(UiMessage.Info("Map Type: $label"))
+        }
+    }
+
+    /**
+     * Switches the mini map visual layer (Normal OSM <-> Satellite) and preserves the choice
+     * for the active project. Strictly visual — never modifies GPS, chainage, calibration, or route matching.
+     */
+    fun setMiniMapLayerForActiveProject(type: String) {
+        val normalized = if (type.equals("satellite", ignoreCase = true)) "satellite" else "standard"
+        settingsAutoSaveCoordinator.saveSetting(
+            settingKey = "map_type",
+            sectionKey = "offline_maps",
+            valueSignature = normalized.hashCode()
+        ) {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.updateMapType(normalized)
+            }
+        }
+        val activeProj = centralizedProjectRepository.activeProject.value
+        if (activeProj != null && activeProj.gpsDirectionConfig.preferredMapLayer != normalized) {
+            viewModelScope.launch {
+                val updated = activeProj.copy(
+                    gpsDirectionConfig = activeProj.gpsDirectionConfig.copy(
+                        preferredMapLayer = normalized
+                    )
+                )
+                centralizedProjectRepository.updateProject(updated)
+            }
+        }
+    }
+
+    /**
+     * Toggles visual mini-map orientation between Direction-Up and North-Up without
+     * affecting GPS tracking, chainage, calibration, or LHS/RHS route selection.
+     */
+    fun toggleMiniMapOrientationMode() {
+        updateHomeScreensaverState { current ->
+            val next = if (current.miniMapOrientation == com.example.model.MiniMapOrientationMode.NORTH_UP) {
+                com.example.model.MiniMapOrientationMode.DIRECTION_UP
+            } else {
+                com.example.model.MiniMapOrientationMode.NORTH_UP
+            }
+            current.withOrientation(next)
         }
     }
 
@@ -1932,14 +1995,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Calculate original KMZ alignment match with precision nearest-segment & continuity
+        // Resolve Direct LHS/RHS carriageway lock & project-configured lateral offsets
+        val dirPrefsSnapshot = _smartDirectionPreferences.value
+        val activePreferredSide = if (dirPrefsSnapshot.controlMode == com.example.model.DirectionControlMode.MANUAL_OVERRIDE) {
+            dirPrefsSnapshot.normalizedManualSide?.takeIf { it == "LHS" || it == "RHS" }
+        } else {
+            null
+        }
+        val projectGpsCfg = centralizedProjectRepository.activeProject.value?.gpsDirectionConfig
+        val configuredLhsOffsetM = projectGpsCfg?.lhsLateralOffsetMetres ?: 0.0
+        val configuredRhsOffsetM = projectGpsCfg?.rhsLateralOffsetMetres ?: 0.0
+
+        // Calculate original KMZ alignment match with precision nearest-segment, carriageway priority & continuity
         val kmzMatch = ChainageMatcher.match(
             gpsPoint = loc.point!!,
             gpsAccuracy = loc.accuracy,
             bearing = loc.bearing,
             routeData = route,
             previousResult = lastCalculatedMatchResult,
-            fixTimeMs = fixTimestamp
+            fixTimeMs = fixTimestamp,
+            preferredCarriagewaySide = activePreferredSide,
+            configuredLhsOffsetMetres = configuredLhsOffsetM,
+            configuredRhsOffsetMetres = configuredRhsOffsetM
         )
 
         val rawKmzChainage = kmzMatch.chainage
@@ -1990,7 +2067,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bearing = loc.bearing,
                 routeData = route,
                 previousResult = null,
-                fixTimeMs = loc.lastFixTime
+                fixTimeMs = loc.lastFixTime,
+                preferredCarriagewaySide = activePreferredSide,
+                configuredLhsOffsetMetres = configuredLhsOffsetM,
+                configuredRhsOffsetMetres = configuredRhsOffsetM
             )
             val recoveredRaw = recoveredKmz.chainage
             val preRecovered = if (recoveredKmz.confidence != com.example.model.MatchConfidence.NO_MATCH && recoveredRaw != null) {
@@ -4103,16 +4183,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
         _projectProfile.update { it.copy(roadSide = side) }
 
-        // Synchronously publish authoritative locked manual direction state so Camera preview,
-        // immediate photo/video captures, Home, Screensaver, Survey, and Notifications stay 100% consistent.
+        // Synchronously recompute carriageway-matched chainage & publish locked manual direction state
+        // so Home, Camera, Screensaver, Survey, and Notifications stay 100% consistent immediately.
         val loc = locationTracker.locationState.value
-        val currentMatch = _autoMatchStateFlow.value
         val route = activeRouteData.value
-        val dirState = evaluateAndPublishSmartDirection(loc, currentMatch, route)
-        _autoMatchStateFlow.value = currentMatch.copy(
-            detectedSide = dirState.confirmedSide ?: normalizedLabel,
-            smartDirectionState = dirState
-        )
+        if (route != null && loc.point != null && !isGpsLocationUnavailableOrInvalid(loc)) {
+            progressionTracker.resetAutoChainageFilterOnly()
+            val refreshed = computeAutoMatchForState(loc, route, _kmzCalibrationsMap.value)
+            _autoMatchStateFlow.value = refreshed
+        } else {
+            val currentMatch = _autoMatchStateFlow.value
+            val dirState = evaluateAndPublishSmartDirection(loc, currentMatch, route)
+            _autoMatchStateFlow.value = currentMatch.copy(
+                detectedSide = dirState.confirmedSide ?: normalizedLabel,
+                smartDirectionState = dirState
+            )
+        }
 
         // Sync active recording survey road side when a binary/BHS manual option is chosen
         val activeSurvey = surveyManager.activeSession.value
@@ -4161,15 +4247,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         progressionTracker.clearManualSide()
         CtecsNavigationTelemetryHub.updateTelemetry(directionPreferences = updatedPrefs)
 
-        // Synchronously hand control back to automatic GPS + KMZ/KML road-alignment detection
+        // Synchronously hand control back to automatic GPS + KMZ/KML road-alignment detection & recompute match
         val loc = locationTracker.locationState.value
-        val currentMatch = _autoMatchStateFlow.value
         val route = activeRouteData.value
-        val dirState = evaluateAndPublishSmartDirection(loc, currentMatch, route)
-        _autoMatchStateFlow.value = currentMatch.copy(
-            detectedSide = dirState.confirmedSide ?: "Unknown",
-            smartDirectionState = dirState
-        )
+        if (route != null && loc.point != null && !isGpsLocationUnavailableOrInvalid(loc)) {
+            progressionTracker.resetAutoChainageFilterOnly()
+            val refreshed = computeAutoMatchForState(loc, route, _kmzCalibrationsMap.value)
+            _autoMatchStateFlow.value = refreshed
+        } else {
+            val currentMatch = _autoMatchStateFlow.value
+            val dirState = evaluateAndPublishSmartDirection(loc, currentMatch, route)
+            _autoMatchStateFlow.value = currentMatch.copy(
+                detectedSide = dirState.confirmedSide ?: "Unknown",
+                smartDirectionState = dirState
+            )
+        }
 
         preferencesManager.launchSafeEdit {
             try {

@@ -65,6 +65,7 @@ import com.example.overlay.MiniMapRenderer
 import com.example.ui.map.MiniMapHeadingUnavailableBadge
 import com.example.ui.map.MiniMapOfflineCoverageBadge
 import com.example.ui.map.MiniMapViewportMath
+import com.example.ui.map.miniMapTwoFingerPinchZoom
 import com.example.ui.map.rememberResolvedMapColors
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.CtecsTheme
@@ -164,10 +165,21 @@ fun MiniMapPreview(
             0f
         }
 
+        // Local visual-only pinch-zoom scale multiplier for live Camera / Settings mini map preview
+        var pinchRangeScale by remember(routeData?.id, miniMapConfig.zoomLevel) { mutableFloatStateOf(1f) }
+        val effectiveConfigRangeMetres = (resolvedGroundRangeMetres / pinchRangeScale.toDouble())
+            .coerceIn(60.0, 25_000.0)
+
         BoxWithConstraints(
             modifier = modifier
                 .clip(RoundedCornerShape(cornerRadiusDp))
                 .clipToBounds()
+                .miniMapTwoFingerPinchZoom(
+                    enabled = true,
+                    onPinchZoom = { _, zoomFactor ->
+                        pinchRangeScale = (pinchRangeScale * zoomFactor).coerceIn(0.08f, 12.0f)
+                    }
+                )
         ) {
             val showCompactUnavailable = showHeadingUnavailable && maxHeight >= 96.dp && maxWidth >= 110.dp
 
@@ -187,7 +199,7 @@ fun MiniMapPreview(
                         sideLabel = sideLabel,
                         isGpsRetained = isGpsRetained,
                         dpScale = density.density,
-                        groundRangeMetres = resolvedGroundRangeMetres,
+                        groundRangeMetres = effectiveConfigRangeMetres,
                         calibrations = calibrations,
                         activeCalibrationId = smartCalibrationSummary?.activeCalibration?.id,
                         upcomingCalibrationId = smartCalibrationSummary?.upcomingCalibration?.id,
@@ -373,9 +385,31 @@ fun MiniMapPreview(
             )
         }
 
-        // Strictly display-only mini map canvas: zero gestures, clicks, or interactive controls
+        // Strict two-finger-only pinch zoom (single-finger touches never pan, zoom, or trigger actions)
         Box(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .miniMapTwoFingerPinchZoom(
+                    enabled = true,
+                    onPinchZoom = { centroid, zoomFactor ->
+                        val (newCenter, newZoom) = MiniMapViewportMath.applyTwoFingerPinchZoom(
+                            currentCenter = cameraCenter,
+                            currentZoom = continuousZoom,
+                            zoomFactor = zoomFactor,
+                            focalX = centroid.x,
+                            focalY = centroid.y,
+                            viewportWidthPx = viewportWidthPx,
+                            viewportHeightPx = viewportHeightPx,
+                            mapRotationDeg = animatedRotation,
+                            minZoom = MiniMapViewportMath.MIN_MINI_MAP_PINCH_ZOOM,
+                            maxZoom = MiniMapViewportMath.MAX_MINI_MAP_PINCH_ZOOM
+                        )
+                        continuousZoom = newZoom
+                        hasUserAdjustedZoom = true
+                        exploredCenter = newCenter
+                        isFollowingDefault = false
+                    }
+                )
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val _t = tileUpdate
@@ -567,7 +601,17 @@ fun MiniMapPreview(
                 }
             }
 
-            // Mini maps are strictly display-only across CTECS — zero interactive controls rendered.
+            // Compliant provider attribution (OpenStreetMap / Esri World Imagery)
+            val isSatLayer = mapTypePreference.equals("satellite", ignoreCase = true)
+            Text(
+                text = if (isSatLayer) OsmTileManager.ATTRIBUTION_SATELLITE else OsmTileManager.ATTRIBUTION_STANDARD,
+                color = mapTheme.badgeTextColor.copy(alpha = 0.8f),
+                fontSize = 7.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 5.dp, vertical = 3.dp)
+            )
         }
     }
 }

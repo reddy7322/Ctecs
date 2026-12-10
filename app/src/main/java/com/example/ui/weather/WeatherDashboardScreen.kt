@@ -156,7 +156,11 @@ fun WeatherDashboardScreen(
     projectMorthProfile: ProjectMorthSpecProfile = ProjectMorthSpecProfile(),
     activeProjectName: String = "",
     onConfirmSixthRevision: (() -> Unit)? = null,
-    onOpenHelp: (() -> Unit)? = null
+    onOpenHelp: (() -> Unit)? = null,
+    miniMapLayer: String = "standard",
+    onToggleMiniMapLayer: ((String) -> Unit)? = null,
+    miniMapOrientationMode: com.example.model.MiniMapOrientationMode = com.example.model.MiniMapOrientationMode.DIRECTION_UP,
+    onToggleMiniMapOrientation: (() -> Unit)? = null
 ) {
     val c = CtecsTheme.colors
     val isDark = c.isDark
@@ -519,7 +523,11 @@ fun WeatherDashboardScreen(
                                     activeRoute = activeRoute,
                                     liveHighwayLocation = liveHighwayLocation,
                                     vehicleBearingDegrees = vehicleBearingDegrees,
-                                    shouldAnimate = shouldAnimate
+                                    shouldAnimate = shouldAnimate,
+                                    mapType = miniMapLayer,
+                                    onToggleMapLayer = onToggleMiniMapLayer,
+                                    orientationMode = miniMapOrientationMode,
+                                    onToggleOrientation = onToggleMiniMapOrientation
                                 )
                             }
                             if (activeObservation != null) {
@@ -647,7 +655,11 @@ fun WeatherDashboardScreen(
                                 activeRoute = activeRoute,
                                 liveHighwayLocation = liveHighwayLocation,
                                 vehicleBearingDegrees = vehicleBearingDegrees,
-                                shouldAnimate = shouldAnimate
+                                shouldAnimate = shouldAnimate,
+                                mapType = miniMapLayer,
+                                onToggleMapLayer = onToggleMiniMapLayer,
+                                orientationMode = miniMapOrientationMode,
+                                onToggleOrientation = onToggleMiniMapOrientation
                             )
                         }
 

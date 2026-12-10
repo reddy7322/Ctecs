@@ -421,6 +421,8 @@ fun MainScreen(
                     val activeRoute by viewModel.activeRouteData.collectAsStateWithLifecycle()
                     val activeManagedProj by viewModel.activeManagedProject.collectAsStateWithLifecycle()
                     val weatherExpandedSections by viewModel.weatherExpandedSections.collectAsStateWithLifecycle()
+                    val effectiveMiniMapLayer by viewModel.effectiveMiniMapLayer.collectAsStateWithLifecycle()
+                    val weatherHomeMiniMapState by viewModel.homeScreensaverSettings.collectAsStateWithLifecycle()
 
                     var lastValidHighwaySnapshot by remember {
                         mutableStateOf<com.example.ui.weather.LiveHighwayLocationSnapshot?>(null)
@@ -482,7 +484,11 @@ fun MainScreen(
                         onConfirmSixthRevision = activeManagedProj?.let { proj ->
                             { viewModel.confirmProjectSixthRevisionAdoption(proj.id) }
                         },
-                        onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.WEATHER) }
+                        onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.WEATHER) },
+                        miniMapLayer = effectiveMiniMapLayer,
+                        onToggleMiniMapLayer = { viewModel.setMiniMapLayerForActiveProject(it) },
+                        miniMapOrientationMode = weatherHomeMiniMapState.miniMapOrientation,
+                        onToggleMiniMapOrientation = { viewModel.toggleMiniMapOrientationMode() }
                     )
                 }
                 AppTab.SETTINGS -> SettingsScreen(

@@ -653,7 +653,9 @@ class CompleteGpsChainageAndSmartMiniMapTest {
         composeRule.onNodeWithTag("home_kmz_centreline_canvas").assertIsDisplayed()
         composeRule.onNodeWithTag("home_minimap_gps_status_badge").assertIsDisplayed()
         composeRule.onNodeWithText("Weak GPS", substring = true).assertIsDisplayed()
-        // STRICT RULE: ZERO clickable or interactive nodes anywhere in the mini map!
-        composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).assertCountEquals(0)
+        // Only the two visual-only controls (layer switch + compass toggle) exist; zero app-mutating controls
+        composeRule.onNodeWithTag("home_minimap_layer_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_minimap_compass_toggle").assertIsDisplayed()
+        composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).assertCountEquals(2)
     }
 }

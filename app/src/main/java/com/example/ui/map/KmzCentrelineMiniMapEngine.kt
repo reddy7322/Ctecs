@@ -131,6 +131,18 @@ data class SmartMiniMapViewport(
 )
 
 /**
+ * Pure read-only split of an alignment polyline into route already traversed (behind) and
+ * route remaining ahead relative to the live GPS position and travel direction.
+ * Never mutates the source KMZ/KML coordinate list.
+ */
+data class SplitRouteGeometry(
+    val behindPoints: List<GeoPoint>,
+    val aheadPoints: List<GeoPoint>,
+    val projectedPoint: GeoPoint?,
+    val splitSegmentIndex: Int
+)
+
+/**
  * Pure, read-only, side-effect-free geometry, adaptive framing & distance-marker engine
  * for the CTECS Smart Display-Only KMZ/KML Centreline Mini Map.
  *
@@ -626,5 +638,87 @@ object KmzCentrelineMiniMapEngine {
         val cy = (minY + maxY) / 2.0
         val span = max(maxX - minX, maxY - minY).coerceIn(350.0, 60_000.0) * 1.18
         return Triple(cx, cy, span)
+    }
+
+    /**
+     * Splits a KMZ/KML centreline polyline at the orthogonal projection of [currentLocation]
+     * into visual `behindPoints` (already traversed) and `aheadPoints` (upcoming road ahead)
+     * according to [isIncreasingTravel].
+     *
+     * - Preserves every vertex and curve of the original geometry without modifying the source list.
+     * - When GPS is unavailable or more than 2.5 km away from the route, keeps the entire route
+     *   in `aheadPoints` so the full alignment stays clearly visible.
+     */
+    fun splitCentrelineAheadBehind(
+        points: List<GeoPoint>,
+        currentLocation: GeoPoint?,
+        isIncreasingTravel: Boolean = true
+    ): SplitRouteGeometry {
+        if (points.size < 2 || currentLocation == null) {
+            return SplitRouteGeometry(
+                behindPoints = emptyList(),
+                aheadPoints = points,
+                projectedPoint = null,
+                splitSegmentIndex = -1
+            )
+        }
+
+        var bestIdx = 0
+        var bestT = 0.0
+        var bestPerp = Double.MAX_VALUE
+        var bestProjected = points.first()
+
+        for (i in 0 until points.lastIndex) {
+            val p1 = points[i]
+            val p2 = points[i + 1]
+            val proj = GeoUtils.projectPointToSegment(currentLocation, p1, p2)
+            if (proj.perpendicularDistance < bestPerp) {
+                bestPerp = proj.perpendicularDistance
+                bestIdx = i
+                bestT = proj.t
+                bestProjected = proj.projectedPoint
+            }
+        }
+
+        if (bestPerp > 2_500.0) {
+            return SplitRouteGeometry(
+                behindPoints = emptyList(),
+                aheadPoints = points,
+                projectedPoint = null,
+                splitSegmentIndex = -1
+            )
+        }
+
+        val firstHalf = ArrayList<GeoPoint>(bestIdx + 2)
+        for (i in 0..bestIdx) {
+            firstHalf.add(points[i])
+        }
+        if (bestT > 1e-6) {
+            firstHalf.add(bestProjected)
+        }
+
+        val secondHalf = ArrayList<GeoPoint>(points.size - bestIdx + 1)
+        if (bestT < 1.0 - 1e-6) {
+            secondHalf.add(bestProjected)
+        }
+        for (i in (bestIdx + 1) until points.size) {
+            secondHalf.add(points[i])
+        }
+
+        return if (isIncreasingTravel) {
+            SplitRouteGeometry(
+                behindPoints = firstHalf,
+                aheadPoints = secondHalf,
+                projectedPoint = bestProjected,
+                splitSegmentIndex = bestIdx
+            )
+        } else {
+            SplitRouteGeometry(
+                behindPoints = secondHalf,
+                aheadPoints = firstHalf,
+                projectedPoint = bestProjected,
+                splitSegmentIndex = bestIdx
+            )
+        }
     }
 }

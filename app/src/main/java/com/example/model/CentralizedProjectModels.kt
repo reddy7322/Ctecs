@@ -121,7 +121,10 @@ data class ProjectGpsDirectionConfig(
     val routeMatchingRadiusMeters: Double = 100.0,
     val directionControlMode: DirectionControlMode = DirectionControlMode.AUTO,
     val manualSide: String = "RHS",
-    val alignmentDirectionConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT
+    val alignmentDirectionConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT,
+    val lhsLateralOffsetMetres: Double = 0.0,
+    val rhsLateralOffsetMetres: Double = 0.0,
+    val preferredMapLayer: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("gpsAccuracyThresholdMeters", gpsAccuracyThresholdMeters.toDouble())
@@ -129,6 +132,9 @@ data class ProjectGpsDirectionConfig(
         put("directionControlMode", directionControlMode.name)
         put("manualSide", manualSide)
         put("alignmentDirectionConvention", alignmentDirectionConvention.name)
+        put("lhsLateralOffsetMetres", lhsLateralOffsetMetres)
+        put("rhsLateralOffsetMetres", rhsLateralOffsetMetres)
+        put("preferredMapLayer", preferredMapLayer)
     }
 
     companion object {
@@ -142,12 +148,20 @@ data class ProjectGpsDirectionConfig(
                     obj.optString("alignmentDirectionConvention", AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT.name)
                 )
             }.getOrDefault(AlignmentDirectionConvention.AUTO_FROM_ALIGNMENT)
+            val rawLayer = obj.optString("preferredMapLayer", "").trim().lowercase()
+            val cleanLayer = when (rawLayer) {
+                "satellite", "standard" -> rawLayer
+                else -> ""
+            }
             return ProjectGpsDirectionConfig(
                 gpsAccuracyThresholdMeters = obj.optDouble("gpsAccuracyThresholdMeters", 15.0).toFloat().coerceIn(5f, 50f),
                 routeMatchingRadiusMeters = obj.optDouble("routeMatchingRadiusMeters", 100.0).coerceIn(20.0, 300.0),
                 directionControlMode = mode,
                 manualSide = obj.optString("manualSide", "RHS").ifBlank { "RHS" },
-                alignmentDirectionConvention = conv
+                alignmentDirectionConvention = conv,
+                lhsLateralOffsetMetres = obj.optDouble("lhsLateralOffsetMetres", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 60.0) ?: 0.0,
+                rhsLateralOffsetMetres = obj.optDouble("rhsLateralOffsetMetres", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 60.0) ?: 0.0,
+                preferredMapLayer = cleanLayer
             )
         }
     }

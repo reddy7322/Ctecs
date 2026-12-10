@@ -275,6 +275,7 @@ fun HomeScreen(
     val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val mapThemePreference by viewModel.mapThemePreference.collectAsStateWithLifecycle()
     val mapTypePreference by viewModel.mapTypePreference.collectAsStateWithLifecycle()
+    val effectiveMiniMapLayer by viewModel.effectiveMiniMapLayer.collectAsStateWithLifecycle()
     val screensaverSettings by viewModel.homeScreensaverSettings.collectAsStateWithLifecycle()
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
     var isWeatherHourlyExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -770,13 +771,18 @@ fun HomeScreen(
                 )
             }
 
-            // 4. Display-Only Offline KMZ/KML Centreline Mini Map (AMOLED Black + CTECS Blue)
+            // 4. Smart Navigation Mini Map (OpenStreetMap / Satellite + 1 km Top-View + Two-Finger Pinch Zoom)
             if (screensaverSettings.miniMapVisible) {
+                val isTravelIncreasingForMap = smartDirectionState.isIncreasingChainage
+                    ?: (matchResult.travelDirection != com.example.model.TravelChainageDirection.REVERSE)
+                val isStationaryForMap = (locationState.speed ?: 0f) < 0.25f &&
+                    matchResult.travelDirection == com.example.model.TravelChainageDirection.STATIONARY
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .heightIn(min = if (isUltraCompact) 104.dp else 124.dp)
+                        .heightIn(min = if (isUltraCompact) 100.dp else 118.dp)
                         .alpha(
                             screensaverSettings.miniMapOpacity.coerceIn(
                                 HomeScreensaverSettings.MIN_MINI_MAP_OPACITY,
@@ -804,6 +810,19 @@ fun HomeScreen(
                         gpsStatusLabel = matchResult.gpsAvailabilityStatus,
                         orientationMode = screensaverSettings.miniMapOrientation,
                         sideLabel = smartDirectionState.confirmedSide,
+                        mapType = effectiveMiniMapLayer,
+                        onToggleMapLayer = { nextLayer ->
+                            viewModel.setMiniMapLayerForActiveProject(nextLayer)
+                        },
+                        onToggleOrientation = {
+                            viewModel.toggleMiniMapOrientationMode()
+                        },
+                        isTravelIncreasing = isTravelIncreasingForMap,
+                        defaultGroundRangeMetres = MiniMapViewportMath.DEFAULT_TOP_VIEW_GROUND_RANGE_METRES,
+                        enablePinchZoom = true,
+                        showLayerSwitch = true,
+                        showCompassSwitch = true,
+                        isStationary = isStationaryForMap,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -811,7 +830,28 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.weight(1f))
             }
 
-            // 5. Prominent Next KM Stone Card
+            // 4b. Direct Route-Side Application Selector (AUTO | LHS | RHS)
+            val activeSideSelectorMode = if (smartDirectionState.isManualOverride) {
+                smartDirectionState.confirmedBinarySide
+                    ?: projectProfile.roadSide.name
+            } else {
+                "AUTO"
+            }
+            HomeRouteSideSelectorBar(
+                selectedMode = activeSideSelectorMode,
+                resolvedAutoSide = smartDirectionState.confirmedBinarySide,
+                isManualLocked = smartDirectionState.isManualOverride,
+                isDirectionUncertain = !smartDirectionState.isManualOverride && !smartDirectionState.hasConfirmedDirection,
+                onSelectAuto = { viewModel.resetSideToAuto() },
+                onSelectLhs = { viewModel.updateSide(com.example.model.RoadSide.LHS) },
+                onSelectRhs = { viewModel.updateSide(com.example.model.RoadSide.RHS) },
+                cardBgColor = cardBgColor,
+                cardBorderColor = cardBorderColor,
+                isDark = isDark,
+                isCompact = isCompactHeight || isUltraCompact
+            )
+
+            // 5. Prominent Next KM Stone & 500 m Marker Panel
             val nextKmTracker = remember { NextKmStoneTracker() }
             val nextKmState = remember(
                 matchResult,
@@ -842,6 +882,10 @@ fun HomeScreen(
                     distanceMetres = nextKmState.distanceMetres,
                     intervalMetres = nextKmState.intervalMetres,
                     isReliable = nextKmState.isReliable,
+                    next500mChainage = nextKmState.next500mChainage,
+                    next500mDistanceMetres = nextKmState.next500mDistanceMetres,
+                    selectedModeLabel = nextKmState.selectedModeLabel,
+                    travelDirectionLabel = nextKmState.travelDirectionLabel,
                     cardBgColor = cardBgColor,
                     cardBorderColor = cardBorderColor,
                     mainTextColor = mainTextColor,
@@ -2021,7 +2065,11 @@ data class NextKmStoneState(
     val directionSide: String,
     val directionArrow: String,
     val intervalMetres: Long = 1000L,
-    val isReliable: Boolean = true
+    val isReliable: Boolean = true,
+    val next500mChainage: String? = null,
+    val next500mDistanceMetres: Long? = null,
+    val selectedModeLabel: String = "AUTO",
+    val travelDirectionLabel: String = ""
 )
 
 /**
@@ -2262,6 +2310,29 @@ class NextKmStoneTracker(
         val distanceText = formatDistanceAway(effectiveDistanceMetres)
         val directionArrow = if (isIncreasing) "↑" else "↓"
 
+        // Derive the next upcoming 500 m marker strictly along the matched travel direction (never invented)
+        val next500mMetres = if (isIncreasing) {
+            ((curM / 500L) + 1L) * 500L
+        } else {
+            when {
+                curM == 0L -> 0L
+                curM % 500L == 0L -> (curM - 500L).coerceAtLeast(0L)
+                else -> (curM / 500L) * 500L
+            }
+        }
+        val next500mDist = if (isIncreasing) {
+            (next500mMetres - curM).coerceAtLeast(0L)
+        } else {
+            (curM - next500mMetres).coerceAtLeast(0L)
+        }
+        val next500mFormatted = com.example.model.Chainage.fromMetres(next500mMetres).format()
+        val modeLabel = if (smartDirectionState?.isManualOverride == true || !isAutoDetectedSide) {
+            effectiveSide
+        } else {
+            "AUTO"
+        }
+        val travelDirLabel = if (isIncreasing) "Increasing" else "Decreasing"
+
         return NextKmStoneState(
             nextChainage = nextChainageFormatted,
             nextChainageMetres = targetStoneM,
@@ -2270,7 +2341,11 @@ class NextKmStoneTracker(
             directionSide = effectiveSide,
             directionArrow = directionArrow,
             intervalMetres = intervalM.coerceAtLeast(100L),
-            isReliable = true
+            isReliable = true,
+            next500mChainage = next500mFormatted,
+            next500mDistanceMetres = next500mDist,
+            selectedModeLabel = modeLabel,
+            travelDirectionLabel = travelDirLabel
         )
     }
 
@@ -2401,6 +2476,125 @@ class NextKmStoneTracker(
     }
 }
 
+/**
+ * Compact direct application-level route-side selector (`AUTO | LHS | RHS`) placed adjacent to
+ * the Home Page mini map. Explicitly controls carriageway side matching and feeds all subsequent
+ * chainage calculations without modifying original KMZ/KML files.
+ */
+@Composable
+fun HomeRouteSideSelectorBar(
+    selectedMode: String,
+    resolvedAutoSide: String?,
+    isManualLocked: Boolean,
+    isDirectionUncertain: Boolean,
+    onSelectAuto: () -> Unit,
+    onSelectLhs: () -> Unit,
+    onSelectRhs: () -> Unit,
+    cardBgColor: Color,
+    cardBorderColor: Color,
+    isDark: Boolean,
+    isCompact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    val normalizedSelected = selectedMode.trim().uppercase(Locale.ROOT)
+    val statusText = when {
+        normalizedSelected == "LHS" -> "LOCKED · LHS"
+        normalizedSelected == "RHS" -> "LOCKED · RHS"
+        isDirectionUncertain -> "Direction Uncertain"
+        !resolvedAutoSide.isNullOrBlank() -> "AUTO · ${resolvedAutoSide.uppercase(Locale.ROOT)}"
+        else -> "AUTO"
+    }
+    val statusColor = when {
+        normalizedSelected == "LHS" -> c.success
+        normalizedSelected == "RHS" -> c.accent
+        isDirectionUncertain -> Color(0xFFF59E0B)
+        else -> c.accent
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(if (isCompact) 30.dp else 33.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(cardBgColor)
+            .border(0.75.dp, cardBorderColor, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .testTag("home_side_selector_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Text(
+                text = statusText,
+                color = statusColor,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.3.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("home_side_selector_status")
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val options = listOf(
+                Triple("AUTO", "home_side_selector_auto", onSelectAuto),
+                Triple("LHS", "home_side_selector_lhs", onSelectLhs),
+                Triple("RHS", "home_side_selector_rhs", onSelectRhs)
+            )
+            for ((label, tag, action) in options) {
+                val isSelected = normalizedSelected == label
+                val chipBg by animateColorAsState(
+                    targetValue = when {
+                        isSelected && label == "LHS" -> c.success
+                        isSelected -> c.accent
+                        else -> if (isDark) Color(0xFF141D2B) else c.secondarySurface
+                    },
+                    animationSpec = tween(180),
+                    label = "side_chip_bg_$label"
+                )
+                val chipFg = if (isSelected) {
+                    if (label == "LHS") Color.White else c.onAccent
+                } else {
+                    c.textSecondary
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(chipBg)
+                        .clickable(onClick = action)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                        .testTag(tag),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = chipFg,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.4.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun NextChainageCard(
     nextChainage: String,
@@ -2410,6 +2604,10 @@ fun NextChainageCard(
     distanceMetres: Long? = null,
     intervalMetres: Long = 1000L,
     isReliable: Boolean = !nextChainage.contains("-"),
+    next500mChainage: String? = null,
+    next500mDistanceMetres: Long? = null,
+    selectedModeLabel: String = "AUTO",
+    travelDirectionLabel: String = "",
     cardBgColor: Color,
     cardBorderColor: Color,
     mainTextColor: Color,
@@ -2518,14 +2716,32 @@ fun NextChainageCard(
                     Spacer(modifier = Modifier.width(if (isTightRow) 7.dp else 10.dp))
 
                     Column(verticalArrangement = Arrangement.Center) {
-                        Text(
-                            text = "NEXT KM",
-                            color = labelColor,
-                            fontSize = 9.sp,
-                            lineHeight = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "NEXT KM",
+                                color = labelColor,
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                            if (isReliable && !next500mChainage.isNullOrBlank()) {
+                                val dist500Label = next500mDistanceMetres?.let { " · ${it}m" }.orEmpty()
+                                Text(
+                                    text = "500m: $next500mChainage$dist500Label",
+                                    color = subTextColor,
+                                    fontSize = 8.5.sp,
+                                    lineHeight = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("next_500m_marker_info")
+                                )
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             AnimatedContent(
                                 targetState = nextChainage,
@@ -2554,12 +2770,29 @@ fun NextChainageCard(
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                     .testTag("next_km_stone_side")
                             ) {
+                                val modePrefix = if (selectedModeLabel.equals("AUTO", ignoreCase = true) && isReliable) {
+                                    "AUTO "
+                                } else {
+                                    ""
+                                }
                                 Text(
-                                    text = "$directionArrow ${detectedSide.uppercase(Locale.ROOT)}".trim(),
+                                    text = "$modePrefix$directionArrow ${detectedSide.uppercase(Locale.ROOT)}".trim(),
                                     color = sideBadgeText,
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1
+                                )
+                            }
+                            if (isReliable && travelDirectionLabel.isNotBlank() && !isTightRow) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = travelDirectionLabel,
+                                    color = subTextColor,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("next_km_travel_direction")
                                 )
                             }
                         }

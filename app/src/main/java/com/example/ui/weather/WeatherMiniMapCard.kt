@@ -1,11 +1,5 @@
 package com.example.ui.weather
 
-import android.graphics.Paint
-import android.graphics.Typeface
-import com.example.ui.guide.guideAnchor
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,20 +17,11 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -44,38 +29,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.GeoPoint
+import com.example.model.MiniMapOrientationMode
 import com.example.model.RouteData
-import com.example.model.RouteMarker
+import com.example.ui.guide.guideAnchor
+import com.example.ui.map.HomeKmzCentrelineMiniMap
+import com.example.ui.map.MiniMapViewportMath
 import com.example.ui.theme.CtecsTheme
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sin
-
-private data class ProjectedVertex(
-    val xMetres: Double,
-    val yMetres: Double
-)
-
-private data class MiniMapKmTick(
-    val xMetres: Double,
-    val yMetres: Double,
-    val label: String
-)
 
 /**
- * Compact Strictly Display-Only 2D Highway Centreline Mini Map for the CTECS Weather Page.
+ * Compact Smart Navigation Mini Map Card for the CTECS Weather Page.
  *
- * Strictly renders ONLY:
- * - Selected project KMZ/KML road corridor & centreline in CTECS blue accent
- * - Smoothly animated live GPS vehicle position & travel direction indicator
- * - Minimal KM stone markers & tiny chainage labels
- * - Project chainage & LHS/RHS compact read-only strip
- *
- * ZERO gestures, ZERO clicks, ZERO interactive controls, ZERO satellite imagery or heavy tiles.
+ * Shares the unified [HomeKmzCentrelineMiniMap] component & engine with the Home Page:
+ * - Real OpenStreetMap (Normal) and Esri Satellite tile layers with provider attribution & offline fallback
+ * - Default ~1 km top-down view around live GPS location with actual imported KMZ/KML route geometry
+ * - Tiny animated Normal / Satellite toggle and North-Up / Direction-Up compass toggle
+ * - Strict two-finger-only pinch-to-zoom (single-finger touches never pan, zoom, or trigger actions)
+ * - Display-only wrt application logic: never modifies GPS, chainage, calibration, or route data
  */
 @Composable
 fun WeatherLiveMiniMapCard(
@@ -83,110 +52,25 @@ fun WeatherLiveMiniMapCard(
     liveHighwayLocation: LiveHighwayLocationSnapshot,
     vehicleBearingDegrees: Float?,
     shouldAnimate: Boolean,
+    mapType: String = "standard",
+    onToggleMapLayer: ((String) -> Unit)? = null,
+    orientationMode: MiniMapOrientationMode = MiniMapOrientationMode.DIRECTION_UP,
+    onToggleOrientation: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
     val isDark = c.isDark
     val cardBg = if (isDark) Color(0xFF000000) else c.surface
-    val mapCanvasBg = if (isDark) Color(0xFF05070A) else Color(0xFFF4F7FB)
     val blueAccent = c.accent
     val subtleBorder = if (isDark) Color(0xFF1A2230) else c.subtleSeparator
 
-    val alignment = activeRoute?.activeAlignment
-    val routePoints = remember(alignment) { alignment?.points.orEmpty() }
-    val kmMarkers = remember(activeRoute) { selectMinimalKmMarkers(activeRoute) }
-
-    // Reference origin for local equirectangular metre projection (fast, zero-tile, high precision locally)
-    val origin = remember(routePoints, liveHighwayLocation.latitude, liveHighwayLocation.longitude) {
-        when {
-            liveHighwayLocation.latitude != null && liveHighwayLocation.longitude != null ->
-                GeoPoint(liveHighwayLocation.latitude, liveHighwayLocation.longitude)
-            routePoints.isNotEmpty() -> routePoints[routePoints.size / 2]
-            else -> null
-        }
-    }
-
-    val cosLat = remember(origin) {
-        origin?.let { cos(Math.toRadians(it.latitude)).coerceAtLeast(0.1) } ?: 1.0
-    }
-
-    fun projectToMetres(pt: GeoPoint): ProjectedVertex {
-        val o = origin ?: return ProjectedVertex(0.0, 0.0)
-        val dx = (pt.longitude - o.longitude) * 111_320.0 * cosLat
-        val dy = -(pt.latitude - o.latitude) * 110_540.0 // Canvas Y increases downward (North = -Y)
-        return ProjectedVertex(dx, dy)
-    }
-
-    // Decimate very dense KMZ polylines cleanly for 60fps lightweight canvas drawing
-    val projectedPolyline = remember(routePoints, origin) {
-        if (origin == null || routePoints.isEmpty()) return@remember emptyList<ProjectedVertex>()
-        val stride = max(1, routePoints.size / 360)
-        buildList {
-            for (i in routePoints.indices step stride) {
-                add(projectToMetres(routePoints[i]))
-            }
-            if (routePoints.size > 1 && (routePoints.size - 1) % stride != 0) {
-                add(projectToMetres(routePoints.last()))
-            }
-        }
-    }
-
-    val projectedKmTicks = remember(kmMarkers, origin) {
-        if (origin == null) return@remember emptyList<MiniMapKmTick>()
-        kmMarkers.map { m ->
-            val v = projectToMetres(m.point)
-            val kmText = formatCompactKmLabel(m)
-            MiniMapKmTick(v.xMetres, v.yMetres, kmText)
-        }
-    }
-
-    val vehicleMetres = remember(liveHighwayLocation.latitude, liveHighwayLocation.longitude, origin) {
+    val liveLocationPoint = remember(liveHighwayLocation.latitude, liveHighwayLocation.longitude) {
         val lat = liveHighwayLocation.latitude
         val lng = liveHighwayLocation.longitude
-        if (lat != null && lng != null && origin != null) {
-            projectToMetres(GeoPoint(lat, lng))
-        } else null
+        if (lat != null && lng != null) GeoPoint(lat, lng) else null
     }
-
-    // Estimate heading from route tangent when GPS bearing is absent
-    val effectiveBearingDeg = remember(vehicleBearingDegrees, vehicleMetres, projectedPolyline) {
-        if (vehicleBearingDegrees != null && vehicleBearingDegrees.isFinite()) {
-            vehicleBearingDegrees
-        } else if (vehicleMetres != null && projectedPolyline.size >= 2) {
-            estimateTangentBearingDeg(vehicleMetres, projectedPolyline)
-        } else {
-            0f
-        }
-    }
-
-    // Strictly display-only automatic framing (zero interactive zoom or pan controls)
-    val animVehicleX by animateFloatAsState(
-        targetValue = (vehicleMetres?.xMetres ?: 0.0).toFloat(),
-        animationSpec = tween(if (shouldAnimate) 260 else 0),
-        label = "weather_minimap_vx"
-    )
-    val animVehicleY by animateFloatAsState(
-        targetValue = (vehicleMetres?.yMetres ?: 0.0).toFloat(),
-        animationSpec = tween(if (shouldAnimate) 260 else 0),
-        label = "weather_minimap_vy"
-    )
-    val animBearing by animateFloatAsState(
-        targetValue = effectiveBearingDeg,
-        animationSpec = tween(if (shouldAnimate) 220 else 0),
-        label = "weather_minimap_bearing"
-    )
-
-    val labelPaint = remember(isDark) {
-        Paint().apply {
-            isAntiAlias = true
-            textSize = 23f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            color = if (isDark) Color(0xFF94A3B8).toArgb() else Color(0xFF475569).toArgb()
-        }
-    }
-
-    val hasAlignment = projectedPolyline.size >= 2
-    val hasGps = vehicleMetres != null
+    val hasAlignment = (activeRoute?.activeAlignment?.points?.size ?: 0) >= 2
+    val hasGps = liveLocationPoint != null
 
     Column(
         modifier = modifier
@@ -237,8 +121,8 @@ fun WeatherLiveMiniMapCard(
 
             Text(
                 text = when {
-                    hasAlignment && hasGps -> "2D LIVE"
-                    hasAlignment -> "KMZ LINE"
+                    hasAlignment && hasGps -> "LIVE MAP"
+                    hasAlignment -> "KMZ MAP"
                     hasGps -> "GPS ONLY"
                     else -> "NO KMZ"
                 },
@@ -253,263 +137,33 @@ fun WeatherLiveMiniMapCard(
             )
         }
 
-        // Compact Display-Only 2D Line Map Canvas (zero gestures or controls)
+        // Shared Smart Navigation Mini Map Canvas (OSM / Satellite + Two-Finger Pinch Zoom + 1 km Top View)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(142.dp)
-                .background(mapCanvasBg)
+                .height(152.dp)
                 .testTag("weather_live_mini_map_canvas")
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                if (w <= 0f || h <= 0f) return@Canvas
-
-                // Subtle minimalist CAD reference crosshair grid (ultra-faint, non-cluttering)
-                val gridColor = if (isDark) Color(0xFF0E1520) else Color(0xFFE5ECF4)
-                val gridStep = 44.dp.toPx()
-                var gx = (w / 2f) % gridStep
-                while (gx < w) {
-                    drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 0.8f)
-                    gx += gridStep
-                }
-                var gy = (h / 2f) % gridStep
-                while (gy < h) {
-                    drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 0.8f)
-                    gy += gridStep
-                }
-
-                if (!hasAlignment && !hasGps) {
-                    // Clean empty-state schematic centreline
-                    val midY = h * 0.52f
-                    drawLine(
-                        color = blueAccent.copy(alpha = 0.35f),
-                        start = Offset(w * 0.12f, midY),
-                        end = Offset(w * 0.88f, midY),
-                        strokeWidth = 2.5.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                    )
-                    return@Canvas
-                }
-
-                // Determine camera center & metre-to-pixel scale
-                val (centerX, centerY, baseSpanMetres) = computeViewportTransform(
-                    polyline = projectedPolyline,
-                    vehicleX = if (hasGps) animVehicleX.toDouble() else null,
-                    vehicleY = if (hasGps) animVehicleY.toDouble() else null
-                )
-                val effectiveSpan = baseSpanMetres.coerceIn(280.0, 40_000.0)
-                val pxPerMetre = (min(w, h) * 0.78f / effectiveSpan).toFloat()
-
-                fun toScreen(mx: Double, my: Double): Offset {
-                    val sx = (w * 0.5f) + ((mx - centerX) * pxPerMetre).toFloat()
-                    val sy = (h * 0.5f) + ((my - centerY) * pxPerMetre).toFloat()
-                    return Offset(sx, sy)
-                }
-
-                // 1. Selected KMZ/KML Highway Road Corridor + Centreline (Google Maps-inspired dark casing + CTECS blue)
-                if (projectedPolyline.size >= 2) {
-                    val linePath = Path()
-                    projectedPolyline.forEachIndexed { idx, v ->
-                        val p = toScreen(v.xMetres, v.yMetres)
-                        if (idx == 0) linePath.moveTo(p.x, p.y) else linePath.lineTo(p.x, p.y)
-                    }
-                    // Outer road casing shoulders
-                    drawPath(
-                        path = linePath,
-                        color = if (isDark) Color(0xFF1B2B40) else Color(0xFFB8C7D9),
-                        style = Stroke(width = 9.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    // Inner carriageway surface
-                    drawPath(
-                        path = linePath,
-                        color = if (isDark) Color(0xFF0C1420) else Color(0xFFE3ECF5),
-                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    // Primary crisp CTECS blue highway centreline
-                    drawPath(
-                        path = linePath,
-                        color = blueAccent,
-                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
-
-                // 2. Minimal KM stone ticks + tiny chainage labels (density-culled to prevent overlap)
-                var lastLabelPos: Offset? = null
-                val minLabelDistPx = 54.dp.toPx()
-                for (tick in projectedKmTicks) {
-                    val pos = toScreen(tick.xMetres, tick.yMetres)
-                    if (pos.x < -16f || pos.x > w + 16f || pos.y < -16f || pos.y > h + 16f) continue
-
-                    drawCircle(
-                        color = if (isDark) Color(0xFF0A0F18) else Color.White,
-                        radius = 3.2.dp.toPx(),
-                        center = pos
-                    )
-                    drawCircle(
-                        color = blueAccent.copy(alpha = 0.85f),
-                        radius = 2.dp.toPx(),
-                        center = pos
-                    )
-
-                    val prev = lastLabelPos
-                    if (prev == null || hypot(pos.x - prev.x, pos.y - prev.y) >= minLabelDistPx) {
-                        if (pos.x in 14f..(w - 58f) && pos.y in 18f..(h - 10f)) {
-                            drawContext.canvas.nativeCanvas.drawText(
-                                tick.label,
-                                pos.x + 6.dp.toPx(),
-                                pos.y - 4.dp.toPx(),
-                                labelPaint
-                            )
-                            lastLabelPos = pos
-                        }
-                    }
-                }
-
-                // 3. Live GPS Vehicle Position + Travel Direction Indicator
-                if (hasGps) {
-                    val vPos = toScreen(animVehicleX.toDouble(), animVehicleY.toDouble())
-                    // Soft GPS lock ring
-                    drawCircle(
-                        color = blueAccent.copy(alpha = 0.22f),
-                        radius = 12.dp.toPx(),
-                        center = vPos
-                    )
-                    // Directional heading arrow triangle
-                    val rad = Math.toRadians((animBearing - 90f).toDouble())
-                    val tipDist = 11.dp.toPx()
-                    val tailDist = 5.5.dp.toPx()
-                    val wingAngle = Math.toRadians(138.0)
-                    val tip = Offset(
-                        vPos.x + (cos(rad) * tipDist).toFloat(),
-                        vPos.y + (sin(rad) * tipDist).toFloat()
-                    )
-                    val leftWing = Offset(
-                        vPos.x + (cos(rad + wingAngle) * tailDist).toFloat(),
-                        vPos.y + (sin(rad + wingAngle) * tailDist).toFloat()
-                    )
-                    val rightWing = Offset(
-                        vPos.x + (cos(rad - wingAngle) * tailDist).toFloat(),
-                        vPos.y + (sin(rad - wingAngle) * tailDist).toFloat()
-                    )
-                    val arrowPath = Path().apply {
-                        moveTo(tip.x, tip.y)
-                        lineTo(leftWing.x, leftWing.y)
-                        lineTo(vPos.x, vPos.y)
-                        lineTo(rightWing.x, rightWing.y)
-                        close()
-                    }
-                    drawPath(path = arrowPath, color = Color.White)
-                    drawCircle(
-                        color = Color.White,
-                        radius = 4.5.dp.toPx(),
-                        center = vPos
-                    )
-                    drawCircle(
-                        color = if (liveHighwayLocation.isGpsLive) Color(0xFF22C55E) else blueAccent,
-                        radius = 2.8.dp.toPx(),
-                        center = vPos
-                    )
-                }
-            }
-
-            // Empty-state caption when neither KMZ nor GPS fix is loaded yet
-            if (!hasAlignment && !hasGps) {
-                Text(
-                    text = "Load project KMZ/KML to view live 2D centreline",
-                    color = c.textMuted,
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-            } else if (!hasAlignment && hasGps) {
-                Text(
-                    text = "GPS active · Select project KMZ/KML for centreline",
-                    color = c.textMuted,
-                    fontSize = 9.5.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
-
-            // Strictly display-only mini map — zero interactive controls rendered.
+            HomeKmzCentrelineMiniMap(
+                routeData = activeRoute,
+                location = liveLocationPoint,
+                gpsAccuracy = if (liveHighwayLocation.isGpsLive) 8f else 35f,
+                bearing = vehicleBearingDegrees,
+                isVisible = true,
+                animationsEnabled = shouldAnimate,
+                isGpsWeakOrUnavailable = !liveHighwayLocation.isGpsLive && hasGps,
+                gpsStatusLabel = if (!hasGps) "GPS Unavailable" else null,
+                orientationMode = orientationMode,
+                sideLabel = liveHighwayLocation.sideOfRoad.takeIf { it.isNotBlank() },
+                mapType = mapType,
+                onToggleMapLayer = onToggleMapLayer,
+                onToggleOrientation = onToggleOrientation,
+                defaultGroundRangeMetres = MiniMapViewportMath.DEFAULT_TOP_VIEW_GROUND_RANGE_METRES,
+                enablePinchZoom = true,
+                showLayerSwitch = true,
+                showCompassSwitch = true,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
-}
-
-private fun selectMinimalKmMarkers(route: RouteData?): List<RouteMarker> {
-    val markers = route?.markers.orEmpty()
-    if (markers.isEmpty()) return emptyList()
-    // Prefer whole-kilometre stones (e.g. 164+000, 165+000); fallback to evenly spaced subset
-    val wholeKm = markers.filter { m ->
-        val mod = ((m.chainage.metres % 1000L) + 1000L) % 1000L
-        mod <= 15L || mod >= 985L
-    }
-    val chosen = if (wholeKm.size >= 2) wholeKm else markers
-    if (chosen.size <= 32) return chosen
-    val step = max(1, chosen.size / 32)
-    return chosen.filterIndexed { idx, _ -> idx % step == 0 }
-}
-
-private fun formatCompactKmLabel(marker: RouteMarker): String {
-    val km = marker.chainage.metres.toDouble() / 1000.0
-    val rounded = km.roundToInt()
-    return if (kotlin.math.abs(km - rounded) < 0.03) {
-        "KM $rounded"
-    } else {
-        marker.chainage.format()
-    }
-}
-
-private fun computeViewportTransform(
-    polyline: List<ProjectedVertex>,
-    vehicleX: Double?,
-    vehicleY: Double?
-): Triple<Double, Double, Double> {
-    if (vehicleX != null && vehicleY != null) {
-        // Default focused 1.6 km corridor around live vehicle position
-        return Triple(vehicleX, vehicleY, 1600.0)
-    }
-    if (polyline.isEmpty()) return Triple(0.0, 0.0, 1600.0)
-    var minX = Double.MAX_VALUE
-    var maxX = -Double.MAX_VALUE
-    var minY = Double.MAX_VALUE
-    var maxY = -Double.MAX_VALUE
-    for (v in polyline) {
-        if (v.xMetres < minX) minX = v.xMetres
-        if (v.xMetres > maxX) maxX = v.xMetres
-        if (v.yMetres < minY) minY = v.yMetres
-        if (v.yMetres > maxY) maxY = v.yMetres
-    }
-    val cx = (minX + maxX) / 2.0
-    val cy = (minY + maxY) / 2.0
-    val span = max(maxX - minX, maxY - minY).coerceIn(400.0, 25_000.0)
-    return Triple(cx, cy, span)
-}
-
-private fun estimateTangentBearingDeg(
-    vehicle: ProjectedVertex,
-    polyline: List<ProjectedVertex>
-): Float {
-    var bestIdx = 0
-    var bestDist = Double.MAX_VALUE
-    for (i in polyline.indices) {
-        val d = hypot(polyline[i].xMetres - vehicle.xMetres, polyline[i].yMetres - vehicle.yMetres)
-        if (d < bestDist) {
-            bestDist = d
-            bestIdx = i
-        }
-    }
-    val nextIdx = (bestIdx + 1).coerceAtMost(polyline.lastIndex)
-    val prevIdx = if (nextIdx == bestIdx) (bestIdx - 1).coerceAtLeast(0) else bestIdx
-    val dx = polyline[nextIdx].xMetres - polyline[prevIdx].xMetres
-    val dy = polyline[nextIdx].yMetres - polyline[prevIdx].yMetres
-    if (dx == 0.0 && dy == 0.0) return 0f
-    // Canvas dy is inverted (-North), convert to compass bearing (0 = North, 90 = East)
-    val rad = atan2(dx, -dy)
-    return ((Math.toDegrees(rad) + 360.0) % 360.0).toFloat()
 }

@@ -237,8 +237,10 @@ class HomeMiniMapAndLhsRhsDetectionTest {
 
         composeRule.onNodeWithTag("home_kmz_centreline_mini_map").assertIsDisplayed()
         composeRule.onNodeWithTag("home_kmz_centreline_canvas").assertIsDisplayed()
-        // Zero clickable elements inside the display-only Home mini map!
-        composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).assertCountEquals(0)
+        // Only the two strictly visual controls (compass orientation & Normal/Satellite switch) are allowed
+        composeRule.onNodeWithTag("home_minimap_layer_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_minimap_compass_toggle").assertIsDisplayed()
+        composeRule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).assertCountEquals(2)
         // Zero zoom/recenter/calibration buttons
         composeRule.onNodeWithTag("home_map_zoom_in").assertDoesNotExist()
         composeRule.onNodeWithTag("home_map_zoom_out").assertDoesNotExist()
