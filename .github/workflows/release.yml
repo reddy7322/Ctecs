@@ -54,7 +54,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       - name: Accept Android SDK Licenses
         run: |
@@ -316,7 +315,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build Release APK and AAB
         env:
@@ -330,6 +329,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
+          set -o pipefail
           # Guard against stale retired cloud-backup files if left behind in repo history
           for legacy_file in \
             app/src/main/java/com/example/backup/unified/CloudBackupProvider.kt \
@@ -340,12 +340,40 @@ jobs:
               rm -f "$legacy_file"
             fi
           done
+
+          GRADLE_CMD="gradle"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleRelease :app:bundleRelease -PbuildChannel=${{ env.CHANNEL }} --no-daemon
-          else
-            gradle :app:assembleRelease :app:bundleRelease -PbuildChannel=${{ env.CHANNEL }} --no-daemon
+            GRADLE_CMD="./gradlew"
           fi
+
+          # Retry transient Maven/network rate limits (HTTP 429 / 5xx) with backoff; fail fast on code errors
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            LOG_FILE="/tmp/gradle-release-attempt-${attempt}.log"
+            set +e
+            "$GRADLE_CMD" :app:assembleRelease :app:bundleRelease \
+              -PbuildChannel=${{ env.CHANNEL }} \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 \
+              --no-daemon 2>&1 | tee "$LOG_FILE"
+            EXIT_CODE=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$EXIT_CODE" -eq 0 ]; then
+              rm -f /tmp/gradle-release-attempt-*.log
+              break
+            fi
+
+            if [ "$attempt" -lt "$MAX_ATTEMPTS" ] && grep -qE "status code 429|Too Many Requests|status code 50[234]|Connection reset|Read timed out|Could not GET" "$LOG_FILE"; then
+              SLEEP_SEC=$(( attempt * 20 ))
+              echo "::warning::Transient Maven/network error on attempt ${attempt}/${MAX_ATTEMPTS}. Retrying in ${SLEEP_SEC}s..."
+              sleep "$SLEEP_SEC"
+            else
+              rm -f /tmp/gradle-release-attempt-*.log
+              exit "$EXIT_CODE"
+            fi
+          done
 
       - name: Verify Privileged Secrets Excluded from Android BuildConfig
         run: |
