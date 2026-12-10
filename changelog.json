@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-10T20:32:56Z",
+  "last_updated": "2026-12-10T22:36:45Z",
   "stable": {
     "latest_version": "1.0.38",
     "latest_build": "100380",
@@ -80,9 +80,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.39-beta.5",
-    "latest_build": "100395",
+    "latest_version": "1.0.39-beta.6",
+    "latest_build": "100396",
     "releases": [
+      {
+        "version": "1.0.39-beta.6",
+        "build": "100396",
+        "previous_version": "1.0.39-beta.5",
+        "previous_build": "100395",
+        "date": "2026-12-10",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Enhancements",
+            "items": [
+              "Refine chainage formatting, tracking, and location accuracy."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.39-beta.5",
         "build": "100395",
