@@ -674,8 +674,8 @@ fun HomeScreen(
                 matchResult.source == ChainageSource.MANUAL || matchResult.isManual -> matchResult.displayChainage
                 activeRoute == null -> "NO KMZ"
                 matchResult.chainage != null -> matchResult.displayChainage
-                locationState.point == null -> "--+---.---"
-                else -> "--+---.---"
+                locationState.point == null -> "--+---"
+                else -> "--+---"
             }
 
             val isAwaitingReliableFix = activeRoute != null &&
@@ -796,6 +796,14 @@ fun HomeScreen(
                         bearing = mapHeadingState.headingDegrees ?: locationState.bearing,
                         isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
                         animationsEnabled = weatherIntelligenceSettings.animationsEnabled,
+                        speedMps = locationState.speed,
+                        isGpsWeakOrUnavailable = matchResult.isGpsStaleOrUnavailable ||
+                            locationState.status == com.example.location.LocationStatus.POOR_ACCURACY ||
+                            locationState.status == com.example.location.LocationStatus.STALE ||
+                            locationState.status == com.example.location.LocationStatus.DISABLED,
+                        gpsStatusLabel = matchResult.gpsAvailabilityStatus,
+                        orientationMode = screensaverSettings.miniMapOrientation,
+                        sideLabel = smartDirectionState.confirmedSide,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

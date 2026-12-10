@@ -95,7 +95,7 @@ data class SmartCalibrationNavSummary(
     val manualSelectedCalibrationId: String? = null,
     val coverageProgressFraction: Float = 0f,
     val isSmartCalibrationActive: Boolean = false,
-    val currentChainageFormatted: String = "--+---.---",
+    val currentChainageFormatted: String = "--+---",
     val activeStatusBanner: String = "NO CALIBRATION",
     val isReusedFromKmlKmz: Boolean = false,
     val distanceFromActiveAnchorMetres: Double? = null,
@@ -103,7 +103,7 @@ data class SmartCalibrationNavSummary(
     val dynamicStatus: CalibrationDynamicStatus = CalibrationDynamicStatus.WAITING_FOR_GPS,
     val remainingCoverageMetres: Double? = null,
     val distanceToNextRangeMetres: Double? = null,
-    val originalChainageFormatted: String = "--+---.---",
+    val originalChainageFormatted: String = "--+---",
     val gpsAccuracyMetres: Float? = null,
     val isGpsTemporarilyLostPreserved: Boolean = false
 )
@@ -352,13 +352,13 @@ data class KmzManualCalibration(
         get() = Chainage(endChainageMetres)
 
     val formattedOriginalKmz: String
-        get() = Chainage.formatMillimetres(originalKmzMillimetres)
+        get() = Chainage.formatStandardFromMillimetres(originalKmzMillimetres)
 
     val formattedManualReference: String
-        get() = Chainage.formatMillimetres(manualReferenceMillimetres)
+        get() = Chainage.formatStandardFromMillimetres(manualReferenceMillimetres)
 
     val formattedOffset: String
-        get() = Chainage.formatOffsetMillimetres(offsetMillimetres)
+        get() = Chainage.formatOffsetMetresStandard(offsetMillimetres)
 
     val totalCoverageMetres: Double
         get() = (coverageBeforeMetres.coerceAtLeast(0.0) + coverageAfterMetres.coerceAtLeast(0.0))
@@ -737,6 +737,12 @@ data class KmzCalibrationApplicationResult(
     val isCalibratedOutputActive: Boolean
         get() = status == KmzCalibrationCoverageStatus.ACTIVE_WITHIN_RANGE
 
+    val outputChainageFormatted: String
+        get() = Chainage.formatStandardFromMillimetres(outputChainageMillimetres)
+
+    val rawKmzChainageFormatted: String
+        get() = Chainage.formatStandardFromMillimetres(rawKmzChainageMillimetres)
+
     val outputChainageFormattedPrecise: String
         get() = Chainage.formatMillimetres(outputChainageMillimetres)
 
@@ -815,12 +821,12 @@ data class ChainageComparisonRow(
     val correctedMillimetres: Long = correctedMetres * Chainage.MILLIMETRES_PER_METRE,
     val offsetMillimetres: Long = offsetMetres * Chainage.MILLIMETRES_PER_METRE
 ) {
-    val originalFormatted: String get() = Chainage.formatMillimetres(originalKmzMillimetres)
-    val correctedFormatted: String get() = Chainage.formatMillimetres(correctedMillimetres)
+    val originalFormatted: String get() = Chainage.formatStandardFromMillimetres(originalKmzMillimetres)
+    val correctedFormatted: String get() = Chainage.formatStandardFromMillimetres(correctedMillimetres)
     val formattedOffset: String
         get() = when {
             !isCalibrated && offsetMillimetres == 0L -> "0 m"
-            else -> Chainage.formatOffsetMillimetres(offsetMillimetres)
+            else -> Chainage.formatOffsetMetresStandard(offsetMillimetres)
         }
 }
 

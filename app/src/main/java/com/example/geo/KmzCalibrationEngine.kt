@@ -1492,7 +1492,7 @@ object KmzCalibrationEngine {
 
             val modePrefix = if (isManualOverrideActive) "[MANUAL] ${calibration.displayCode}" else calibration.displayCode
             val rangeLimitLabel = String.format(Locale.US, "%,d m", calibration.coverageRadiusMetres.roundToLong())
-            val signedAppliedLabel = Chainage.formatOffsetMillimetres(appliedOffsetMm)
+            val signedAppliedLabel = Chainage.formatOffsetMetresStandard(appliedOffsetMm)
             val statusMsg = when (resolvedDynamicStatus) {
                 CalibrationDynamicStatus.NEXT_RANGE_ACTIVE ->
                     "$modePrefix Next range active ($signedAppliedLabel · ${distFromAnchor.roundToLong()} m / $rangeLimitLabel)"
@@ -1714,8 +1714,8 @@ object KmzCalibrationEngine {
             return SmartCalibrationNavSummary(
                 selectionMode = selectionMode,
                 manualSelectedCalibrationId = manualSelectedCalibrationId,
-                currentChainageFormatted = matchResult?.effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
-                originalChainageFormatted = matchResult?.effectiveRawPreciseMillimetres?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
+                currentChainageFormatted = matchResult?.effectivePreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---",
+                originalChainageFormatted = matchResult?.effectiveRawPreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---",
                 dynamicStatus = CalibrationDynamicStatus.WAITING_FOR_GPS,
                 gpsAccuracyMetres = gpsAccuracyMetres ?: matchResult?.gpsAccuracy?.takeIf { it > 0f && it.isFinite() },
                 isGpsTemporarilyLostPreserved = matchResult?.isGpsStaleOrUnavailable == true
@@ -1848,7 +1848,7 @@ object KmzCalibrationEngine {
             manualSelectedCalibrationId = manualSelectedCalibrationId,
             coverageProgressFraction = eval?.coverageProgressFraction ?: 0.5f,
             isSmartCalibrationActive = isActive,
-            currentChainageFormatted = currentOutMm?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
+            currentChainageFormatted = currentOutMm?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---",
             activeStatusBanner = banner,
             isReusedFromKmlKmz = activeCal?.sourceOrigin == CalibrationSourceOrigin.KML_KMZ_EMBEDDED,
             distanceFromActiveAnchorMetres = eval?.distanceFromAnchorMetres,
@@ -1860,7 +1860,7 @@ object KmzCalibrationEngine {
             dynamicStatus = resolvedDynamicStatus,
             remainingCoverageMetres = eval?.remainingCoverageMetres,
             distanceToNextRangeMetres = eval?.distanceToNextRangeMetres,
-            originalChainageFormatted = rawOutMm?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
+            originalChainageFormatted = rawOutMm?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---",
             gpsAccuracyMetres = effectiveGpsAcc,
             isGpsTemporarilyLostPreserved = gpsUnavailable
         )

@@ -3824,9 +3824,9 @@ fun CameraScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val anchorLabel = manualChainageCalibration.anchorFormattedText
-                                ?: manualChainageCalibration.anchorChainageMillimetres?.let { Chainage.formatMillimetres(it) }
-                                ?: manualChainageCalibration.anchorChainageMetres?.let { Chainage(it).formatPrecise() }
+                            val anchorLabel = manualChainageCalibration.anchorFormattedText?.let { Chainage.sanitizeDisplayChainageText(it) }
+                                ?: manualChainageCalibration.anchorChainageMillimetres?.let { Chainage.formatStandardFromMillimetres(it) }
+                                ?: manualChainageCalibration.anchorChainageMetres?.let { Chainage(it).format() }
                                 ?: "---"
                             val statusText = when {
                                 !manualChainageCalibration.isActive -> "Auto KMZ / GPS"
@@ -3858,12 +3858,12 @@ fun CameraScreen(
                                             }
                                             val parsedMm = Chainage.parseMillimetres(candidate)
                                             if (parsedMm != null) {
-                                                val formatted = Chainage.formatMillimetres(parsedMm)
+                                                val formatted = Chainage.formatStandardFromMillimetres(parsedMm)
                                                 chainageInput = formatted
                                                 validationError = null
                                                 viewModel.recalibrateManualChainage(formatted, selectedMode)
                                             } else {
-                                                validationError = "Invalid format (e.g. 174+250.000)"
+                                                validationError = "Invalid format (e.g. 174+250)"
                                             }
                                         }
                                         .testTag("recalibrate_manual_chainage_button")
@@ -5431,16 +5431,16 @@ internal fun resolveChainageIndicatorsState(
 
     if (isManualActive) {
         val liveManualDisplay = if (matchResult.isManual) {
-            matchResult.effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) }
-                ?: matchResult.customChainageText?.takeIf { it.isNotBlank() }
-                ?: matchResult.chainage?.formatPrecise()
+            matchResult.effectivePreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) }
+                ?: matchResult.customChainageText?.takeIf { it.isNotBlank() }?.let { Chainage.sanitizeDisplayChainageText(it) }
+                ?: matchResult.chainage?.format()
         } else {
             null
         }
         val manualDisplay = liveManualDisplay
-            ?: cleanManual
-            ?: matchResult.customChainageText?.takeIf { it.isNotBlank() }
-            ?: matchResult.effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) }
+            ?: cleanManual?.let { Chainage.sanitizeDisplayChainageText(it) }
+            ?: matchResult.customChainageText?.takeIf { it.isNotBlank() }?.let { Chainage.sanitizeDisplayChainageText(it) }
+            ?: matchResult.effectivePreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) }
             ?: matchResult.displayChainage
         return ChainageIndicatorsState(
             displayChainage = manualDisplay,

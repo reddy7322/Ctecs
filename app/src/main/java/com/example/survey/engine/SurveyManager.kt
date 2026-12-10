@@ -373,7 +373,7 @@ class SurveyManager(
         val marker = SurveyMarker(
             sessionId = session.id,
             chainageMetres = effectiveChainage,
-            displayChainage = Chainage.formatMillimetres(effectivePreciseMm),
+            displayChainage = Chainage.formatStandardFromMillimetres(effectivePreciseMm),
             latitude = point.latitude,
             longitude = point.longitude,
             altitude = point.altitude,

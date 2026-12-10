@@ -61,7 +61,44 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
         }
 
         /**
-         * Formats a fixed-point millimetre value to standard 3-decimal chainage format: "196+040.000".
+         * Formats a fixed-point millimetre value to standard visible highway chainage format ("196+040")
+         * with NO millimetre decimals, rounded cleanly to the nearest metre from full 0.001 m internal math.
+         */
+        fun formatStandardFromMillimetres(millimetres: Long): String {
+            return fromMillimetres(millimetres).format()
+        }
+
+        /**
+         * Formats a signed calibration offset in whole metres for visible display (e.g., "+30 m", "-4 m", "0 m").
+         */
+        fun formatOffsetMetresStandard(offsetMillimetres: Long): String {
+            val roundedMetres = millimetresToRoundedMetres(offsetMillimetres)
+            return when {
+                roundedMetres > 0L -> "+${roundedMetres} m"
+                roundedMetres < 0L -> "${roundedMetres} m"
+                else -> "0 m"
+            }
+        }
+
+        /**
+         * Strips millimetre decimal suffixes (e.g., ".000", ".001", ".125") from any visible chainage text
+         * so user-facing displays always follow standard highway chainage notation ("165+040").
+         */
+        fun sanitizeDisplayChainageText(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return trimmed
+            if (trimmed == "--+---.---") return "--+---"
+            val hasKmPrefix = trimmed.startsWith("KM ", ignoreCase = true)
+            val body = if (hasKmPrefix) trimmed.substring(3).trim() else trimmed
+            if (!CHAINAGE_PLUS_REGEX.matches(body)) return trimmed
+            val parsedMm = parseMillimetres(body) ?: return trimmed
+            val clean = formatStandardFromMillimetres(parsedMm)
+            return if (hasKmPrefix) "KM $clean" else clean
+        }
+
+        /**
+         * Formats a fixed-point millimetre value to internal/diagnostic 3-decimal precision: "196+040.000".
+         * For user-facing UI, overlays, metadata, and reports, always use [formatStandardFromMillimetres].
          */
         fun formatMillimetres(millimetres: Long): String {
             val isNegative = millimetres < 0L
@@ -77,7 +114,7 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
         }
 
         /**
-         * Formats a signed calibration offset in millimetres (e.g., "+30.000 m", "-4.125 m").
+         * Formats a signed calibration offset in internal/diagnostic millimetres (e.g., "+30.000 m", "-4.125 m").
          */
         fun formatOffsetMillimetres(offsetMillimetres: Long): String {
             val isNegative = offsetMillimetres < 0L

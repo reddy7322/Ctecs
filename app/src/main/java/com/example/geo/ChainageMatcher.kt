@@ -392,7 +392,7 @@ object ChainageMatcher {
             }
 
             if (alignments.isEmpty()) {
-                return matchToMarkersDirectly(gpsPoint, gpsAccuracy, routeData.markers)
+                return matchToMarkersDirectly(gpsPoint, effectiveGpsAccuracy, routeData.markers, previousResult)
                     .copy(timestamp = effectiveFixTimeMs)
             }
 
@@ -520,9 +520,9 @@ object ChainageMatcher {
                 }
             }
 
-            // Fallback to direct marker matching if no alignment polyline matched closely
+            // Fallback to continuous marker-segment interpolation if no alignment polyline matched closely
             if (bestProj == null || bestAlignment == null) {
-                return matchToMarkersDirectly(gpsPoint, gpsAccuracy, routeData.markers)
+                return matchToMarkersDirectly(gpsPoint, effectiveGpsAccuracy, routeData.markers, previousResult)
                     .copy(timestamp = effectiveFixTimeMs)
             }
 
@@ -533,7 +533,7 @@ object ChainageMatcher {
             // 3. Interpolate Chainage along polyline using mapped reference markers
             val mappedMarkers = bestAlignment.mappedMarkers
             if (mappedMarkers.isEmpty()) {
-                return matchToMarkersDirectly(gpsPoint, gpsAccuracy, routeData.markers)
+                return matchToMarkersDirectly(gpsPoint, effectiveGpsAccuracy, routeData.markers, previousResult)
                     .copy(timestamp = effectiveFixTimeMs)
             }
 
@@ -1045,39 +1045,195 @@ object ChainageMatcher {
         )
     }
 
+    /**
+     * Continuous geometric projection & millimetre-accurate interpolation along ordered route markers
+     * when a KMZ/KML contains only placemarks (e.g. 50 m / 100 m chainage stones) or no polyline matched.
+     *
+     * Never snaps/quantizes to the nearest 50 m stone: projects orthogonally onto the best bracketing
+     * marker segment and interpolates exact chainage along the corridor geometry on every valid GPS fix.
+     */
     private fun matchToMarkersDirectly(
         gpsPoint: GeoPoint,
         gpsAccuracy: Float,
-        markers: List<RouteMarker>
+        markers: List<RouteMarker>,
+        previousResult: ChainageMatchResult? = null
     ): ChainageMatchResult {
         if (markers.isEmpty()) {
             return ChainageMatchResult.noRoute(gpsAccuracy)
         }
 
-        val nearest = markers.minByOrNull { GeoUtils.distanceMetres(gpsPoint, it.point) } ?: markers[0]
-        val dist = GeoUtils.distanceMetres(gpsPoint, nearest.point)
+        // Order unique-location markers monotonically along chainage for continuous segment projection
+        val ordered = markers
+            .sortedBy { it.chainageMillimetres }
+            .fold(ArrayList<RouteMarker>(markers.size)) { acc, m ->
+                val last = acc.lastOrNull()
+                if (last == null || GeoUtils.distanceMetres(last.point, m.point) > 0.25) {
+                    acc.add(m)
+                }
+                acc
+            }
+
+        if (ordered.size == 1) {
+            val only = ordered[0]
+            val dist = GeoUtils.distanceMetres(gpsPoint, only.point)
+            val confidence = when {
+                dist <= DEFAULT_HIGH_CONFIDENCE_OFFSET_METRES && gpsAccuracy <= DEFAULT_MAX_GPS_ACCURACY_METRES -> MatchConfidence.HIGH
+                dist <= DEFAULT_MAX_MATCH_OFFSET_METRES -> MatchConfidence.MEDIUM
+                dist <= MAXIMUM_OFF_ROUTE_DISTANCE_METRES -> MatchConfidence.LOW
+                else -> MatchConfidence.NO_MATCH
+            }
+            return ChainageMatchResult(
+                chainage = only.chainage,
+                rawUncorrectedChainage = only.chainage,
+                projectedPoint = only.point,
+                offsetMetres = dist,
+                gpsAccuracy = gpsAccuracy,
+                confidence = confidence,
+                statusMessage = String.format(Locale.US, "Single Marker Match (±%.1fm)", dist),
+                isManual = false,
+                source = if (confidence == MatchConfidence.NO_MATCH) ChainageSource.GPS else ChainageSource.KMZ,
+                nearestReferenceMarkerLabel = only.label,
+                sourceKmzReferenceStatus = "Single Marker Match",
+                preciseChainageMillimetres = only.chainageMillimetres,
+                rawPreciseChainageMillimetres = only.chainageMillimetres
+            )
+        }
+
+        // Precompute cumulative geometric distance along marker polyline
+        val segCount = ordered.size - 1
+        val segLengths = DoubleArray(segCount)
+        val cumDist = DoubleArray(ordered.size)
+        var totalLength = 0.0
+        for (i in 0 until segCount) {
+            val len = GeoUtils.distanceMetres(ordered[i].point, ordered[i + 1].point)
+            segLengths[i] = len
+            totalLength += len
+            cumDist[i + 1] = totalLength
+        }
+
+        val prevDistAlong = previousResult?.distanceAlongAlignmentMetres
+            ?.takeIf { previousResult.matchedSegmentIndex >= 0 && it.isFinite() }
+
+        var bestSegIdx = 0
+        var bestProj = GeoUtils.projectPointToSegment(gpsPoint, ordered[0].point, ordered[1].point)
+        var bestScore = Double.MAX_VALUE
+
+        for (i in 0 until segCount) {
+            if (segLengths[i] <= 0.05) continue
+            val proj = GeoUtils.projectPointToSegment(gpsPoint, ordered[i].point, ordered[i + 1].point)
+            val distAlong = cumDist[i] + proj.t * segLengths[i]
+            val continuityBonus = if (prevDistAlong != null) {
+                val delta = abs(distAlong - prevDistAlong)
+                if (delta <= 60.0) 2.0 * (1.0 - delta / 60.0) else 0.0
+            } else 0.0
+            val score = proj.perpendicularDistance - continuityBonus
+            if (score < bestScore) {
+                bestScore = score
+                bestSegIdx = i
+                bestProj = proj
+            }
+        }
+
+        val mA = ordered[bestSegIdx]
+        val mB = ordered[bestSegIdx + 1]
+        val segLen = segLengths[bestSegIdx].coerceAtLeast(1e-6)
+        val distanceAlongM = cumDist[bestSegIdx] + bestProj.t * segLen
+
+        // Compute continuous chainage in millimetres (including clean pre-start / post-end tangent extrapolation)
+        val estimatedMm: Long
+        val bracketingInfo: String
+        val refStatus: String
+        val isBeforeFirst = bestSegIdx == 0 && bestProj.t <= 0.0001
+        val isAfterLast = bestSegIdx == segCount - 1 && bestProj.t >= 0.9999
+
+        if (isBeforeFirst || isAfterLast) {
+            val p1 = mA.point
+            val p2 = mB.point
+            val midLat = Math.toRadians((p1.latitude + p2.latitude) * 0.5)
+            val cosLat = cos(midLat)
+            val ux = Math.toRadians(p2.longitude - p1.longitude) * GeoUtils.EARTH_RADIUS_METRES * cosLat
+            val uy = Math.toRadians(p2.latitude - p1.latitude) * GeoUtils.EARTH_RADIUS_METRES
+            val uLen = sqrt(ux * ux + uy * uy).coerceAtLeast(1e-6)
+            val anchor = if (isBeforeFirst) mA else mB
+            val dx = Math.toRadians(gpsPoint.longitude - anchor.point.longitude) * GeoUtils.EARTH_RADIUS_METRES * cosLat
+            val dy = Math.toRadians(gpsPoint.latitude - anchor.point.latitude) * GeoUtils.EARTH_RADIUS_METRES
+            val alongSignedM = (dx * ux + dy * uy) / uLen
+            val chSign = if (mB.chainageMillimetres >= mA.chainageMillimetres) 1.0 else -1.0
+            val extrapolated = (anchor.chainageMillimetres.toDouble() + chSign * alongSignedM * 1000.0).roundToLong()
+            estimatedMm = extrapolated.coerceAtLeast(0L)
+            bracketingInfo = if (isBeforeFirst) "Pre-start: ${mA.label}" else "Post-end: ${mB.label}"
+            refStatus = if (isBeforeFirst) "Extrapolated (Pre-Start)" else "Extrapolated (Post-End)"
+        } else {
+            val deltaChMm = (mB.chainageMillimetres - mA.chainageMillimetres).toDouble()
+            estimatedMm = (mA.chainageMillimetres + bestProj.t * deltaChMm).roundToLong().coerceAtLeast(0L)
+            bracketingInfo = "${mA.label} ↔ ${mB.label}"
+            refStatus = "Interpolated Marker Corridor"
+        }
+
+        val estimatedChainage = Chainage.fromMillimetres(estimatedMm)
+        val effectiveOffset = bestProj.perpendicularDistance
+        val signedLateral = calculateSignedLateralOffsetMetres(gpsPoint, mA.point, mB.point)
+        val isDecreasing = ordered.last().chainageMillimetres < ordered.first().chainageMillimetres
+        val orientedLateral = if (isDecreasing) -signedLateral else signedLateral
+        val detectedSide = when {
+            effectiveOffset > MAXIMUM_OFF_ROUTE_DISTANCE_METRES -> "Unknown"
+            effectiveOffset <= ParallelCenterlineOffset.ON_CENTERLINE_THRESHOLD_METRES -> "CENTERLINE"
+            orientedLateral >= 0.0 -> "LHS"
+            else -> "RHS"
+        }
+        val offsetZone = when {
+            effectiveOffset > MAXIMUM_OFF_ROUTE_DISTANCE_METRES -> CenterlineOffsetZone.OUTSIDE
+            effectiveOffset <= ParallelCenterlineOffset.ON_CENTERLINE_THRESHOLD_METRES -> CenterlineOffsetZone.ON_LINE
+            orientedLateral >= 0.0 -> CenterlineOffsetZone.LEFT
+            else -> CenterlineOffsetZone.RIGHT
+        }
+        val localBearing = GeoUtils.bearingDegrees(mA.point, mB.point)
+        val forwardBearing = if (isDecreasing) (localBearing + 180.0) % 360.0 else localBearing
+        val parallelOffset = ParallelCenterlineOffset(
+            zone = offsetZone,
+            perpendicularDistanceMetres = effectiveOffset,
+            signedLateralOffsetMetres = orientedLateral,
+            localTangentBearingDegrees = forwardBearing,
+            projectedPoint = bestProj.projectedPoint,
+            gpsPoint = gpsPoint,
+            matchedAlignmentId = "marker-corridor",
+            matchedAlignmentName = "Marker Corridor"
+        )
 
         val confidence = when {
-            dist <= DEFAULT_HIGH_CONFIDENCE_OFFSET_METRES && gpsAccuracy <= DEFAULT_MAX_GPS_ACCURACY_METRES -> MatchConfidence.HIGH
-            dist <= DEFAULT_MAX_MATCH_OFFSET_METRES -> MatchConfidence.MEDIUM
-            dist <= MAXIMUM_OFF_ROUTE_DISTANCE_METRES -> MatchConfidence.LOW
-            else -> MatchConfidence.NO_MATCH
+            effectiveOffset > MAXIMUM_OFF_ROUTE_DISTANCE_METRES -> MatchConfidence.NO_MATCH
+            gpsAccuracy > 35.0f -> MatchConfidence.LOW
+            effectiveOffset <= DEFAULT_HIGH_CONFIDENCE_OFFSET_METRES && gpsAccuracy <= DEFAULT_MAX_GPS_ACCURACY_METRES -> MatchConfidence.HIGH
+            effectiveOffset <= DEFAULT_MAX_MATCH_OFFSET_METRES && gpsAccuracy <= 25.0f -> MatchConfidence.MEDIUM
+            else -> MatchConfidence.LOW
         }
 
         return ChainageMatchResult(
-            chainage = nearest.chainage,
-            rawUncorrectedChainage = nearest.chainage,
-            projectedPoint = nearest.point,
-            offsetMetres = dist,
+            chainage = estimatedChainage,
+            rawUncorrectedChainage = estimatedChainage,
+            projectedPoint = bestProj.projectedPoint,
+            offsetMetres = effectiveOffset,
             gpsAccuracy = gpsAccuracy,
             confidence = confidence,
-            statusMessage = String.format(Locale.US, "Direct Marker Match (±%.1fm)", dist),
+            matchedAlignmentName = "Marker Corridor",
+            matchedAlignmentId = "marker-corridor",
+            matchedSegmentIndex = bestSegIdx,
+            matchedSegmentLengthM = segLen,
+            segmentProjectionT = bestProj.t,
+            distanceAlongAlignmentMetres = distanceAlongM,
+            alignmentDirection = if (isDecreasing) "DECREASING" else "INCREASING",
+            statusMessage = String.format(Locale.US, "Interpolated Marker Match (Offset: %.1fm, GPS: ±%.1fm)", effectiveOffset, gpsAccuracy),
             isManual = false,
+            isUncertain = gpsAccuracy > 35.0f,
+            detectedSide = detectedSide,
             source = if (confidence == MatchConfidence.NO_MATCH) ChainageSource.GPS else ChainageSource.KMZ,
-            nearestReferenceMarkerLabel = nearest.label,
-            sourceKmzReferenceStatus = "Direct Marker Match",
-            preciseChainageMillimetres = nearest.chainageMillimetres,
-            rawPreciseChainageMillimetres = nearest.chainageMillimetres
+            lastReliableChainage = estimatedChainage,
+            bracketingMarkersInfo = bracketingInfo,
+            nearestReferenceMarkerLabel = if (bestProj.t < 0.5) mA.label else mB.label,
+            sourceKmzReferenceStatus = refStatus,
+            parallelCenterlineOffset = parallelOffset,
+            preciseChainageMillimetres = estimatedMm,
+            rawPreciseChainageMillimetres = estimatedMm
         )
     }
 

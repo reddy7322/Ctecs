@@ -524,10 +524,10 @@ fun KmzCalibrationDialogContent(
     LaunchedEffect(parsedManualRefMm, manuallyEditedFields) {
         val refMm = parsedManualRefMm ?: return@LaunchedEffect
         if ("startChainage" !in manuallyEditedFields) {
-            startChainageInput = Chainage.formatMillimetres((refMm - 2_500_000L).coerceAtLeast(0L))
+            startChainageInput = Chainage.formatStandardFromMillimetres((refMm - 2_500_000L).coerceAtLeast(0L))
         }
         if ("endChainage" !in manuallyEditedFields) {
-            endChainageInput = Chainage.formatMillimetres(refMm + 2_500_000L)
+            endChainageInput = Chainage.formatStandardFromMillimetres(refMm + 2_500_000L)
         }
     }
 
@@ -1224,7 +1224,7 @@ fun KmzCalibrationDialogContent(
                                         )
                                     }
                                     Text(
-                                        text = liveRawKmzMillimetres?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
+                                        text = liveRawKmzMillimetres?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---",
                                         fontSize = 17.5.sp,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
@@ -1245,7 +1245,7 @@ fun KmzCalibrationDialogContent(
                                         fontSize = 10.sp,
                                         color = if (liveEval?.isCalibratedOutputActive == true) c.accent else dialogColors.textSecondaryColor
                                     )
-                                    val correctedDisplay = previewCorrectedMillimetres?.let { Chainage.formatMillimetres(it) } ?: "--+---.---"
+                                    val correctedDisplay = previewCorrectedMillimetres?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---"
                                     AnimatedContent(
                                         targetState = correctedDisplay,
                                         transitionSpec = {
@@ -1338,7 +1338,7 @@ fun KmzCalibrationDialogContent(
                         } else {
                             {
                                 val previewStr = if (parsedManualRef != null && liveRawKmzChainage != null && previewOffsetMillimetres != null) {
-                                    val sign = Chainage.formatOffsetMillimetres(previewOffsetMillimetres)
+                                    val sign = Chainage.formatOffsetMetresStandard(previewOffsetMillimetres)
                                     val spanText = if (startChainageInput.isNotBlank() && endChainageInput.isNotBlank()) {
                                         "$startChainageInput–$endChainageInput"
                                     } else "±2.5 km"
@@ -1538,8 +1538,8 @@ fun KmzCalibrationDialogContent(
                                                 manuallyEditedFields = emptySet()
                                                 calibrationCodeInput = nextAutoCode
                                                 parsedManualRefMm?.let { refMm ->
-                                                    startChainageInput = Chainage.formatMillimetres((refMm - 2_500_000L).coerceAtLeast(0L))
-                                                    endChainageInput = Chainage.formatMillimetres(refMm + 2_500_000L)
+                                                    startChainageInput = Chainage.formatStandardFromMillimetres((refMm - 2_500_000L).coerceAtLeast(0L))
+                                                    endChainageInput = Chainage.formatStandardFromMillimetres(refMm + 2_500_000L)
                                                 }
                                                 projectFieldInput = defaultProjectId
                                                 laneFieldInput = defaultLaneOrDirection
@@ -3140,7 +3140,7 @@ fun EditCalibrationReferenceDialog(
                     OutlinedButton(
                         onClick = {
                             useCurrentLiveGps = true
-                            origRefText = liveOriginalKmzChainage.formatPrecise()
+                            origRefText = liveOriginalKmzChainage.format()
                         },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -3154,14 +3154,14 @@ fun EditCalibrationReferenceDialog(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Use Live GPS Position (${liveOriginalKmzChainage.formatPrecise()} • ±${currentGpsAccuracy.toInt()}m)",
+                            text = "Use Live GPS Position (${liveOriginalKmzChainage.format()} • ±${currentGpsAccuracy.toInt()}m)",
                             fontSize = 12.sp
                         )
                     }
                 }
 
                 val offsetFormatted = recalculatedOffsetMm?.let {
-                    Chainage.formatOffsetMillimetres(it)
+                    Chainage.formatOffsetMetresStandard(it)
                 } ?: "--"
                 Text(
                     text = "Recalculated Correction Offset: $offsetFormatted",

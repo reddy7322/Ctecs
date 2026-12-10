@@ -8,8 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,21 +17,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +37,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,16 +67,15 @@ private data class MiniMapKmTick(
 )
 
 /**
- * Compact Live 2D Highway Centreline Mini Map for the CTECS Weather Page.
+ * Compact Strictly Display-Only 2D Highway Centreline Mini Map for the CTECS Weather Page.
  *
  * Strictly renders ONLY:
- * - Selected project KMZ/KML centreline in CTECS blue accent
+ * - Selected project KMZ/KML road corridor & centreline in CTECS blue accent
  * - Smoothly animated live GPS vehicle position & travel direction indicator
  * - Minimal KM stone markers & tiny chainage labels
- * - Project chainage & LHS/RHS compact strip
- * - Compact Zoom (+/-) & Recenter controls
+ * - Project chainage & LHS/RHS compact read-only strip
  *
- * ZERO satellite imagery, ZERO 3D maps, ZERO terrain/buildings/traffic/POIs/heavy map tiles.
+ * ZERO gestures, ZERO clicks, ZERO interactive controls, ZERO satellite imagery or heavy tiles.
  */
 @Composable
 fun WeatherLiveMiniMapCard(
@@ -170,15 +159,7 @@ fun WeatherLiveMiniMapCard(
         }
     }
 
-    // Interactive compact zoom & pan state (defaults to ~1.2 km viewport centered on vehicle or route)
-    var zoomLevel by remember { mutableFloatStateOf(1.0f) } // 0.35x (wide) .. 4.0x (close)
-    var manualPanPx by remember { mutableStateOf(Offset.Zero) }
-
-    val animZoom by animateFloatAsState(
-        targetValue = zoomLevel,
-        animationSpec = tween(if (shouldAnimate) 180 else 0),
-        label = "weather_minimap_zoom"
-    )
+    // Strictly display-only automatic framing (zero interactive zoom or pan controls)
     val animVehicleX by animateFloatAsState(
         targetValue = (vehicleMetres?.xMetres ?: 0.0).toFloat(),
         animationSpec = tween(if (shouldAnimate) 260 else 0),
@@ -319,29 +300,35 @@ fun WeatherLiveMiniMapCard(
                     vehicleX = if (hasGps) animVehicleX.toDouble() else null,
                     vehicleY = if (hasGps) animVehicleY.toDouble() else null
                 )
-                val effectiveSpan = (baseSpanMetres / animZoom.toDouble()).coerceIn(180.0, 40_000.0)
+                val effectiveSpan = baseSpanMetres.coerceIn(280.0, 40_000.0)
                 val pxPerMetre = (min(w, h) * 0.78f / effectiveSpan).toFloat()
 
                 fun toScreen(mx: Double, my: Double): Offset {
-                    val sx = (w * 0.5f) + ((mx - centerX) * pxPerMetre).toFloat() + manualPanPx.x
-                    val sy = (h * 0.5f) + ((my - centerY) * pxPerMetre).toFloat() + manualPanPx.y
+                    val sx = (w * 0.5f) + ((mx - centerX) * pxPerMetre).toFloat()
+                    val sy = (h * 0.5f) + ((my - centerY) * pxPerMetre).toFloat()
                     return Offset(sx, sy)
                 }
 
-                // 1. Selected KMZ/KML Highway Centreline (CTECS blue accent + faint glow)
+                // 1. Selected KMZ/KML Highway Road Corridor + Centreline (Google Maps-inspired dark casing + CTECS blue)
                 if (projectedPolyline.size >= 2) {
                     val linePath = Path()
                     projectedPolyline.forEachIndexed { idx, v ->
                         val p = toScreen(v.xMetres, v.yMetres)
                         if (idx == 0) linePath.moveTo(p.x, p.y) else linePath.lineTo(p.x, p.y)
                     }
-                    // Subtle outer halo
+                    // Outer road casing shoulders
                     drawPath(
                         path = linePath,
-                        color = blueAccent.copy(alpha = if (isDark) 0.22f else 0.16f),
+                        color = if (isDark) Color(0xFF1B2B40) else Color(0xFFB8C7D9),
+                        style = Stroke(width = 9.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    // Inner carriageway surface
+                    drawPath(
+                        path = linePath,
+                        color = if (isDark) Color(0xFF0C1420) else Color(0xFFE3ECF5),
                         style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
-                    // Primary crisp highway centreline
+                    // Primary crisp CTECS blue highway centreline
                     drawPath(
                         path = linePath,
                         color = blueAccent,
@@ -451,37 +438,6 @@ fun WeatherLiveMiniMapCard(
 
             // Strictly display-only mini map — zero interactive controls rendered.
         }
-    }
-}
-
-@Composable
-private fun MiniMapControlButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    isDark: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .size(26.dp)
-            .clip(CircleShape)
-            .background(if (isDark) Color(0xCC0D131D) else Color(0xE6FFFFFF))
-            .border(
-                0.75.dp,
-                if (isDark) Color(0xFF233044) else Color(0xFFD2DCE8),
-                CircleShape
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = accent,
-            modifier = Modifier.size(14.dp)
-        )
     }
 }
 

@@ -1000,10 +1000,10 @@ object OverlayRenderer {
                             val refMm = match.calibrationReferenceMillimetres
                                 ?: match.manualCalibrationAnchorMetres?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
                             refMm?.let {
-                                parts.add("Ref: ${com.example.model.Chainage.formatMillimetres(it)}")
+                                parts.add("Ref: ${com.example.model.Chainage.formatStandardFromMillimetres(it)}")
                             }
                             match.manualCalibrationOffsetMetres?.let { offset ->
-                                parts.add("Offset: ${com.example.model.Chainage.formatOffsetMillimetres(offset * com.example.model.Chainage.MILLIMETRES_PER_METRE)}")
+                                parts.add("Offset: ${com.example.model.Chainage.formatOffsetMetresStandard(offset * com.example.model.Chainage.MILLIMETRES_PER_METRE)}")
                             }
                             if (match.travelDirection == com.example.model.TravelChainageDirection.FORWARD ||
                                 match.travelDirection == com.example.model.TravelChainageDirection.REVERSE
@@ -1020,7 +1020,7 @@ object OverlayRenderer {
                             val refMm = match.calibrationReferenceMillimetres
                                 ?: match.manualCalibrationAnchorMetres?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
                             refMm?.let {
-                                parts.add("Ref: ${com.example.model.Chainage.formatMillimetres(it)}")
+                                parts.add("Ref: ${com.example.model.Chainage.formatStandardFromMillimetres(it)}")
                             }
                             val preciseMm = match.effectivePreciseMillimetres
                             val rawPreciseMm = match.effectiveRawPreciseMillimetres
@@ -1030,10 +1030,10 @@ object OverlayRenderer {
                                 match.manualCalibrationOffsetMetres?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
                             }
                             offsetMm?.let {
-                                parts.add("Offset: ${com.example.model.Chainage.formatOffsetMillimetres(it)}")
+                                parts.add("Offset: ${com.example.model.Chainage.formatOffsetMetresStandard(it)}")
                             }
                             val origText = match.displayRawChainage.takeIf { it != "---" }
-                                ?: match.rawUncorrectedChainage?.formatPrecise()
+                                ?: match.rawUncorrectedChainage?.format()
                             origText?.let { parts.add("Orig: $it") }
                             parts.joinToString(", ")
                         }

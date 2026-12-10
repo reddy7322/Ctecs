@@ -392,10 +392,10 @@ object HomeMiniMapCalibrationEngine {
         }
 
         val origText = matchResult?.displayRawChainage?.takeIf { it != "---" }
-            ?: rawChainage?.formatPrecise()
-            ?: "--+---.---"
+            ?: rawChainage?.format()
+            ?: "--+---"
         val corrText = matchResult?.displayChainage?.takeIf { it != "---" }
-            ?: displayChainage?.formatPrecise()
+            ?: displayChainage?.format()
             ?: navSummary?.currentChainageFormatted?.takeIf { it.isNotBlank() }
             ?: origText
 

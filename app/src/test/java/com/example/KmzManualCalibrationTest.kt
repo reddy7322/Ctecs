@@ -702,7 +702,7 @@ class KmzManualCalibrationTest {
 
         composeTestRule.onNodeWithTag("calibration_coverage_status_text")
             .assertTextContains("Active • within 2.5 km coverage")
-        composeTestRule.onNodeWithTag("calibration_offset_text").assertTextContains("+30.000 m", substring = true)
+        composeTestRule.onNodeWithTag("calibration_offset_text").assertTextContains("+30 m", substring = true)
         composeTestRule.onNodeWithTag("calibration_reset_button").assertIsEnabled()
 
         // Switch to Dark theme & move beyond ±2.5 km -> Outside 2.5 km range warning

@@ -111,24 +111,21 @@ data class ManualChainageCalibrationState(
             ?: anchorRawAlignmentChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE }
 
     val effectiveDisplayChainage: String?
-        get() = effectiveCurrentMillimetres?.let { Chainage.formatMillimetres(it) }
-            ?: anchorFormattedText?.takeIf { it.isNotBlank() }
+        get() = effectiveCurrentMillimetres?.let { Chainage.formatStandardFromMillimetres(it) }
+            ?: anchorFormattedText?.takeIf { it.isNotBlank() }?.let { Chainage.sanitizeDisplayChainageText(it) }
 
     val formattedOffsetBadge: String?
         get() {
             val offsetMm = computedOffsetMillimetres ?: computedOffsetMetres?.let { it * Chainage.MILLIMETRES_PER_METRE } ?: return null
-            return if (offsetMm % Chainage.MILLIMETRES_PER_METRE != 0L) {
-                String.format(Locale.US, "%+.3fm", offsetMm / 1000.0)
-            } else {
-                val offset = offsetMm / Chainage.MILLIMETRES_PER_METRE
-                if (offset >= 0L) "+${offset}m" else "${offset}m"
-            }
+            val offset = Chainage.millimetresToRoundedMetres(offsetMm)
+            return if (offset >= 0L) "+${offset}m" else "${offset}m"
         }
 
     fun formatExifSummary(): String? {
         if (!isActive) return null
         val refText = (anchorChainageMillimetres ?: anchorChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE })
-            ?.let { Chainage.formatMillimetres(it) } ?: anchorFormattedText
+            ?.let { Chainage.formatStandardFromMillimetres(it) }
+            ?: anchorFormattedText?.let { Chainage.sanitizeDisplayChainageText(it) }
         val parts = mutableListOf<String>()
         parts.add("ChainageMode: ${mode.displayLabel}")
         if (!refText.isNullOrBlank()) {

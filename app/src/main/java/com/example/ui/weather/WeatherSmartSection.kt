@@ -155,7 +155,7 @@ fun buildLiveHighwayLocationSnapshot(
 
     val directChainage = matchResult.displayChainage.cleanTag()
 
-    val fallbackChainage = matchResult.lastReliableChainage?.formatPrecise().cleanTag()
+    val fallbackChainage = matchResult.lastReliableChainage?.format().cleanTag()
         .ifBlank { lastKnownValid?.currentChainageText.orEmpty() }
 
     val effectiveChainage = directChainage.ifBlank { fallbackChainage }

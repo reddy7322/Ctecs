@@ -1065,9 +1065,9 @@ fun SurveyScreen(
                             val chainageDisplay = when {
                                 liveMatchResult.chainage != null && liveMatchResult.confidence != com.example.model.MatchConfidence.NO_MATCH ->
                                     liveMatchResult.displayChainage
-                                activeSession != null -> Chainage(activeSession!!.currentChainageMetres).formatPrecise()
+                                activeSession != null -> Chainage(activeSession!!.currentChainageMetres).format()
                                 liveMatchResult.chainage != null -> liveMatchResult.displayChainage
-                                else -> "--+---.---"
+                                else -> "--+---"
                             }
                             Text(
                                 text = chainageDisplay,
@@ -1422,13 +1422,13 @@ fun SurveyScreen(
             onConfirm = {
                 coroutineScope.launch {
                     surveyManager.confirmCheckpoint(prompt)
-                    viewModel.showToast("Checkpoint confirmed: ${Chainage(prompt.checkpointChainageMetres).formatPrecise()}", ToastType.SUCCESS)
+                    viewModel.showToast("Checkpoint confirmed: ${Chainage(prompt.checkpointChainageMetres).format()}", ToastType.SUCCESS)
                 }
             },
             onConfirmWithCorrection = { correctedCh ->
                 coroutineScope.launch {
                     surveyManager.confirmCheckpoint(prompt, correctedCh)
-                    viewModel.showToast("Chainage calibrated to ${Chainage(correctedCh).formatPrecise()} (GPS location untouched)", ToastType.SUCCESS)
+                    viewModel.showToast("Chainage calibrated to ${Chainage(correctedCh).format()} (GPS location untouched)", ToastType.SUCCESS)
                 }
             }
         )

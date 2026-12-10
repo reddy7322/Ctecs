@@ -249,8 +249,8 @@ class KmzChainageSynchronizationAndPrecisionTest {
             lastResult?.travelDirection
         )
         assertTrue(
-            "Display chainage must render to 3 decimal places",
-            Regex("""^\d+\+\d{3}\.\d{3}$""").matches(lastResult!!.displayChainage)
+            "Visible display chainage must use standard whole-metre format (no millimetre decimals): ${lastResult!!.displayChainage}",
+            Regex("""^\d+\+\d{3}$""").matches(lastResult!!.displayChainage)
         )
     }
 
@@ -645,11 +645,12 @@ class KmzChainageSynchronizationAndPrecisionTest {
             confidence = MatchConfidence.HIGH,
             offsetMetres = 1.2
         )
-        assertEquals("196+040.001", matchResult.displayChainage)
-        assertEquals("KM 196+040.001", matchResult.displayKmChainage)
-        assertEquals("196+000.000", matchResult.displayRawChainage)
+        assertEquals(196_040_001L, matchResult.effectivePreciseMillimetres)
+        assertEquals("196+040", matchResult.displayChainage)
+        assertEquals("KM 196+040", matchResult.displayKmChainage)
+        assertEquals("196+000", matchResult.displayRawChainage)
 
-        // ManualChainageCalibrationState EXIF summary (3 decimal places)
+        // ManualChainageCalibrationState EXIF summary (standard visible format + internal mm preserved)
         val manualState = ManualChainageCalibrationState(
             isActive = true,
             mode = ManualChainageMode.DYNAMIC_CORRECTION,
@@ -664,11 +665,12 @@ class KmzChainageSynchronizationAndPrecisionTest {
             isDynamicAnchorCalibrated = true,
             travelDirection = TravelChainageDirection.FORWARD
         )
+        assertEquals(196_040_002L, manualState.effectiveCurrentMillimetres)
         val exif = manualState.formatExifSummary()!!
-        assertTrue("EXIF summary must contain 3-decimal reference 196+040.001: $exif", exif.contains("196+040.001"))
-        assertTrue("EXIF summary must contain 3-decimal offset +40.001m: $exif", exif.contains("+40.001m"))
+        assertTrue("EXIF summary must contain standard visible reference 196+040: $exif", exif.contains("196+040"))
+        assertTrue("EXIF summary must contain standard visible offset +40m: $exif", exif.contains("+40m"))
 
-        // Weather module live location snapshot (3 decimal places + stale GPS handling)
+        // Weather module live location snapshot (standard visible format + stale GPS handling)
         val (route, _) = buildStraightHighwayRoute()
         val profile = ProjectProfile(highwayId = "NH-44", roadSide = RoadSide.LHS)
         val weatherSnap = buildLiveHighwayLocationSnapshot(
@@ -684,7 +686,7 @@ class KmzChainageSynchronizationAndPrecisionTest {
             resolvedLocationName = "Hyderabad",
             nowMs = 11_000L
         )
-        assertEquals("196+040.001", weatherSnap.currentChainageText)
+        assertEquals("196+040", weatherSnap.currentChainageText)
         assertFalse(weatherSnap.isChainageStale)
 
         val staleMatchResult = matchResult.copy(
@@ -700,12 +702,12 @@ class KmzChainageSynchronizationAndPrecisionTest {
             resolvedLocationName = "Hyderabad",
             nowMs = 60_000L
         )
-        assertEquals("196+040.001", staleWeatherSnap.currentChainageText)
+        assertEquals("196+040", staleWeatherSnap.currentChainageText)
         assertTrue("Weather snapshot must mark stale when GPS is unavailable", staleWeatherSnap.isChainageStale)
         assertTrue("Weather staleReason must surface GPS Signal Lost", staleWeatherSnap.staleReason.contains("GPS Signal Lost", ignoreCase = true))
 
-        // DPR / SmartNotesScreen exact millimetre chainage parsing & diff
-        assertEquals("196+040.001", formatHighwayChainageInput("196+040.001"))
+        // DPR / SmartNotesScreen exact millimetre internal chainage parsing & standard visible formatting
+        assertEquals("196+040", formatHighwayChainageInput("196+040.001"))
         assertEquals(196_040.001, parseChainageMetres("196+040.001")!!, 0.0001)
         assertEquals(
             "DPR length diff must preserve exact 0.001 m (1 mm) precision",

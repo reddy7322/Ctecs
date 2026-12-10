@@ -101,8 +101,8 @@ class LocationTracker(private val context: Context) {
         const val STATIONARY_MIN_INTERVAL_MS = 1_500L
         const val STATIONARY_DWELL_MS = 30_000L
         const val STATIONARY_SPEED_THRESHOLD_MPS = 0.15f // ~0.54 km/h — never treats 1 km/h slow walking as stationary
-        const val MOVEMENT_WAKE_SPEED_MPS = 0.22f // ~0.79 km/h — wakes active 1Hz polling immediately on slow walking
-        const val STATIONARY_DISPLACEMENT_METRES = 1.2 // wakes active 1Hz polling on small genuine displacement even when speed is null/0
+        const val MOVEMENT_WAKE_SPEED_MPS = 0.20f // ~0.72 km/h — wakes active 1Hz polling immediately on slow walking
+        const val STATIONARY_DISPLACEMENT_METRES = 0.85 // wakes active 1Hz polling on genuine slow-walking displacement even when speed is null/0
 
         fun isValidCoordinate(lat: Double, lng: Double): Boolean {
             if (lat.isNaN() || lng.isNaN() || lat.isInfinite() || lng.isInfinite()) return false
@@ -183,9 +183,15 @@ class LocationTracker(private val context: Context) {
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            val loc = result.lastLocation ?: result.locations.lastOrNull()
-            if (loc != null) {
-                handleNewLocation(loc)
+            val locations = result.locations
+            if (locations.isNotEmpty()) {
+                // Process every valid fix in chronological order so small walking fixes are never dropped
+                val ordered = if (locations.size > 1) locations.sortedBy { it.time } else locations
+                for (loc in ordered) {
+                    handleNewLocation(loc)
+                }
+            } else {
+                result.lastLocation?.let { handleNewLocation(it) }
             }
         }
     }
@@ -230,11 +236,12 @@ class LocationTracker(private val context: Context) {
         val minIntervalMs = if (isStationaryMode && !highFrequencyMode) STATIONARY_MIN_INTERVAL_MS else ACTIVE_MIN_INTERVAL_MS
         currentIntervalMs = intervalMs
         try {
-            // Setup continuous high-accuracy fused location request with 0m min distance
-            // so OEM stationary sleep filters never freeze the location stream.
+            // Setup continuous high-accuracy fused location request with 0m min distance and 0ms max delay
+            // so OEM stationary sleep / batching filters never delay or freeze chainage updates.
             val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
                 .setMinUpdateIntervalMillis(minIntervalMs)
                 .setMinUpdateDistanceMeters(0f)
+                .setMaxUpdateDelayMillis(0L)
                 .setWaitForAccurateLocation(false)
                 .build()
 

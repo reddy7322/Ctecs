@@ -653,7 +653,7 @@ object VideoOverlayProcessor {
                 chainage = ch,
                 preciseChainageMillimetres = clampedMm,
                 customChainageText = if (base.isManual || !base.customChainageText.isNullOrBlank()) {
-                    com.example.model.Chainage.formatMillimetres(clampedMm)
+                    com.example.model.Chainage.formatStandardFromMillimetres(clampedMm)
                 } else {
                     base.customChainageText
                 }

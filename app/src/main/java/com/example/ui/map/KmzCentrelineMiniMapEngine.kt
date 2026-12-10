@@ -2,16 +2,20 @@ package com.example.ui.map
 
 import com.example.geo.GeoUtils
 import com.example.model.GeoPoint
+import com.example.model.MiniMapOrientationMode
 import com.example.model.RouteAlignment
 import com.example.model.RouteData
 import com.example.model.RouteMarker
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sin
 
 /**
  * Distinguishes calculated geodesic distance markers along the KMZ/KML centreline
@@ -29,7 +33,29 @@ enum class CentrelineMarkerKind {
 }
 
 /**
- * Immutable visual marker descriptor for the display-only Home Page KMZ/KML centreline mini map.
+ * Adaptive detail tier for decluttering markers and labels smoothly as zoom changes.
+ */
+enum class MiniMapDetailLevel {
+    /** Close-up walking / low-speed detail (span <= 950 m): road shoulders, dashed guide, 500 m & 1 km labels. */
+    CLOSE,
+    /** Standard cruising detail (span <= 3,000 m): road casing, 500 m dots, 1 km labels & source stones. */
+    MEDIUM,
+    /** Wide route overview (span > 3,000 m): uncluttered corridor, 1 km milestones & source stones. */
+    OVERVIEW
+}
+
+/**
+ * Secondary parallel alignment descriptor (e.g., LHS/RHS carriageway or service road)
+ * for subtle carriageway visual differentiation on the display-only mini map.
+ */
+data class SecondaryAlignmentGeometry(
+    val points: List<GeoPoint>,
+    val carriagewayType: String,
+    val name: String
+)
+
+/**
+ * Immutable visual marker descriptor for the display-only KMZ/KML centreline mini map.
  * Strictly read-only — never fed back into any chainage, calibration, GPS, or direction engine.
  */
 data class CentrelineMiniMapMarker(
@@ -51,7 +77,9 @@ data class CentrelineMiniMapModel(
     val totalRouteLengthMetres: Double,
     val calculated500mMarkers: List<CentrelineMiniMapMarker>,
     val calculated1kmMarkers: List<CentrelineMiniMapMarker>,
-    val sourcePhysicalStones: List<CentrelineMiniMapMarker>
+    val sourcePhysicalStones: List<CentrelineMiniMapMarker>,
+    val secondaryAlignmentGeometries: List<SecondaryAlignmentGeometry> = emptyList(),
+    val primaryCarriagewayType: String = "MAIN"
 ) {
     val hasCentreline: Boolean
         get() = primaryCentrelinePoints.size >= 2
@@ -74,7 +102,9 @@ data class CentrelineMiniMapModel(
             totalRouteLengthMetres = 0.0,
             calculated500mMarkers = emptyList(),
             calculated1kmMarkers = emptyList(),
-            sourcePhysicalStones = emptyList()
+            sourcePhysicalStones = emptyList(),
+            secondaryAlignmentGeometries = emptyList(),
+            primaryCarriagewayType = "MAIN"
         )
     }
 }
@@ -88,8 +118,21 @@ data class LocalMetricPoint(
 )
 
 /**
- * Pure, read-only, side-effect-free geometry & distance-marker engine for the CTECS
- * Home Page KMZ/KML Centreline Mini Map.
+ * Read-only smart navigation-style viewport framing result.
+ */
+data class SmartMiniMapViewport(
+    val centerXMetres: Double,
+    val centerYMetres: Double,
+    val spanMetres: Double,
+    val rotationDegrees: Float,
+    val isDirectionUpActive: Boolean,
+    val detailLevel: MiniMapDetailLevel,
+    val effectiveBearingDegrees: Float?
+)
+
+/**
+ * Pure, read-only, side-effect-free geometry, adaptive framing & distance-marker engine
+ * for the CTECS Smart Display-Only KMZ/KML Centreline Mini Map.
  *
  * Guarantees:
  * - Preserves original imported KMZ/KML centreline geometry.
@@ -97,6 +140,8 @@ data class LocalMetricPoint(
  *   polyline (NEVER straight-line distance).
  * - Displays physical kilometre stones and mile stones ONLY when present in the source KMZ/KML;
  *   NEVER invents physical stones if absent from the source file.
+ * - Provides Google Maps-inspired adaptive speed/accuracy zoom, Direction-Up / North-Up orientation
+ *   with forward look-ahead framing, and automatic label/detail decluttering.
  * - Purely read-only visual derivation: cannot mutate chainage, GPS, calibration, LHS/RHS,
  *   project settings, or Survey state.
  */
@@ -104,6 +149,7 @@ object KmzCentrelineMiniMapEngine {
 
     const val INTERVAL_500M = 500.0
     const val INTERVAL_1KM = 1000.0
+    const val MILESTONE_APPROACH_GLOW_METRES = 160.0
     private const val MAX_GENERATED_MARKERS = 4_000
     private const val WHOLE_KM_TOLERANCE_METRES = 15L
 
@@ -123,9 +169,15 @@ object KmzCentrelineMiniMapEngine {
         val validAlignments = routeData.alignments.filter { it.points.size >= 2 }
         val primaryAlignment = selectPrimaryCentreline(routeData, validAlignments)
         val primaryPoints = primaryAlignment?.points.orEmpty()
-        val secondaryPolylines = validAlignments
-            .filter { it.id != primaryAlignment?.id }
-            .map { it.points }
+        val secondaryAlignObjs = validAlignments.filter { it.id != primaryAlignment?.id }
+        val secondaryPolylines = secondaryAlignObjs.map { it.points }
+        val secondaryGeoms = secondaryAlignObjs.map { align ->
+            SecondaryAlignmentGeometry(
+                points = align.points,
+                carriagewayType = align.carriagewayType,
+                name = align.name
+            )
+        }
 
         val combinedSourceMarkers = if (routeData.physicalStones.isEmpty()) {
             routeData.markers
@@ -145,7 +197,9 @@ object KmzCentrelineMiniMapEngine {
                 totalRouteLengthMetres = 0.0,
                 calculated500mMarkers = emptyList(),
                 calculated1kmMarkers = emptyList(),
-                sourcePhysicalStones = stones
+                sourcePhysicalStones = stones,
+                secondaryAlignmentGeometries = secondaryGeoms,
+                primaryCarriagewayType = primaryAlignment?.carriagewayType ?: "MAIN"
             )
         }
 
@@ -160,7 +214,9 @@ object KmzCentrelineMiniMapEngine {
             totalRouteLengthMetres = totalLenM,
             calculated500mMarkers = markers500m,
             calculated1kmMarkers = markers1km,
-            sourcePhysicalStones = physicalStones
+            sourcePhysicalStones = physicalStones,
+            secondaryAlignmentGeometries = secondaryGeoms,
+            primaryCarriagewayType = primaryAlignment?.carriagewayType ?: "MAIN"
         )
     }
 
@@ -272,8 +328,6 @@ object KmzCentrelineMiniMapEngine {
 
         val result = mutableListOf<CentrelineMiniMapMarker>()
         for (marker in sourceMarkers) {
-            // Strictly ignore synthetic baseline markers generated internally by KmzParser
-            // for polyline-only KMZ/KML files — NEVER display fabricated physical stones.
             if (isSyntheticGeneratedMarker(marker)) continue
 
             val combinedMeta = "${marker.label} ${marker.folderName} ${marker.description}".trim()
@@ -326,7 +380,6 @@ object KmzCentrelineMiniMapEngine {
                 return CentrelineMarkerKind.SOURCE_KM_STONE
             }
         }
-        // Also recognize standard whole-kilometre chainage placemark labels like "12+000" or "198+000"
         val trimmedLabel = marker.label.trim()
         if (Regex("""^\d+\+000$""").matches(trimmedLabel)) {
             return CentrelineMarkerKind.SOURCE_KM_STONE
@@ -383,8 +436,161 @@ object KmzCentrelineMiniMapEngine {
     }
 
     /**
+     * Estimates the local road centreline tangent compass bearing (0° = North, 90° = East)
+     * nearest to [referencePoint], used as a clean fallback for Direction-Up orientation
+     * when the device is stationary or walking slowly without a sensor bearing.
+     */
+    fun estimateRouteTangentBearing(
+        projectedCentreline: List<LocalMetricPoint>,
+        referencePoint: LocalMetricPoint
+    ): Float? {
+        if (projectedCentreline.size < 2) return null
+        var bestIdx = 0
+        var bestDist = Double.MAX_VALUE
+        for (i in projectedCentreline.indices) {
+            val d = hypot(
+                projectedCentreline[i].xMetres - referencePoint.xMetres,
+                projectedCentreline[i].yMetres - referencePoint.yMetres
+            )
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        val prevIdx = (bestIdx - 1).coerceAtLeast(0)
+        val nextIdx = (bestIdx + 1).coerceAtMost(projectedCentreline.lastIndex)
+        val dx = projectedCentreline[nextIdx].xMetres - projectedCentreline[prevIdx].xMetres
+        val dy = projectedCentreline[nextIdx].yMetres - projectedCentreline[prevIdx].yMetres
+        if (hypot(dx, dy) < 1e-4) return null
+        val deg = ((Math.toDegrees(atan2(dx, -dy)) % 360.0) + 360.0) % 360.0
+        return deg.toFloat()
+    }
+
+    /**
+     * Computes adaptive zoom span (metres) inspired by Google Maps navigation:
+     * - Walking / slow inspection (< 2.0 m/s): crisp close corridor (~550–700 m) showing road geometry & 500 m ticks.
+     * - Slow vehicle (2–8 m/s): balanced ~950 m view.
+     * - Arterial / urban cruise (8–17 m/s): ~1,450 m view showing multiple 500 m & 1 km milestones ahead.
+     * - Highway speed (> 17 m/s): ~2,150 m forward-looking corridor.
+     * - Gently widens when GPS accuracy is degraded so the accuracy ring stays naturally framed.
+     */
+    fun resolveAdaptiveSpanMetres(
+        speedMps: Float?,
+        gpsAccuracyMetres: Float
+    ): Double {
+        val validSpeed = speedMps?.takeIf { it.isFinite() && it >= 0f }
+        val baseSpan = when {
+            validSpeed == null -> 1_250.0
+            validSpeed < 1.8f -> 680.0
+            validSpeed < 5.5f -> 950.0
+            validSpeed < 12.0f -> 1_350.0
+            validSpeed < 20.0f -> 1_750.0
+            else -> 2_250.0
+        }
+        val accuracyPadding = if (gpsAccuracyMetres.isFinite() && gpsAccuracyMetres > 15f) {
+            ((gpsAccuracyMetres - 15f) * 14.0).coerceIn(0.0, 700.0)
+        } else {
+            0.0
+        }
+        return (baseSpan + accuracyPadding).coerceIn(520.0, 3_200.0)
+    }
+
+    /**
+     * Resolves clean detail level for marker/label decluttering based on current viewport span.
+     */
+    fun resolveDetailLevel(spanMetres: Double): MiniMapDetailLevel = when {
+        spanMetres <= 950.0 -> MiniMapDetailLevel.CLOSE
+        spanMetres <= 3_000.0 -> MiniMapDetailLevel.MEDIUM
+        else -> MiniMapDetailLevel.OVERVIEW
+    }
+
+    /**
+     * Returns true when [markerPoint] is within [MILESTONE_APPROACH_GLOW_METRES] of [gpsPoint]
+     * so upcoming 1 km milestones receive a subtle navigation approach highlight.
+     */
+    fun isApproachingMilestone(
+        gpsPoint: LocalMetricPoint?,
+        markerPoint: LocalMetricPoint,
+        thresholdMetres: Double = MILESTONE_APPROACH_GLOW_METRES
+    ): Boolean {
+        if (gpsPoint == null) return false
+        return hypot(
+            markerPoint.xMetres - gpsPoint.xMetres,
+            markerPoint.yMetres - gpsPoint.yMetres
+        ) <= thresholdMetres
+    }
+
+    /**
+     * Computes the full Google Maps-inspired read-only navigation viewport:
+     * - Adaptive speed/accuracy zoom when live GPS is near the route.
+     * - Direction-Up rotation with subtle forward look-ahead framing so upcoming road & milestones
+     *   occupy the majority of the screen, OR clean North-Up orientation.
+     * - Full-corridor auto-fit when GPS is unavailable or far off-route.
+     */
+    fun computeSmartViewport(
+        projectedCentreline: List<LocalMetricPoint>,
+        projectedGps: LocalMetricPoint?,
+        speedMps: Float? = null,
+        gpsAccuracyMetres: Float = 0f,
+        bearingDegrees: Float? = null,
+        orientationMode: MiniMapOrientationMode = MiniMapOrientationMode.DIRECTION_UP
+    ): SmartMiniMapViewport {
+        val validGpsBearing = bearingDegrees?.takeIf { it.isFinite() }?.let { ((it % 360f) + 360f) % 360f }
+        val fallbackTangent = if (projectedGps != null && projectedCentreline.size >= 2) {
+            estimateRouteTangentBearing(projectedCentreline, projectedGps)
+        } else {
+            null
+        }
+        val effectiveBearing = validGpsBearing ?: fallbackTangent
+
+        val minDistToRoute = if (projectedGps != null && projectedCentreline.isNotEmpty()) {
+            projectedCentreline.minOfOrNull { v ->
+                hypot(v.xMetres - projectedGps.xMetres, v.yMetres - projectedGps.yMetres)
+            } ?: Double.MAX_VALUE
+        } else {
+            Double.MAX_VALUE
+        }
+
+        val followGps = projectedGps != null && (projectedCentreline.isEmpty() || minDistToRoute <= 2_500.0)
+        if (followGps && projectedGps != null) {
+            val adaptiveSpan = resolveAdaptiveSpanMetres(speedMps, gpsAccuracyMetres)
+            val directionUp = orientationMode != MiniMapOrientationMode.NORTH_UP && effectiveBearing != null
+            val rotationDeg = if (directionUp && effectiveBearing != null) -effectiveBearing else 0f
+
+            // Subtle Google Maps-style forward look-ahead offset (places GPS slightly below center in Direction-Up
+            // so ~62% of the mini map shows the upcoming road and milestones ahead)
+            val lookAheadM = if (directionUp && effectiveBearing != null) adaptiveSpan * 0.14 else 0.0
+            val rad = if (effectiveBearing != null) Math.toRadians(effectiveBearing.toDouble()) else 0.0
+            val centerX = projectedGps.xMetres + sin(rad) * lookAheadM
+            val centerY = projectedGps.yMetres - cos(rad) * lookAheadM
+
+            return SmartMiniMapViewport(
+                centerXMetres = centerX,
+                centerYMetres = centerY,
+                spanMetres = adaptiveSpan,
+                rotationDegrees = rotationDeg,
+                isDirectionUpActive = directionUp,
+                detailLevel = resolveDetailLevel(adaptiveSpan),
+                effectiveBearingDegrees = effectiveBearing
+            )
+        }
+
+        // Fallback: fit full imported KMZ/KML centreline cleanly in North-Up overview
+        val (cx, cy, span) = computeViewportFrame(projectedCentreline, null)
+        return SmartMiniMapViewport(
+            centerXMetres = cx,
+            centerYMetres = cy,
+            spanMetres = span,
+            rotationDegrees = 0f,
+            isDirectionUpActive = false,
+            detailLevel = resolveDetailLevel(span),
+            effectiveBearingDegrees = effectiveBearing
+        )
+    }
+
+    /**
      * Computes clean auto-framing viewport (centerX, centerY, spanMetres) for display-only viewing:
-     * - When GPS is available and within 2 km of the route (or no route exists), frames a crisp
+     * - When GPS is available and within 2.5 km of the route (or no route exists), frames a crisp
      *   ~1,600 m corridor window centered on the GPS position so 500 m and 1 km markers are clearly visible.
      * - When GPS is unavailable or far off-route, fits the full imported centreline cleanly.
      */
@@ -397,7 +603,7 @@ object KmzCentrelineMiniMapEngine {
                 return Triple(projectedGps.xMetres, projectedGps.yMetres, 1_400.0)
             }
             val minDistToRoute = projectedCentreline.minOfOrNull { v ->
-                kotlin.math.hypot(v.xMetres - projectedGps.xMetres, v.yMetres - projectedGps.yMetres)
+                hypot(v.xMetres - projectedGps.xMetres, v.yMetres - projectedGps.yMetres)
             } ?: Double.MAX_VALUE
             if (minDistToRoute <= 2_500.0) {
                 return Triple(projectedGps.xMetres, projectedGps.yMetres, 1_600.0)

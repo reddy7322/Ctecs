@@ -174,7 +174,7 @@ fun formatHighwayChainageInput(input: String): String {
     val trimmed = input.trim()
     val parsedMm = com.example.model.Chainage.parseMillimetres(trimmed)
     if (parsedMm != null) {
-        return com.example.model.Chainage.formatMillimetres(parsedMm)
+        return com.example.model.Chainage.formatStandardFromMillimetres(parsedMm)
     }
     val clean = trimmed.replace("+", "").replace(" ", "")
     if (trimmed.contains("+") && !clean.contains(" ")) return trimmed

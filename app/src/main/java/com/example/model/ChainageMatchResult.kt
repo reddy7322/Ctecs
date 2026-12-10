@@ -84,17 +84,18 @@ data class ChainageMatchResult(
         }
 
     val displayRawChainage: String?
-        get() = effectiveRawPreciseMillimetres?.let { Chainage.formatMillimetres(it) }
+        get() = effectiveRawPreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) }
 
     val displayChainage: String
-        get() = customChainageText?.takeIf { it.isNotBlank() }
-            ?: effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) }
+        get() = customChainageText?.takeIf { it.isNotBlank() }?.let { Chainage.sanitizeDisplayChainageText(it) }
+            ?: effectivePreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) }
             ?: if (isManual) "Manual" else "---"
 
     val displayKmChainage: String
-        get() = customChainageText?.takeIf { it.isNotBlank() }?.let {
-            if (it.startsWith("KM", ignoreCase = true)) it else "KM $it"
-        } ?: effectivePreciseMillimetres?.let { "KM ${Chainage.formatMillimetres(it)}" }
+        get() = customChainageText?.takeIf { it.isNotBlank() }?.let { raw ->
+            val clean = Chainage.sanitizeDisplayChainageText(raw)
+            if (clean.startsWith("KM", ignoreCase = true)) clean else "KM $clean"
+        } ?: effectivePreciseMillimetres?.let { "KM ${Chainage.formatStandardFromMillimetres(it)}" }
             ?: if (isManual) "Manual" else "---"
 
     val formattedLateralOffsetBadge: String
@@ -134,7 +135,8 @@ data class ChainageMatchResult(
             statusMessage = "Manual Chainage",
             detectedSide = side,
             source = ChainageSource.MANUAL,
-            customChainageText = customText ?: preciseMillimetres?.let { Chainage.formatMillimetres(it) },
+            customChainageText = customText?.let { Chainage.sanitizeDisplayChainageText(it) }
+                ?: preciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) },
             preciseChainageMillimetres = preciseMillimetres
         )
     }

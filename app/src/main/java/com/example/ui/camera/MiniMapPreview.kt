@@ -20,12 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,23 +65,20 @@ import com.example.overlay.MiniMapRenderer
 import com.example.ui.map.MiniMapHeadingUnavailableBadge
 import com.example.ui.map.MiniMapOfflineCoverageBadge
 import com.example.ui.map.MiniMapViewportMath
-import com.example.ui.map.miniMapNavigationGestures
 import com.example.ui.map.rememberResolvedMapColors
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.CtecsTheme
-import com.example.ui.theme.HighlightYellow
 import com.example.ui.theme.smartMapEdgeFade
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Dynamic Mini Map composable used in Camera Screen, Settings Preview, Routes Screen,
+ * Strictly Display-Only Mini Map composable used in Camera Screen, Settings Preview, Routes Screen,
  * and Photo Info embedded map previews.
  *
  * - Always Direction-Up by default (never auto-resets to North-Up).
  * - Dynamically fits full available container dimensions with proper aspect ratio & zero clipping.
- * - Supports Google Maps-style focal-point pinch zoom, rotation-aware panning, and compact
- *   `+`, `−`, and Recenter controls when [interactive] is enabled.
+ * - Strictly display-only across the entire CTECS app (zero clickable controls or gestures).
  */
 @Composable
 fun MiniMapPreview(

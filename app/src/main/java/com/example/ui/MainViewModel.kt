@@ -2167,8 +2167,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activeChainage != null) {
                 _manualChainage.value = activeChainage
                 _manualChainageText.value = resolution.matchResult.effectivePreciseMillimetres
-                    ?.let { Chainage.formatMillimetres(it) }
-                    ?: activeChainage.formatPrecise()
+                    ?.let { Chainage.formatStandardFromMillimetres(it) }
+                    ?: activeChainage.format()
             }
             val newMetres = resolution.updatedCalibration.currentChainageMetres
             val newCalibrated = resolution.updatedCalibration.isDynamicAnchorCalibrated
@@ -2198,7 +2198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val initCh = Chainage.fromMillimetres(initMm)
             ChainageMatchResult.manual(
                 chainage = initCh,
-                customText = Chainage.formatMillimetres(initMm),
+                customText = Chainage.formatStandardFromMillimetres(initMm),
                 preciseMillimetres = initMm
             ).copy(
                 manualChainageMode = initialManualCalibration.mode,
@@ -2632,7 +2632,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastPersistedManualCalibrated = savedCal.isDynamicAnchorCalibrated
                     val ch = savedCal.effectiveCurrentMetres?.takeIf { savedCal.isActive }?.let { Chainage(it) }
                     _manualChainage.value = ch
-                    _manualChainageText.value = savedCal.effectiveDisplayChainage ?: ch?.formatPrecise()
+                    _manualChainageText.value = savedCal.effectiveDisplayChainage ?: ch?.format()
                 }
             }
         }
@@ -3023,13 +3023,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val parsedMm = Chainage.parseMillimetres(trimmed)
         if (parsedMm == null) {
             viewModelScope.launch {
-                _uiMessages.emit(UiMessage.Error("Invalid chainage format. Use e.g. 174+250.000, 198+880, or 200000"))
-                showToast("Invalid chainage format (e.g. 174+250.000 or 198+880)", ToastType.ERROR)
+                _uiMessages.emit(UiMessage.Error("Invalid chainage format. Use e.g. 174+250, 198+880, or 200000"))
+                showToast("Invalid chainage format (e.g. 174+250 or 198+880)", ToastType.ERROR)
             }
             return
         }
         val parsed = Chainage.fromMillimetres(parsedMm)
-        val formatted = Chainage.formatMillimetres(parsedMm)
+        val formatted = Chainage.formatStandardFromMillimetres(parsedMm)
         val nowMs = System.currentTimeMillis()
         val newCal = progressionTracker.establishManualCalibration(
             enteredChainage = parsed,
@@ -3105,7 +3105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val switchedMm = switched.effectiveCurrentMillimetres
         if (switchedMm != null) {
             _manualChainage.value = Chainage.fromMillimetres(switchedMm)
-            _manualChainageText.value = Chainage.formatMillimetres(switchedMm)
+            _manualChainageText.value = Chainage.formatStandardFromMillimetres(switchedMm)
         }
         lastPersistedManualMetres = switched.currentChainageMetres
         lastPersistedManualCalibrated = switched.isDynamicAnchorCalibrated
@@ -3336,7 +3336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 manualReferenceMetres = parsedManualRef.metres
             )
         ) {
-            val dupMsg = "Duplicate calibration reference (${Chainage.formatMillimetres(parsedManualRefMm)} at ${Chainage.formatMillimetres(resolvedOriginalKmzMm)}) already exists."
+            val dupMsg = "Duplicate calibration reference (${Chainage.formatStandardFromMillimetres(parsedManualRefMm)} at ${Chainage.formatStandardFromMillimetres(resolvedOriginalKmzMm)}) already exists."
             showToast(dupMsg, ToastType.WARNING)
             onResult?.invoke(false, dupMsg)
             return
