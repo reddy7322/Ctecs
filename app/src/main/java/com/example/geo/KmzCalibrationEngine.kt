@@ -67,7 +67,7 @@ object KmzCalibrationEngine {
     private val CAL_CODE_REGEX = Regex("""^CAL-(\d+)$""", RegexOption.IGNORE_CASE)
 
     private val STRICT_PLUS_REGEX = Regex(
-        """^\s*(?:CH|CHAINAGE|KM|STA|STATION)?[:\s.\-]*(\d{1,5})\s*\+\s*(\d{1,3}(?:\.\d{1,2})?)\s*(?:m)?\s*$""",
+        """^\s*(?:CH|CHAINAGE|KM|STA|STATION)?[:\s.\-]*(\d{1,5})\s*\+\s*(\d{1,3}(?:\.\d{1,3})?)\s*(?:m)?\s*$""",
         RegexOption.IGNORE_CASE
     )
     private val STRICT_SLASH_REGEX = Regex(
@@ -86,7 +86,8 @@ object KmzCalibrationEngine {
         val point: GeoPoint,
         val alignmentId: String,
         val alignmentName: String,
-        val parallelOffset: ParallelCenterlineOffset? = null
+        val parallelOffset: ParallelCenterlineOffset? = null,
+        val originalKmzMillimetres: Long = originalKmzMetres * Chainage.MILLIMETRES_PER_METRE
     )
 
     /**
@@ -199,32 +200,32 @@ object KmzCalibrationEngine {
         return digest.take(12).joinToString("") { "%02x".format(it) }
     }
 
-    fun parseManualReferenceChainage(rawInput: String?): Pair<Chainage?, String?> {
+    fun parseManualReferenceChainageMillimetres(rawInput: String?): Pair<Long?, String?> {
         val trimmed = rawInput?.trim().orEmpty()
         if (trimmed.isEmpty()) {
-            return null to "Enter a manual reference chainage (for example: 170+000)."
+            return null to "Enter a manual reference chainage (for example: 170+000 or 170+000.000)."
         }
         if (trimmed.startsWith("-")) {
             return null to "Negative chainage is not valid."
         }
         if (trimmed.contains("+")) {
             val m = STRICT_PLUS_REGEX.matchEntire(trimmed)
-                ?: return null to "Invalid format. Use KM+MMM (for example: 170+000)."
+                ?: return null to "Invalid format. Use KM+MMM or KM+MMM.mmm (for example: 170+000.000)."
             val km = m.groupValues[1].toLongOrNull()
                 ?: return null to "Invalid kilometre value."
             val metresVal = m.groupValues[2].toDoubleOrNull()
                 ?: return null to "Invalid metre value."
             if (metresVal < 0.0 || metresVal >= 1000.0) {
-                return null to "Metres after '+' must be between 000 and 999."
+                return null to "Metres after '+' must be between 000 and 999.999."
             }
-            return Chainage(km * 1000L + Math.round(metresVal)) to null
+            return (km * 1_000_000L + Chainage.metresToMillimetres(metresVal)) to null
         }
         if (trimmed.contains("/")) {
-            val m = STRICT_SLASH_REGEX.matchEntire(trimmed)
-                ?: return null to "Invalid format. Use KM+MMM (for example: 170+000)."
-            val parsed = Chainage.parse(trimmed)
-            return if (parsed != null && parsed.metres >= 0L) {
-                parsed to null
+            STRICT_SLASH_REGEX.matchEntire(trimmed)
+                ?: return null to "Invalid format. Use KM+MMM or KM+MMM.mmm (for example: 170+000.000)."
+            val parsedMm = Chainage.parseMillimetres(trimmed)
+            return if (parsedMm != null && parsedMm >= 0L) {
+                parsedMm to null
             } else {
                 null to "Invalid chainage value."
             }
@@ -234,16 +235,21 @@ object KmzCalibrationEngine {
             val km = dec.groupValues[1].toLongOrNull() ?: return null to "Invalid chainage value."
             val m = dec.groupValues[2].padEnd(3, '0').take(3).toLongOrNull()
                 ?: return null to "Invalid chainage value."
-            return Chainage(km * 1000L + m) to null
+            return ((km * 1000L + m) * Chainage.MILLIMETRES_PER_METRE) to null
         }
         val digits = STRICT_DIGITS_REGEX.matchEntire(trimmed)
         if (digits != null) {
             val raw = digits.groupValues[1]
             val value = raw.toLongOrNull() ?: return null to "Invalid chainage number."
             val metres = if (raw.length <= 3 && !raw.startsWith("0")) value * 1000L else value
-            return Chainage(metres) to null
+            return (metres * Chainage.MILLIMETRES_PER_METRE) to null
         }
-        return null to "Invalid chainage format. Use KM+MMM (for example: 170+000)."
+        return null to "Invalid chainage format. Use KM+MMM or KM+MMM.mmm (for example: 170+000.000)."
+    }
+
+    fun parseManualReferenceChainage(rawInput: String?): Pair<Chainage?, String?> {
+        val (mm, err) = parseManualReferenceChainageMillimetres(rawInput)
+        return (mm?.let { Chainage.fromMillimetres(it) }) to err
     }
 
     /**
@@ -254,15 +260,27 @@ object KmzCalibrationEngine {
         routeData: RouteData,
         originalKmzMetres: Long,
         targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
+    ): ResolvedAlignmentPosition = resolveAlignmentPositionForOriginalChainageMillimetres(
+        routeData = routeData,
+        originalKmzMillimetres = originalKmzMetres * Chainage.MILLIMETRES_PER_METRE,
+        targetAlignment = targetAlignment
+    )
+
+    fun resolveAlignmentPositionForOriginalChainageMillimetres(
+        routeData: RouteData,
+        originalKmzMillimetres: Long,
+        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
     ): ResolvedAlignmentPosition {
+        val originalKmzMetres = Chainage.millimetresToRoundedMetres(originalKmzMillimetres)
         if (targetAlignment == null || targetAlignment.points.size < 2) {
-            val nearest = routeData.markers.minByOrNull { abs(it.chainage.metres - originalKmzMetres) }
+            val nearest = routeData.markers.minByOrNull { abs(it.chainageMillimetres - originalKmzMillimetres) }
             return ResolvedAlignmentPosition(
                 originalKmzMetres = originalKmzMetres,
                 distanceAlongAlignmentMetres = 0.0,
                 point = nearest?.point ?: routeData.bounds.center,
                 alignmentId = targetAlignment?.id ?: routeData.id,
-                alignmentName = targetAlignment?.name ?: routeData.name
+                alignmentName = targetAlignment?.name ?: routeData.name,
+                originalKmzMillimetres = originalKmzMillimetres
             )
         }
 
@@ -273,24 +291,24 @@ object KmzCalibrationEngine {
             mapped.size == 1 -> {
                 val single = mapped[0]
                 val sign = if (cached.direction == "DECREASING") -1.0 else 1.0
-                (single.distanceAlongAlignmentM + sign * (originalKmzMetres - single.chainageMetres))
+                (single.distanceAlongAlignmentM + sign * ((originalKmzMillimetres - single.chainageMillimetres) / 1000.0))
                     .coerceIn(0.0, cached.totalLengthM)
             }
             else -> {
                 val first = mapped.first()
                 val last = mapped.last()
-                val isDecreasing = first.chainageMetres > last.chainageMetres
+                val isDecreasing = first.chainageMillimetres > last.chainageMillimetres
                 var resolvedDist: Double? = null
 
                 for (i in 0 until mapped.size - 1) {
                     val mA = mapped[i]
                     val mB = mapped[i + 1]
-                    val minCh = minOf(mA.chainageMetres, mB.chainageMetres)
-                    val maxCh = maxOf(mA.chainageMetres, mB.chainageMetres)
-                    if (originalKmzMetres in minCh..maxCh) {
-                        val chSpan = (mB.chainageMetres - mA.chainageMetres).toDouble()
-                        val frac = if (abs(chSpan) > 0.01) {
-                            ((originalKmzMetres - mA.chainageMetres).toDouble() / chSpan).coerceIn(0.0, 1.0)
+                    val minCh = minOf(mA.chainageMillimetres, mB.chainageMillimetres)
+                    val maxCh = maxOf(mA.chainageMillimetres, mB.chainageMillimetres)
+                    if (originalKmzMillimetres in minCh..maxCh) {
+                        val chSpan = (mB.chainageMillimetres - mA.chainageMillimetres).toDouble()
+                        val frac = if (abs(chSpan) > 1.0) {
+                            ((originalKmzMillimetres - mA.chainageMillimetres).toDouble() / chSpan).coerceIn(0.0, 1.0)
                         } else 0.0
                         resolvedDist = mA.distanceAlongAlignmentM +
                             frac * (mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM)
@@ -303,15 +321,15 @@ object KmzCalibrationEngine {
                 } else {
                     val sign = if (isDecreasing) -1.0 else 1.0
                     val beforeStart = if (isDecreasing) {
-                        originalKmzMetres > first.chainageMetres
+                        originalKmzMillimetres > first.chainageMillimetres
                     } else {
-                        originalKmzMetres < first.chainageMetres
+                        originalKmzMillimetres < first.chainageMillimetres
                     }
                     if (beforeStart) {
-                        (first.distanceAlongAlignmentM + sign * (originalKmzMetres - first.chainageMetres))
+                        (first.distanceAlongAlignmentM + sign * ((originalKmzMillimetres - first.chainageMillimetres) / 1000.0))
                             .coerceIn(0.0, cached.totalLengthM)
                     } else {
-                        (last.distanceAlongAlignmentM + sign * (originalKmzMetres - last.chainageMetres))
+                        (last.distanceAlongAlignmentM + sign * ((originalKmzMillimetres - last.chainageMillimetres) / 1000.0))
                             .coerceIn(0.0, cached.totalLengthM)
                     }
                 }
@@ -324,7 +342,8 @@ object KmzCalibrationEngine {
             distanceAlongAlignmentMetres = distAlongM,
             point = pt,
             alignmentId = cached.alignmentId,
-            alignmentName = cached.alignmentName
+            alignmentName = cached.alignmentName,
+            originalKmzMillimetres = originalKmzMillimetres
         )
     }
 
@@ -350,13 +369,17 @@ object KmzCalibrationEngine {
             previousResult = null
         )
         val ch = match.rawUncorrectedChainage ?: match.chainage ?: return null
+        val exactMm = match.effectiveRawPreciseMillimetres
+            ?: match.effectivePreciseMillimetres
+            ?: ch.totalMillimetres
         return ResolvedAlignmentPosition(
-            originalKmzMetres = ch.metres,
+            originalKmzMetres = Chainage.millimetresToRoundedMetres(exactMm),
             distanceAlongAlignmentMetres = match.distanceAlongAlignmentMetres,
             point = match.projectedPoint ?: gpsPoint,
             alignmentId = alignment.id,
             alignmentName = alignment.name,
-            parallelOffset = match.parallelCenterlineOffset
+            parallelOffset = match.parallelCenterlineOffset,
+            originalKmzMillimetres = exactMm
         )
     }
 
@@ -388,11 +411,17 @@ object KmzCalibrationEngine {
         manuallyAdjustedFields: Set<String> = emptySet(),
         appendedToKmlKmz: Boolean = false,
         sourceOrigin: CalibrationSourceOrigin = CalibrationSourceOrigin.LOCAL,
-        existingCalibrations: Collection<KmzManualCalibration> = emptyList()
+        existingCalibrations: Collection<KmzManualCalibration> = emptyList(),
+        originalKmzMillimetresOverride: Long? = null,
+        manualReferenceMillimetresOverride: Long? = null
     ): KmzManualCalibration {
         val targetAlign = alignment ?: resolveEffectiveAlignment(routeData)
+        val effectiveOrigMm = originalKmzMillimetresOverride ?: (originalKmzMetres * Chainage.MILLIMETRES_PER_METRE)
+        val effectiveManualMm = manualReferenceMillimetresOverride ?: (manualReferenceMetres * Chainage.MILLIMETRES_PER_METRE)
+        val resolvedOrigM = Chainage.millimetresToRoundedMetres(effectiveOrigMm)
+        val resolvedManualM = Chainage.millimetresToRoundedMetres(effectiveManualMm)
         val resolvedPos = if (anchorDistanceAlongMetres == null || anchorPoint == null) {
-            resolveAlignmentPositionForOriginalChainage(routeData, originalKmzMetres, targetAlign)
+            resolveAlignmentPositionForOriginalChainageMillimetres(routeData, effectiveOrigMm, targetAlign)
         } else null
         val effectiveDist = anchorDistanceAlongMetres ?: resolvedPos?.distanceAlongAlignmentMetres ?: 0.0
         val effectivePt = anchorPoint ?: resolvedPos?.point
@@ -401,20 +430,20 @@ object KmzCalibrationEngine {
         val fingerprint = computeAlignmentFingerprint(routeData, targetAlign)
         val resolvedZone = centerlineOffsetZone ?: KmzManualCalibration.resolveZoneFromSignedOffset(signedLateralOffsetMetres)
         val recordId = idOverride?.takeIf { it.isNotBlank() }
-            ?: KmzManualCalibration.buildCalibrationId(routeData.id, effectiveAlignId, originalKmzMetres)
+            ?: KmzManualCalibration.buildCalibrationId(routeData.id, effectiveAlignId, resolvedOrigM)
         val resolvedCode = calibrationCode?.trim()?.takeIf { it.isNotEmpty() }
             ?: generateNextCalibrationCode(existingCalibrations)
 
         val defaultRadiusLong = COVERAGE_RADIUS_METRES.roundToLong()
-        val effectiveStart = (startChainageMetresOverride ?: (manualReferenceMetres - defaultRadiusLong)).coerceAtLeast(0L)
-        val effectiveEnd = (endChainageMetresOverride ?: (manualReferenceMetres + defaultRadiusLong)).coerceAtLeast(manualReferenceMetres)
+        val effectiveStart = (startChainageMetresOverride ?: (resolvedManualM - defaultRadiusLong)).coerceAtLeast(0L)
+        val effectiveEnd = (endChainageMetresOverride ?: (resolvedManualM + defaultRadiusLong)).coerceAtLeast(resolvedManualM)
         val effectiveBefore = if (startChainageMetresOverride != null) {
-            (manualReferenceMetres - effectiveStart).coerceAtLeast(0L).toDouble()
+            (resolvedManualM - effectiveStart).coerceAtLeast(0L).toDouble()
         } else {
             COVERAGE_RADIUS_METRES
         }
         val effectiveAfter = if (endChainageMetresOverride != null) {
-            (effectiveEnd - manualReferenceMetres).coerceAtLeast(0L).toDouble()
+            (effectiveEnd - resolvedManualM).coerceAtLeast(0L).toDouble()
         } else {
             COVERAGE_RADIUS_METRES
         }
@@ -431,8 +460,8 @@ object KmzCalibrationEngine {
             projectId = projectId.trim(),
             highwayId = highwayId.trim(),
             laneOrDirection = laneOrDirection.trim().uppercase(Locale.US),
-            originalKmzMetres = originalKmzMetres,
-            manualReferenceMetres = manualReferenceMetres,
+            originalKmzMetres = resolvedOrigM,
+            manualReferenceMetres = resolvedManualM,
             anchorDistanceAlongMetres = effectiveDist,
             anchorLatitude = effectivePt?.latitude,
             anchorLongitude = effectivePt?.longitude,
@@ -450,7 +479,9 @@ object KmzCalibrationEngine {
             createdAtMs = nowMs,
             gpsAccuracyAtCalibrationMetres = gpsAccuracyMetres.coerceAtLeast(0.1f),
             signedLateralOffsetMetres = signedLateralOffsetMetres,
-            centerlineOffsetZone = resolvedZone
+            centerlineOffsetZone = resolvedZone,
+            originalKmzMillimetres = effectiveOrigMm,
+            manualReferenceMillimetres = effectiveManualMm
         )
     }
 
@@ -478,7 +509,9 @@ object KmzCalibrationEngine {
         newVerificationStatus: CalibrationVerificationStatus? = null,
         isManuallyAdjusted: Boolean? = null,
         manuallyAdjustedFields: Set<String>? = null,
-        appendedToKmlKmz: Boolean? = null
+        appendedToKmlKmz: Boolean? = null,
+        newManualReferenceMillimetres: Long? = null,
+        newOriginalKmzMillimetres: Long? = null
     ): KmzManualCalibration {
         val targetAlign = alignment ?: resolveEffectiveAlignment(routeData, existing.alignmentId, existing.alignmentName)
         val resolvedFromGps = if (newGpsPoint != null && targetAlign != null) {
@@ -490,18 +523,22 @@ object KmzCalibrationEngine {
             )
         } else null
 
-        val effectiveOriginalMetres = newOriginalKmzMetres
-            ?: resolvedFromGps?.originalKmzMetres
-            ?: existing.originalKmzMetres
+        val effectiveOriginalMm = newOriginalKmzMillimetres
+            ?: newOriginalKmzMetres?.times(Chainage.MILLIMETRES_PER_METRE)
+            ?: resolvedFromGps?.originalKmzMillimetres
+            ?: existing.originalKmzMillimetres
+        val effectiveOriginalMetres = Chainage.millimetresToRoundedMetres(effectiveOriginalMm)
+        val effectiveManualMm = newManualReferenceMillimetres ?: (newManualReferenceMetres * Chainage.MILLIMETRES_PER_METRE)
+        val resolvedManualMetres = Chainage.millimetresToRoundedMetres(effectiveManualMm)
 
-        val resolvedPos = resolveAlignmentPositionForOriginalChainage(
+        val resolvedPos = resolveAlignmentPositionForOriginalChainageMillimetres(
             routeData = routeData,
-            originalKmzMetres = effectiveOriginalMetres,
+            originalKmzMillimetres = effectiveOriginalMm,
             targetAlignment = targetAlign
         )
 
         val effectiveDistAlong = resolvedFromGps?.distanceAlongAlignmentMetres
-            ?.takeIf { newOriginalKmzMetres == null || abs(resolvedFromGps.originalKmzMetres - newOriginalKmzMetres) <= 5L }
+            ?.takeIf { newOriginalKmzMetres == null && newOriginalKmzMillimetres == null || abs(resolvedFromGps.originalKmzMetres - effectiveOriginalMetres) <= 5L }
             ?: resolvedPos.distanceAlongAlignmentMetres
 
         val effectiveAnchorLat = newGpsPoint?.latitude ?: existing.anchorLatitude ?: resolvedPos.point.latitude
@@ -515,15 +552,15 @@ object KmzCalibrationEngine {
         val fingerprint = computeAlignmentFingerprint(routeData, targetAlign)
 
         val defaultRadiusLong = COVERAGE_RADIUS_METRES.roundToLong()
-        val effectiveStart = (newStartChainageMetres ?: (newManualReferenceMetres - defaultRadiusLong)).coerceAtLeast(0L)
-        val effectiveEnd = (newEndChainageMetres ?: (newManualReferenceMetres + defaultRadiusLong)).coerceAtLeast(newManualReferenceMetres)
+        val effectiveStart = (newStartChainageMetres ?: (resolvedManualMetres - defaultRadiusLong)).coerceAtLeast(0L)
+        val effectiveEnd = (newEndChainageMetres ?: (resolvedManualMetres + defaultRadiusLong)).coerceAtLeast(resolvedManualMetres)
         val effectiveBefore = if (newStartChainageMetres != null) {
-            (newManualReferenceMetres - effectiveStart).coerceAtLeast(0L).toDouble()
+            (resolvedManualMetres - effectiveStart).coerceAtLeast(0L).toDouble()
         } else {
             COVERAGE_RADIUS_METRES
         }
         val effectiveAfter = if (newEndChainageMetres != null) {
-            (effectiveEnd - newManualReferenceMetres).coerceAtLeast(0L).toDouble()
+            (effectiveEnd - resolvedManualMetres).coerceAtLeast(0L).toDouble()
         } else {
             COVERAGE_RADIUS_METRES
         }
@@ -550,7 +587,9 @@ object KmzCalibrationEngine {
             alignmentFingerprint = fingerprint,
             laneOrDirection = newLaneOrDirection?.trim()?.uppercase(Locale.US) ?: existing.laneOrDirection,
             originalKmzMetres = effectiveOriginalMetres,
-            manualReferenceMetres = newManualReferenceMetres,
+            manualReferenceMetres = resolvedManualMetres,
+            originalKmzMillimetres = effectiveOriginalMm,
+            manualReferenceMillimetres = effectiveManualMm,
             anchorDistanceAlongMetres = effectiveDistAlong,
             anchorLatitude = effectiveAnchorLat,
             anchorLongitude = effectiveAnchorLng,
@@ -1453,7 +1492,7 @@ object KmzCalibrationEngine {
 
             val modePrefix = if (isManualOverrideActive) "[MANUAL] ${calibration.displayCode}" else calibration.displayCode
             val rangeLimitLabel = String.format(Locale.US, "%,d m", calibration.coverageRadiusMetres.roundToLong())
-            val signedAppliedLabel = if (appliedOffsetM >= 0L) "+${appliedOffsetM} m" else "${appliedOffsetM} m"
+            val signedAppliedLabel = Chainage.formatOffsetMillimetres(appliedOffsetMm)
             val statusMsg = when (resolvedDynamicStatus) {
                 CalibrationDynamicStatus.NEXT_RANGE_ACTIVE ->
                     "$modePrefix Next range active ($signedAppliedLabel · ${distFromAnchor.roundToLong()} m / $rangeLimitLabel)"
@@ -1468,6 +1507,7 @@ object KmzCalibrationEngine {
                 outputChainage = corrected,
                 rawKmzChainage = rawChainage,
                 appliedOffsetMetres = appliedOffsetM,
+                appliedOffsetMillimetres = appliedOffsetMm,
                 distanceFromAnchorMetres = distFromAnchor,
                 calibration = calibration,
                 statusMessage = statusMsg,
@@ -1505,6 +1545,7 @@ object KmzCalibrationEngine {
                 outputChainage = rawChainage,
                 rawKmzChainage = rawChainage,
                 appliedOffsetMetres = 0L,
+                appliedOffsetMillimetres = 0L,
                 distanceFromAnchorMetres = distFromAnchor,
                 calibration = calibration,
                 statusMessage = statusMsg,
@@ -1559,13 +1600,11 @@ object KmzCalibrationEngine {
             )
         }
 
-        val rawMm = if (kmzMatch.source == ChainageSource.CUSTOM_CORRECTION && kmzMatch.rawUncorrectedChainage != null) {
-            rawKmzChainage.totalMillimetres
-        } else {
-            kmzMatch.preciseChainageMillimetres?.takeIf {
+        val rawMm = kmzMatch.effectiveRawPreciseMillimetres
+            ?: kmzMatch.preciseChainageMillimetres?.takeIf {
                 abs(it - rawKmzChainage.totalMillimetres) <= 1_000L
-            } ?: rawKmzChainage.totalMillimetres
-        }
+            }
+            ?: rawKmzChainage.totalMillimetres
 
         val calEval = evaluateAndApply(
             rawChainage = rawKmzChainage,
@@ -1611,10 +1650,14 @@ object KmzCalibrationEngine {
                 chainage = calEval.outputChainage,
                 source = ChainageSource.CUSTOM_CORRECTION,
                 rawUncorrectedChainage = rawKmzChainage,
+                rawPreciseChainageMillimetres = rawMm,
                 correctionPointInfo = calEval.statusMessage,
                 statusMessage = calEval.statusMessage,
                 manualCalibrationAnchorMetres = calEval.calibration.manualReferenceMetres,
                 manualCalibrationOffsetMetres = calEval.appliedOffsetMetres,
+                calibrationReferenceMillimetres = calEval.calibration.manualReferenceMillimetres,
+                calibrationOffsetMillimetres = calEval.appliedOffsetMillimetres,
+                calibrationCode = calEval.calibration.displayCode,
                 calibrationValidationStatus = calEval.status.name,
                 calibrationValidationReason = calEval.statusMessage,
                 calibrationAttemptedOffsetMetres = calEval.calibration.offsetMetres,
@@ -1626,6 +1669,7 @@ object KmzCalibrationEngine {
                 chainage = rawKmzChainage,
                 source = ChainageSource.KMZ,
                 rawUncorrectedChainage = rawKmzChainage,
+                rawPreciseChainageMillimetres = rawMm,
                 correctionPointInfo = calEval.statusMessage.takeIf { calEval.status != KmzCalibrationCoverageStatus.NOT_CALIBRATED },
                 statusMessage = if (calEval.status == KmzCalibrationCoverageStatus.NOT_CALIBRATED) {
                     effectiveMatch.statusMessage
@@ -1634,6 +1678,9 @@ object KmzCalibrationEngine {
                 },
                 manualCalibrationAnchorMetres = calEval.calibration?.manualReferenceMetres,
                 manualCalibrationOffsetMetres = 0L,
+                calibrationReferenceMillimetres = null,
+                calibrationOffsetMillimetres = 0L,
+                calibrationCode = null,
                 calibrationValidationStatus = calEval.status.name,
                 calibrationValidationReason = calEval.statusMessage,
                 calibrationAttemptedOffsetMetres = calEval.calibration?.offsetMetres,
@@ -1667,10 +1714,11 @@ object KmzCalibrationEngine {
             return SmartCalibrationNavSummary(
                 selectionMode = selectionMode,
                 manualSelectedCalibrationId = manualSelectedCalibrationId,
-                currentChainageFormatted = matchResult?.chainage?.format() ?: "--+---",
-                originalChainageFormatted = (matchResult?.rawUncorrectedChainage ?: matchResult?.chainage)?.format() ?: "--+---",
+                currentChainageFormatted = matchResult?.effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
+                originalChainageFormatted = matchResult?.effectiveRawPreciseMillimetres?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
                 dynamicStatus = CalibrationDynamicStatus.WAITING_FOR_GPS,
-                gpsAccuracyMetres = gpsAccuracyMetres ?: matchResult?.gpsAccuracy?.takeIf { it > 0f && it.isFinite() }
+                gpsAccuracyMetres = gpsAccuracyMetres ?: matchResult?.gpsAccuracy?.takeIf { it > 0f && it.isFinite() },
+                isGpsTemporarilyLostPreserved = matchResult?.isGpsStaleOrUnavailable == true
             )
         }
 
@@ -1684,14 +1732,18 @@ object KmzCalibrationEngine {
             .filter { isProjectCompatible(it, activeProjectId) && isLaneCompatible(it.laneOrDirection, activeLaneOrDirection) }
             .sortedBy { resolveEffectiveAnchorDistanceAlongMetres(it, routeData, targetAlign) }
 
-        val currentDist = matchResult?.distanceAlongAlignmentMetres
-            ?.takeIf { matchResult.confidence != MatchConfidence.NO_MATCH && it.isFinite() }
+        val gpsUnavailable = matchResult?.isGpsStaleOrUnavailable == true
+        val currentDist = if (!gpsUnavailable) {
+            matchResult?.distanceAlongAlignmentMetres
+                ?.takeIf { matchResult.confidence != MatchConfidence.NO_MATCH && it.isFinite() }
+        } else null
         val rawCh = matchResult?.rawUncorrectedChainage ?: matchResult?.chainage
+        val rawChMm = matchResult?.effectiveRawPreciseMillimetres ?: rawCh?.totalMillimetres
         val effectiveGpsAcc = gpsAccuracyMetres?.takeIf { it > 0f && it.isFinite() }
             ?: matchResult?.gpsAccuracy?.takeIf { it > 0f && it.isFinite() }
 
         // Preserve last valid calibrated state safely during temporary GPS signal loss on the same route
-        val isTransientGpsLoss = (currentDist == null || rawCh == null) &&
+        val isTransientGpsLoss = (gpsUnavailable || currentDist == null || rawCh == null) &&
             lastValidSummary != null &&
             lastValidSummary.activeCalibration != null &&
             lastValidSummary.activeCalibration.routeId == routeData.id &&
@@ -1709,7 +1761,7 @@ object KmzCalibrationEngine {
             )
         }
 
-        val eval = if (rawCh != null && currentDist != null) {
+        val eval = if (!gpsUnavailable && rawCh != null && rawChMm != null && currentDist != null) {
             evaluateAndApply(
                 rawChainage = rawCh,
                 distanceAlongAlignmentMetres = currentDist,
@@ -1717,6 +1769,7 @@ object KmzCalibrationEngine {
                 calibrations = calibrations,
                 matchedAlignmentId = effectiveAlignId,
                 matchedAlignmentName = targetAlign?.name.orEmpty(),
+                rawChainageMillimetres = rawChMm,
                 previousActiveCalibrationId = previousActiveCalibrationId,
                 selectionMode = selectionMode,
                 manualSelectedCalibrationId = manualSelectedCalibrationId,
@@ -1765,12 +1818,13 @@ object KmzCalibrationEngine {
             (selectionMode == CalibrationSelectionMode.MANUAL && activeCal != null)
 
         val resolvedDynamicStatus = eval?.dynamicStatus ?: when {
-            currentDist == null || rawCh == null -> CalibrationDynamicStatus.WAITING_FOR_GPS
+            gpsUnavailable || currentDist == null || rawCh == null -> CalibrationDynamicStatus.WAITING_FOR_GPS
             routeCals.isEmpty() -> CalibrationDynamicStatus.MATCHED
             else -> CalibrationDynamicStatus.WAITING_FOR_GPS
         }
 
         val banner = when {
+            gpsUnavailable -> CalibrationDynamicStatus.WAITING_FOR_GPS.label
             isActive && selectionMode == CalibrationSelectionMode.MANUAL -> "MANUAL CALIBRATION ACTIVE"
             resolvedDynamicStatus == CalibrationDynamicStatus.NEXT_RANGE_ACTIVE -> CalibrationDynamicStatus.NEXT_RANGE_ACTIVE.label
             resolvedDynamicStatus == CalibrationDynamicStatus.APPROACHING_NEXT_RANGE && isActive ->
@@ -1780,6 +1834,9 @@ object KmzCalibrationEngine {
             routeCals.isNotEmpty() -> "CALIBRATION READY"
             else -> "NO CALIBRATION"
         }
+
+        val currentOutMm = eval?.outputChainageMillimetres ?: matchResult?.effectivePreciseMillimetres
+        val rawOutMm = eval?.rawKmzChainageMillimetres ?: rawChMm
 
         return SmartCalibrationNavSummary(
             activeCalibration = activeCal,
@@ -1791,11 +1848,11 @@ object KmzCalibrationEngine {
             manualSelectedCalibrationId = manualSelectedCalibrationId,
             coverageProgressFraction = eval?.coverageProgressFraction ?: 0.5f,
             isSmartCalibrationActive = isActive,
-            currentChainageFormatted = (eval?.outputChainage ?: matchResult?.chainage)?.format() ?: "--+---",
+            currentChainageFormatted = currentOutMm?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
             activeStatusBanner = banner,
             isReusedFromKmlKmz = activeCal?.sourceOrigin == CalibrationSourceOrigin.KML_KMZ_EMBEDDED,
             distanceFromActiveAnchorMetres = eval?.distanceFromAnchorMetres,
-            coverageStatus = eval?.status ?: if (routeCals.isEmpty()) {
+            coverageStatus = eval?.status ?: if (routeCals.isEmpty() && !gpsUnavailable) {
                 KmzCalibrationCoverageStatus.NOT_CALIBRATED
             } else {
                 KmzCalibrationCoverageStatus.GPS_UNAVAILABLE
@@ -1803,9 +1860,9 @@ object KmzCalibrationEngine {
             dynamicStatus = resolvedDynamicStatus,
             remainingCoverageMetres = eval?.remainingCoverageMetres,
             distanceToNextRangeMetres = eval?.distanceToNextRangeMetres,
-            originalChainageFormatted = rawCh?.format() ?: "--+---",
+            originalChainageFormatted = rawOutMm?.let { Chainage.formatMillimetres(it) } ?: "--+---.---",
             gpsAccuracyMetres = effectiveGpsAcc,
-            isGpsTemporarilyLostPreserved = false
+            isGpsTemporarilyLostPreserved = gpsUnavailable
         )
     }
 
@@ -2236,7 +2293,8 @@ object KmzCalibrationEngine {
         if (orderedStations.isEmpty()) return emptyList()
 
         val draftRows = orderedStations.map { origM ->
-            val pos = resolveAlignmentPositionForOriginalChainage(routeData, origM, align)
+            val origMm = origM * Chainage.MILLIMETRES_PER_METRE
+            val pos = resolveAlignmentPositionForOriginalChainageMillimetres(routeData, origMm, align)
             val eval = evaluateAndApply(
                 rawChainage = Chainage(origM),
                 distanceAlongAlignmentMetres = pos.distanceAlongAlignmentMetres,
@@ -2244,9 +2302,11 @@ object KmzCalibrationEngine {
                 calibrations = evalMap,
                 matchedAlignmentId = effectiveAlignId,
                 matchedAlignmentName = effectiveAlignName,
+                rawChainageMillimetres = origMm,
                 activeLaneOrDirection = activeLaneOrDirection,
                 activeProjectId = activeProjectId
             )
+            val offMm = eval.outputChainageMillimetres - origMm
             com.example.model.ChainageComparisonRow(
                 originalKmzMetres = origM,
                 correctedMetres = eval.outputChainage.metres,
@@ -2255,7 +2315,10 @@ object KmzCalibrationEngine {
                 isVerifiedReference = origM in refOriginalSet,
                 isCurrentVehicleRow = false,
                 isCalibrated = eval.isCalibratedOutputActive,
-                calibrationCode = eval.calibration?.displayCode?.takeIf { eval.isCalibratedOutputActive }
+                calibrationCode = eval.calibration?.displayCode?.takeIf { eval.isCalibratedOutputActive },
+                originalKmzMillimetres = origMm,
+                correctedMillimetres = eval.outputChainageMillimetres,
+                offsetMillimetres = offMm
             )
         }
 

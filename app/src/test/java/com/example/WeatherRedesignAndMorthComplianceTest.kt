@@ -318,13 +318,13 @@ class WeatherRedesignAndMorthComplianceTest {
         composeRule.onNodeWithTag("weather_rain_advisory_card").assertIsDisplayed()
         composeRule.onNodeWithText("RAIN EXPECTED – 84%", substring = true).assertIsDisplayed()
 
-        // 3. Compact Live 2D Mini Map with interactive zoom & recenter controls
+        // 3. Compact Live 2D Mini Map is strictly display-only (no interactive zoom/recenter controls)
         composeRule.onNodeWithTag("weather_forecast_tab_list")
             .performScrollToNode(hasTestTag("weather_live_mini_map_card"))
         composeRule.onNodeWithTag("weather_live_mini_map_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("weather_minimap_zoom_in").performClick()
-        composeRule.onNodeWithTag("weather_minimap_zoom_out").performClick()
-        composeRule.onNodeWithTag("weather_minimap_recenter").performClick()
+        composeRule.onNodeWithTag("weather_minimap_zoom_in").assertDoesNotExist()
+        composeRule.onNodeWithTag("weather_minimap_zoom_out").assertDoesNotExist()
+        composeRule.onNodeWithTag("weather_minimap_recenter").assertDoesNotExist()
 
         // 4. Activity-based Work Cautions + tap-to-expand MoRTH Technical Details panel
         composeRule.onNodeWithTag("weather_forecast_tab_list")

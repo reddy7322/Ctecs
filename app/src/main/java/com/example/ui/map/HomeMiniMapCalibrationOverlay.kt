@@ -391,8 +391,11 @@ object HomeMiniMapCalibrationEngine {
                 )
         }
 
-        val origText = rawChainage?.format() ?: "--+---"
-        val corrText = displayChainage?.format()
+        val origText = matchResult?.displayRawChainage?.takeIf { it != "---" }
+            ?: rawChainage?.formatPrecise()
+            ?: "--+---.---"
+        val corrText = matchResult?.displayChainage?.takeIf { it != "---" }
+            ?: displayChainage?.formatPrecise()
             ?: navSummary?.currentChainageFormatted?.takeIf { it.isNotBlank() }
             ?: origText
 
@@ -409,7 +412,7 @@ object HomeMiniMapCalibrationEngine {
             previousCalibration = prevCal,
             nextCalibration = nextCal,
             activeCalibrationCode = authoritativeActiveCal?.displayCode,
-            verifiedReferenceText = authoritativeActiveCal?.manualReferenceChainage?.format(),
+            verifiedReferenceText = authoritativeActiveCal?.formattedManualReference,
             correctionOffsetText = authoritativeActiveCal?.formattedOffset,
             distanceFromReferenceMetres = distanceFromRef,
             remainingCoverageMetres = remainingCoverageM,
@@ -1334,7 +1337,7 @@ fun HomeMiniMapLiveTelemetryPanel(
                 )
             } else if (snapshot.approachingCalibration != null) {
                 Text(
-                    text = "${snapshot.approachingCalibration.displayCode} (${snapshot.approachingCalibration.manualReferenceChainage.format()}) in ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceToApproachingBoundaryMetres)}",
+                    text = "${snapshot.approachingCalibration.displayCode} (${snapshot.approachingCalibration.formattedManualReference}) in ${HomeMiniMapCalibrationEngine.formatDistanceCompact(snapshot.distanceToApproachingBoundaryMetres)}",
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
                     color = statusColor,
@@ -1444,7 +1447,7 @@ private fun CalibrationReferenceQuickChip(
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
-                text = "$prefix: ${calibration.displayCode} ${calibration.manualReferenceChainage.format()}",
+                text = "$prefix: ${calibration.displayCode} ${calibration.formattedManualReference}",
                 fontSize = 8.5.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
@@ -1514,7 +1517,7 @@ fun HomeMiniMapMarkerInspectionCard(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "${calibration.displayCode} · Ref ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset})",
+                    text = "${calibration.displayCode} · Ref ${calibration.formattedManualReference} (${calibration.formattedOffset})",
                     fontSize = 10.5.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.ExtraBold,
@@ -1549,7 +1552,7 @@ fun HomeMiniMapMarkerInspectionCard(
             }
 
             Text(
-                text = "Range: ${calibration.formattedBoundarySpan} ($totalKm) · Orig: ${calibration.originalKmzChainage.format()}",
+                text = "Range: ${calibration.formattedBoundarySpan} ($totalKm) · Orig: ${calibration.formattedOriginalKmz}",
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 color = textPrimary,

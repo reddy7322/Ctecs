@@ -9,7 +9,8 @@ data class RouteMarker(
     val chainage: Chainage,
     val point: GeoPoint,
     val folderName: String = "",
-    val description: String = ""
+    val description: String = "",
+    val chainageMillimetres: Long = chainage.totalMillimetres
 )
 
 /**
@@ -20,7 +21,8 @@ data class RouteAlignment(
     val name: String,
     val points: List<GeoPoint>,
     val direction: String = "UNKNOWN", // "INCREASING", "DECREASING", "UNKNOWN"
-    val carriagewayType: String = "MAIN" // "MAIN", "LHS", "RHS", "SERVICE", "BHS"
+    val carriagewayType: String = "MAIN", // "MAIN", "LHS", "RHS", "SERVICE", "BHS"
+    val laneType: String = "" // "", "INNER", "OUTER", "MIDDLE", "SERVICE"
 ) {
     /**
      * Total length of this alignment polyline in metres.
@@ -70,7 +72,8 @@ data class RouteData(
     val importedAt: Long = System.currentTimeMillis(),
     val selectedAlignmentId: String? = null,
     val diagnostics: AlignmentDiagnostics? = null,
-    val embeddedCalibrations: List<KmzManualCalibration> = emptyList()
+    val embeddedCalibrations: List<KmzManualCalibration> = emptyList(),
+    val physicalStones: List<RouteMarker> = emptyList()
 ) {
     val totalCoverageKm: Double
         get() {

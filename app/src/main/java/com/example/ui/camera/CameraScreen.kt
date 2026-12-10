@@ -1234,15 +1234,11 @@ fun CameraScreen(
                     )
                 }
 
+                // Strictly display-only camera mini map inset: zero clicks or calibration triggers
                 Box(
                     modifier = Modifier
                         .offset(x = offsetX, y = offsetY)
                         .size(width = mapW, height = mapH)
-                        .resetControlsTimerOnInteraction { recordControlsInteraction() }
-                        .clickable {
-                            recordControlsInteraction()
-                            showQuickCalSwitchDialog = true
-                        }
                         .testTag(if (isLandscape) "landscape_minimap_preview" else "portrait_minimap_preview")
                 ) {
                     MiniMapPreview(
@@ -2646,14 +2642,24 @@ fun CameraScreen(
                                     modifier = Modifier
                                         .size(5.dp)
                                         .clip(CircleShape)
-                                        .background(HighlightYellow)
+                                        .background(
+                                            when {
+                                                matchResult.isGpsStaleOrUnavailable -> Color(0xFFEF4444)
+                                                else -> HighlightYellow
+                                            }
+                                        )
                                         .alpha(indicatorAlpha)
                                 )
                                 Text(
-                                    text = if (locationState.point != null) {
-                                        String.format(Locale.US, "GPS ±%.0fm", locationState.accuracy)
-                                    } else {
-                                        "GPS Acquiring..."
+                                    text = when {
+                                        matchResult.isGpsStaleOrUnavailable && !matchResult.gpsAvailabilityStatus.isNullOrBlank() ->
+                                            matchResult.gpsAvailabilityStatus!!
+                                        locationState.point != null && locationState.status == LocationStatus.READY ->
+                                            String.format(Locale.US, "GPS ±%.0fm", locationState.accuracy)
+                                        locationState.status == LocationStatus.STALE -> "GPS Stale"
+                                        locationState.status == LocationStatus.DISABLED -> "GPS Disabled"
+                                        locationState.status == LocationStatus.PERMISSION_DENIED -> "GPS Permission"
+                                        else -> "GPS Acquiring..."
                                     },
                                     color = Color.White,
                                     fontSize = 9.5.sp,
@@ -3819,7 +3825,8 @@ fun CameraScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val anchorLabel = manualChainageCalibration.anchorFormattedText
-                                ?: manualChainageCalibration.anchorChainageMetres?.let { Chainage(it).format() }
+                                ?: manualChainageCalibration.anchorChainageMillimetres?.let { Chainage.formatMillimetres(it) }
+                                ?: manualChainageCalibration.anchorChainageMetres?.let { Chainage(it).formatPrecise() }
                                 ?: "---"
                             val statusText = when {
                                 !manualChainageCalibration.isActive -> "Auto KMZ / GPS"
@@ -3849,14 +3856,14 @@ fun CameraScreen(
                                             val candidate = chainageInput.trim().ifBlank {
                                                 chainageIndicators.displayChainage
                                             }
-                                            val parsed = Chainage.parse(candidate)
-                                            if (parsed != null) {
-                                                val formatted = parsed.format()
+                                            val parsedMm = Chainage.parseMillimetres(candidate)
+                                            if (parsedMm != null) {
+                                                val formatted = Chainage.formatMillimetres(parsedMm)
                                                 chainageInput = formatted
                                                 validationError = null
                                                 viewModel.recalibrateManualChainage(formatted, selectedMode)
                                             } else {
-                                                validationError = "Invalid format (e.g. 174+250)"
+                                                validationError = "Invalid format (e.g. 174+250.000)"
                                             }
                                         }
                                         .testTag("recalibrate_manual_chainage_button")
@@ -5424,15 +5431,16 @@ internal fun resolveChainageIndicatorsState(
 
     if (isManualActive) {
         val liveManualDisplay = if (matchResult.isManual) {
-            matchResult.chainage?.format()
+            matchResult.effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) }
                 ?: matchResult.customChainageText?.takeIf { it.isNotBlank() }
+                ?: matchResult.chainage?.formatPrecise()
         } else {
             null
         }
         val manualDisplay = liveManualDisplay
             ?: cleanManual
             ?: matchResult.customChainageText?.takeIf { it.isNotBlank() }
-            ?: matchResult.chainage?.format()
+            ?: matchResult.effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) }
             ?: matchResult.displayChainage
         return ChainageIndicatorsState(
             displayChainage = manualDisplay,

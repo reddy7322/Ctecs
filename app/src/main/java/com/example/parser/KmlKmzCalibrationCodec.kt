@@ -405,8 +405,16 @@ object KmlKmzCalibrationCodec {
         }
 
         val routeId = data["route_id"]?.ifBlank { null } ?: jsonBase?.routeId ?: "embedded_route"
-        val origMetres = data["original_kmz_metres"]?.toLongOrNull() ?: jsonBase?.originalKmzMetres ?: return null
-        val refMetres = data["reference_chainage_metres"]?.toLongOrNull() ?: jsonBase?.manualReferenceMetres ?: return null
+        val origMm = data["original_kmz_millimetres"]?.toLongOrNull()
+            ?: data["original_kmz_metres"]?.toLongOrNull()?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
+            ?: jsonBase?.originalKmzMillimetres
+            ?: return null
+        val refMm = data["reference_chainage_millimetres"]?.toLongOrNull()
+            ?: data["reference_chainage_metres"]?.toLongOrNull()?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
+            ?: jsonBase?.manualReferenceMillimetres
+            ?: return null
+        val origMetres = com.example.model.Chainage.millimetresToRoundedMetres(origMm)
+        val refMetres = com.example.model.Chainage.millimetresToRoundedMetres(refMm)
         val beforeM = data["coverage_before_metres"]?.toDoubleOrNull()
             ?: jsonBase?.coverageBeforeMetres
             ?: KmzManualCalibration.DEFAULT_COVERAGE_RADIUS_METRES
@@ -483,7 +491,9 @@ object KmlKmzCalibrationCodec {
                 ?: jsonBase?.signedLateralOffsetMetres
                 ?: 0.0,
             isEnabled = data["is_enabled"]?.toBooleanStrictOrNull() ?: jsonBase?.isEnabled ?: true,
-            editHistory = jsonBase?.editHistory ?: emptyList()
+            editHistory = jsonBase?.editHistory ?: emptyList(),
+            originalKmzMillimetres = origMm,
+            manualReferenceMillimetres = refMm
         )
     }
 
@@ -535,7 +545,7 @@ object KmlKmzCalibrationCodec {
             sb.appendLine(
                 """      <description>${
                     escapeXml(
-                        "${cal.displayCode} | REF: ${cal.manualReferenceChainage.format()} | " +
+                        "${cal.displayCode} | REF: ${cal.formattedManualReference} | " +
                             "Range: ${cal.formattedBoundarySpan} | Offset: ${cal.formattedOffset} | " +
                             "Status: ${cal.verificationStatus.label} | Date: $isoDate"
                     )
@@ -554,9 +564,12 @@ object KmlKmzCalibrationCodec {
             appendDataElement(sb, "alignment_name", cal.alignmentName.ifBlank { targetAlign?.name.orEmpty() })
             appendDataElement(sb, "alignment_fingerprint", cal.alignmentFingerprint)
             appendDataElement(sb, "reference_chainage_metres", cal.manualReferenceMetres.toString())
-            appendDataElement(sb, "reference_chainage_formatted", cal.manualReferenceChainage.format())
+            appendDataElement(sb, "reference_chainage_millimetres", cal.manualReferenceMillimetres.toString())
+            appendDataElement(sb, "reference_chainage_formatted", cal.formattedManualReference)
             appendDataElement(sb, "original_kmz_metres", cal.originalKmzMetres.toString())
+            appendDataElement(sb, "original_kmz_millimetres", cal.originalKmzMillimetres.toString())
             appendDataElement(sb, "offset_metres", cal.offsetMetres.toString())
+            appendDataElement(sb, "offset_millimetres", cal.offsetMillimetres.toString())
             appendDataElement(sb, "start_chainage_metres", cal.startChainageMetres.toString())
             appendDataElement(sb, "start_chainage_formatted", cal.startChainage.format())
             appendDataElement(sb, "end_chainage_metres", cal.endChainageMetres.toString())
@@ -598,11 +611,11 @@ object KmlKmzCalibrationCodec {
 
             // 2. Reference Point Marker Placemark (Distinct Orange Style)
             sb.appendLine("""    <Placemark id="ctecs_cal_ref_$safeId">""")
-            sb.appendLine("""      <name>${escapeXml("${cal.displayCode} | REF: ${cal.manualReferenceChainage.format()}")}</name>""")
+            sb.appendLine("""      <name>${escapeXml("${cal.displayCode} | REF: ${cal.formattedManualReference}")}</name>""")
             sb.appendLine(
                 """      <description>${
                     escapeXml(
-                        "Verified Reference ${cal.manualReferenceChainage.format()} | " +
+                        "Verified Reference ${cal.formattedManualReference} | " +
                             "Start ${cal.startChainage.format()} – End ${cal.endChainage.format()} | " +
                             "Offset ${cal.formattedOffset}"
                     )
@@ -845,9 +858,12 @@ object KmlKmzCalibrationCodec {
                 appendDataElement(sb, "calibrationStatus", statusLabel)
                 appendDataElement(sb, "originalChainage", row.originalFormatted)
                 appendDataElement(sb, "originalChainageMetres", row.originalKmzMetres.toString())
+                appendDataElement(sb, "originalChainageMillimetres", row.originalKmzMillimetres.toString())
                 appendDataElement(sb, "correctedChainage", row.correctedFormatted)
                 appendDataElement(sb, "correctedChainageMetres", row.correctedMetres.toString())
+                appendDataElement(sb, "correctedChainageMillimetres", row.correctedMillimetres.toString())
                 appendDataElement(sb, "offsetMetres", row.offsetMetres.toString())
+                appendDataElement(sb, "offsetMillimetres", row.offsetMillimetres.toString())
                 appendDataElement(sb, "isVerifiedReference", row.isVerifiedReference.toString())
                 appendDataElement(sb, "calibrationCode", row.calibrationCode.orEmpty())
                 appendDataElement(sb, "alignmentId", align.id)

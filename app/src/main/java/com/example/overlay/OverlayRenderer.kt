@@ -997,12 +997,13 @@ object OverlayRenderer {
                         match.isManual && match.manualChainageMode != null -> {
                             val parts = mutableListOf<String>()
                             parts.add("Mode: ${match.manualChainageMode.displayLabel}")
-                            match.manualCalibrationAnchorMetres?.let {
-                                parts.add("Ref: ${com.example.model.Chainage(it).format()}")
+                            val refMm = match.calibrationReferenceMillimetres
+                                ?: match.manualCalibrationAnchorMetres?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
+                            refMm?.let {
+                                parts.add("Ref: ${com.example.model.Chainage.formatMillimetres(it)}")
                             }
                             match.manualCalibrationOffsetMetres?.let { offset ->
-                                val sign = if (offset >= 0L) "+${offset}m" else "${offset}m"
-                                parts.add("Offset: $sign")
+                                parts.add("Offset: ${com.example.model.Chainage.formatOffsetMillimetres(offset * com.example.model.Chainage.MILLIMETRES_PER_METRE)}")
                             }
                             if (match.travelDirection == com.example.model.TravelChainageDirection.FORWARD ||
                                 match.travelDirection == com.example.model.TravelChainageDirection.REVERSE
@@ -1013,16 +1014,27 @@ object OverlayRenderer {
                         }
                         match.source == com.example.model.ChainageSource.CUSTOM_CORRECTION -> {
                             val parts = mutableListOf<String>("KMZ Calibrated")
-                            match.manualCalibrationAnchorMetres?.let {
-                                parts.add("Ref: ${com.example.model.Chainage(it).format()}")
+                            match.calibrationCode?.takeIf { it.isNotBlank() }?.let {
+                                parts.add("Cal: $it")
                             }
-                            match.manualCalibrationOffsetMetres?.let { offset ->
-                                val sign = if (offset >= 0L) "+${offset}m" else "${offset}m"
-                                parts.add("Offset: $sign")
+                            val refMm = match.calibrationReferenceMillimetres
+                                ?: match.manualCalibrationAnchorMetres?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
+                            refMm?.let {
+                                parts.add("Ref: ${com.example.model.Chainage.formatMillimetres(it)}")
                             }
-                            match.rawUncorrectedChainage?.let { orig ->
-                                parts.add("Orig: ${orig.format()}")
+                            val preciseMm = match.effectivePreciseMillimetres
+                            val rawPreciseMm = match.effectiveRawPreciseMillimetres
+                            val offsetMm = if (preciseMm != null && rawPreciseMm != null) {
+                                preciseMm - rawPreciseMm
+                            } else {
+                                match.manualCalibrationOffsetMetres?.times(com.example.model.Chainage.MILLIMETRES_PER_METRE)
                             }
+                            offsetMm?.let {
+                                parts.add("Offset: ${com.example.model.Chainage.formatOffsetMillimetres(it)}")
+                            }
+                            val origText = match.displayRawChainage.takeIf { it != "---" }
+                                ?: match.rawUncorrectedChainage?.formatPrecise()
+                            origText?.let { parts.add("Orig: $it") }
                             parts.joinToString(", ")
                         }
                         else -> null

@@ -382,30 +382,9 @@ fun MiniMapPreview(
             )
         }
 
+        // Strictly display-only mini map canvas: zero gestures, clicks, or interactive controls
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .miniMapNavigationGestures(enabled = interactive) { centroid, pan, zoom ->
-                    val startCenter = if (isFollowingDefault) cameraCenter else (exploredCenter ?: cameraCenter)
-                    isFollowingDefault = false
-                    if (kotlin.math.abs(zoom - 1f) > 0.002f) {
-                        hasUserAdjustedZoom = true
-                    }
-                    val (nextCenter, nextZoom) = MiniMapViewportMath.applyFocalPinchAndPan(
-                        currentCenter = startCenter,
-                        currentZoom = continuousZoom,
-                        focalX = centroid.x,
-                        focalY = centroid.y,
-                        viewportWidthPx = viewportWidthPx,
-                        viewportHeightPx = viewportHeightPx,
-                        panX = pan.x,
-                        panY = pan.y,
-                        zoomChange = zoom,
-                        mapRotationDeg = animatedRotation
-                    )
-                    exploredCenter = nextCenter
-                    continuousZoom = nextZoom
-                }
+            modifier = Modifier.fillMaxSize()
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val _t = tileUpdate
@@ -597,87 +576,7 @@ fun MiniMapPreview(
                 }
             }
 
-            // Compact minimalist +, -, Recenter controls when interactive
-            if (interactive) {
-                val ctrlBg = if (mapTheme.isDark) Color(0xE00D111A) else Color(0xF2FFFFFF)
-                val ctrlIcon = if (mapTheme.isDark) Color.White else Color(0xFF101828)
-                val activeBg = if (mapTheme.isDark) Color(0xFF1685FF) else Color(0xFF1677F2)
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.End,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 6.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = ctrlBg,
-                        shadowElevation = 0.dp
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(
-                                onClick = {
-                                    hasUserAdjustedZoom = true
-                                    continuousZoom = (continuousZoom + 0.8f).coerceAtMost(MiniMapViewportMath.MAX_ZOOM)
-                                },
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .testTag("preview_map_zoom_in")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Zoom in map",
-                                    tint = ctrlIcon,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    hasUserAdjustedZoom = true
-                                    continuousZoom = (continuousZoom - 0.8f).coerceAtLeast(MiniMapViewportMath.MIN_ZOOM)
-                                },
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .testTag("preview_map_zoom_out")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Remove,
-                                    contentDescription = "Zoom out map",
-                                    tint = ctrlIcon,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isFollowingDefault) activeBg else ctrlBg,
-                        shadowElevation = 0.dp
-                    ) {
-                        IconButton(
-                            onClick = {
-                                isFollowingDefault = true
-                                exploredCenter = null
-                                hasUserAdjustedZoom = false
-                                continuousZoom = defaultFit.second
-                                lastAutoFitLat = baseCenter.latitude
-                            },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("preview_map_recenter")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MyLocation,
-                                contentDescription = "Recenter map",
-                                tint = if (isFollowingDefault) Color.White else ctrlIcon,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            // Mini maps are strictly display-only across CTECS — zero interactive controls rendered.
         }
     }
 }

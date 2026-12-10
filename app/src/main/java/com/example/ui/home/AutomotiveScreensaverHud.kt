@@ -2638,36 +2638,9 @@ private fun ScreensaverLiveMiniMapPanel(
             )
         }
 
+        // Strictly display-only screensaver mini map (zero interactive gestures)
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .miniMapNavigationGestures(enabled = true) { centroid, pan, zoom ->
-                    val currentCenter = exploredCenter ?: interpolatedAnchor
-                    val curZoom = (anchoredBaseZoom + localZoomOffset).coerceIn(
-                        MiniMapViewportMath.MIN_ZOOM,
-                        MiniMapViewportMath.MAX_ZOOM
-                    )
-                    if (kotlin.math.abs(zoom - 1f) > 0.002f) {
-                        hasUserAdjustedZoom = true
-                    }
-                    val (nextCenter, nextZoom) = MiniMapViewportMath.applyFocalPinchAndPan(
-                        currentCenter = currentCenter,
-                        currentZoom = curZoom,
-                        focalX = centroid.x,
-                        focalY = centroid.y,
-                        viewportWidthPx = viewportWidthPx,
-                        viewportHeightPx = viewportHeightPx,
-                        panX = pan.x,
-                        panY = pan.y,
-                        zoomChange = zoom,
-                        mapRotationDeg = animatedMapRotation
-                    )
-                    exploredCenter = nextCenter
-                    localZoomOffset = (nextZoom - anchoredBaseZoom).coerceIn(
-                        MiniMapViewportMath.MIN_ZOOM - anchoredBaseZoom,
-                        MiniMapViewportMath.MAX_ZOOM - anchoredBaseZoom
-                    )
-                }
+            modifier = Modifier.fillMaxSize()
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val _tick = tileUpdate

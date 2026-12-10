@@ -272,21 +272,12 @@ fun WeatherLiveMiniMapCard(
             )
         }
 
-        // Compact 2D Line Map Canvas
+        // Compact Display-Only 2D Line Map Canvas (zero gestures or controls)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(142.dp)
                 .background(mapCanvasBg)
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        manualPanPx = Offset(
-                            x = (manualPanPx.x + dragAmount.x).coerceIn(-600f, 600f),
-                            y = (manualPanPx.y + dragAmount.y).coerceIn(-600f, 600f)
-                        )
-                    }
-                }
                 .testTag("weather_live_mini_map_canvas")
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -458,42 +449,7 @@ fun WeatherLiveMiniMapCard(
                 )
             }
 
-            // Compact Zoom (+/-) & Recenter controls (bottom-right)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MiniMapControlButton(
-                    icon = Icons.Rounded.Remove,
-                    contentDescription = "Zoom out mini map",
-                    isDark = isDark,
-                    accent = c.textPrimary,
-                    onClick = { zoomLevel = (zoomLevel / 1.45f).coerceIn(0.35f, 4.5f) },
-                    modifier = Modifier.testTag("weather_minimap_zoom_out")
-                )
-                MiniMapControlButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "Zoom in mini map",
-                    isDark = isDark,
-                    accent = c.textPrimary,
-                    onClick = { zoomLevel = (zoomLevel * 1.45f).coerceIn(0.35f, 4.5f) },
-                    modifier = Modifier.testTag("weather_minimap_zoom_in")
-                )
-                MiniMapControlButton(
-                    icon = Icons.Rounded.MyLocation,
-                    contentDescription = "Recenter mini map",
-                    isDark = isDark,
-                    accent = blueAccent,
-                    onClick = {
-                        zoomLevel = 1.0f
-                        manualPanPx = Offset.Zero
-                    },
-                    modifier = Modifier.testTag("weather_minimap_recenter")
-                )
-            }
+            // Strictly display-only mini map — zero interactive controls rendered.
         }
     }
 }

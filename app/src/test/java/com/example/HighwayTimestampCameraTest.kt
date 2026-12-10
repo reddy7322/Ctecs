@@ -147,7 +147,7 @@ class HighwayTimestampCameraTest {
 
         assertEquals(MatchConfidence.HIGH, result.confidence)
         assertEquals(196040L, result.chainage?.metres)
-        assertEquals("196+040", result.displayChainage)
+        assertEquals("196+040.000", result.displayChainage)
         assertTrue("Offset should be under 5m", result.offsetMetres < 5.0)
     }
 
@@ -483,8 +483,8 @@ class HighwayTimestampCameraTest {
             detectedSide = "RHS",
             confidence = MatchConfidence.HIGH
         )
-        assertEquals("KM 198+450", matchResult.displayKmChainage)
-        assertEquals("198+450", matchResult.displayChainage)
+        assertEquals("KM 198+450.000", matchResult.displayKmChainage)
+        assertEquals("198+450.000", matchResult.displayChainage)
         assertEquals("RHS", matchResult.detectedSide)
 
         val noRouteResult = com.example.model.ChainageMatchResult.noRoute()
@@ -613,19 +613,19 @@ class HighwayTimestampCameraTest {
         val sec0 = (500L / 1000L).toInt().coerceIn(0, timeline.size - 1)
         val targetSnap0 = timeline[sec0].copy(timestamp = timeline[sec0].timestamp + (500L % 1000L))
         assertEquals(baseTime + 500L, targetSnap0.timestamp)
-        assertEquals("168+400", targetSnap0.matchResult.displayChainage)
+        assertEquals("168+400.000", targetSnap0.matchResult.displayChainage)
 
         // At video time 1200ms (second second)
         val sec1 = (1200L / 1000L).toInt().coerceIn(0, timeline.size - 1)
         val targetSnap1 = timeline[sec1].copy(timestamp = timeline[sec1].timestamp + (1200L % 1000L))
         assertEquals(baseTime + 1200L, targetSnap1.timestamp)
-        assertEquals("168+420", targetSnap1.matchResult.displayChainage)
+        assertEquals("168+420.000", targetSnap1.matchResult.displayChainage)
 
         // At video time 2100ms (third second, resumed after pause)
         val sec2 = (2100L / 1000L).toInt().coerceIn(0, timeline.size - 1)
         val targetSnap2 = timeline[sec2].copy(timestamp = timeline[sec2].timestamp + (2100L % 1000L))
         assertEquals(baseTime + 3600_100L, targetSnap2.timestamp)
-        assertEquals("168+550", targetSnap2.matchResult.displayChainage)
+        assertEquals("168+550.000", targetSnap2.matchResult.displayChainage)
     }
 
     // 20. Testing Dynamic Metadata Video Overlay Text Formatting (No None/Null)
@@ -696,7 +696,7 @@ class HighwayTimestampCameraTest {
         )
         assertEquals(baseTime + 250L, retrievedFrame0.timestamp)
         // 250ms into 1000ms segment (100000 to 100020m) smoothly interpolates to 100005m ("100+005")
-        assertEquals("100+005", retrievedFrame0.displayChainage)
+        assertEquals("100+005.000", retrievedFrame0.displayChainage)
 
         val retrievedFrame1 = com.example.overlay.VideoOverlayProcessor.getSnapshotAtTime(
             timeline = timeline,
@@ -812,7 +812,7 @@ class HighwayTimestampCameraTest {
 
         assertEquals(updatedTimeMs, liveSnapshot.timestamp)
         assertEquals(updatedRotation, liveSnapshot.deviceRotationDegrees)
-        assertEquals("196+320", liveSnapshot.displayChainage)
+        assertEquals("196+320.000", liveSnapshot.displayChainage)
         assertEquals("NH-48", liveSnapshot.projectProfile.highwayId)
         assertEquals(RoadSide.RHS, liveSnapshot.projectProfile.roadSide)
         assertEquals("Lane 2", liveSnapshot.projectProfile.lane)

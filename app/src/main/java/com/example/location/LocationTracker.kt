@@ -36,6 +36,7 @@ enum class LocationStatus {
     ACQUIRING,
     READY,
     POOR_ACCURACY,
+    STALE,
     PERMISSION_DENIED,
     DISABLED
 }
@@ -51,6 +52,11 @@ data class LocationState(
 ) {
     val isUsable: Boolean
         get() = point != null && (status == LocationStatus.READY || status == LocationStatus.POOR_ACCURACY)
+
+    fun isFresh(nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = LocationTracker.DEFAULT_GPS_FRESH_AGE_MS): Boolean {
+        if (!isUsable || lastFixTime <= 0L) return false
+        return (nowMs - lastFixTime).coerceAtLeast(0L) <= maxAgeMs
+    }
 }
 
 class LocationTracker(private val context: Context) {
@@ -94,9 +100,9 @@ class LocationTracker(private val context: Context) {
         const val STATIONARY_INTERVAL_MS = 3_500L
         const val STATIONARY_MIN_INTERVAL_MS = 1_500L
         const val STATIONARY_DWELL_MS = 30_000L
-        const val STATIONARY_SPEED_THRESHOLD_MPS = 0.5f
-        const val MOVEMENT_WAKE_SPEED_MPS = 0.8f
-        const val STATIONARY_DISPLACEMENT_METRES = 4.0
+        const val STATIONARY_SPEED_THRESHOLD_MPS = 0.15f // ~0.54 km/h — never treats 1 km/h slow walking as stationary
+        const val MOVEMENT_WAKE_SPEED_MPS = 0.22f // ~0.79 km/h — wakes active 1Hz polling immediately on slow walking
+        const val STATIONARY_DISPLACEMENT_METRES = 1.2 // wakes active 1Hz polling on small genuine displacement even when speed is null/0
 
         fun isValidCoordinate(lat: Double, lng: Double): Boolean {
             if (lat.isNaN() || lng.isNaN() || lat.isInfinite() || lng.isInfinite()) return false
@@ -157,10 +163,12 @@ class LocationTracker(private val context: Context) {
             )
         }
         val fixAgeMs = if (state.lastFixTime > 0L) (nowMs - state.lastFixTime).coerceAtLeast(0L) else Long.MAX_VALUE
-        val isFresh = state.lastFixTime > 0L && fixAgeMs <= maxFreshAgeMs
+        val isFresh = state.status != LocationStatus.STALE &&
+            state.lastFixTime > 0L && fixAgeMs <= maxFreshAgeMs
         val statusReason = when {
             state.status == LocationStatus.PERMISSION_DENIED -> "Location permission denied"
             state.status == LocationStatus.DISABLED -> "GPS provider disabled"
+            state.status == LocationStatus.STALE -> "GPS signal lost / stale"
             !isFresh -> "Stale GPS fix (${fixAgeMs / 1000L}s old)"
             state.accuracy > 25f -> "Low GPS accuracy (±${state.accuracy.toInt()}m)"
             else -> "GPS fix valid (±${state.accuracy.toInt()}m)"
@@ -355,6 +363,11 @@ class LocationTracker(private val context: Context) {
         val effectiveThreshold = maxOf(stallThresholdMs, currentIntervalMs * 2L + 4_000L)
         val lastMs = lastCallbackMillis.get()
         val now = System.currentTimeMillis()
+        val curState = _locationState.value
+        val fixExpired = curState.lastFixTime > 0L && (now - curState.lastFixTime) > DEFAULT_GPS_FRESH_AGE_MS
+        if (fixExpired && (curState.status == LocationStatus.READY || curState.status == LocationStatus.POOR_ACCURACY)) {
+            _locationState.value = curState.copy(status = LocationStatus.STALE)
+        }
         if (lastMs > 0L && (now - lastMs) > effectiveThreshold) {
             stallRecoveries.incrementAndGet()
             lastCallbackMillis.set(now)

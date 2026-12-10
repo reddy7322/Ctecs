@@ -867,7 +867,7 @@ fun ProjectChainageCalibrationSection(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Ref: ${cal.manualReferenceChainage.format()}  (KMZ: ${cal.originalKmzChainage.format()})",
+                            text = "Ref: ${cal.formattedManualReference}  (KMZ: ${cal.formattedOriginalKmz})",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = c.textPrimary

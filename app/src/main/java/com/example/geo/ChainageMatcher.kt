@@ -3,6 +3,7 @@ package com.example.geo
 import com.example.model.CenterlineOffsetZone
 import com.example.model.Chainage
 import com.example.model.ChainageMatchResult
+import com.example.model.ChainageSource
 import com.example.model.GeoPoint
 import com.example.model.MatchConfidence
 import com.example.model.ParallelCenterlineOffset
@@ -109,7 +110,8 @@ object ChainageMatcher {
     data class MappedMarkerRef(
         val marker: RouteMarker,
         val distanceAlongAlignmentM: Double,
-        val chainageMetres: Long
+        val chainageMetres: Long,
+        val chainageMillimetres: Long = marker.chainageMillimetres
     )
 
     // Thread-safe spatial geometry cache keyed by alignment geometry signature
@@ -121,8 +123,8 @@ object ChainageMatcher {
     fun getOrCreateCachedGeometry(alignment: RouteAlignment, allMarkers: List<RouteMarker>): CachedAlignmentGeometry {
         val firstPt = alignment.points.firstOrNull()
         val lastPt = alignment.points.lastOrNull()
-        val firstMCh = allMarkers.firstOrNull()?.chainage?.metres ?: -1L
-        val lastMCh = allMarkers.lastOrNull()?.chainage?.metres ?: -1L
+        val firstMCh = allMarkers.firstOrNull()?.chainageMillimetres ?: -1L
+        val lastMCh = allMarkers.lastOrNull()?.chainageMillimetres ?: -1L
         val cacheKey = "${alignment.id}:${alignment.direction}:${alignment.points.size}:${allMarkers.size}:$firstMCh:$lastMCh:${firstPt?.latitude},${firstPt?.longitude}:${lastPt?.latitude},${lastPt?.longitude}"
         val existing = geometryCache[cacheKey]
         if (existing != null) {
@@ -218,9 +220,9 @@ object ChainageMatcher {
                 }
             }
             if (bestDist <= 150.0) { // Marker belongs directly to this alignment
-                rawMapped.add(CandidateMarkerProj(MappedMarkerRef(m, bestAlong, m.chainage.metres), bestDist))
+                rawMapped.add(CandidateMarkerProj(MappedMarkerRef(m, bestAlong, m.chainage.metres, m.chainageMillimetres), bestDist))
             } else if (bestDist <= 500.0) {
-                wideMapped.add(CandidateMarkerProj(MappedMarkerRef(m, bestAlong, m.chainage.metres), bestDist))
+                wideMapped.add(CandidateMarkerProj(MappedMarkerRef(m, bestAlong, m.chainage.metres, m.chainageMillimetres), bestDist))
             }
         }
         if (rawMapped.isEmpty() && wideMapped.isNotEmpty()) {
@@ -254,32 +256,34 @@ object ChainageMatcher {
         // directly from the nearest marker to path start (never blind first marker 130+000)
         if (mapped.isEmpty() && n >= 2 && totalDist > 0.0) {
             val nearestStartMarker = allMarkers.minByOrNull { GeoUtils.distanceMetres(pts.first(), it.point) }
-            val inferredStartMetres = Chainage.parse(alignment.name)?.metres
-                ?: nearestStartMarker?.chainage?.metres
+            val inferredStartMm = Chainage.parseMillimetres(alignment.name)
+                ?: nearestStartMarker?.chainageMillimetres
                 ?: 0L
             val sign = if (alignment.direction == "DECREASING") -1 else 1
-            val endMetres = (inferredStartMetres + sign * totalDist).roundToLong().coerceAtLeast(0L)
-            val startCh = Chainage(inferredStartMetres)
-            val endCh = Chainage(endMetres)
+            val endMm = (inferredStartMm + sign * Chainage.metresToMillimetres(totalDist)).coerceAtLeast(0L)
+            val startCh = Chainage.fromMillimetres(inferredStartMm)
+            val endCh = Chainage.fromMillimetres(endMm)
             mapped.add(
                 MappedMarkerRef(
-                    marker = RouteMarker("path-start-${alignment.id}", startCh.format(), startCh, pts.first()),
+                    marker = RouteMarker("path-start-${alignment.id}", startCh.format(), startCh, pts.first(), chainageMillimetres = inferredStartMm),
                     distanceAlongAlignmentM = 0.0,
-                    chainageMetres = inferredStartMetres
+                    chainageMetres = startCh.metres,
+                    chainageMillimetres = inferredStartMm
                 )
             )
             mapped.add(
                 MappedMarkerRef(
-                    marker = RouteMarker("path-end-${alignment.id}", endCh.format(), endCh, pts.last()),
+                    marker = RouteMarker("path-end-${alignment.id}", endCh.format(), endCh, pts.last(), chainageMillimetres = endMm),
                     distanceAlongAlignmentM = totalDist,
-                    chainageMetres = endMetres
+                    chainageMetres = endCh.metres,
+                    chainageMillimetres = endMm
                 )
             )
         }
 
         // Determine direction if not specified
         val dir = if (mapped.size >= 2) {
-            if (mapped.last().chainageMetres >= mapped.first().chainageMetres) "INCREASING" else "DECREASING"
+            if (mapped.last().chainageMillimetres >= mapped.first().chainageMillimetres) "INCREASING" else "DECREASING"
         } else {
             if (alignment.direction == "DECREASING") "DECREASING" else "INCREASING"
         }
@@ -415,10 +419,10 @@ object ChainageMatcher {
                 val proj = GeoUtils.projectPointToSegment(gpsPoint, p1, p2)
                 val distAlong = cached.cumulativeDistances[segIdx] + proj.t * cached.segmentLengths[segIdx]
 
-                // Parallel carriageway continuity hysteresis (5.0m normal / 7.5m under weaker GPS)
+                // Parallel carriageway continuity hysteresis (balanced so GPS bearing switches LHS/RHS cleanly)
                 val isPrevAlignment = prevAlignmentName.isNotBlank() && alignName == prevAlignmentName
                 val alignmentContinuityBonus = if (isPrevAlignment) {
-                    if (gpsAccuracy > 15.0f) 7.5 else 5.0
+                    if (gpsAccuracy > 15.0f) 4.0 else 2.5
                 } else 0.0
 
                 // Longitudinal segment continuity tie-breaker: prevents snapping onto an unrelated
@@ -428,7 +432,7 @@ object ChainageMatcher {
                 if (isPrevAlignment && prevDistAlongM != null) {
                     val deltaAlong = abs(distAlong - prevDistAlongM)
                     longitudinalBonus = when {
-                        deltaAlong <= 80.0 -> 4.0 * (1.0 - deltaAlong / 80.0)
+                        deltaAlong <= 60.0 -> 2.5 * (1.0 - deltaAlong / 60.0)
                         deltaAlong > 300.0 && proj.perpendicularDistance <= 35.0 -> -3.5
                         else -> 0.0
                     }
@@ -447,9 +451,9 @@ object ChainageMatcher {
                     val cosAlign = cos(Math.toRadians(diff))
                     if (isExplicitDirectionalCarriageway) {
                         if (cosAlign >= 0.5) {
-                            bearingBonus = 3.5
+                            bearingBonus = 4.5
                         } else if (cosAlign <= -0.5) {
-                            bearingBonus = -3.5
+                            bearingBonus = -4.5
                         }
                     } else {
                         // Disambiguate intersecting/crossing alignments at junctions while allowing forward or reverse
@@ -519,6 +523,7 @@ object ChainageMatcher {
             // Fallback to direct marker matching if no alignment polyline matched closely
             if (bestProj == null || bestAlignment == null) {
                 return matchToMarkersDirectly(gpsPoint, gpsAccuracy, routeData.markers)
+                    .copy(timestamp = effectiveFixTimeMs)
             }
 
             val effectiveOffset = bestProj.perpendicularDistance
@@ -546,7 +551,7 @@ object ChainageMatcher {
                 val single = mappedMarkers[0]
                 val deltaDist = bestDistanceAlongM - single.distanceAlongAlignmentM
                 val sign = if (bestAlignment.direction == "DECREASING") -1 else 1
-                val exactMetres = single.chainageMetres + sign * deltaDist
+                val exactMetres = (single.chainageMillimetres / 1000.0) + sign * deltaDist
                 estimatedChainageMillimetres = Chainage.metresToMillimetres(exactMetres)
                 estimatedChainageMetres = Chainage.millimetresToRoundedMetres(estimatedChainageMillimetres)
                 nearestMarkerLabel = single.marker.label
@@ -559,12 +564,12 @@ object ChainageMatcher {
                     val distFromFirst = bestDistanceAlongM - first.distanceAlongAlignmentM
                     val second = mappedMarkers[1]
                     val sign = when {
-                        first.chainageMetres < second.chainageMetres -> 1
-                        first.chainageMetres > second.chainageMetres -> -1
-                        first.chainageMetres <= last.chainageMetres -> 1
+                        first.chainageMillimetres < second.chainageMillimetres -> 1
+                        first.chainageMillimetres > second.chainageMillimetres -> -1
+                        first.chainageMillimetres <= last.chainageMillimetres -> 1
                         else -> -1
                     }
-                    val exactMetres = first.chainageMetres + sign * distFromFirst
+                    val exactMetres = (first.chainageMillimetres / 1000.0) + sign * distFromFirst
                     estimatedChainageMillimetres = Chainage.metresToMillimetres(exactMetres)
                     estimatedChainageMetres = Chainage.millimetresToRoundedMetres(estimatedChainageMillimetres)
                     nearestMarkerLabel = first.marker.label
@@ -574,12 +579,12 @@ object ChainageMatcher {
                     val distFromLast = bestDistanceAlongM - last.distanceAlongAlignmentM
                     val prevLast = mappedMarkers[mappedMarkers.size - 2]
                     val sign = when {
-                        prevLast.chainageMetres < last.chainageMetres -> 1
-                        prevLast.chainageMetres > last.chainageMetres -> -1
-                        first.chainageMetres <= last.chainageMetres -> 1
+                        prevLast.chainageMillimetres < last.chainageMillimetres -> 1
+                        prevLast.chainageMillimetres > last.chainageMillimetres -> -1
+                        first.chainageMillimetres <= last.chainageMillimetres -> 1
                         else -> -1
                     }
-                    val exactMetres = last.chainageMetres + sign * distFromLast
+                    val exactMetres = (last.chainageMillimetres / 1000.0) + sign * distFromLast
                     estimatedChainageMillimetres = Chainage.metresToMillimetres(exactMetres)
                     estimatedChainageMetres = Chainage.millimetresToRoundedMetres(estimatedChainageMillimetres)
                     nearestMarkerLabel = last.marker.label
@@ -599,13 +604,12 @@ object ChainageMatcher {
                     }
 
                     val spanDistanceM = mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM
-                    val fraction = if (spanDistanceM > 0.01) {
+                    val fraction = if (spanDistanceM > 0.0005) {
                         ((bestDistanceAlongM - mA.distanceAlongAlignmentM) / spanDistanceM).coerceIn(0.0, 1.0)
                     } else 0.0
 
-                    val deltaChainage = mB.chainageMetres - mA.chainageMetres
-                    val exactMetres = mA.chainageMetres + fraction * deltaChainage
-                    estimatedChainageMillimetres = Chainage.metresToMillimetres(exactMetres)
+                    val deltaChainageMm = (mB.chainageMillimetres - mA.chainageMillimetres).toDouble()
+                    estimatedChainageMillimetres = (mA.chainageMillimetres + fraction * deltaChainageMm).roundToLong()
                     estimatedChainageMetres = Chainage.millimetresToRoundedMetres(estimatedChainageMillimetres)
                     nearestMarkerLabel = if (fraction < 0.5) mA.marker.label else mB.marker.label
                     bracketingInfo = "${mA.marker.label} ↔ ${mB.marker.label}"
@@ -616,14 +620,17 @@ object ChainageMatcher {
             // - Rejects out-of-order stale fix timestamps before they can regress chainage.
             // - Rejects poor-accuracy noise spikes cleanly.
             // - Validates large drops/jumps (e.g. 171+000 -> 130+000) against physical travel velocity
-            //   (supporting BOTH forward and reverse movement equally) and requires 2 consecutive
+            //   (supporting BOTH forward and reverse movement equally) and requires consecutive
             //   spatially-consistent, accurate, on-alignment fixes before snapping across an implausible jump.
             // - Always compares against the UNCALIBRATED baseline chainage of previousResult so that
             //   a calibration shift > 250m never triggers a false jump lock.
             var isUncertain = false
             var uncertainReason: String? = null
             val prevBaselineChainage = previousResult?.rawUncorrectedChainage ?: previousResult?.chainage
+            val prevBaselinePreciseMm = previousResult?.effectiveRawPreciseMillimetres
+                ?: prevBaselineChainage?.totalMillimetres
             var lastReliableChainage: Chainage? = prevBaselineChainage
+            var lastReliablePreciseMm: Long? = prevBaselinePreciseMm
 
             if (previousResult != null && prevBaselineChainage != null && previousResult.confidence != MatchConfidence.NO_MATCH) {
                 val isOlderFixTimestamp = previousResult.timestamp > 0L && effectiveFixTimeMs + 500L < previousResult.timestamp
@@ -660,7 +667,8 @@ object ChainageMatcher {
                             // Genuine travel (forward OR reverse) across a >8s GPS gap within physical velocity bounds
                             synchronized(jumpValidationLock) { pendingJumpCandidate = null }
                             isUncertain = false
-                            lastReliableChainage = Chainage(estimatedChainageMetres)
+                            lastReliableChainage = Chainage.fromMillimetres(estimatedChainageMillimetres)
+                            lastReliablePreciseMm = estimatedChainageMillimetres
                             automaticJumpRecoveries.incrementAndGet()
                         } else {
                             // Suspicious or physically impossible drop/jump (e.g. 171+000 -> 130+000):
@@ -689,7 +697,7 @@ object ChainageMatcher {
                                     val maxCandStepM = maxOf(80.0, candDtSec * 55.0 + 45.0)
                                     val matchesCandidate = prevCand != null &&
                                         prevCand.routeKey == routeKey &&
-                                        candDeltaMs in 400L..15_000L &&
+                                        candDeltaMs in 1L..15_000L &&
                                         GeoUtils.distanceMetres(prevCand.gpsPoint, gpsPoint) <= maxCandStepM &&
                                         abs(prevCand.estimatedMetres - estimatedChainageMetres) <= maxCandStepM.roundToLong() + 20L
                                     if (matchesCandidate) {
@@ -724,12 +732,14 @@ object ChainageMatcher {
 
                             if (confirmedByMultiFix) {
                                 isUncertain = false
-                                lastReliableChainage = Chainage(estimatedChainageMetres)
+                                lastReliableChainage = Chainage.fromMillimetres(estimatedChainageMillimetres)
+                                lastReliablePreciseMm = estimatedChainageMillimetres
                                 automaticJumpRecoveries.incrementAndGet()
                             } else {
                                 isUncertain = true
                                 uncertainReason = if (isPhysicallyImpossibleJump) "IMPLAUSIBLE_DROP_JUMP" else "UNCONFIRMED_JUMP_SPIKE"
                                 lastReliableChainage = prevBaselineChainage
+                                lastReliablePreciseMm = prevBaselinePreciseMm
                             }
                         }
                     }
@@ -794,23 +804,40 @@ object ChainageMatcher {
             )
 
             var detectedSide = bestAlignment.carriagewayType
-            if (detectedSide == "MAIN" || detectedSide == "UNKNOWN") {
+            if (detectedSide == "MAIN" || detectedSide == "UNKNOWN" || detectedSide == "BHS") {
+                val baseOffset = if (bestAlignment.direction.equals("DECREASING", ignoreCase = true)) {
+                    -parallelOffset.signedLateralOffsetMetres
+                } else {
+                    parallelOffset.signedLateralOffsetMetres
+                }
+                val isReverseBearing = bearing != null && bearing.isFinite() && run {
+                    val forwardTangent = if (bestAlignment.direction.equals("DECREASING", ignoreCase = true)) {
+                        (parallelOffset.localTangentBearingDegrees + 180.0) % 360.0
+                    } else {
+                        parallelOffset.localTangentBearingDegrees
+                    }
+                    val rawDiff = abs(((bearing.toDouble() - forwardTangent) % 360.0 + 540.0) % 360.0 - 180.0)
+                    rawDiff >= 120.0
+                }
+                val orientedOffset = if (isReverseBearing) -baseOffset else baseOffset
                 detectedSide = when {
-                    abs(parallelOffset.signedLateralOffsetMetres) < 1.0 -> previousResult?.detectedSide ?: "RHS"
-                    parallelOffset.signedLateralOffsetMetres > 0.0 -> "LHS"
+                    abs(orientedOffset) < 1.5 -> previousResult?.detectedSide
+                        ?.takeIf { it.equals("LHS", true) || it.equals("RHS", true) }
+                        ?: "Unknown"
+                    orientedOffset > 0.0 -> "LHS"
                     else -> "RHS"
                 }
             }
 
+            val finalPreciseMm = if (isUncertain && lastReliablePreciseMm != null) {
+                lastReliablePreciseMm
+            } else {
+                estimatedChainageMillimetres
+            }
             val finalChainage = if (isUncertain && lastReliableChainage != null) {
                 lastReliableChainage
             } else {
-                Chainage(estimatedChainageMetres)
-            }
-            val finalPreciseMm = if (isUncertain && lastReliableChainage != null) {
-                lastReliableChainage.totalMillimetres
-            } else {
-                estimatedChainageMillimetres
+                Chainage.fromMillimetres(finalPreciseMm)
             }
             val finalDistanceAlongM = if (isUncertain && lastReliableChainage != null &&
                 previousResult != null && previousResult.matchedSegmentIndex >= 0
@@ -833,6 +860,7 @@ object ChainageMatcher {
                 matchedAlignmentName = bestAlignment.alignmentName,
                 detectedSide = detectedSide,
                 timestamp = effectiveFixTimeMs,
+                source = if (confidence == MatchConfidence.NO_MATCH) ChainageSource.GPS else ChainageSource.KMZ,
                 matchedSegmentIndex = bestSegIdx,
                 matchedSegmentLengthM = segLength,
                 segmentProjectionT = bestProj.t,
@@ -847,7 +875,8 @@ object ChainageMatcher {
                 centerlineOffsetZone = parallelOffset.zone,
                 localTangentBearingDegrees = parallelOffset.localTangentBearingDegrees,
                 parallelCenterlineOffset = parallelOffset,
-                preciseChainageMillimetres = finalPreciseMm
+                preciseChainageMillimetres = finalPreciseMm,
+                rawPreciseChainageMillimetres = finalPreciseMm
             )
         } finally {
             lastMatchLatencyMicros.set((System.nanoTime() - startNs) / 1_000L)
@@ -1044,8 +1073,11 @@ object ChainageMatcher {
             confidence = confidence,
             statusMessage = String.format(Locale.US, "Direct Marker Match (±%.1fm)", dist),
             isManual = false,
+            source = if (confidence == MatchConfidence.NO_MATCH) ChainageSource.GPS else ChainageSource.KMZ,
             nearestReferenceMarkerLabel = nearest.label,
-            sourceKmzReferenceStatus = "Direct Marker Match"
+            sourceKmzReferenceStatus = "Direct Marker Match",
+            preciseChainageMillimetres = nearest.chainageMillimetres,
+            rawPreciseChainageMillimetres = nearest.chainageMillimetres
         )
     }
 

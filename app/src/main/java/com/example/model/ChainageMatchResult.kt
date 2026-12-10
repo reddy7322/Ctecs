@@ -52,17 +52,50 @@ data class ChainageMatchResult(
     val centerlineOffsetZone: CenterlineOffsetZone = CenterlineOffsetZone.OUTSIDE,
     val localTangentBearingDegrees: Double = 0.0,
     val parallelCenterlineOffset: ParallelCenterlineOffset? = null,
-    val preciseChainageMillimetres: Long? = chainage?.totalMillimetres
+    val preciseChainageMillimetres: Long? = chainage?.totalMillimetres,
+    val rawPreciseChainageMillimetres: Long? = rawUncorrectedChainage?.totalMillimetres,
+    val calibrationReferenceMillimetres: Long? = null,
+    val calibrationOffsetMillimetres: Long? = null,
+    val calibrationCode: String? = null,
+    val isGpsStaleOrUnavailable: Boolean = false,
+    val gpsAvailabilityStatus: String = "READY",
+    val gpsLastFixAgeMs: Long? = null
 ) {
+    val effectivePreciseMillimetres: Long?
+        get() {
+            val chMm = chainage?.totalMillimetres
+            val pMm = preciseChainageMillimetres
+            return when {
+                pMm != null && chMm != null && kotlin.math.abs(pMm - chMm) > Chainage.MILLIMETRES_PER_METRE -> chMm
+                pMm != null -> pMm
+                else -> chMm
+            }
+        }
+
+    val effectiveRawPreciseMillimetres: Long?
+        get() {
+            val rawMm = rawUncorrectedChainage?.totalMillimetres
+            val pRawMm = rawPreciseChainageMillimetres
+            return when {
+                pRawMm != null && rawMm != null && kotlin.math.abs(pRawMm - rawMm) > Chainage.MILLIMETRES_PER_METRE -> rawMm
+                pRawMm != null -> pRawMm
+                else -> rawMm
+            }
+        }
+
+    val displayRawChainage: String?
+        get() = effectiveRawPreciseMillimetres?.let { Chainage.formatMillimetres(it) }
+
     val displayChainage: String
         get() = customChainageText?.takeIf { it.isNotBlank() }
-            ?: chainage?.format()
+            ?: effectivePreciseMillimetres?.let { Chainage.formatMillimetres(it) }
             ?: if (isManual) "Manual" else "---"
 
     val displayKmChainage: String
         get() = customChainageText?.takeIf { it.isNotBlank() }?.let {
             if (it.startsWith("KM", ignoreCase = true)) it else "KM $it"
-        } ?: if (chainage != null) "KM ${chainage.format()}" else if (isManual) "Manual" else "---"
+        } ?: effectivePreciseMillimetres?.let { "KM ${Chainage.formatMillimetres(it)}" }
+            ?: if (isManual) "Manual" else "---"
 
     val formattedLateralOffsetBadge: String
         get() = parallelCenterlineOffset?.formattedBadge
@@ -73,19 +106,26 @@ data class ChainageMatchResult(
             }
 
     companion object {
-        fun noRoute(accuracy: Float = 0f) = ChainageMatchResult(
+        fun noRoute(
+            accuracy: Float = 0f,
+            gpsAvailabilityStatus: String = "READY",
+            isGpsStaleOrUnavailable: Boolean = false
+        ) = ChainageMatchResult(
             confidence = MatchConfidence.NO_MATCH,
             gpsAccuracy = accuracy,
             statusMessage = "No route loaded",
             detectedSide = "Unknown",
-            source = ChainageSource.GPS
+            source = ChainageSource.GPS,
+            isGpsStaleOrUnavailable = isGpsStaleOrUnavailable,
+            gpsAvailabilityStatus = gpsAvailabilityStatus
         )
 
         fun manual(
             chainage: Chainage?,
             point: GeoPoint? = null,
             side: String = "Unknown",
-            customText: String? = null
+            customText: String? = null,
+            preciseMillimetres: Long? = chainage?.totalMillimetres
         ) = ChainageMatchResult(
             chainage = chainage,
             projectedPoint = point,
@@ -94,7 +134,8 @@ data class ChainageMatchResult(
             statusMessage = "Manual Chainage",
             detectedSide = side,
             source = ChainageSource.MANUAL,
-            customChainageText = customText ?: chainage?.format()
+            customChainageText = customText ?: preciseMillimetres?.let { Chainage.formatMillimetres(it) },
+            preciseChainageMillimetres = preciseMillimetres
         )
     }
 }

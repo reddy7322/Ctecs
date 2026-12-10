@@ -674,12 +674,12 @@ fun HomeScreen(
                 matchResult.source == ChainageSource.MANUAL || matchResult.isManual -> matchResult.displayChainage
                 activeRoute == null -> "NO KMZ"
                 matchResult.chainage != null -> matchResult.displayChainage
-                locationState.point == null -> "--+---"
-                else -> "--+---"
+                locationState.point == null -> "--+---.---"
+                else -> "--+---.---"
             }
 
             val isAwaitingReliableFix = activeRoute != null &&
-                matchResult.isUncertain &&
+                (matchResult.isUncertain || matchResult.isGpsStaleOrUnavailable) &&
                 matchResult.chainage != null
 
             val detectedSide = smartDirectionState.confirmedSide
@@ -692,7 +692,7 @@ fun HomeScreen(
                 offsetMetres = matchResult.offsetMetres,
                 hasActiveRoute = activeRoute != null,
                 source = matchResult.source,
-                rawChainage = matchResult.rawUncorrectedChainage?.format(),
+                rawChainage = matchResult.displayRawChainage.takeIf { it != "---" },
                 calibrationValidationStatus = matchResult.calibrationValidationStatus,
                 smartDirectionState = smartDirectionState,
                 cardBgColor = cardBgColor,
@@ -703,6 +703,8 @@ fun HomeScreen(
                 isCompact = isCompactHeight,
                 refreshState = chainageCardRefreshState,
                 isAwaitingReliableFix = isAwaitingReliableFix,
+                gpsAvailabilityStatus = matchResult.gpsAvailabilityStatus,
+                isGpsStaleOrUnavailable = matchResult.isGpsStaleOrUnavailable,
                 onForceRefreshChainage = { viewModel.triggerHomeChainageForceRefresh() },
                 onClick = { showChainageManagementDialog = true },
                 onSelectManualSide = { chosenSide ->
@@ -768,7 +770,7 @@ fun HomeScreen(
                 )
             }
 
-            // 4. Interactive Smart KMZ Map with Smart Dynamic Sizing & Edge Fades (Borderless)
+            // 4. Display-Only Offline KMZ/KML Centreline Mini Map (AMOLED Black + CTECS Blue)
             if (screensaverSettings.miniMapVisible) {
                 Box(
                     modifier = Modifier
@@ -781,136 +783,24 @@ fun HomeScreen(
                                 1.0f
                             )
                         )
-                        .clip(RoundedCornerShape(16.dp))
-                        .smartMapEdgeFade(fadeToColor = pageBgColor, edgeSize = 12.dp, cornerRadius = 16.dp)
                         .onGloballyPositioned { coords ->
                             miniMapBoundsInRoot = coords.boundsInRoot()
                         }
                         .guideAnchor("home_mini_map")
                         .testTag("home_interactive_map_container")
                 ) {
-                    InteractiveSmartMap(
+                    com.example.ui.map.HomeKmzCentrelineMiniMap(
+                        routeData = activeRoute,
                         location = locationState.point,
                         gpsAccuracy = locationState.accuracy,
-                        bearing = locationState.bearing,
-                        compassHeading = compassState.azimuthDegrees,
-                        compassHeadingStr = compassState.displayHeading,
-                        routeData = activeRoute,
-                        matchedProjectedPoint = matchResult.projectedPoint,
-                        onRefreshLocation = {
-                            viewModel.refreshLocation()
-                            viewModel.showToast("Location refreshed")
-                        },
-                        mapThemePreference = when (screensaverSettings.miniMapStyle) {
-                            MiniMapStyle.DARK -> "dark"
-                            MiniMapStyle.LIGHT -> "light"
-                            else -> mapThemePreference
-                        },
-                        mapTypePreference = if (screensaverSettings.miniMapStyle == MiniMapStyle.SATELLITE) {
-                            "satellite"
-                        } else {
-                            mapTypePreference
-                        },
-                        onToggleMapTheme = {
-                            val nextStyle = when (screensaverSettings.miniMapStyle) {
-                                MiniMapStyle.DARK -> MiniMapStyle.LIGHT
-                                MiniMapStyle.LIGHT -> MiniMapStyle.STANDARD
-                                else -> MiniMapStyle.DARK
-                            }
-                            viewModel.setHomeMiniMapStyle(nextStyle)
-                            viewModel.showToast("Map Style: ${nextStyle.label}")
-                        },
-                        onToggleMapType = {
-                            val nextStyle = if (screensaverSettings.miniMapStyle == MiniMapStyle.SATELLITE ||
-                                mapTypePreference == "satellite"
-                            ) {
-                                MiniMapStyle.STANDARD
-                            } else {
-                                MiniMapStyle.SATELLITE
-                            }
-                            viewModel.setHomeMiniMapStyle(nextStyle)
-                            viewModel.showToast(if (nextStyle == MiniMapStyle.SATELLITE) "Satellite Imagery" else "Standard Map")
-                        },
-                        sharedZoomLevel = screensaverSettings.miniMapZoomLevel,
-                        sharedRecenterEpoch = screensaverSettings.recenterEpoch,
-                        onSharedZoomIn = { viewModel.zoomInHomeMiniMap() },
-                        onSharedZoomOut = { viewModel.zoomOutHomeMiniMap() },
-                        onSharedRecenter = { viewModel.recenterHomeMiniMap() },
-                        screensaverSettings = screensaverSettings,
-                        mapHeadingState = mapHeadingState,
-                        viewDistancePreference = miniMapViewDistance,
-                        speedMps = locationState.speed,
-                        isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive && !showExpandedCalibrationMap,
-                        matchResult = matchResult,
-                        calibrations = routeCalibrations,
-                        activeCalibration = activeCalibration,
-                        smartCalibrationNavSummary = smartCalibrationNavSummary,
-                        calibrationCardLevel = calibrationMiniMapLevel,
-                        onCalibrationCardLevelChange = { calibrationMiniMapLevel = it },
-                        onExpandMapClick = { showExpandedCalibrationMap = true },
+                        bearing = mapHeadingState.headingDegrees ?: locationState.bearing,
+                        isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
+                        animationsEnabled = weatherIntelligenceSettings.animationsEnabled,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             } else {
                 Spacer(modifier = Modifier.weight(1f))
-            }
-
-            if (showExpandedCalibrationMap) {
-                ExpandedHomeCalibrationMapDialog(
-                    location = locationState.point,
-                    gpsAccuracy = locationState.accuracy,
-                    bearing = locationState.bearing,
-                    compassHeading = compassState.azimuthDegrees,
-                    compassHeadingStr = compassState.displayHeading,
-                    routeData = activeRoute,
-                    matchResult = matchResult,
-                    calibrations = routeCalibrations,
-                    activeCalibration = activeCalibration,
-                    smartCalibrationNavSummary = smartCalibrationNavSummary,
-                    mapThemePreference = when (screensaverSettings.miniMapStyle) {
-                        MiniMapStyle.DARK -> "dark"
-                        MiniMapStyle.LIGHT -> "light"
-                        else -> mapThemePreference
-                    },
-                    mapTypePreference = if (screensaverSettings.miniMapStyle == MiniMapStyle.SATELLITE) {
-                        "satellite"
-                    } else {
-                        mapTypePreference
-                    },
-                    onToggleMapTheme = {
-                        val nextStyle = when (screensaverSettings.miniMapStyle) {
-                            MiniMapStyle.DARK -> MiniMapStyle.LIGHT
-                            MiniMapStyle.LIGHT -> MiniMapStyle.STANDARD
-                            else -> MiniMapStyle.DARK
-                        }
-                        viewModel.setHomeMiniMapStyle(nextStyle)
-                    },
-                    onToggleMapType = {
-                        val nextStyle = if (screensaverSettings.miniMapStyle == MiniMapStyle.SATELLITE ||
-                            mapTypePreference == "satellite"
-                        ) {
-                            MiniMapStyle.STANDARD
-                        } else {
-                            MiniMapStyle.SATELLITE
-                        }
-                        viewModel.setHomeMiniMapStyle(nextStyle)
-                    },
-                    onRefreshLocation = { viewModel.refreshLocation() },
-                    sharedZoomLevel = screensaverSettings.miniMapZoomLevel,
-                    sharedRecenterEpoch = screensaverSettings.recenterEpoch,
-                    onSharedZoomIn = { viewModel.zoomInHomeMiniMap() },
-                    onSharedZoomOut = { viewModel.zoomOutHomeMiniMap() },
-                    onSharedRecenter = { viewModel.recenterHomeMiniMap() },
-                    screensaverSettings = screensaverSettings,
-                    mapHeadingState = mapHeadingState,
-                    viewDistancePreference = miniMapViewDistance,
-                    speedMps = locationState.speed,
-                    onOpenCalibrationManager = {
-                        showExpandedCalibrationMap = false
-                        showChainageManagementDialog = true
-                    },
-                    onDismiss = { showExpandedCalibrationMap = false }
-                )
             }
 
             // 5. Prominent Next KM Stone Card
@@ -1228,6 +1118,8 @@ fun CentralChainageDisplay(
     isCompact: Boolean = false,
     refreshState: ChainageCardRefreshState = ChainageCardRefreshState.IDLE,
     isAwaitingReliableFix: Boolean = false,
+    gpsAvailabilityStatus: String? = null,
+    isGpsStaleOrUnavailable: Boolean = false,
     onForceRefreshChainage: (() -> Unit)? = null,
     onClick: () -> Unit = {},
     onToggleSide: (() -> Unit)? = null,
@@ -1543,6 +1435,8 @@ fun CentralChainageDisplay(
                 val (confText, confCol) = when {
                     calValStatus == com.example.model.KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH.name ->
                         "Align Changed" to c.warning
+                    isGpsStaleOrUnavailable && !gpsAvailabilityStatus.isNullOrBlank() ->
+                        gpsAvailabilityStatus to c.error
                     isAwaitingReliableFix -> "Awaiting GPS" to c.error
                     confidence == MatchConfidence.HIGH -> "Good" to c.success
                     confidence == MatchConfidence.MEDIUM -> "Moderate" to c.accent

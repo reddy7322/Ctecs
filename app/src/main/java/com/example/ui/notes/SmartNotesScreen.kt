@@ -171,8 +171,13 @@ data class SubActivityData(
 // -------------------------------------------------------------
 fun formatHighwayChainageInput(input: String): String {
     if (input.isBlank()) return input
-    val clean = input.replace("+", "").replace(" ", "").trim()
-    if (input.contains("+") && !clean.contains(" ")) return input
+    val trimmed = input.trim()
+    val parsedMm = com.example.model.Chainage.parseMillimetres(trimmed)
+    if (parsedMm != null) {
+        return com.example.model.Chainage.formatMillimetres(parsedMm)
+    }
+    val clean = trimmed.replace("+", "").replace(" ", "")
+    if (trimmed.contains("+") && !clean.contains(" ")) return trimmed
 
     val parts = clean.split(".")
     val integerPart = parts[0]
@@ -188,21 +193,22 @@ fun formatHighwayChainageInput(input: String): String {
 }
 
 fun parseChainageMetres(chainageStr: String): Double? {
-    val clean = chainageStr.replace("+", "").replace(" ", "").trim()
-    if (clean.isBlank()) return null
-    if (clean.contains("+")) {
-        val parts = clean.split("+")
-        if (parts.size == 2) {
-            val km = parts[0].toDoubleOrNull() ?: 0.0
-            val m = parts[1].toDoubleOrNull() ?: 0.0
-            return (km * 1000.0) + m
-        }
+    val trimmed = chainageStr.trim()
+    if (trimmed.isBlank()) return null
+    val parsedMm = com.example.model.Chainage.parseMillimetres(trimmed)
+    if (parsedMm != null) {
+        return parsedMm.toDouble() / com.example.model.Chainage.MILLIMETRES_PER_METRE.toDouble()
     }
-    val d = clean.toDoubleOrNull() ?: return null
-    return if (d >= 1000 && !clean.contains(".")) d else d
+    val clean = trimmed.replace("+", "").replace(" ", "")
+    return clean.toDoubleOrNull()
 }
 
 fun calculateChainageDiffMetres(from: String, to: String): Double {
+    val fMm = com.example.model.Chainage.parseMillimetres(from)
+    val tMm = com.example.model.Chainage.parseMillimetres(to)
+    if (fMm != null && tMm != null) {
+        return kotlin.math.abs(tMm - fMm).toDouble() / com.example.model.Chainage.MILLIMETRES_PER_METRE.toDouble()
+    }
     val f = parseChainageMetres(from) ?: return 0.0
     val t = parseChainageMetres(to) ?: return 0.0
     return abs(t - f)
@@ -1784,7 +1790,7 @@ fun SmartNotesScreen(
                                                 else -> selectedRoadLocation.trim()
                                             }
 
-                                            val finalSide = if (selectedSide == "Auto") (detectedSideFromRoute ?: "LHS") else selectedSide
+                                            val finalSide = if (selectedSide == "Auto") (detectedSideFromRoute ?: "Uncertain") else selectedSide
                                             val isAuto = selectedSide == "Auto" && detectedSideFromRoute != null
 
                                             val formattedFromCh = formatHighwayChainageInput(fromChainage.trim())

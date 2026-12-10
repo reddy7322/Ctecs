@@ -22,7 +22,7 @@ class StuckChainageMonitor(
     )
 
     private var anchorGpsPoint: GeoPoint? = null
-    private var anchorChainageMetres: Long? = null
+    private var anchorChainageMillimetres: Long? = null
     private var lastObservedFixTimeMs: Long = 0L
     private var displacedSameChainageCount: Int = 0
     private var lastRecoveryMs: Long = 0L
@@ -31,7 +31,7 @@ class StuckChainageMonitor(
     @Synchronized
     fun reset() {
         anchorGpsPoint = null
-        anchorChainageMetres = null
+        anchorChainageMillimetres = null
         lastObservedFixTimeMs = 0L
         displacedSameChainageCount = 0
     }
@@ -55,17 +55,17 @@ class StuckChainageMonitor(
             return StuckDetectionResult(false)
         }
 
-        val chainageMetres = matchResult.chainage?.metres
-        if (chainageMetres == null || matchResult.confidence == MatchConfidence.NO_MATCH) {
+        val chainageMillimetres = matchResult.effectivePreciseMillimetres
+        if (chainageMillimetres == null || matchResult.confidence == MatchConfidence.NO_MATCH) {
             displacedSameChainageCount = 0
             return StuckDetectionResult(false)
         }
 
         val prevAnchor = anchorGpsPoint
-        val prevMetres = anchorChainageMetres
-        if (prevAnchor == null || prevMetres == null) {
+        val prevMm = anchorChainageMillimetres
+        if (prevAnchor == null || prevMm == null) {
             anchorGpsPoint = gpsPoint
-            anchorChainageMetres = chainageMetres
+            anchorChainageMillimetres = chainageMillimetres
             lastObservedFixTimeMs = fixTimeMs
             displacedSameChainageCount = 0
             return StuckDetectionResult(false)
@@ -83,9 +83,9 @@ class StuckChainageMonitor(
             return StuckDetectionResult(false)
         }
 
-        if (chainageMetres != prevMetres) {
+        if (kotlin.math.abs(chainageMillimetres - prevMm) >= 500L) {
             anchorGpsPoint = gpsPoint
-            anchorChainageMetres = chainageMetres
+            anchorChainageMillimetres = chainageMillimetres
             displacedSameChainageCount = 0
             return StuckDetectionResult(false)
         }
@@ -100,7 +100,7 @@ class StuckChainageMonitor(
                 } else {
                     "GPS-to-Alignment Matching Engine"
                 }
-                val reason = "GPS moved ${displacement.toInt()}m across $displacedSameChainageCount fixes while chainage held at ${Chainage(chainageMetres).format()}"
+                val reason = "GPS moved ${displacement.toInt()}m across $displacedSameChainageCount fixes while chainage held at ${Chainage.formatMillimetres(chainageMillimetres)}"
                 reset()
                 return StuckDetectionResult(
                     isStuck = true,

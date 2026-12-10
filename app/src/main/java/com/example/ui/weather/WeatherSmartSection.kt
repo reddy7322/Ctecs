@@ -153,26 +153,30 @@ fun buildLiveHighwayLocationSnapshot(
         .ifBlank { matchResult.matchedAlignmentName.cleanTag() }
         .ifBlank { lastKnownValid?.roadOrProjectName.orEmpty() }
 
-    val directChainage = matchResult.customChainageText.cleanTag()
-        .ifBlank { matchResult.chainage?.format().cleanTag() }
+    val directChainage = matchResult.displayChainage.cleanTag()
 
-    val fallbackChainage = matchResult.lastReliableChainage?.format().cleanTag()
+    val fallbackChainage = matchResult.lastReliableChainage?.formatPrecise().cleanTag()
         .ifBlank { lastKnownValid?.currentChainageText.orEmpty() }
 
     val effectiveChainage = directChainage.ifBlank { fallbackChainage }
 
-    val rawSide = matchResult.smartDirectionState?.confirmedSide.cleanTag()
-        .ifBlank { matchResult.detectedSide.cleanTag() }
-        .ifBlank {
-            projectProfile.roadSide.takeIf { it != RoadSide.NONE }?.label.cleanTag()
-        }
-        .ifBlank { lastKnownValid?.sideOfRoad.orEmpty() }
+    val smartDir = matchResult.smartDirectionState
+    val rawSide = if (smartDir != null) {
+        smartDir.confirmedSide.cleanTag()
+    } else {
+        matchResult.detectedSide.cleanTag()
+            .ifBlank {
+                projectProfile.roadSide.takeIf { it != RoadSide.NONE }?.label.cleanTag()
+            }
+            .ifBlank { lastKnownValid?.sideOfRoad.orEmpty() }
+    }
 
     val gpsFixStale = locationState.lastFixTime > 0L && (nowMs - locationState.lastFixTime) > 30_000L
-    val gpsUsable = locationState.isUsable && !gpsFixStale
+    val gpsUsable = locationState.isUsable && !gpsFixStale && !matchResult.isGpsStaleOrUnavailable
 
     val isStale = when {
         matchResult.isManual -> false
+        matchResult.isGpsStaleOrUnavailable && effectiveChainage.isNotBlank() -> true
         directChainage.isBlank() && fallbackChainage.isNotBlank() -> true
         !gpsUsable && effectiveChainage.isNotBlank() -> true
         matchResult.isUncertain && effectiveChainage.isNotBlank() -> true
@@ -180,6 +184,8 @@ fun buildLiveHighwayLocationSnapshot(
     }
 
     val staleReason = when {
+        matchResult.isGpsStaleOrUnavailable && effectiveChainage.isNotBlank() ->
+            "${matchResult.gpsAvailabilityStatus.uppercase(Locale.US)} • LAST VALID"
         !gpsUsable && effectiveChainage.isNotBlank() -> "STALE • LAST VALID"
         matchResult.isUncertain -> "STALE • LOW GPS"
         directChainage.isBlank() && fallbackChainage.isNotBlank() -> "STALE • LAST VALID"

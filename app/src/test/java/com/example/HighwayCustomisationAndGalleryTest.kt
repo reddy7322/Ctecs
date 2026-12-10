@@ -150,7 +150,7 @@ class HighwayCustomisationAndGalleryTest {
             hasActiveRoute = true,
             isCorrectionsEnabled = true
         )
-        assertEquals("198+880", kmzActiveState.displayChainage)
+        assertEquals("198+880.000", kmzActiveState.displayChainage)
         assertEquals(ChainageBubbleStatus.ACTIVE, kmzActiveState.kmzStatus)
         assertEquals(ChainageBubbleStatus.INACTIVE, kmzActiveState.customStatus)
         assertEquals(ChainageBubbleStatus.INACTIVE, kmzActiveState.manualStatus)
@@ -181,7 +181,7 @@ class HighwayCustomisationAndGalleryTest {
             hasActiveRoute = true,
             isCorrectionsEnabled = true
         )
-        assertEquals("198+910", customActiveState.displayChainage)
+        assertEquals("198+910.000", customActiveState.displayChainage)
         assertEquals(ChainageBubbleStatus.ACTIVE, customActiveState.kmzStatus)
         assertEquals(ChainageBubbleStatus.ACTIVE, customActiveState.customStatus)
         assertEquals(ChainageBubbleStatus.INACTIVE, customActiveState.manualStatus)

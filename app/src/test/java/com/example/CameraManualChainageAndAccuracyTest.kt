@@ -850,7 +850,7 @@ class CameraManualChainageAndAccuracyTest {
             assertTrue("EXIF description must include 174+315, got: $desc", desc.contains("174+315"))
             assertTrue("EXIF description must include Dynamic Chainage Correction, got: $desc", desc.contains("Dynamic Chainage Correction"))
             assertTrue("EXIF comment must include Ref 174+250, got: $comment", comment.contains("174+250"))
-            assertTrue("EXIF comment must include Offset +35m, got: $comment", comment.contains("+35m"))
+            assertTrue("EXIF comment must include Offset +35.000 m, got: $comment", comment.contains("+35.000 m"))
             assertTrue("EXIF comment must include Travel Reverse, got: $comment", comment.contains("Reverse"))
         } finally {
             bitmap.recycle()
@@ -907,8 +907,8 @@ class CameraManualChainageAndAccuracyTest {
         )
 
         val midFwd = VideoOverlayProcessor.getSnapshotAtTime(timeline, timeline.first(), 2_000L)
-        assertEquals("174+270", midFwd.displayChainage)
-        assertEquals("174+270", midFwd.matchResult.customChainageText)
+        assertEquals("174+270.000", midFwd.displayChainage)
+        assertEquals("174+270.000", midFwd.matchResult.customChainageText)
 
         val midRevAfterPause = VideoOverlayProcessor.getSnapshotAtTime(timeline, timeline.first(), 6_000L)
         assertEquals(
@@ -917,7 +917,7 @@ class CameraManualChainageAndAccuracyTest {
             midRevAfterPause.matchResult.chainage!!.metres.toDouble(),
             2.0
         )
-        assertEquals(midRevAfterPause.matchResult.chainage!!.format(), midRevAfterPause.matchResult.customChainageText)
+        assertEquals(midRevAfterPause.matchResult.displayChainage, midRevAfterPause.matchResult.customChainageText)
 
         val endRev = VideoOverlayProcessor.getSnapshotAtTime(timeline, timeline.first(), 8_000L)
         assertEquals(174_250.0, endRev.matchResult.chainage!!.metres.toDouble(), 2.0)
@@ -928,7 +928,7 @@ class CameraManualChainageAndAccuracyTest {
         val revOnly = listOf(videoSnap(0L, 0L, 174_300L, TravelChainageDirection.REVERSE, speed = 10f))
         val revExtrap = VideoOverlayProcessor.getSnapshotAtTime(revOnly, revOnly.first(), 3_000L)
         assertEquals("Reverse extrapolation must decrease chainage", 174_270L, revExtrap.matchResult.chainage!!.metres)
-        assertEquals("174+270", revExtrap.matchResult.customChainageText)
+        assertEquals("174+270.000", revExtrap.matchResult.customChainageText)
     }
 
     // -------------------------------------------------------------------------
@@ -943,7 +943,7 @@ class CameraManualChainageAndAccuracyTest {
         vm1.setManualChainage("174+250", ManualChainageMode.DYNAMIC_CORRECTION)
         shadowOf(Looper.getMainLooper()).idle()
 
-        assertEquals("174+250", vm1.manualChainageText.value)
+        assertEquals("174+250.000", vm1.manualChainageText.value)
         assertEquals(ManualChainageMode.DYNAMIC_CORRECTION, vm1.manualChainageCalibration.value.mode)
         assertTrue(vm1.manualChainageCalibration.value.isActive)
 
@@ -968,7 +968,7 @@ class CameraManualChainageAndAccuracyTest {
             hasActiveRoute = true,
             isCorrectionsEnabled = true
         )
-        assertEquals("HUD must show live progressed chainage 174+310", "174+310", progressedIndicators.displayChainage)
+        assertEquals("HUD must show live progressed chainage 174+310.000", "174+310.000", progressedIndicators.displayChainage)
 
         vm2.clearManualChainage()
     }
@@ -1014,7 +1014,7 @@ class CameraManualChainageAndAccuracyTest {
 
         assertEquals(ManualChainageMode.DYNAMIC_CORRECTION, viewModel.manualChainageCalibration.value.mode)
         assertEquals(174_250L, viewModel.manualChainageCalibration.value.anchorChainageMetres)
-        composeTestRule.onNodeWithTag("hud_chainage_value", useUnmergedTree = true).assertTextContains("174+250")
+        composeTestRule.onNodeWithTag("hud_chainage_value", useUnmergedTree = true).assertTextContains("174+250.000")
 
         // 4. Re-open panel, verify mode badge & Calibrate button, switch seamlessly to Continue Stable Chainage
         composeTestRule.onNodeWithTag("chainage_chip").performClick()

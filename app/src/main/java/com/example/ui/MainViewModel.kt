@@ -1530,6 +1530,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectAlignment(alignmentId: String?) {
         selectedAlignmentId.value = alignmentId
+        lastCalculatedMatchResult = null
+        lastActiveCalibrationIdForHysteresis = null
+        progressionTracker.resetAutoChainageFilterOnly()
+        ChainageMatcher.resetJumpValidationState()
+        stuckChainageMonitor.reset()
         CtecsNavigationTelemetryHub.sharedDirectionManager.onAlignmentChanged(
             routeId = activeRouteData.value?.id,
             alignmentId = alignmentId
@@ -1541,6 +1546,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             centralizedProjectRepository.updateProject(
                 currentProj.copy(selectedAlignmentId = alignmentId)
             )
+        }
+        val baseRoute = activeRouteData.value
+        if (baseRoute != null) {
+            val effRoute = if (alignmentId != null) baseRoute.copy(selectedAlignmentId = alignmentId) else baseRoute
+            val refreshed = computeAutoMatchForState(
+                loc = locationTracker.locationState.value,
+                route = effRoute,
+                calibrations = _kmzCalibrationsMap.value
+            )
+            _autoMatchStateFlow.value = refreshed
+            syncKmzCalibrationDerivedState(effRoute, _kmzCalibrationsMap.value, refreshed)
         }
     }
 
@@ -1596,9 +1612,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val manualSide = _smartDirectionPreferences.value.normalizedManualSide
             ?.takeIf { _smartDirectionPreferences.value.controlMode == com.example.model.DirectionControlMode.MANUAL_OVERRIDE }
         if (!manualSide.isNullOrBlank()) return manualSide
-        val confirmed = match.smartDirectionState?.confirmedBinarySide
-            ?: match.detectedSide.takeIf { it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true) }
-        return confirmed
+        val smartDir = match.smartDirectionState
+        if (smartDir != null) return smartDir.confirmedBinarySide
+        return match.detectedSide.takeIf { it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true) }
     }
 
     private fun resolveActiveProjectIdForCalibration(): String? {
@@ -1798,7 +1814,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun maybePersistLastReliableSnapshot(route: RouteData, result: ChainageMatchResult) {
         val ch = result.chainage ?: return
-        if (result.isUncertain || result.confidence == com.example.model.MatchConfidence.NO_MATCH) return
+        if (result.isUncertain || result.isGpsStaleOrUnavailable || result.confidence == com.example.model.MatchConfidence.NO_MATCH) return
+        val preciseMm = result.effectivePreciseMillimetres ?: ch.totalMillimetres
+        val rawPreciseMm = result.effectiveRawPreciseMillimetres ?: (result.rawUncorrectedChainage ?: ch).totalMillimetres
         val prevMetres = lastPersistedReliableChainageMetres
         val prevRouteId = lastPersistedReliableRouteId
         if (prevRouteId != route.id || prevMetres == null || kotlin.math.abs(ch.metres - prevMetres) >= 10L) {
@@ -1810,9 +1828,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rawChainageMetres = (result.rawUncorrectedChainage ?: ch).metres,
                 alignmentName = result.matchedAlignmentName,
                 distanceAlongMetres = result.distanceAlongAlignmentMetres,
-                detectedSide = result.detectedSide.ifBlank { "RHS" },
+                detectedSide = result.smartDirectionState?.confirmedSide
+                    ?: result.detectedSide.takeIf { it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true) }
+                    ?: "Unknown",
                 sourceName = result.source.name,
-                timestampMs = result.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis()
+                timestampMs = result.timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                preciseChainageMillimetres = preciseMm,
+                rawPreciseChainageMillimetres = rawPreciseMm
             )
             preferencesManager.launchSafeEdit {
                 preferencesManager.updateLastReliableChainageSnapshot(snapshot)
@@ -1820,16 +1842,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resolveGpsStatusLabel(loc: LocationState): String {
+        return when (loc.status) {
+            LocationStatus.DISABLED -> "GPS Disabled"
+            LocationStatus.PERMISSION_DENIED -> "GPS Permission Required"
+            LocationStatus.STALE -> "GPS Signal Stale"
+            LocationStatus.ACQUIRING -> "Acquiring GPS Signal"
+            LocationStatus.IDLE -> "GPS Idle"
+            LocationStatus.POOR_ACCURACY -> if (loc.accuracy.isFinite() && loc.accuracy > 0f) {
+                "Weak GPS (${loc.accuracy.toInt()} m)"
+            } else {
+                "Weak GPS Signal"
+            }
+            LocationStatus.READY -> "GPS Active"
+        }
+    }
+
+    private fun isGpsLocationUnavailableOrInvalid(loc: LocationState): Boolean {
+        val pt = loc.point ?: return true
+        if (!pt.latitude.isFinite() || !pt.longitude.isFinite()) return true
+        if (pt.latitude !in -90.0..90.0 || pt.longitude !in -180.0..180.0) return true
+        if (pt.latitude == 0.0 && pt.longitude == 0.0) return true
+        if (!loc.accuracy.isFinite() || loc.accuracy < 0f) return true
+        return loc.status == LocationStatus.STALE ||
+            loc.status == LocationStatus.DISABLED ||
+            loc.status == LocationStatus.PERMISSION_DENIED ||
+            loc.status == LocationStatus.IDLE ||
+            loc.status == LocationStatus.ACQUIRING
+    }
+
     private fun computeAutoMatchForState(
         loc: LocationState,
         route: RouteData?,
         calibrations: Map<String, KmzManualCalibration>
     ): ChainageMatchResult {
-        // Tier 4 fallback if no GPS fix
-        if (loc.point == null) {
+        val gpsStatusLabel = resolveGpsStatusLabel(loc)
+        val fixTimestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis()
+
+        // Priority 3: GPS Unavailable, Stale, or Invalid -> retain last valid chainage with clear GPS status indicator;
+        // NEVER recalculate from stale or invalid coordinates.
+        if (isGpsLocationUnavailableOrInvalid(loc)) {
+            val retained = lastCalculatedMatchResult?.takeIf {
+                it.chainage != null && it.confidence != com.example.model.MatchConfidence.NO_MATCH
+            }
+            if (retained != null) {
+                val retainedDir = evaluateAndPublishSmartDirection(loc, retained, route)
+                return retained.copy(
+                    isUncertain = true,
+                    isGpsStaleOrUnavailable = true,
+                    gpsAvailabilityStatus = gpsStatusLabel,
+                    gpsAccuracy = loc.accuracy,
+                    statusMessage = "$gpsStatusLabel – Retaining Last Valid Chainage",
+                    lastReliableChainage = retained.chainage,
+                    detectedSide = retainedDir.confirmedSide ?: "Unknown",
+                    smartDirectionState = retainedDir,
+                    timestamp = fixTimestamp
+                )
+            }
             val baseNoGps = ChainageMatchResult.noRoute(loc.accuracy).copy(
                 source = ChainageSource.GPS,
-                timestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis()
+                timestamp = fixTimestamp,
+                isGpsStaleOrUnavailable = true,
+                gpsAvailabilityStatus = gpsStatusLabel,
+                statusMessage = "$gpsStatusLabel – Waiting for valid GPS"
             )
             val dirState = evaluateAndPublishSmartDirection(loc, baseNoGps, route)
             return baseNoGps.copy(
@@ -1844,9 +1919,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 projectedPoint = loc.point,
                 confidence = com.example.model.MatchConfidence.NO_MATCH,
                 gpsAccuracy = loc.accuracy,
-                statusMessage = "No route loaded (GPS Active)",
-                timestamp = if (loc.lastFixTime > 0L) loc.lastFixTime else System.currentTimeMillis(),
-                source = ChainageSource.GPS
+                statusMessage = "No route loaded ($gpsStatusLabel)",
+                timestamp = fixTimestamp,
+                source = ChainageSource.GPS,
+                gpsAvailabilityStatus = gpsStatusLabel,
+                isGpsStaleOrUnavailable = false
             )
             val dirState = evaluateAndPublishSmartDirection(loc, baseNoRoute, null)
             return baseNoRoute.copy(
@@ -1857,24 +1934,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Calculate original KMZ alignment match with precision nearest-segment & continuity
         val kmzMatch = ChainageMatcher.match(
-            gpsPoint = loc.point,
+            gpsPoint = loc.point!!,
             gpsAccuracy = loc.accuracy,
             bearing = loc.bearing,
             routeData = route,
             previousResult = lastCalculatedMatchResult,
-            fixTimeMs = loc.lastFixTime
+            fixTimeMs = fixTimestamp
         )
 
         val rawKmzChainage = kmzMatch.chainage
 
         if (kmzMatch.confidence == com.example.model.MatchConfidence.NO_MATCH || rawKmzChainage == null) {
-            val stabilized = progressionTracker.processResult(kmzMatch, route.id)
+            val stabilized = progressionTracker.processResult(kmzMatch, route.id, speedMps = loc.speed)
             val dirState = evaluateAndPublishSmartDirection(loc, stabilized, route)
             val enrichedNoMatch = stabilized.copy(
                 detectedSide = dirState.confirmedSide ?: "Unknown",
                 smartDirectionState = dirState,
                 source = ChainageSource.GPS,
-                rawUncorrectedChainage = null
+                rawUncorrectedChainage = null,
+                rawPreciseChainageMillimetres = null,
+                gpsAvailabilityStatus = gpsStatusLabel,
+                isGpsStaleOrUnavailable = false,
+                timestamp = fixTimestamp
             )
             lastCalculatedMatchResult = enrichedNoMatch
             return enrichedNoMatch
@@ -1887,7 +1968,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             calibrations = calibrations
         )
 
-        val stabilized = progressionTracker.processResult(finalResult, route.id)
+        val stabilized = progressionTracker.processResult(finalResult, route.id, speedMps = loc.speed)
         lastCalculatedMatchResult = stabilized
 
         // Smart stuck-chainage detection: detect valid displaced GPS updates >= 12m with unchanged chainage
@@ -1925,11 +2006,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rawUncorrectedChainage = null
                 )
             }
-            val recoveredStabilized = progressionTracker.processResult(preRecovered, route.id)
+            val recoveredStabilized = progressionTracker.processResult(preRecovered, route.id, speedMps = loc.speed)
             val recoveredDir = evaluateAndPublishSmartDirection(loc, recoveredStabilized, route)
             val enrichedRecovered = recoveredStabilized.copy(
                 detectedSide = recoveredDir.confirmedSide ?: "Unknown",
-                smartDirectionState = recoveredDir
+                smartDirectionState = recoveredDir,
+                gpsAvailabilityStatus = gpsStatusLabel,
+                isGpsStaleOrUnavailable = false,
+                timestamp = fixTimestamp
             )
             lastCalculatedMatchResult = enrichedRecovered
             _autoMatchStateFlow.value = enrichedRecovered
@@ -1938,8 +2022,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Track consecutive stable GPS samples for the Smart Calibration Suggestion Engine
-        val isReliableEligibleFix = loc.point != null &&
-            loc.accuracy in 0.01f..KmzCalibrationEngine.MAX_SUGGESTION_GPS_ACCURACY_METRES &&
+        val isReliableEligibleFix = loc.accuracy in 0.01f..KmzCalibrationEngine.MAX_SUGGESTION_GPS_ACCURACY_METRES &&
             !stabilized.isUncertain &&
             stabilized.confidence != com.example.model.MatchConfidence.NO_MATCH &&
             kotlin.math.abs(stabilized.offsetMetres) <= KmzCalibrationEngine.MAX_SUGGESTION_LATERAL_OFFSET_METRES
@@ -1964,7 +2047,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val dirState = evaluateAndPublishSmartDirection(loc, stabilized, route)
         val enrichedResult = stabilized.copy(
             detectedSide = dirState.confirmedSide ?: "Unknown",
-            smartDirectionState = dirState
+            smartDirectionState = dirState,
+            gpsAvailabilityStatus = gpsStatusLabel,
+            isGpsStaleOrUnavailable = false,
+            timestamp = fixTimestamp
         )
         lastCalculatedMatchResult = enrichedResult
         maybePersistLastReliableSnapshot(route, enrichedResult)
@@ -2080,7 +2166,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val activeChainage = resolution.matchResult.chainage
             if (activeChainage != null) {
                 _manualChainage.value = activeChainage
-                _manualChainageText.value = activeChainage.format()
+                _manualChainageText.value = resolution.matchResult.effectivePreciseMillimetres
+                    ?.let { Chainage.formatMillimetres(it) }
+                    ?: activeChainage.formatPrecise()
             }
             val newMetres = resolution.updatedCalibration.currentChainageMetres
             val newCalibrated = resolution.updatedCalibration.isDynamicAnchorCalibrated
@@ -2105,10 +2193,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = calibrationMatchingScope,
         started = SharingStarted.Eagerly,
         initialValue = if (initialManualCalibration.isActive && initialManualCalibration.effectiveCurrentMetres != null) {
-            val initCh = Chainage(initialManualCalibration.effectiveCurrentMetres!!)
+            val initMm = initialManualCalibration.effectiveCurrentMillimetres
+                ?: (initialManualCalibration.effectiveCurrentMetres!! * Chainage.MILLIMETRES_PER_METRE)
+            val initCh = Chainage.fromMillimetres(initMm)
             ChainageMatchResult.manual(
                 chainage = initCh,
-                customText = initCh.format()
+                customText = Chainage.formatMillimetres(initMm),
+                preciseMillimetres = initMm
             ).copy(
                 manualChainageMode = initialManualCalibration.mode,
                 travelDirection = initialManualCalibration.travelDirection,
@@ -2265,9 +2356,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Mirror live chainage, route, project, compass, and clock format into shared Navigation Hub
+        // and forward synchronized central chainage directly into SurveyManager (zero coroutine lag/race)
         viewModelScope.launch {
+            var lastSurveyedPoint: GeoPoint? = null
+            var lastSurveyedTimeMs = -1L
             liveMatchResult.collect { match ->
                 CtecsNavigationTelemetryHub.updateTelemetry(matchResult = match)
+                val loc = locationTracker.locationState.value
+                val pt = loc.point
+                if (pt != null && !isGpsLocationUnavailableOrInvalid(loc) && !match.isGpsStaleOrUnavailable) {
+                    val sameFix = lastSurveyedTimeMs == loc.lastFixTime &&
+                        lastSurveyedPoint?.latitude == pt.latitude &&
+                        lastSurveyedPoint?.longitude == pt.longitude
+                    if (!sameFix) {
+                        lastSurveyedTimeMs = loc.lastFixTime
+                        lastSurveyedPoint = pt
+                        val isTrustedCentral = match.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                            !match.isUncertain &&
+                            (match.source == ChainageSource.CUSTOM_CORRECTION ||
+                                match.source == ChainageSource.KMZ ||
+                                match.source == ChainageSource.MANUAL)
+                        val centralizedMetres = match.chainage?.metres?.takeIf { isTrustedCentral }
+                        val centralizedPreciseMm = match.effectivePreciseMillimetres?.takeIf { isTrustedCentral }
+                        surveyManager.processLocationUpdate(
+                            point = pt,
+                            accuracy = loc.accuracy,
+                            speedMps = loc.speed ?: 0f,
+                            bearing = loc.bearing ?: 0f,
+                            centralizedChainageMetres = centralizedMetres,
+                            centralizedPreciseMillimetres = centralizedPreciseMm
+                        )
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -2327,7 +2447,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _autoMatchStateFlow.update { current ->
                 current.copy(
-                    detectedSide = initialDirState.confirmedSide ?: current.detectedSide,
+                    detectedSide = initialDirState.confirmedSide ?: "Unknown",
                     smartDirectionState = initialDirState
                 )
             }
@@ -2512,7 +2632,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastPersistedManualCalibrated = savedCal.isDynamicAnchorCalibrated
                     val ch = savedCal.effectiveCurrentMetres?.takeIf { savedCal.isActive }?.let { Chainage(it) }
                     _manualChainage.value = ch
-                    _manualChainageText.value = ch?.format()
+                    _manualChainageText.value = savedCal.effectiveDisplayChainage ?: ch?.formatPrecise()
                 }
             }
         }
@@ -2526,25 +2646,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Fast non-blocking location update collector for Survey & Chainage
+        // Off-route Survey fallback collector ONLY when GPS is active without route chainage match
+        // (When liveMatchResult updates on route, it synchronously feeds SurveyManager above)
         viewModelScope.launch {
             locationTracker.locationState.collect { state ->
                 val pt = state.point
-                if (pt != null) {
-                    val syncedMatch = liveMatchResult.value
-                    val centralizedMetres = syncedMatch.chainage?.metres?.takeIf {
-                        syncedMatch.confidence != com.example.model.MatchConfidence.NO_MATCH &&
-                            !syncedMatch.isUncertain &&
-                            (syncedMatch.source == ChainageSource.CUSTOM_CORRECTION ||
-                                syncedMatch.source == ChainageSource.KMZ ||
-                                syncedMatch.source == ChainageSource.MANUAL)
-                    }
+                if (pt != null && !isGpsLocationUnavailableOrInvalid(state) &&
+                    (activeRouteData.value == null || activeRouteData.value?.markers.isNullOrEmpty() && activeRouteData.value?.alignments.isNullOrEmpty())
+                ) {
                     surveyManager.processLocationUpdate(
                         point = pt,
                         accuracy = state.accuracy,
                         speedMps = state.speed ?: 0f,
                         bearing = state.bearing ?: 0f,
-                        centralizedChainageMetres = centralizedMetres
+                        centralizedChainageMetres = null
                     )
                 }
             }
@@ -2905,15 +3020,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             clearManualChainage()
             return
         }
-        val parsed = Chainage.parse(trimmed)
-        if (parsed == null) {
+        val parsedMm = Chainage.parseMillimetres(trimmed)
+        if (parsedMm == null) {
             viewModelScope.launch {
-                _uiMessages.emit(UiMessage.Error("Invalid chainage format. Use e.g. 174+250, 198+880, or 200000"))
-                showToast("Invalid chainage format (e.g. 174+250 or 198+880)", ToastType.ERROR)
+                _uiMessages.emit(UiMessage.Error("Invalid chainage format. Use e.g. 174+250.000, 198+880, or 200000"))
+                showToast("Invalid chainage format (e.g. 174+250.000 or 198+880)", ToastType.ERROR)
             }
             return
         }
-        val formatted = parsed.format()
+        val parsed = Chainage.fromMillimetres(parsedMm)
+        val formatted = Chainage.formatMillimetres(parsedMm)
         val nowMs = System.currentTimeMillis()
         val newCal = progressionTracker.establishManualCalibration(
             enteredChainage = parsed,
@@ -2921,7 +3037,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentAutoResult = _autoMatchStateFlow.value,
             locationState = locationTracker.locationState.value,
             routeId = activeRouteData.value?.id,
-            nowMs = nowMs
+            nowMs = nowMs,
+            enteredMillimetres = parsedMm
         )
         _manualChainage.value = parsed
         _manualChainageText.value = formatted
@@ -2985,10 +3102,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         _liveManualCalibration.value = switched
         _manualCalibrationCommand.value = switched
-        switched.effectiveCurrentMetres?.let { metres ->
-            val ch = Chainage(metres)
-            _manualChainage.value = ch
-            _manualChainageText.value = ch.format()
+        val switchedMm = switched.effectiveCurrentMillimetres
+        if (switchedMm != null) {
+            _manualChainage.value = Chainage.fromMillimetres(switchedMm)
+            _manualChainageText.value = Chainage.formatMillimetres(switchedMm)
         }
         lastPersistedManualMetres = switched.currentChainageMetres
         lastPersistedManualCalibrated = switched.isDynamicAnchorCalibrated
@@ -3107,13 +3224,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val (parsedManualRef, parseErr) = KmzCalibrationEngine.parseManualReferenceChainage(manualReferenceInput)
-        if (parsedManualRef == null || parseErr != null) {
+        val (parsedManualRefMm, parseErr) = KmzCalibrationEngine.parseManualReferenceChainageMillimetres(manualReferenceInput)
+        if (parsedManualRefMm == null || parseErr != null) {
             val msg = parseErr ?: "Invalid manual reference chainage."
             showToast(msg, ToastType.ERROR)
             onResult?.invoke(false, msg)
             return
         }
+        val parsedManualRef = Chainage.fromMillimetres(parsedManualRefMm)
 
         if (startChainageMetresOverride != null && startChainageMetresOverride > parsedManualRef.metres) {
             val msg = "Start chainage must be less than or equal to reference chainage."
@@ -3153,26 +3271,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         } else null
 
-        val resolvedOriginalKmzMetres: Long? = originalKmzMetresOverride
-            ?: currentAuto.rawUncorrectedChainage?.metres?.takeIf {
+        val resolvedOriginalKmzMm: Long? = originalKmzMetresOverride?.times(Chainage.MILLIMETRES_PER_METRE)
+            ?: currentAuto.effectiveRawPreciseMillimetres?.takeIf {
                 currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH
             }
-            ?: currentAuto.chainage?.metres?.takeIf {
+            ?: currentAuto.rawUncorrectedChainage?.totalMillimetres?.takeIf {
+                currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH
+            }
+            ?: currentAuto.effectivePreciseMillimetres?.takeIf {
                 currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH &&
                     (currentAuto.source == ChainageSource.KMZ || currentAuto.source == ChainageSource.CUSTOM_CORRECTION)
             }
-            ?: resolvedFromGps?.originalKmzMetres
+            ?: resolvedFromGps?.originalKmzMillimetres
 
-        if (resolvedOriginalKmzMetres == null) {
+        if (resolvedOriginalKmzMm == null) {
             val msg = "Waiting for valid GPS location on the KMZ/KML alignment."
             showToast(msg, ToastType.WARNING)
             onResult?.invoke(false, msg)
             return
         }
+        val resolvedOriginalKmzMetres = Chainage.millimetresToRoundedMetres(resolvedOriginalKmzMm)
 
-        val resolvedPos = KmzCalibrationEngine.resolveAlignmentPositionForOriginalChainage(
+        val resolvedPos = KmzCalibrationEngine.resolveAlignmentPositionForOriginalChainageMillimetres(
             routeData = effectiveRoute,
-            originalKmzMetres = resolvedOriginalKmzMetres,
+            originalKmzMillimetres = resolvedOriginalKmzMm,
             targetAlignment = targetAlignment
         )
         val liveMatchedAnchorDist: Double? = when {
@@ -3180,12 +3302,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentAuto.distanceAlongAlignmentMetres.isFinite() &&
                 (targetAlignment == null || currentAuto.matchedAlignmentId.isBlank() ||
                     currentAuto.matchedAlignmentId == targetAlignment.id) &&
-                (currentAuto.rawUncorrectedChainage?.metres?.let {
-                    kotlin.math.abs(it - resolvedOriginalKmzMetres) <= 5L
+                ((currentAuto.effectiveRawPreciseMillimetres ?: currentAuto.rawUncorrectedChainage?.totalMillimetres)?.let {
+                    kotlin.math.abs(it - resolvedOriginalKmzMm) <= 5_000L
                 } == true) -> currentAuto.distanceAlongAlignmentMetres
             resolvedFromGps != null &&
                 resolvedFromGps.distanceAlongAlignmentMetres.isFinite() &&
-                kotlin.math.abs(resolvedFromGps.originalKmzMetres - resolvedOriginalKmzMetres) <= 5L ->
+                kotlin.math.abs(resolvedFromGps.originalKmzMillimetres - resolvedOriginalKmzMm) <= 5_000L ->
                 resolvedFromGps.distanceAlongAlignmentMetres
             else -> null
         }
@@ -3214,7 +3336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 manualReferenceMetres = parsedManualRef.metres
             )
         ) {
-            val dupMsg = "Duplicate calibration reference (${parsedManualRef.format()} at ${Chainage(resolvedOriginalKmzMetres).format()}) already exists."
+            val dupMsg = "Duplicate calibration reference (${Chainage.formatMillimetres(parsedManualRefMm)} at ${Chainage.formatMillimetres(resolvedOriginalKmzMm)}) already exists."
             showToast(dupMsg, ToastType.WARNING)
             onResult?.invoke(false, dupMsg)
             return
@@ -3246,7 +3368,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 newVerificationStatus = verificationStatus,
                 isManuallyAdjusted = isManuallyAdjusted,
                 manuallyAdjustedFields = manuallyAdjustedFields,
-                appendedToKmlKmz = if (appendToProjectKmlKmz) true else null
+                appendedToKmlKmz = if (appendToProjectKmlKmz) true else null,
+                newManualReferenceMillimetres = parsedManualRefMm,
+                newOriginalKmzMillimetres = resolvedOriginalKmzMm
             )
         } else {
             KmzCalibrationEngine.createCalibration(
@@ -3269,7 +3393,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isManuallyAdjusted = isManuallyAdjusted,
                 manuallyAdjustedFields = manuallyAdjustedFields,
                 appendedToKmlKmz = appendToProjectKmlKmz,
-                existingCalibrations = routeExisting
+                existingCalibrations = routeExisting,
+                originalKmzMillimetresOverride = resolvedOriginalKmzMm,
+                manualReferenceMillimetresOverride = parsedManualRefMm
             )
         }
 
@@ -3317,7 +3443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             appendCalibrationsToActiveKmlKmz()
         }
 
-        val msg = "${calibration.displayCode} Calibrated ${calibration.manualReferenceChainage.format()} (${calibration.formattedOffset} • ${calibration.formattedBoundarySpan})"
+        val msg = "${calibration.displayCode} Calibrated ${calibration.formattedManualReference} (${calibration.formattedOffset} • ${calibration.formattedBoundarySpan})"
         showToast(msg, ToastType.SUCCESS)
         onResult?.invoke(true, msg)
     }
@@ -3363,24 +3489,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val existingCal = existingEntry.value
 
-        val (parsedManualRef, parseErr) = KmzCalibrationEngine.parseManualReferenceChainage(newManualReferenceInput)
-        if (parsedManualRef == null || parseErr != null) {
+        val (parsedManualRefMm, parseErr) = KmzCalibrationEngine.parseManualReferenceChainageMillimetres(newManualReferenceInput)
+        if (parsedManualRefMm == null || parseErr != null) {
             val msg = parseErr ?: "Invalid manual reference chainage."
             showToast(msg, ToastType.ERROR)
             onResult?.invoke(false, msg)
             return
         }
+        val parsedManualRef = Chainage.fromMillimetres(parsedManualRefMm)
 
-        val parsedNewOriginal: Long? = if (!newOriginalKmzInput.isNullOrBlank()) {
-            val (parsedOrig, origErr) = KmzCalibrationEngine.parseManualReferenceChainage(newOriginalKmzInput)
-            if (parsedOrig == null || origErr != null) {
+        val parsedNewOriginalMm: Long? = if (!newOriginalKmzInput.isNullOrBlank()) {
+            val (parsedOrigMm, origErr) = KmzCalibrationEngine.parseManualReferenceChainageMillimetres(newOriginalKmzInput)
+            if (parsedOrigMm == null || origErr != null) {
                 val msg = origErr ?: "Invalid original KMZ/KML chainage."
                 showToast(msg, ToastType.ERROR)
                 onResult?.invoke(false, msg)
                 return
             }
-            parsedOrig.metres
+            parsedOrigMm
         } else null
+        val parsedNewOriginal = parsedNewOriginalMm?.let { Chainage.millimetresToRoundedMetres(it) }
 
         val targetAlign = KmzCalibrationEngine.resolveEffectiveAlignment(
             routeData = baseRoute,
@@ -3419,7 +3547,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             newVerificationStatus = newVerificationStatus,
             isManuallyAdjusted = isManuallyAdjusted,
             manuallyAdjustedFields = manuallyAdjustedFields,
-            appendedToKmlKmz = if (syncToProjectKmlKmz) true else null
+            appendedToKmlKmz = if (syncToProjectKmlKmz) true else null,
+            newManualReferenceMillimetres = parsedManualRefMm,
+            newOriginalKmzMillimetres = parsedNewOriginalMm
         )
 
         val newKey = KmzCalibrationEngine.recordStorageKey(edited)
@@ -4538,7 +4668,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     source = match.source,
                     manualMode = match.manualChainageMode,
                     travelDirection = match.travelDirection,
-                    roadSide = match.detectedSide,
+                    roadSide = match.smartDirectionState?.confirmedSide
+                        ?: match.detectedSide.takeIf { it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true) }
+                        ?: "Unknown",
                     latitude = snap.location?.latitude,
                     longitude = snap.location?.longitude,
                     gpsAccuracy = snap.gpsAccuracy,
@@ -4582,7 +4714,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 current
             } else {
                 current.copy(
-                    detectedSide = latestDir.confirmedSide ?: current.detectedSide,
+                    detectedSide = latestDir.confirmedSide ?: "Unknown",
                     smartDirectionState = latestDir
                 )
             }
@@ -5552,6 +5684,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (previousReliable?.chainage != null) {
                         val retained = previousReliable.copy(
                             isUncertain = true,
+                            isGpsStaleOrUnavailable = true,
+                            gpsAvailabilityStatus = gpsValidation.reason,
+                            statusMessage = "${gpsValidation.reason} – Retaining Last Valid Chainage",
                             lastReliableChainage = previousReliable.chainage
                         )
                         _autoMatchStateFlow.value = retained

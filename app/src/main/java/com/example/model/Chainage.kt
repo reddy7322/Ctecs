@@ -27,12 +27,20 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
         }
     }
 
+    /**
+     * Formats the chainage to 3-decimal millimetre precision: "196+040.000".
+     */
+    fun formatPrecise(preciseMillimetres: Long? = null): String {
+        return formatMillimetres(preciseMillimetres ?: totalMillimetres)
+    }
+
     override fun toString(): String = format()
 
     override fun compareTo(other: Chainage): Int = metres.compareTo(other.metres)
 
     companion object {
         const val MILLIMETRES_PER_METRE = 1_000L
+        const val MILLIMETRES_PER_KM = 1_000_000L
 
         fun fromMillimetres(millimetres: Long): Chainage {
             val roundedMetres = millimetresToRoundedMetres(millimetres)
@@ -51,6 +59,35 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
                 -((Math.abs(millimetres) + 500L) / MILLIMETRES_PER_METRE)
             }
         }
+
+        /**
+         * Formats a fixed-point millimetre value to standard 3-decimal chainage format: "196+040.000".
+         */
+        fun formatMillimetres(millimetres: Long): String {
+            val isNegative = millimetres < 0L
+            val absMm = if (millimetres == Long.MIN_VALUE) Long.MAX_VALUE else Math.abs(millimetres)
+            val km = absMm / MILLIMETRES_PER_KM
+            val remMetres = (absMm % MILLIMETRES_PER_KM) / MILLIMETRES_PER_METRE
+            val remMm = absMm % MILLIMETRES_PER_METRE
+            return if (isNegative) {
+                String.format(Locale.US, "-%d+%03d.%03d", km, remMetres, remMm)
+            } else {
+                String.format(Locale.US, "%d+%03d.%03d", km, remMetres, remMm)
+            }
+        }
+
+        /**
+         * Formats a signed calibration offset in millimetres (e.g., "+30.000 m", "-4.125 m").
+         */
+        fun formatOffsetMillimetres(offsetMillimetres: Long): String {
+            val isNegative = offsetMillimetres < 0L
+            val absMm = if (offsetMillimetres == Long.MIN_VALUE) Long.MAX_VALUE else Math.abs(offsetMillimetres)
+            val metresPart = absMm / MILLIMETRES_PER_METRE
+            val mmPart = absMm % MILLIMETRES_PER_METRE
+            val sign = if (isNegative) "-" else "+"
+            return String.format(Locale.US, "%s%d.%03d m", sign, metresPart, mmPart)
+        }
+
         private val CHAINAGE_PLUS_REGEX = Regex(
             """(?i)(?:CH|CHAINAGE|KM|STA|STATION)?[:\s\.-]*(-?\d+)\s*[\+]+\s*(\d{1,4}(?:\.\d+)?)(?:\s*m)?(?:\b|$)"""
         )
@@ -68,33 +105,27 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
         )
 
         /**
-         * Parses a raw string into a [Chainage] object.
-         * Accepts formats like:
-         * - "198+880", "200+000", "CH: 196+040", "CH. 196+040", "196+40", "-5+200", "196+040.50"
-         * - "196/0", "196/200", "196/4", "KM 196/400" (highway stone markers)
-         * - "STA 196+00", "Station 196+00"
-         * - "198880", "200000" (raw metre integer)
-         * - "198.880", "200.0", "196.4 km", "196400 m"
+         * Parses a raw chainage string directly into fixed-point integer millimetres
+         * without losing fractional sub-metre digits (e.g. "196+040.125" -> 196_040_125L).
          */
-        fun parse(raw: String?): Chainage? {
+        fun parseMillimetres(raw: String?): Long? {
             if (raw.isNullOrBlank()) return null
-            // Strip any HTML markup from description tags (e.g. <b>196+040</b> or <td>196+040</td>)
             val cleaned = raw.replace(Regex("<[^>]*>"), " ").trim()
             if (cleaned.isBlank()) return null
 
-            // 1. Standard "km+m" pattern e.g. "198+880", "CH: 198+880", "STA 198+00"
+            // 1. Standard "km+m" pattern e.g. "198+880", "198+880.125", "-5+200.500", "-0+200.500"
             val matchPlus = CHAINAGE_PLUS_REGEX.find(cleaned)
             if (matchPlus != null) {
                 val (kmStr, mStr) = matchPlus.destructured
                 val km = kmStr.toLongOrNull() ?: return null
-                val m = mStr.toDoubleOrNull() ?: return null
-
-                val totalMetres = if (km < 0) {
-                    Math.round(km * 1000.0 - m)
+                val m = mStr.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+                val mMm = kotlin.math.round(m * MILLIMETRES_PER_METRE.toDouble()).toLong()
+                val isNegative = km < 0L || kmStr.trimStart().startsWith("-")
+                return if (isNegative) {
+                    km * MILLIMETRES_PER_KM - mMm
                 } else {
-                    Math.round(km * 1000.0 + m)
+                    km * MILLIMETRES_PER_KM + mMm
                 }
-                return Chainage(totalMetres)
             }
 
             // 2. Highway stone slash pattern e.g. "198/0", "198/200", "198/4", "KM 198/400"
@@ -103,36 +134,28 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
                 val (kmStr, subStr) = matchSlash.destructured
                 val km = kmStr.toLongOrNull() ?: return null
                 val sub = subStr.toLongOrNull() ?: return null
-
-                // In standard Indian highway 200m stone conventions:
-                // 198/0 = 198 km 000m
-                // 198/2 = 198 km 200m, 198/4 = 198 km 400m, 198/6 = 198 km 600m, 198/8 = 198 km 800m
                 val m = when {
-                    subStr.length == 1 && sub in 1..9 -> sub * 100
-                    sub < 1000 -> sub
-                    else -> sub % 1000
+                    subStr.length == 1 && sub in 1..9 -> sub * 100L
+                    sub < 1000L -> sub
+                    else -> sub % 1000L
                 }
-
-                val totalMetres = if (km < 0) {
-                    km * 1000L - m
-                } else {
-                    km * 1000L + m
-                }
-                return Chainage(totalMetres)
+                val isNegative = km < 0L || kmStr.trimStart().startsWith("-")
+                val totalMetres = if (isNegative) km * 1000L - m else km * 1000L + m
+                return totalMetres * MILLIMETRES_PER_METRE
             }
 
-            // 3. Explicit unit in metres e.g. "198880 m" or "198880m"
+            // 3. Explicit unit in metres e.g. "198880 m" or "198880.250m"
             val matchMetres = UNIT_METRES_REGEX.find(cleaned)
             if (matchMetres != null) {
-                val d = matchMetres.groupValues[1].toDoubleOrNull()
-                if (d != null) return Chainage(Math.round(d))
+                val d = matchMetres.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }
+                if (d != null) return kotlin.math.round(d * MILLIMETRES_PER_METRE.toDouble()).toLong()
             }
 
             // 4. Explicit unit in kilometres e.g. "198.88 km" or "198km"
             val matchKm = UNIT_KM_REGEX.find(cleaned)
             if (matchKm != null) {
-                val d = matchKm.groupValues[1].toDoubleOrNull()
-                if (d != null) return Chainage(Math.round(d * 1000.0))
+                val d = matchKm.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }
+                if (d != null) return kotlin.math.round(d * MILLIMETRES_PER_KM.toDouble()).toLong()
             }
 
             // 5. Prefix-stripped numbers
@@ -140,7 +163,6 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
                 .replace(Regex("""^(?i)(?:CH|CHAINAGE|KM|STA|STATION)[\s:\.-]*"""), "")
                 .trim()
 
-            // Pure digits or signed integer e.g. "198880", "200000", "198"
             val asLong = prefixStripped.toLongOrNull()
             if (asLong != null) {
                 val totalMetres = if (Math.abs(asLong) in 1..999 && !prefixStripped.startsWith("0")) {
@@ -148,17 +170,42 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
                 } else {
                     asLong
                 }
-                return Chainage(totalMetres)
+                return totalMetres * MILLIMETRES_PER_METRE
             }
 
-            // 6. Decimal kilometre representation e.g. "198.880", "200.5"
+            // 6. Decimal kilometre representation e.g. "198.880", "198.880125", "200.5"
             val asDouble = prefixStripped.toDoubleOrNull()
-            if (asDouble != null && !asDouble.isNaN() && !asDouble.isInfinite()) {
-                val totalMetres = Math.round(asDouble * 1000.0)
-                return Chainage(totalMetres)
+            if (asDouble != null && asDouble.isFinite()) {
+                return kotlin.math.round(asDouble * MILLIMETRES_PER_KM.toDouble()).toLong()
             }
 
             return null
+        }
+
+        /**
+         * Parses a raw string into a [Chainage] object.
+         */
+        fun parse(raw: String?): Chainage? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.replace(Regex("<[^>]*>"), " ").trim()
+            if (cleaned.isBlank()) return null
+
+            // Preserve legacy "-5+200.50" rounding behavior consistently via metres calculation
+            val matchPlus = CHAINAGE_PLUS_REGEX.find(cleaned)
+            if (matchPlus != null) {
+                val (kmStr, mStr) = matchPlus.destructured
+                val km = kmStr.toLongOrNull() ?: return null
+                val m = mStr.toDoubleOrNull() ?: return null
+                val totalMetres = if (km < 0) {
+                    Math.round(km * 1000.0 - m)
+                } else {
+                    Math.round(km * 1000.0 + m)
+                }
+                return Chainage(totalMetres)
+            }
+
+            val mm = parseMillimetres(cleaned) ?: return null
+            return fromMillimetres(mm)
         }
 
         /**
@@ -177,6 +224,20 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
             }
             return null
         }
+
+        fun parseFromDescriptionMillimetres(raw: String?): Long? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.replace(Regex("<[^>]*>"), " ").trim()
+            if (cleaned.isBlank()) return null
+            if (CHAINAGE_PLUS_REGEX.containsMatchIn(cleaned) ||
+                Regex("""(?i)\b(?:chainage|ch|km|sta|station)\b""").containsMatchIn(cleaned)
+            ) {
+                return parseMillimetres(cleaned)
+            }
+            return null
+        }
+
+        fun parseMillimetresFromDescription(raw: String?): Long? = parseFromDescriptionMillimetres(raw)
 
         fun fromMetres(metres: Long): Chainage = Chainage(metres)
     }

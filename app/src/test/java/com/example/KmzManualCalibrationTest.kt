@@ -242,7 +242,7 @@ class KmzManualCalibrationTest {
             manualReferenceMetres = 192_230L
         )
         assertEquals(30L, cal.offsetMetres)
-        assertEquals("+30 m", cal.formattedOffset)
+        assertEquals("+30.000 m", cal.formattedOffset)
 
         val key = KmzCalibrationEngine.storageKey(cal.routeId, cal.alignmentId)
         val eval = KmzCalibrationEngine.evaluateAndApply(
@@ -269,7 +269,7 @@ class KmzManualCalibrationTest {
             manualReferenceMetres = 192_170L
         )
         assertEquals(-30L, cal.offsetMetres)
-        assertEquals("-30 m", cal.formattedOffset)
+        assertEquals("-30.000 m", cal.formattedOffset)
 
         val key = KmzCalibrationEngine.storageKey(cal.routeId, cal.alignmentId)
         val eval = KmzCalibrationEngine.evaluateAndApply(
@@ -602,7 +602,7 @@ class KmzManualCalibrationTest {
             assertTrue("Expected calibrated chainage in EXIF description: $desc", desc.contains("192+230"))
             assertTrue("Expected KMZ Calibrated summary in EXIF description: $desc", desc.contains("KMZ Calibrated"))
             assertTrue("Expected Ref & Offset & Orig in EXIF description: $desc",
-                desc.contains("Ref: 192+230") && desc.contains("Offset: +30m") && desc.contains("Orig: 192+200"))
+                desc.contains("Ref: 192+230.000") && desc.contains("Offset: +30.000 m") && desc.contains("Orig: 192+200.000"))
             assertTrue("Expected calibration info in UserComment: $comment", comment.contains("KMZ Calibrated"))
         } finally {
             bmp.recycle()
@@ -680,7 +680,7 @@ class KmzManualCalibrationTest {
 
         // Initial Light theme state: no calibration, Apply disabled on empty/invalid input
         composeTestRule.onNodeWithTag("calibration_alignment_name").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("calibration_original_chainage_text").assertTextContains("192+200")
+        composeTestRule.onNodeWithTag("calibration_original_chainage_text").assertTextContains("192+200.000")
         composeTestRule.onNodeWithTag("calibration_coverage_status_text").assertTextContains("No calibration")
         composeTestRule.onNodeWithTag("calibration_apply_button").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("calibration_reset_button").assertIsNotEnabled()
@@ -702,7 +702,7 @@ class KmzManualCalibrationTest {
 
         composeTestRule.onNodeWithTag("calibration_coverage_status_text")
             .assertTextContains("Active • within 2.5 km coverage")
-        composeTestRule.onNodeWithTag("calibration_offset_text").assertTextContains("+30 m", substring = true)
+        composeTestRule.onNodeWithTag("calibration_offset_text").assertTextContains("+30.000 m", substring = true)
         composeTestRule.onNodeWithTag("calibration_reset_button").assertIsEnabled()
 
         // Switch to Dark theme & move beyond ±2.5 km -> Outside 2.5 km range warning
@@ -966,7 +966,7 @@ class KmzManualCalibrationTest {
             detectedSide = "LHS",
             source = ChainageSource.KMZ
         )
-        assertEquals("196+040", match.displayChainage)
+        assertEquals("196+040.000", match.displayChainage)
         assertFalse(match.displayChainage.contains("mm", ignoreCase = true))
 
         // 3. Render CentralChainageDisplay (Home Page Chainage Card) and verify tiny "mm" indicator exists inside it

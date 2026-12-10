@@ -884,7 +884,8 @@ object KmzParser {
                                             name = alignName,
                                             points = deduplicatePathPoints(coords),
                                             direction = "UNKNOWN",
-                                            carriagewayType = detectCarriagewayType(alignName)
+                                            carriagewayType = detectCarriagewayType("$activeFolder $alignName"),
+                                            laneType = detectLaneType("$activeFolder $alignName")
                                         )
                                     )
                                 }
@@ -906,7 +907,8 @@ object KmzParser {
                                             name = alignName,
                                             points = deduplicatePathPoints(coords),
                                             direction = "UNKNOWN",
-                                            carriagewayType = detectCarriagewayType(alignName)
+                                            carriagewayType = detectCarriagewayType("$activeFolder $alignName"),
+                                            laneType = detectLaneType("$activeFolder $alignName")
                                         )
                                     )
                                 }
@@ -1056,8 +1058,11 @@ object KmzParser {
                     }
 
                     val folderName = findEnclosingFolderNameDom(elem)
-                    val extendedDataChainage = extractChainageFromExtendedDataDom(elem)
-                    val chainage = Chainage.parse(name) ?: Chainage.parseFromDescription(desc) ?: extendedDataChainage
+                    val extendedDataChainageMm = extractChainageMillimetresFromExtendedDataDom(elem)
+                    val chainageMm = Chainage.parseMillimetres(name)
+                        ?: Chainage.parseMillimetresFromDescription(desc)
+                        ?: extendedDataChainageMm
+                    val chainage = chainageMm?.let { Chainage.fromMillimetres(it) }
                     val isExplicitCentreline = isExplicitCentrelineName(name, folderName)
 
                     val pChildren = elem.getElementsByTagName("*")
@@ -1076,7 +1081,7 @@ object KmzParser {
                                 if (coordText != null) {
                                     val pt = parseSingleCoordinate(coordText)
                                     if (pt != null) {
-                                        if (chainage != null) {
+                                        if (chainage != null && chainageMm != null) {
                                             markers.add(
                                                 RouteMarker(
                                                     id = UUID.randomUUID().toString(),
@@ -1084,7 +1089,8 @@ object KmzParser {
                                                     chainage = chainage,
                                                     point = pt,
                                                     folderName = folderName,
-                                                    description = desc ?: ""
+                                                    description = desc ?: "",
+                                                    chainageMillimetres = chainageMm
                                                 )
                                             )
                                         } else {
@@ -1104,13 +1110,15 @@ object KmzParser {
                                         if (isExplicitCentreline) {
                                             explicitCentrelineIds.add(alignId)
                                         }
+                                        val metaContext = "$folderName $alignName ${desc ?: ""}"
                                         alignments.add(
                                             RouteAlignment(
                                                 id = alignId,
                                                 name = alignName,
                                                 points = pts,
                                                 direction = "UNKNOWN",
-                                                carriagewayType = detectCarriagewayType(alignName)
+                                                carriagewayType = detectCarriagewayType(metaContext),
+                                                laneType = detectLaneType(metaContext)
                                             )
                                         )
                                     }
@@ -1144,7 +1152,8 @@ object KmzParser {
                                         name = alignName,
                                         points = pts,
                                         direction = "UNKNOWN",
-                                        carriagewayType = detectCarriagewayType(alignName)
+                                        carriagewayType = detectCarriagewayType(alignName),
+                                        laneType = detectLaneType(alignName)
                                     )
                                 )
                             }
@@ -1320,11 +1329,14 @@ object KmzParser {
             effectiveAlignments
         }
 
-        // Post-process alignments with direction and carriageway classification
+        // Post-process alignments with direction, carriageway, and lane classification
         val processedAlignments = rawAlignments.map { align ->
             val dir = determineAlignmentDirection(align.points, sortedMarkers)
-            val cType = detectCarriagewayType(align.name)
-            align.copy(direction = dir, carriagewayType = cType)
+            val cType = align.carriagewayType.takeIf { it.isNotBlank() && it != "MAIN" }
+                ?: detectCarriagewayType(align.name)
+            val lType = align.laneType.takeIf { it.isNotBlank() }
+                ?: detectLaneType(align.name)
+            align.copy(direction = dir, carriagewayType = cType, laneType = lType)
         }
 
         val allPoints = mutableListOf<GeoPoint>()
@@ -1352,6 +1364,23 @@ object KmzParser {
             documentName.equals("doc.kml", ignoreCase = true) ||
             documentName.equals("Untitled", ignoreCase = true)
         val finalName = if (!isGenericDocName) documentName!! else cleanFileBase.ifBlank { documentName ?: "KMZ Route" }
+        val mileStoneRegex = Regex(
+            """(?i)\b(mile\s*stone|milestone|mile\s*\d+|m\.s\.|ms[\s\-_#]*\d+|\d+\s*mi\b|mi[\s\-_#]*\d+)\b"""
+        )
+        val extraPhysicalStones = unclassifiedPoints.mapIndexedNotNull { idx, (ptLabel, ptGeo) ->
+            if (!mileStoneRegex.containsMatchIn(ptLabel)) return@mapIndexedNotNull null
+            val num = Regex("""\d+(?:\.\d+)?""").find(ptLabel)?.value?.toDoubleOrNull() ?: 0.0
+            val approxMetres = (num * 1609.344).roundToLong().coerceAtLeast(0L)
+            RouteMarker(
+                id = "physical-stone-$idx",
+                label = ptLabel.trim(),
+                chainage = Chainage(approxMetres),
+                point = ptGeo,
+                folderName = "Physical Stones",
+                description = "Source Mile Stone"
+            )
+        }
+
         val diagnostics = analyzeAlignmentDiagnostics(sortedMarkers, processedAlignments, rawStats)
 
         logInfo(
@@ -1371,7 +1400,8 @@ object KmzParser {
             startChainage = startChainage,
             endChainage = endChainage,
             diagnostics = diagnostics,
-            embeddedCalibrations = embeddedCalibrations
+            embeddedCalibrations = embeddedCalibrations,
+            physicalStones = extraPhysicalStones
         )
     }
 
@@ -1451,8 +1481,8 @@ object KmzParser {
                 val interpLat = p1.latitude + fraction * (p2.latitude - p1.latitude)
                 val interpLon = p1.longitude + fraction * (p2.longitude - p1.longitude)
                 val interpAlt = p1.altitude + fraction * (p2.altitude - p1.altitude)
-                val chMetres = startChainageMetres + nextTargetDist.roundToLong()
-                val ch = Chainage(chMetres)
+                val chMm = startChainageMetres * Chainage.MILLIMETRES_PER_METRE + Chainage.metresToMillimetres(nextTargetDist)
+                val ch = Chainage.fromMillimetres(chMm)
 
                 result.add(
                     RouteMarker(
@@ -1460,7 +1490,8 @@ object KmzParser {
                         label = ch.format(),
                         chainage = ch,
                         point = GeoPoint(interpLat, interpLon, interpAlt),
-                        description = "Extracted Path Baseline Station"
+                        description = "Extracted Path Baseline Station",
+                        chainageMillimetres = chMm
                     )
                 )
                 stationIdx++
@@ -1471,18 +1502,20 @@ object KmzParser {
         }
 
         // Always add end station if total length exceeds last added station by >= 1m
-        val totalMetres = cumulativeDist.roundToLong()
-        val endChainageMetres = startChainageMetres + totalMetres
+        val totalMm = Chainage.metresToMillimetres(cumulativeDist)
+        val endChainageMm = startChainageMetres * Chainage.MILLIMETRES_PER_METRE + totalMm
+        val endChainageMetres = Chainage.millimetresToRoundedMetres(endChainageMm)
         val lastAddedMetres = result.last().chainage.metres
         if (abs(endChainageMetres - lastAddedMetres) >= 1L || result.size == 1) {
-            val endCh = Chainage(endChainageMetres)
+            val endCh = Chainage.fromMillimetres(endChainageMm)
             result.add(
                 RouteMarker(
                     id = "path-baseline-end",
                     label = endCh.format(),
                     chainage = endCh,
                     point = cleanPts.last(),
-                    description = "Extracted Path Baseline End"
+                    description = "Extracted Path Baseline End",
+                    chainageMillimetres = endChainageMm
                 )
             )
         }
@@ -1874,8 +1907,11 @@ object KmzParser {
         }
 
         // Try extracting chainage from name, explicit chainage description, or ExtendedData attributes
-        val chainage = Chainage.parse(name) ?: Chainage.parseFromDescription(description) ?: extendedDataChainage
-        if (chainage != null && points.isNotEmpty()) {
+        val chainageMm = Chainage.parseMillimetres(name)
+            ?: Chainage.parseMillimetresFromDescription(description)
+            ?: extendedDataChainage?.totalMillimetres
+        val chainage = chainageMm?.let { Chainage.fromMillimetres(it) }
+        if (chainage != null && chainageMm != null && points.isNotEmpty()) {
             points.forEach { pt ->
                 markers.add(
                     RouteMarker(
@@ -1884,7 +1920,8 @@ object KmzParser {
                         chainage = chainage,
                         point = pt,
                         folderName = currentFolder,
-                        description = description ?: ""
+                        description = description ?: "",
+                        chainageMillimetres = chainageMm
                     )
                 )
             }
@@ -1903,13 +1940,15 @@ object KmzParser {
                 if (isCurrentExplicitCentreline) {
                     explicitCentrelineIds.add(alignId)
                 }
+                val metaContext = "$currentFolder $alignName ${description ?: ""}"
                 alignments.add(
                     RouteAlignment(
                         id = alignId,
                         name = alignName,
                         points = dedup,
                         direction = "UNKNOWN",
-                        carriagewayType = detectCarriagewayType(alignName)
+                        carriagewayType = detectCarriagewayType(metaContext),
+                        laneType = detectLaneType(metaContext)
                     )
                 )
             }
@@ -2032,7 +2071,7 @@ object KmzParser {
     }
 
     private fun parseExtendedDataTag(parser: XmlPullParser): Chainage? {
-        var foundChainage: Chainage? = null
+        var foundChainageMm: Long? = null
         var depth = 1
         var currentAttrName = ""
 
@@ -2053,9 +2092,9 @@ object KmzParser {
                             currentAttrName.contains("station") ||
                             tagName == "value"
                         ) {
-                            val candidate = Chainage.parse(text)
-                            if (candidate != null && foundChainage == null) {
-                                foundChainage = candidate
+                            val candidate = Chainage.parseMillimetres(text)
+                            if (candidate != null && foundChainageMm == null) {
+                                foundChainageMm = candidate
                             }
                         }
                     }
@@ -2064,10 +2103,10 @@ object KmzParser {
                 XmlPullParser.END_DOCUMENT -> break
             }
         }
-        return foundChainage
+        return foundChainageMm?.let { Chainage.fromMillimetres(it) }
     }
 
-    private fun extractChainageFromExtendedDataDom(elem: org.w3c.dom.Element): Chainage? {
+    private fun extractChainageMillimetresFromExtendedDataDom(elem: org.w3c.dom.Element): Long? {
         val children = elem.getElementsByTagName("*")
         for (i in 0 until children.length) {
             val item = children.item(i) as? org.w3c.dom.Element ?: continue
@@ -2075,7 +2114,7 @@ object KmzParser {
             if (tag == "simpledata") {
                 val attrName = item.getAttribute("name").lowercase(Locale.ROOT)
                 if (attrName.contains("chainage") || attrName.contains("ch") || attrName.contains("km") || attrName.contains("station")) {
-                    val parsed = Chainage.parse(item.textContent?.trim())
+                    val parsed = Chainage.parseMillimetres(item.textContent?.trim())
                     if (parsed != null) return parsed
                 }
             } else if (tag == "data") {
@@ -2085,7 +2124,7 @@ object KmzParser {
                     for (j in 0 until subNodes.length) {
                         val sub = subNodes.item(j) as? org.w3c.dom.Element ?: continue
                         if (sub.nodeName.lowercase(Locale.ROOT).substringAfterLast(':') == "value") {
-                            val parsed = Chainage.parse(sub.textContent?.trim())
+                            val parsed = Chainage.parseMillimetres(sub.textContent?.trim())
                             if (parsed != null) return parsed
                         }
                     }
@@ -2274,16 +2313,34 @@ object KmzParser {
     }
 
     /**
-     * Classifies carriageway type from alignment name.
+     * Classifies carriageway type from alignment name / folder / description metadata.
      */
     fun detectCarriagewayType(name: String): String {
         val lower = name.lowercase(Locale.ROOT)
         return when {
-            lower.contains("lhs") || lower.contains("left") -> "LHS"
-            lower.contains("rhs") || lower.contains("right") -> "RHS"
-            lower.contains("bhs") || lower.contains("median") || lower.contains("centre") -> "BHS"
+            Regex("""\b(lhs|l\.h\.s|l/s|left)\b""").containsMatchIn(lower) || lower.contains("lhs") -> "LHS"
+            Regex("""\b(rhs|r\.h\.s|r/s|right)\b""").containsMatchIn(lower) || lower.contains("rhs") -> "RHS"
+            lower.contains("bhs") || lower.contains("median") -> "BHS"
             lower.contains("service") || lower.contains("slip") -> "SERVICE"
             else -> "MAIN"
+        }
+    }
+
+    /**
+     * Classifies lane position (INNER / OUTER / MIDDLE / SERVICE) when source KMZ/KML metadata specifies it.
+     * Returns empty string when source metadata does not distinguish lanes (never guesses).
+     */
+    fun detectLaneType(name: String): String {
+        val lower = name.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("service") || lower.contains("slip") -> "SERVICE"
+            Regex("""\b(inner|i/l|il|fast\s*lane|lane\s*1|l1)\b""").containsMatchIn(lower) ||
+                lower.contains("inner lane") || lower.contains("inner_lane") -> "INNER"
+            Regex("""\b(outer|o/l|ol|slow\s*lane|lane\s*2|l2|shoulder\s*lane)\b""").containsMatchIn(lower) ||
+                lower.contains("outer lane") || lower.contains("outer_lane") -> "OUTER"
+            Regex("""\b(middle|m/l|ml|center\s*lane|centre\s*lane)\b""").containsMatchIn(lower) ||
+                lower.contains("middle lane") || lower.contains("middle_lane") -> "MIDDLE"
+            else -> ""
         }
     }
 

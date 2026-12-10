@@ -55,6 +55,9 @@ class SurveyManager(
     private val _endingChainageReachedPrompt = MutableStateFlow<Boolean>(false)
     val endingChainageReachedPrompt: StateFlow<Boolean> = _endingChainageReachedPrompt.asStateFlow()
 
+    private val _livePreciseChainageMillimetres = MutableStateFlow<Long?>(null)
+    val livePreciseChainageMillimetres: StateFlow<Long?> = _livePreciseChainageMillimetres.asStateFlow()
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activePoints: StateFlow<List<SurveyPoint>> = repository.activeSession.flatMapLatest { session ->
         if (session != null) repository.getPointsFlow(session.id) else flowOf(emptyList())
@@ -70,6 +73,7 @@ class SurveyManager(
         _relocationPrompt.value = null
         _checkpointPrompt.value = null
         _endingChainageReachedPrompt.value = false
+        _livePreciseChainageMillimetres.value = created.startChainageMetres * Chainage.MILLIMETRES_PER_METRE
         created
     }
 
@@ -133,6 +137,7 @@ class SurveyManager(
         val current = activeSession.value ?: return@withContext null
         _checkpointPrompt.value = null
         _endingChainageReachedPrompt.value = false
+        _livePreciseChainageMillimetres.value = null
         val finalized = current.copy(
             status = SurveyStatus.COMPLETED,
             updatedAt = System.currentTimeMillis()
@@ -146,7 +151,8 @@ class SurveyManager(
         accuracy: Float,
         speedMps: Float,
         bearing: Float,
-        centralizedChainageMetres: Long? = null
+        centralizedChainageMetres: Long? = null,
+        centralizedPreciseMillimetres: Long? = null
     ) {
         val session = activeSession.value ?: return
         if (session.status != SurveyStatus.RECORDING) return
@@ -165,8 +171,9 @@ class SurveyManager(
 
         scope.launch(Dispatchers.IO) {
             val calibrations = repository.getCalibrationsSync(session.id)
-            val calculatedChainage = if (calibrations.isEmpty() && centralizedChainageMetres != null) {
-                centralizedChainageMetres
+            val useCentralized = calibrations.isEmpty() && (centralizedPreciseMillimetres != null || centralizedChainageMetres != null)
+            val calculatedChainage = if (useCentralized) {
+                centralizedChainageMetres ?: Chainage.millimetresToRoundedMetres(centralizedPreciseMillimetres!!)
             } else {
                 SurveyGeometryEngine.calculateChainageMetres(
                     startChainageMetres = session.startChainageMetres,
@@ -174,6 +181,11 @@ class SurveyManager(
                     direction = session.direction,
                     calibrations = calibrations
                 )
+            }
+            _livePreciseChainageMillimetres.value = if (useCentralized) {
+                centralizedPreciseMillimetres ?: (calculatedChainage * Chainage.MILLIMETRES_PER_METRE)
+            } else {
+                calculatedChainage * Chainage.MILLIMETRES_PER_METRE
             }
 
             val surveyPoint = SurveyPoint(
@@ -351,13 +363,17 @@ class SurveyManager(
         notes: String = ""
     ): SurveyMarker = withContext(Dispatchers.IO) {
         val session = activeSession.value ?: throw IllegalStateException("No active survey session")
-        val effectiveChainage = confirmedChainageMetres ?: session.currentChainageMetres
+        val effectivePreciseMm = confirmedChainageMetres?.times(Chainage.MILLIMETRES_PER_METRE)
+            ?: _livePreciseChainageMillimetres.value
+            ?: (session.currentChainageMetres * Chainage.MILLIMETRES_PER_METRE)
+        val effectiveChainage = confirmedChainageMetres
+            ?: Chainage.millimetresToRoundedMetres(effectivePreciseMm)
         val isCalibrated = confirmedChainageMetres != null && confirmedChainageMetres != session.currentChainageMetres
 
         val marker = SurveyMarker(
             sessionId = session.id,
             chainageMetres = effectiveChainage,
-            displayChainage = Chainage(effectiveChainage).format(),
+            displayChainage = Chainage.formatMillimetres(effectivePreciseMm),
             latitude = point.latitude,
             longitude = point.longitude,
             altitude = point.altitude,

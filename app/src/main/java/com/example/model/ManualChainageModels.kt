@@ -88,24 +88,47 @@ data class ManualChainageCalibrationState(
     val isDynamicAnchorCalibrated: Boolean = false,
     val travelDirection: TravelChainageDirection = TravelChainageDirection.UNKNOWN,
     val computedOffsetMetres: Long? = null,
-    val lastUpdatedTimestampMs: Long = 0L
+    val lastUpdatedTimestampMs: Long = 0L,
+    val currentChainageMillimetres: Long? = currentChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE },
+    val anchorChainageMillimetres: Long? = anchorChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE },
+    val anchorRawAlignmentChainageMillimetres: Long? = anchorRawAlignmentChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE },
+    val computedOffsetMillimetres: Long? = computedOffsetMetres?.let { it * Chainage.MILLIMETRES_PER_METRE }
 ) {
     val effectiveCurrentMetres: Long?
         get() = currentChainageMetres ?: anchorChainageMetres
 
+    val effectiveCurrentMillimetres: Long?
+        get() = currentChainageMillimetres
+            ?: anchorChainageMillimetres
+            ?: effectiveCurrentMetres?.let { it * Chainage.MILLIMETRES_PER_METRE }
+
+    val effectiveAnchorMillimetres: Long?
+        get() = anchorChainageMillimetres
+            ?: anchorChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE }
+
+    val effectiveAnchorRawMillimetres: Long?
+        get() = anchorRawAlignmentChainageMillimetres
+            ?: anchorRawAlignmentChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE }
+
     val effectiveDisplayChainage: String?
-        get() = effectiveCurrentMetres?.let { Chainage(it).format() }
+        get() = effectiveCurrentMillimetres?.let { Chainage.formatMillimetres(it) }
             ?: anchorFormattedText?.takeIf { it.isNotBlank() }
 
     val formattedOffsetBadge: String?
         get() {
-            val offset = computedOffsetMetres ?: return null
-            return if (offset >= 0L) "+${offset}m" else "${offset}m"
+            val offsetMm = computedOffsetMillimetres ?: computedOffsetMetres?.let { it * Chainage.MILLIMETRES_PER_METRE } ?: return null
+            return if (offsetMm % Chainage.MILLIMETRES_PER_METRE != 0L) {
+                String.format(Locale.US, "%+.3fm", offsetMm / 1000.0)
+            } else {
+                val offset = offsetMm / Chainage.MILLIMETRES_PER_METRE
+                if (offset >= 0L) "+${offset}m" else "${offset}m"
+            }
         }
 
     fun formatExifSummary(): String? {
         if (!isActive) return null
-        val refText = anchorChainageMetres?.let { Chainage(it).format() } ?: anchorFormattedText
+        val refText = (anchorChainageMillimetres ?: anchorChainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE })
+            ?.let { Chainage.formatMillimetres(it) } ?: anchorFormattedText
         val parts = mutableListOf<String>()
         parts.add("ChainageMode: ${mode.displayLabel}")
         if (!refText.isNullOrBlank()) {
@@ -127,10 +150,15 @@ data class ManualChainageCalibrationState(
         obj.put("mode", mode.storageKey)
         if (!routeId.isNullOrBlank()) obj.put("routeId", routeId)
         if (anchorChainageMetres != null) obj.put("anchorChainageMetres", anchorChainageMetres)
+        if (anchorChainageMillimetres != null) obj.put("anchorChainageMillimetres", anchorChainageMillimetres)
         if (!anchorFormattedText.isNullOrBlank()) obj.put("anchorFormattedText", anchorFormattedText)
         if (currentChainageMetres != null) obj.put("currentChainageMetres", currentChainageMetres)
+        if (currentChainageMillimetres != null) obj.put("currentChainageMillimetres", currentChainageMillimetres)
         if (anchorRawAlignmentChainageMetres != null) {
             obj.put("anchorRawAlignmentChainageMetres", anchorRawAlignmentChainageMetres)
+        }
+        if (anchorRawAlignmentChainageMillimetres != null) {
+            obj.put("anchorRawAlignmentChainageMillimetres", anchorRawAlignmentChainageMillimetres)
         }
         if (anchorDistanceAlongMetres != null && anchorDistanceAlongMetres.isFinite()) {
             obj.put("anchorDistanceAlongMetres", anchorDistanceAlongMetres)
@@ -143,6 +171,7 @@ data class ManualChainageCalibrationState(
         obj.put("isDynamicAnchorCalibrated", isDynamicAnchorCalibrated)
         obj.put("travelDirection", travelDirection.name)
         if (computedOffsetMetres != null) obj.put("computedOffsetMetres", computedOffsetMetres)
+        if (computedOffsetMillimetres != null) obj.put("computedOffsetMillimetres", computedOffsetMillimetres)
         obj.put("lastUpdatedTimestampMs", lastUpdatedTimestampMs)
         return obj.toString()
     }
@@ -158,22 +187,26 @@ data class ManualChainageCalibrationState(
             if (rawJson.isNullOrBlank()) return ManualChainageCalibrationState()
             return try {
                 val obj = JSONObject(rawJson)
+                val anchorM = if (obj.has("anchorChainageMetres") && !obj.isNull("anchorChainageMetres")) {
+                    obj.optLong("anchorChainageMetres")
+                } else null
+                val currM = if (obj.has("currentChainageMetres") && !obj.isNull("currentChainageMetres")) {
+                    obj.optLong("currentChainageMetres")
+                } else null
+                val anchorRawM = if (obj.has("anchorRawAlignmentChainageMetres") && !obj.isNull("anchorRawAlignmentChainageMetres")) {
+                    obj.optLong("anchorRawAlignmentChainageMetres")
+                } else null
+                val offsetM = if (obj.has("computedOffsetMetres") && !obj.isNull("computedOffsetMetres")) {
+                    obj.optLong("computedOffsetMetres")
+                } else null
                 ManualChainageCalibrationState(
                     isActive = obj.optBoolean("isActive", false),
                     mode = ManualChainageMode.fromStorageKey(obj.optString("mode", "")),
                     routeId = obj.optString("routeId", "").takeIf { it.isNotBlank() },
-                    anchorChainageMetres = if (obj.has("anchorChainageMetres") && !obj.isNull("anchorChainageMetres")) {
-                        obj.optLong("anchorChainageMetres")
-                    } else null,
+                    anchorChainageMetres = anchorM,
                     anchorFormattedText = obj.optString("anchorFormattedText", "").takeIf { it.isNotBlank() },
-                    currentChainageMetres = if (obj.has("currentChainageMetres") && !obj.isNull("currentChainageMetres")) {
-                        obj.optLong("currentChainageMetres")
-                    } else null,
-                    anchorRawAlignmentChainageMetres = if (
-                        obj.has("anchorRawAlignmentChainageMetres") && !obj.isNull("anchorRawAlignmentChainageMetres")
-                    ) {
-                        obj.optLong("anchorRawAlignmentChainageMetres")
-                    } else null,
+                    currentChainageMetres = currM,
+                    anchorRawAlignmentChainageMetres = anchorRawM,
                     anchorDistanceAlongMetres = if (
                         obj.has("anchorDistanceAlongMetres") && !obj.isNull("anchorDistanceAlongMetres")
                     ) {
@@ -190,10 +223,20 @@ data class ManualChainageCalibrationState(
                     anchorTimestampMs = obj.optLong("anchorTimestampMs", 0L),
                     isDynamicAnchorCalibrated = obj.optBoolean("isDynamicAnchorCalibrated", false),
                     travelDirection = TravelChainageDirection.fromStorageKey(obj.optString("travelDirection", "")),
-                    computedOffsetMetres = if (obj.has("computedOffsetMetres") && !obj.isNull("computedOffsetMetres")) {
-                        obj.optLong("computedOffsetMetres")
-                    } else null,
-                    lastUpdatedTimestampMs = obj.optLong("lastUpdatedTimestampMs", 0L)
+                    computedOffsetMetres = offsetM,
+                    lastUpdatedTimestampMs = obj.optLong("lastUpdatedTimestampMs", 0L),
+                    currentChainageMillimetres = if (obj.has("currentChainageMillimetres") && !obj.isNull("currentChainageMillimetres")) {
+                        obj.optLong("currentChainageMillimetres")
+                    } else currM?.let { it * Chainage.MILLIMETRES_PER_METRE },
+                    anchorChainageMillimetres = if (obj.has("anchorChainageMillimetres") && !obj.isNull("anchorChainageMillimetres")) {
+                        obj.optLong("anchorChainageMillimetres")
+                    } else anchorM?.let { it * Chainage.MILLIMETRES_PER_METRE },
+                    anchorRawAlignmentChainageMillimetres = if (obj.has("anchorRawAlignmentChainageMillimetres") && !obj.isNull("anchorRawAlignmentChainageMillimetres")) {
+                        obj.optLong("anchorRawAlignmentChainageMillimetres")
+                    } else anchorRawM?.let { it * Chainage.MILLIMETRES_PER_METRE },
+                    computedOffsetMillimetres = if (obj.has("computedOffsetMillimetres") && !obj.isNull("computedOffsetMillimetres")) {
+                        obj.optLong("computedOffsetMillimetres")
+                    } else offsetM?.let { it * Chainage.MILLIMETRES_PER_METRE }
                 )
             } catch (_: Exception) {
                 ManualChainageCalibrationState()
@@ -217,7 +260,8 @@ data class VideoChainageHistorySample(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val gpsAccuracy: Float = 0f,
-    val isGpsRetained: Boolean = false
+    val isGpsRetained: Boolean = false,
+    val preciseChainageMillimetres: Long? = chainageMetres?.let { it * Chainage.MILLIMETRES_PER_METRE }
 ) {
     fun formatCompact(): String {
         val sec = recordingElapsedMs / 1000L

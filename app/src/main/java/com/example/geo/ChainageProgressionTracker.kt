@@ -44,12 +44,15 @@ class ChainageProgressionTracker {
     private var currentRouteId: String? = null
     private var lastValidChainage: Chainage? = null
     private var lastValidRawChainage: Chainage? = null
-    private var lastCalibrationOffset: Long? = null
+    private var lastValidPreciseMm: Long? = null
+    private var lastValidRawPreciseMm: Long? = null
+    private var isPersistedColdSeed: Boolean = false
+    private var lastCalibrationOffsetMm: Long? = null
     private var lastCalibrationStatus: String? = null
-    private var lastCalibrationAnchorMetres: Long? = null
+    private var lastCalibrationAnchorMm: Long? = null
     private var lastChainageSource: ChainageSource? = null
     private var lastProjectedPoint: GeoPoint? = null
-    private var smoothedMetres: Double? = null
+    private var smoothedMillimetres: Double? = null
     private var lastAcceptedAutoFixTimeMs: Long = 0L
 
     // Side stabilization state (LHS / RHS / BHS — completely separate from forward/reverse travel)
@@ -66,14 +69,23 @@ class ChainageProgressionTracker {
     private var pendingDirectionSign: Int = 0
     private var pendingDirectionSamples: Int = 0
     private var pendingDirectionAccumMetres: Double = 0.0
+    private var initialDirectionSign: Int = 0
+    private var initialDirectionAccumMetres: Double = 0.0
+
+    // Adaptive all-speed drift vs genuine movement state (supports ~1 km/h slow walking & 1 mm precision without stationary jitter)
+    private var stationaryAnchorMm: Long? = null
+    private var recentStepSign: Int = 0
+    private var consecutiveSameSignSteps: Int = 0
+    private var manualRecentStepSign: Int = 0
+    private var manualConsecutiveSameSignSteps: Int = 0
 
     // Manual Stable & Dynamic progression state
     private var lastManualSessionKey: String? = null
-    private var stableContinuousMetres: Double? = null
-    private var lastReliableManualMetres: Long? = null
+    private var stableContinuousMillimetres: Double? = null
+    private var lastReliableManualMillimetres: Long? = null
     private var lastAcceptedGpsPoint: GeoPoint? = null
     private var lastAcceptedGpsTimeMs: Long = 0L
-    private var lastAcceptedAlignedRawMetres: Long? = null
+    private var lastAcceptedAlignedRawMillimetres: Long? = null
     private var lastAcceptedDistAlongMetres: Double? = null
     private var lastAcceptedAlignmentName: String? = null
     private var offRouteRefUnitEast: Double? = null
@@ -93,7 +105,10 @@ class ChainageProgressionTracker {
         private const val SIDE_CONFIRMATION_COUNT = 2
         private const val STATIONARY_JITTER_METRES = 1.5
         private const val MANUAL_STATIONARY_DEADBAND_METRES = 1.8
+        private const val STATIONARY_SENSOR_SPEED_MPS = 0.18f // ~0.65 km/h — never blocks 1 km/h (~0.28 m/s) walking
+        private const val WALKING_ACTIVE_SPEED_MPS = 0.22f // ~0.79 km/h
         private const val EMA_ALPHA_MODERATE = 0.72
+        private const val EMA_ALPHA_WEAK = 0.55
         private const val EMA_ALPHA_HIGH_ACCURACY = 0.85
         private const val SNAP_THRESHOLD_METRES = 25L
 
@@ -103,21 +118,26 @@ class ChainageProgressionTracker {
         const val MAX_GPS_FIX_AGE_MS = 20_000L
         const val MAX_PLAUSIBLE_SPEED_MPS = 55.0 // ~198 km/h upper highway sanity bound
         const val MAX_SHORT_DROPOUT_BRIDGE_MS = 15_000L
+        private const val INITIAL_DIRECTION_MIN_ACCUM_M = 0.45
         private const val DIRECTION_FLIP_MIN_SAMPLES = 2
-        private const val DIRECTION_FLIP_MIN_ACCUM_M = 3.5
-        private const val DIRECTION_FLIP_INSTANT_M = 8.0
+        private const val DIRECTION_FLIP_MIN_ACCUM_M = 1.2
+        private const val DIRECTION_FLIP_INSTANT_M = 6.0
+        private const val OFF_ROUTE_MIN_STEP_METRES = 0.20
     }
 
     @Synchronized
     fun reset() {
         lastValidChainage = null
         lastValidRawChainage = null
-        lastCalibrationOffset = null
+        lastValidPreciseMm = null
+        lastValidRawPreciseMm = null
+        isPersistedColdSeed = false
+        lastCalibrationOffsetMm = null
         lastCalibrationStatus = null
-        lastCalibrationAnchorMetres = null
+        lastCalibrationAnchorMm = null
         lastChainageSource = null
         lastProjectedPoint = null
-        smoothedMetres = null
+        smoothedMillimetres = null
         lastAcceptedAutoFixTimeMs = 0L
         hasInitialSide = false
         candidateSide = null
@@ -127,21 +147,27 @@ class ChainageProgressionTracker {
     }
 
     /**
-     * Resets ONLY the automatic smoothing filter state (e.g., during Force Refresh)
+     * Resets ONLY the automatic smoothing filter state (e.g., during Force Refresh or Alignment switch)
      * WITHOUT wiping out travel direction history, manual LHS/RHS lock, or manual calibration session.
      */
     @Synchronized
     fun resetAutoChainageFilterOnly() {
         lastValidChainage = null
         lastValidRawChainage = null
-        lastCalibrationOffset = null
+        lastValidPreciseMm = null
+        lastValidRawPreciseMm = null
+        isPersistedColdSeed = false
+        lastCalibrationOffsetMm = null
         lastCalibrationStatus = null
-        lastCalibrationAnchorMetres = null
+        lastCalibrationAnchorMm = null
         lastChainageSource = null
         lastProjectedPoint = null
-        smoothedMetres = null
+        smoothedMillimetres = null
         lastAcceptedAutoFixTimeMs = 0L
         lastChainageDelta = 0L
+        stationaryAnchorMm = null
+        recentStepSign = 0
+        consecutiveSameSignSteps = 0
         pendingAutoJumpRawMetres = null
         pendingAutoJumpFixTimeMs = 0L
         pendingAutoJumpCount = 0
@@ -160,14 +186,20 @@ class ChainageProgressionTracker {
     fun seedPersistedLastReliableChainage(routeId: String, snapshot: LastReliableChainageSnapshot) {
         if (lastValidChainage != null && currentRouteId == routeId) return
         currentRouteId = routeId
-        val ch = Chainage(snapshot.chainageMetres)
-        val rawCh = snapshot.rawChainageMetres?.let { Chainage(it) } ?: ch
+        val preciseMm = snapshot.preciseChainageMillimetres ?: (snapshot.chainageMetres * Chainage.MILLIMETRES_PER_METRE)
+        val rawPreciseMm = snapshot.rawPreciseChainageMillimetres
+            ?: ((snapshot.rawChainageMetres ?: snapshot.chainageMetres) * Chainage.MILLIMETRES_PER_METRE)
+        val ch = Chainage.fromMillimetres(preciseMm)
+        val rawCh = Chainage.fromMillimetres(rawPreciseMm)
         lastValidChainage = ch
         lastValidRawChainage = rawCh
-        lastCalibrationOffset = ch.metres - rawCh.metres
+        lastValidPreciseMm = preciseMm
+        lastValidRawPreciseMm = rawPreciseMm
+        isPersistedColdSeed = true
+        lastCalibrationOffsetMm = preciseMm - rawPreciseMm
         lastChainageSource = runCatching { ChainageSource.valueOf(snapshot.sourceName) }
             .getOrDefault(ChainageSource.KMZ)
-        smoothedMetres = ch.metres.toDouble()
+        smoothedMillimetres = preciseMm.toDouble()
         lastAcceptedAutoFixTimeMs = snapshot.timestampMs
         if (manualSideOverride == null && snapshot.detectedSide.isNotBlank()) {
             currentDetectedSide = snapshot.detectedSide
@@ -178,11 +210,11 @@ class ChainageProgressionTracker {
     @Synchronized
     fun resetManualProgressionSession() {
         lastManualSessionKey = null
-        stableContinuousMetres = null
-        lastReliableManualMetres = null
+        stableContinuousMillimetres = null
+        lastReliableManualMillimetres = null
         lastAcceptedGpsPoint = null
         lastAcceptedGpsTimeMs = 0L
-        lastAcceptedAlignedRawMetres = null
+        lastAcceptedAlignedRawMillimetres = null
         lastAcceptedDistAlongMetres = null
         lastAcceptedAlignmentName = null
         offRouteRefUnitEast = null
@@ -192,6 +224,8 @@ class ChainageProgressionTracker {
         pendingDynJumpRawMetres = null
         pendingDynJumpFixTimeMs = 0L
         pendingDynJumpCount = 0
+        manualRecentStepSign = 0
+        manualConsecutiveSameSignSteps = 0
     }
 
     private fun resetDirectionAndManualTracking() {
@@ -200,6 +234,11 @@ class ChainageProgressionTracker {
         pendingDirectionSign = 0
         pendingDirectionSamples = 0
         pendingDirectionAccumMetres = 0.0
+        initialDirectionSign = 0
+        initialDirectionAccumMetres = 0.0
+        stationaryAnchorMm = null
+        recentStepSign = 0
+        consecutiveSameSignSteps = 0
         resetManualProgressionSession()
     }
 
@@ -234,21 +273,25 @@ class ChainageProgressionTracker {
         currentAutoResult: ChainageMatchResult?,
         locationState: LocationState?,
         routeId: String?,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        enteredMillimetres: Long = enteredChainage.totalMillimetres
     ): ManualChainageCalibrationState {
-        val formatted = enteredChainage.format()
+        val formatted = Chainage.formatMillimetres(enteredMillimetres)
         val effectiveSide = resolveSide(currentAutoResult)
         val hasReliableAnchorGps = mode == ManualChainageMode.DYNAMIC_CORRECTION &&
             isReliableAnchorFix(locationState, currentAutoResult, nowMs)
 
-        val rawAlignedM = if (hasReliableAnchorGps) {
-            (currentAutoResult?.rawUncorrectedChainage ?: currentAutoResult?.chainage)?.metres
+        val rawAlignedMm = if (hasReliableAnchorGps) {
+            currentAutoResult?.effectiveRawPreciseMillimetres
+                ?: currentAutoResult?.effectivePreciseMillimetres
         } else null
-        val computedOffset = if (rawAlignedM != null) enteredChainage.metres - rawAlignedM else null
+        val rawAlignedM = rawAlignedMm?.let { Chainage.millimetresToRoundedMetres(it) }
+        val computedOffsetMm = if (rawAlignedMm != null) enteredMillimetres - rawAlignedMm else null
+        val computedOffset = computedOffsetMm?.let { Chainage.millimetresToRoundedMetres(it) }
 
         resetManualProgressionSession()
-        stableContinuousMetres = enteredChainage.metres.toDouble()
-        lastReliableManualMetres = enteredChainage.metres
+        stableContinuousMillimetres = enteredMillimetres.toDouble()
+        lastReliableManualMillimetres = enteredMillimetres
         if (locationState?.point != null && isValidPoint(locationState.point) &&
             locationState.accuracy <= MAX_TRACKING_GPS_ACCURACY_M
         ) {
@@ -256,7 +299,8 @@ class ChainageProgressionTracker {
             lastAcceptedGpsTimeMs = if (locationState.lastFixTime > 0L) locationState.lastFixTime else nowMs
         }
         if (currentAutoResult != null && isReliableAlignmentMatch(currentAutoResult)) {
-            lastAcceptedAlignedRawMetres = (currentAutoResult.rawUncorrectedChainage ?: currentAutoResult.chainage)?.metres
+            lastAcceptedAlignedRawMillimetres = currentAutoResult.effectiveRawPreciseMillimetres
+                ?: currentAutoResult.effectivePreciseMillimetres
             lastAcceptedDistAlongMetres = currentAutoResult.distanceAlongAlignmentMetres
             lastAcceptedAlignmentName = currentAutoResult.matchedAlignmentName
         }
@@ -265,9 +309,9 @@ class ChainageProgressionTracker {
             isActive = true,
             mode = mode,
             routeId = routeId,
-            anchorChainageMetres = enteredChainage.metres,
+            anchorChainageMetres = Chainage.millimetresToRoundedMetres(enteredMillimetres),
             anchorFormattedText = formatted,
-            currentChainageMetres = enteredChainage.metres,
+            currentChainageMetres = Chainage.millimetresToRoundedMetres(enteredMillimetres),
             anchorRawAlignmentChainageMetres = rawAlignedM,
             anchorDistanceAlongMetres = if (hasReliableAnchorGps) currentAutoResult?.distanceAlongAlignmentMetres else null,
             anchorAlignmentName = if (hasReliableAnchorGps) currentAutoResult?.matchedAlignmentName else null,
@@ -278,7 +322,11 @@ class ChainageProgressionTracker {
             isDynamicAnchorCalibrated = hasReliableAnchorGps,
             travelDirection = confirmedTravelDirection,
             computedOffsetMetres = computedOffset,
-            lastUpdatedTimestampMs = nowMs
+            lastUpdatedTimestampMs = nowMs,
+            currentChainageMillimetres = enteredMillimetres,
+            anchorChainageMillimetres = enteredMillimetres,
+            anchorRawAlignmentChainageMillimetres = rawAlignedMm,
+            computedOffsetMillimetres = computedOffsetMm
         )
         lastManualSessionKey = buildSessionKey(state)
         return state
@@ -305,26 +353,25 @@ class ChainageProgressionTracker {
             return currentCalibration
         }
 
-        val preservedMetres = currentCalibration.effectiveCurrentMetres
-            ?: lastReliableManualMetres
-            ?: currentAutoResult?.chainage?.metres
+        val preservedMm = currentCalibration.effectiveCurrentMillimetres
+            ?: lastReliableManualMillimetres
+            ?: currentAutoResult?.effectivePreciseMillimetres
             ?: 0L
-        val preservedChainage = Chainage(preservedMetres)
+        val preservedChainage = Chainage.fromMillimetres(preservedMm)
 
         return if (targetMode == ManualChainageMode.DYNAMIC_CORRECTION) {
-            // Entering Dynamic mode: anchor at current displayed chainage + current reliable GPS
             establishManualCalibration(
                 enteredChainage = preservedChainage,
                 mode = ManualChainageMode.DYNAMIC_CORRECTION,
                 currentAutoResult = currentAutoResult,
                 locationState = locationState,
                 routeId = routeId ?: currentCalibration.routeId,
-                nowMs = nowMs
+                nowMs = nowMs,
+                enteredMillimetres = preservedMm
             )
         } else {
-            // Returning to Stable mode: continue seamlessly from current displayed chainage
-            stableContinuousMetres = preservedMetres.toDouble()
-            lastReliableManualMetres = preservedMetres
+            stableContinuousMillimetres = preservedMm.toDouble()
+            lastReliableManualMillimetres = preservedMm
             if (locationState?.point != null && isValidPoint(locationState.point) &&
                 locationState.accuracy <= MAX_TRACKING_GPS_ACCURACY_M
             ) {
@@ -332,19 +379,24 @@ class ChainageProgressionTracker {
                 lastAcceptedGpsTimeMs = if (locationState.lastFixTime > 0L) locationState.lastFixTime else nowMs
             }
             if (currentAutoResult != null && isReliableAlignmentMatch(currentAutoResult)) {
-                lastAcceptedAlignedRawMetres = (currentAutoResult.rawUncorrectedChainage ?: currentAutoResult.chainage)?.metres
+                lastAcceptedAlignedRawMillimetres = currentAutoResult.effectiveRawPreciseMillimetres
+                    ?: currentAutoResult.effectivePreciseMillimetres
                 lastAcceptedDistAlongMetres = currentAutoResult.distanceAlongAlignmentMetres
                 lastAcceptedAlignmentName = currentAutoResult.matchedAlignmentName
             }
+            val preservedMetres = Chainage.millimetresToRoundedMetres(preservedMm)
             val switched = currentCalibration.copy(
                 mode = ManualChainageMode.CONTINUE_STABLE,
                 anchorChainageMetres = preservedMetres,
-                anchorFormattedText = preservedChainage.format(),
+                anchorFormattedText = Chainage.formatMillimetres(preservedMm),
                 currentChainageMetres = preservedMetres,
                 isDynamicAnchorCalibrated = false,
                 computedOffsetMetres = null,
                 anchorTimestampMs = nowMs,
-                lastUpdatedTimestampMs = nowMs
+                lastUpdatedTimestampMs = nowMs,
+                currentChainageMillimetres = preservedMm,
+                anchorChainageMillimetres = preservedMm,
+                computedOffsetMillimetres = null
             )
             lastManualSessionKey = buildSessionKey(switched)
             switched
@@ -359,7 +411,8 @@ class ChainageProgressionTracker {
     fun processResult(
         rawResult: ChainageMatchResult,
         routeId: String?,
-        nowMs: Long = 0L
+        nowMs: Long = 0L,
+        speedMps: Float? = null
     ): ChainageMatchResult {
         if (routeId != currentRouteId) {
             currentRouteId = routeId
@@ -396,12 +449,22 @@ class ChainageProgressionTracker {
 
         val rawChainage = rawResult.chainage
         val rawUncorrected = rawResult.rawUncorrectedChainage ?: rawChainage
+        val rawPreciseMm = rawResult.effectivePreciseMillimetres ?: rawChainage.totalMillimetres
+        val rawUncorrectedMm = rawResult.effectiveRawPreciseMillimetres ?: rawUncorrected.totalMillimetres
         val projPt = rawResult.projectedPoint
+        val bypassColdSeed = isPersistedColdSeed &&
+            !rawResult.isUncertain &&
+            rawResult.confidence != MatchConfidence.NO_MATCH &&
+            rawResult.gpsAccuracy.isFinite() &&
+            rawResult.gpsAccuracy in 0f..MAX_TRACKING_GPS_ACCURACY_M
 
         // Stale fix age guard when caller provides wall-clock reference timestamp
         if (nowMs > 0L && rawResult.timestamp > 0L && (nowMs - rawResult.timestamp) > MAX_GPS_FIX_AGE_MS) {
             return rawResult.copy(
                 chainage = lastValidChainage ?: rawChainage,
+                preciseChainageMillimetres = lastValidPreciseMm ?: rawPreciseMm,
+                rawUncorrectedChainage = lastValidRawChainage ?: rawUncorrected,
+                rawPreciseChainageMillimetres = lastValidRawPreciseMm ?: rawUncorrectedMm,
                 confidence = MatchConfidence.LOW,
                 isUncertain = true,
                 detectedSide = effectiveSide,
@@ -412,11 +475,16 @@ class ChainageProgressionTracker {
         }
 
         // Strict monotonic fix timestamp guard: older delayed callbacks must never regress chainage
-        if (rawResult.timestamp > 0L && lastAcceptedAutoFixTimeMs > 0L &&
-            rawResult.timestamp + 500L < lastAcceptedAutoFixTimeMs && lastValidChainage != null
+        if (rawResult.timestamp > 0L &&
+            lastAcceptedAutoFixTimeMs > 0L &&
+            rawResult.timestamp + 500L < lastAcceptedAutoFixTimeMs &&
+            lastValidChainage != null
         ) {
             return rawResult.copy(
                 chainage = lastValidChainage,
+                preciseChainageMillimetres = lastValidPreciseMm ?: lastValidChainage!!.totalMillimetres,
+                rawUncorrectedChainage = lastValidRawChainage ?: rawUncorrected,
+                rawPreciseChainageMillimetres = lastValidRawPreciseMm ?: rawUncorrectedMm,
                 confidence = MatchConfidence.LOW,
                 isUncertain = true,
                 detectedSide = effectiveSide,
@@ -434,6 +502,9 @@ class ChainageProgressionTracker {
             return if (lastValidChainage != null) {
                 rawResult.copy(
                     chainage = lastValidChainage,
+                    preciseChainageMillimetres = lastValidPreciseMm ?: lastValidChainage!!.totalMillimetres,
+                    rawUncorrectedChainage = lastValidRawChainage ?: rawUncorrected,
+                    rawPreciseChainageMillimetres = lastValidRawPreciseMm ?: rawUncorrectedMm,
                     confidence = MatchConfidence.LOW,
                     isUncertain = true,
                     detectedSide = effectiveSide,
@@ -445,6 +516,8 @@ class ChainageProgressionTracker {
                 rawResult.copy(
                     chainage = rawUncorrected,
                     rawUncorrectedChainage = rawUncorrected,
+                    preciseChainageMillimetres = rawUncorrectedMm,
+                    rawPreciseChainageMillimetres = rawUncorrectedMm,
                     confidence = MatchConfidence.LOW,
                     isUncertain = true,
                     detectedSide = effectiveSide,
@@ -457,10 +530,11 @@ class ChainageProgressionTracker {
         }
 
         // Independent raw-chainage jump guard: prevents calibrated/uncalibrated chainage from dropping
-        // (e.g. 171+000 -> 130+000 or calibration switching to OUTSIDE_2KM_RANGE on a glitched fix)
-        // even if ChainageMatcher was called with previousResult = null or calibration offset shifted.
+        // (e.g. 171+000 -> 130+000) even if ChainageMatcher was called with previousResult = null.
+        // Bypassed once on a cold-start persisted seed so opening at a different KM snaps immediately.
         val prevRawCh = lastValidRawChainage
-        if (!rawResult.isUncertain && prevRawCh != null && lastValidChainage != null) {
+        val prevRawMm = lastValidRawPreciseMm
+        if (!bypassColdSeed && !rawResult.isUncertain && prevRawCh != null && lastValidChainage != null) {
             val rawJump = abs(rawUncorrected.metres - prevRawCh.metres)
             val elapsedMs = if (lastAcceptedAutoFixTimeMs > 0L && rawResult.timestamp > 0L) {
                 (rawResult.timestamp - lastAcceptedAutoFixTimeMs).coerceAtLeast(0L)
@@ -477,7 +551,7 @@ class ChainageProgressionTracker {
                 val candMaxStep = maxOf(120L, ((candDeltaMs.coerceAtLeast(0L) / 1000.0) * 55.0 + 60.0).roundToLong())
                 val matchesPending = !sameCandTime &&
                     pendingAutoJumpRawMetres != null &&
-                    candDeltaMs in 400L..15_000L &&
+                    candDeltaMs in 1L..15_000L &&
                     abs(rawUncorrected.metres - pendingAutoJumpRawMetres!!) <= candMaxStep &&
                     rawResult.gpsAccuracy <= 25.0f
 
@@ -495,7 +569,9 @@ class ChainageProgressionTracker {
                     }
                     return rawResult.copy(
                         chainage = lastValidChainage,
+                        preciseChainageMillimetres = lastValidPreciseMm ?: lastValidChainage!!.totalMillimetres,
                         rawUncorrectedChainage = prevRawCh,
+                        rawPreciseChainageMillimetres = prevRawMm ?: prevRawCh.totalMillimetres,
                         confidence = MatchConfidence.LOW,
                         isUncertain = true,
                         detectedSide = effectiveSide,
@@ -518,92 +594,172 @@ class ChainageProgressionTracker {
             pendingAutoJumpCount = 0
         }
 
-        val prevOffset = lastCalibrationOffset
-        val currOffset = rawChainage.metres - rawUncorrected.metres
+        val prevOffsetMm = lastCalibrationOffsetMm
+        val currOffsetMm = rawPreciseMm - rawUncorrectedMm
         val calibrationStatusChanged = lastCalibrationStatus != null &&
             rawResult.calibrationValidationStatus != null &&
             lastCalibrationStatus != rawResult.calibrationValidationStatus
-        val calibrationAnchorChanged = lastCalibrationAnchorMetres != null &&
-            rawResult.manualCalibrationAnchorMetres != null &&
-            lastCalibrationAnchorMetres != rawResult.manualCalibrationAnchorMetres
+        val currCalRefMm = rawResult.calibrationReferenceMillimetres
+            ?: rawResult.manualCalibrationAnchorMetres?.times(Chainage.MILLIMETRES_PER_METRE)
+        val calibrationAnchorChanged = lastCalibrationAnchorMm != null &&
+            currCalRefMm != null &&
+            lastCalibrationAnchorMm != currCalRefMm
         val calibrationChanged = !rawResult.isUncertain && (
-            (lastChainageSource != null && lastChainageSource != rawResult.source) ||
-                (prevOffset != null && currOffset != prevOffset) ||
+            bypassColdSeed ||
+                (lastChainageSource != null && lastChainageSource != rawResult.source) ||
+                (prevOffsetMm != null && currOffsetMm != prevOffsetMm) ||
                 calibrationStatusChanged ||
                 calibrationAnchorChanged
             )
 
         if (calibrationChanged) {
-            if (prevRawCh != null) {
-                val rawDelta = rawUncorrected.metres - prevRawCh.metres
-                if (abs(rawDelta) >= 2L) {
-                    updateTravelDirection(rawDelta.toDouble(), rawResult.gpsAccuracy)
+            if (!bypassColdSeed && prevRawMm != null) {
+                val rawDeltaM = (rawUncorrectedMm - prevRawMm) / 1000.0
+                if (abs(rawDeltaM) >= 0.05) {
+                    updateTravelDirection(rawDeltaM, rawResult.gpsAccuracy)
                 }
             }
+            isPersistedColdSeed = false
             lastValidChainage = rawChainage
             lastValidRawChainage = rawUncorrected
-            lastCalibrationOffset = currOffset
+            lastValidPreciseMm = rawPreciseMm
+            lastValidRawPreciseMm = rawUncorrectedMm
+            stationaryAnchorMm = rawPreciseMm
+            recentStepSign = 0
+            consecutiveSameSignSteps = 0
+            lastCalibrationOffsetMm = currOffsetMm
             lastCalibrationStatus = rawResult.calibrationValidationStatus
-            lastCalibrationAnchorMetres = rawResult.manualCalibrationAnchorMetres
+            lastCalibrationAnchorMm = currCalRefMm
             lastChainageSource = rawResult.source
             lastProjectedPoint = projPt
-            smoothedMetres = rawChainage.metres.toDouble()
-            if (rawResult.timestamp > lastAcceptedAutoFixTimeMs) {
+            smoothedMillimetres = rawPreciseMm.toDouble()
+            if (rawResult.timestamp > 0L) {
                 lastAcceptedAutoFixTimeMs = rawResult.timestamp
             }
             return rawResult.copy(
                 chainage = rawChainage,
+                preciseChainageMillimetres = rawPreciseMm,
+                rawUncorrectedChainage = rawUncorrected,
+                rawPreciseChainageMillimetres = rawUncorrectedMm,
                 detectedSide = effectiveSide,
                 lastReliableChainage = rawChainage,
                 travelDirection = confirmedTravelDirection
             )
         }
 
+        val smoothedPreciseMm: Long
         val smoothedChainage: Chainage
+        val lastMm = lastValidPreciseMm
         val lastCh = lastValidChainage
         val lastProj = lastProjectedPoint
 
-        if (rawResult.isUncertain && lastCh != null) {
+        if (rawResult.isUncertain && lastCh != null && lastMm != null) {
+            smoothedPreciseMm = lastMm
             smoothedChainage = lastCh
-        } else if (lastProj != null && lastCh != null && projPt != null) {
+        } else if (lastProj != null && lastCh != null && lastMm != null && projPt != null) {
             val movedDist = GeoUtils.distanceMetres(projPt, lastProj)
-            val deltaMetres = rawChainage.metres - lastCh.metres
+            val deltaMm = rawPreciseMm - lastMm
+            val deltaMetresDouble = deltaMm / 1000.0
+            val stepSign = when {
+                deltaMm > 0L -> 1
+                deltaMm < 0L -> -1
+                else -> 0
+            }
 
-            if (movedDist < STATIONARY_JITTER_METRES && abs(deltaMetres) <= 2L) {
+            // Track directional consistency across fixes to distinguish genuine slow walking (~1 km/h)
+            // from random back-and-forth GPS oscillation while standing still.
+            val anchorMm = stationaryAnchorMm ?: lastMm
+            val netFromAnchorMm = abs(rawPreciseMm - anchorMm)
+            val isSignReversal = stepSign != 0 && recentStepSign != 0 && stepSign != recentStepSign
+            if (stepSign != 0) {
+                if (stepSign == recentStepSign) {
+                    consecutiveSameSignSteps = (consecutiveSameSignSteps + 1).coerceAtMost(20)
+                } else {
+                    recentStepSign = stepSign
+                    consecutiveSameSignSteps = 1
+                }
+            }
+
+            val validSpeed = speedMps?.takeIf { it.isFinite() && it >= 0f }
+            val isActivelyMovingBySpeed = validSpeed != null && validSpeed >= WALKING_ACTIVE_SPEED_MPS
+            val isSensorStationary = validSpeed != null && validSpeed < STATIONARY_SENSOR_SPEED_MPS
+            val adaptiveDriftRadiusMm = if (rawResult.gpsAccuracy > 5.0f) {
+                minOf(3_500L, (rawResult.gpsAccuracy * 250.0).roundToLong())
+            } else {
+                0L
+            }
+
+            // Stationary GPS drift suppression applies ONLY under noisy GPS (> 5.0 m) when not moving:
+            // - Never suppresses clean/high-precision fixes (<= 5.0 m), preserving +0.001 m / -0.001 m & 1 km/h walking.
+            // - Never suppresses genuine slow walking once fixes progress consistently or exceed drift envelope.
+            val isNoisyStationaryDrift = rawResult.gpsAccuracy > 5.0f &&
+                !isActivelyMovingBySpeed &&
+                netFromAnchorMm < adaptiveDriftRadiusMm &&
+                (isSensorStationary || (isSignReversal && consecutiveSameSignSteps < 2))
+
+            if (movedDist < 0.0005 && abs(deltaMm) == 0L) {
+                // Exact duplicate point / zero movement along alignment: hold sub-mm precision without drift
+                smoothedPreciseMm = lastMm
                 smoothedChainage = lastCh
                 if (confirmedTravelDirection != TravelChainageDirection.UNKNOWN) {
                     confirmedTravelDirection = TravelChainageDirection.STATIONARY
                 }
-            } else if (abs(deltaMetres) >= SNAP_THRESHOLD_METRES) {
-                smoothedMetres = rawChainage.metres.toDouble()
-                smoothedChainage = rawChainage
-                lastChainageDelta = deltaMetres
-                lastProjectedPoint = projPt
-                updateTravelDirection(deltaMetres.toDouble(), rawResult.gpsAccuracy)
-            } else {
-                val alpha = if (rawResult.gpsAccuracy in 0.1f..12.0f) EMA_ALPHA_HIGH_ACCURACY else EMA_ALPHA_MODERATE
-                val prevSmooth = smoothedMetres ?: lastCh.metres.toDouble()
-                val nextSmooth = alpha * rawChainage.metres.toDouble() + (1.0 - alpha) * prevSmooth
-                smoothedMetres = nextSmooth
-                smoothedChainage = Chainage(nextSmooth.roundToLong().coerceAtLeast(0L))
-                val appliedDelta = smoothedChainage.metres - lastCh.metres
-                lastChainageDelta = appliedDelta
-                lastProjectedPoint = projPt
-                if (abs(deltaMetres) >= 2L) {
-                    updateTravelDirection(deltaMetres.toDouble(), rawResult.gpsAccuracy)
+            } else if (isNoisyStationaryDrift) {
+                // Oscillating GPS drift around fixed spot under noisy GPS accuracy: hold stable anchor without bounce
+                smoothedPreciseMm = lastMm
+                smoothedChainage = lastCh
+                if (confirmedTravelDirection != TravelChainageDirection.UNKNOWN) {
+                    confirmedTravelDirection = TravelChainageDirection.STATIONARY
                 }
+            } else if (abs(deltaMm) >= SNAP_THRESHOLD_METRES * Chainage.MILLIMETRES_PER_METRE ||
+                rawResult.gpsAccuracy in 0.0f..10.0f ||
+                consecutiveSameSignSteps >= 2 ||
+                isActivelyMovingBySpeed
+            ) {
+                // All-speed genuine movement (1 km/h slow walking -> high-speed highway, and ±0.001 m sub-mm steps):
+                // reflect exact route-geometry projection with zero minimum-speed blocking or dead-zone lag.
+                smoothedMillimetres = rawPreciseMm.toDouble()
+                smoothedPreciseMm = rawPreciseMm
+                smoothedChainage = Chainage.fromMillimetres(smoothedPreciseMm)
+                lastChainageDelta = Chainage.millimetresToRoundedMetres(deltaMm)
+                lastProjectedPoint = projPt
+                stationaryAnchorMm = smoothedPreciseMm
+                updateTravelDirection(deltaMetresDouble, rawResult.gpsAccuracy)
+            } else {
+                // Adaptive mild EMA smoothing in native millimetres for single moderate/weak GPS steps (10m..35m)
+                val alpha = when {
+                    rawResult.gpsAccuracy <= 15.0f -> EMA_ALPHA_HIGH_ACCURACY
+                    rawResult.gpsAccuracy <= 25.0f -> EMA_ALPHA_MODERATE
+                    else -> EMA_ALPHA_WEAK
+                }
+                val prevSmoothMm = smoothedMillimetres ?: lastMm.toDouble()
+                val nextSmoothMm = alpha * rawPreciseMm.toDouble() + (1.0 - alpha) * prevSmoothMm
+                smoothedMillimetres = nextSmoothMm
+                smoothedPreciseMm = nextSmoothMm.roundToLong().coerceAtLeast(0L)
+                smoothedChainage = Chainage.fromMillimetres(smoothedPreciseMm)
+                lastChainageDelta = smoothedChainage.metres - lastCh.metres
+                lastProjectedPoint = projPt
+                stationaryAnchorMm = smoothedPreciseMm
+                updateTravelDirection((smoothedPreciseMm - lastMm) / 1000.0, rawResult.gpsAccuracy)
             }
         } else {
-            smoothedChainage = rawChainage
-            smoothedMetres = rawChainage.metres.toDouble()
+            smoothedPreciseMm = rawPreciseMm
+            smoothedChainage = Chainage.fromMillimetres(smoothedPreciseMm)
+            smoothedMillimetres = smoothedPreciseMm.toDouble()
             lastProjectedPoint = projPt
+            stationaryAnchorMm = smoothedPreciseMm
         }
 
+        if (!rawResult.isUncertain) {
+            isPersistedColdSeed = false
+        }
         lastValidChainage = smoothedChainage
         lastValidRawChainage = rawUncorrected
-        lastCalibrationOffset = currOffset
+        lastValidPreciseMm = smoothedPreciseMm
+        lastValidRawPreciseMm = rawUncorrectedMm
+        lastCalibrationOffsetMm = currOffsetMm
         lastCalibrationStatus = rawResult.calibrationValidationStatus
-        lastCalibrationAnchorMetres = rawResult.manualCalibrationAnchorMetres
+        lastCalibrationAnchorMm = currCalRefMm
         lastChainageSource = rawResult.source
         if (!rawResult.isUncertain && rawResult.timestamp > lastAcceptedAutoFixTimeMs) {
             lastAcceptedAutoFixTimeMs = rawResult.timestamp
@@ -611,6 +767,9 @@ class ChainageProgressionTracker {
 
         return rawResult.copy(
             chainage = smoothedChainage,
+            preciseChainageMillimetres = smoothedPreciseMm,
+            rawUncorrectedChainage = rawUncorrected,
+            rawPreciseChainageMillimetres = rawUncorrectedMm,
             detectedSide = effectiveSide,
             lastReliableChainage = lastValidChainage,
             travelDirection = confirmedTravelDirection
@@ -632,7 +791,7 @@ class ChainageProgressionTracker {
         calibration: ManualChainageCalibrationState,
         nowMs: Long = System.currentTimeMillis()
     ): ManualCalibrationResolution {
-        if (!calibration.isActive || calibration.effectiveCurrentMetres == null) {
+        if (!calibration.isActive || calibration.effectiveCurrentMillimetres == null) {
             return ManualCalibrationResolution(
                 matchResult = autoResult,
                 updatedCalibration = calibration,
@@ -644,9 +803,9 @@ class ChainageProgressionTracker {
         val sessionKey = buildSessionKey(calibration)
         if (lastManualSessionKey != sessionKey) {
             lastManualSessionKey = sessionKey
-            val startMetres = calibration.effectiveCurrentMetres!!
-            stableContinuousMetres = startMetres.toDouble()
-            lastReliableManualMetres = startMetres
+            val startMm = calibration.effectiveCurrentMillimetres!!
+            stableContinuousMillimetres = startMm.toDouble()
+            lastReliableManualMillimetres = startMm
             confirmedTravelDirection = calibration.travelDirection
             if (calibration.travelDirection == TravelChainageDirection.REVERSE) {
                 lastMovingDirectionSign = -1
@@ -661,8 +820,8 @@ class ChainageProgressionTracker {
             lastAcceptedGpsTimeMs = calibration.lastUpdatedTimestampMs.takeIf { it > 0L }
                 ?: locationState?.lastFixTime?.takeIf { it > 0L }
                 ?: nowMs
-            lastAcceptedAlignedRawMetres = calibration.anchorRawAlignmentChainageMetres
-                ?: (autoResult.rawUncorrectedChainage ?: autoResult.chainage)?.takeIf { isReliableAlignmentMatch(autoResult) }?.metres
+            lastAcceptedAlignedRawMillimetres = calibration.effectiveAnchorRawMillimetres
+                ?: autoResult.takeIf { isReliableAlignmentMatch(it) }?.let { it.effectiveRawPreciseMillimetres ?: it.effectivePreciseMillimetres }
             lastAcceptedDistAlongMetres = calibration.anchorDistanceAlongMetres
                 ?: autoResult.distanceAlongAlignmentMetres.takeIf { isReliableAlignmentMatch(autoResult) }
             lastAcceptedAlignmentName = calibration.anchorAlignmentName
@@ -672,26 +831,29 @@ class ChainageProgressionTracker {
         }
 
         val effectiveSide = resolveSide(autoResult)
-        val anchorMetres = calibration.anchorChainageMetres ?: calibration.effectiveCurrentMetres!!
-        val previousMetres = lastReliableManualMetres ?: calibration.effectiveCurrentMetres!!
+        val anchorMm = calibration.effectiveAnchorMillimetres ?: calibration.effectiveCurrentMillimetres!!
+        val anchorMetres = Chainage.millimetresToRoundedMetres(anchorMm)
+        val previousMm = lastReliableManualMillimetres ?: calibration.effectiveCurrentMillimetres!!
         val gpsPoint = locationState?.point
         val fixTimeMs = locationState?.lastFixTime?.takeIf { it > 0L } ?: nowMs
         val gpsReliableForTracking = isReliableTrackingFix(locationState, nowMs)
 
         // 1. Reject missing / invalid / stale / severely poor-accuracy GPS cleanly: hold last reliable chainage!
         if (!gpsReliableForTracking || gpsPoint == null) {
-            val heldChainage = Chainage(previousMetres)
+            val heldChainage = Chainage.fromMillimetres(previousMm)
+            val heldFormatted = Chainage.formatMillimetres(previousMm)
             val isPendingDynamic = calibration.mode == ManualChainageMode.DYNAMIC_CORRECTION &&
                 !calibration.isDynamicAnchorCalibrated
             val heldStatus = when {
                 isPendingDynamic -> "Dynamic Calibration: Waiting for reliable GPS"
                 calibration.mode == ManualChainageMode.CONTINUE_STABLE ->
-                    "Stable Chainage Retained (${heldChainage.format()}, GPS weak)"
-                else -> "Dynamic Chainage Retained (${heldChainage.format()}, GPS weak)"
+                    "Stable Chainage Retained ($heldFormatted, GPS weak)"
+                else -> "Dynamic Chainage Retained ($heldFormatted, GPS weak)"
             }
             val result = autoResult.copy(
                 chainage = heldChainage,
-                customChainageText = heldChainage.format(),
+                preciseChainageMillimetres = previousMm,
+                customChainageText = heldFormatted,
                 confidence = if (isPendingDynamic) MatchConfidence.MEDIUM else MatchConfidence.HIGH,
                 isManual = true,
                 isUncertain = true,
@@ -699,6 +861,7 @@ class ChainageProgressionTracker {
                 source = ChainageSource.MANUAL,
                 lastReliableChainage = heldChainage,
                 rawUncorrectedChainage = autoResult.rawUncorrectedChainage ?: autoResult.chainage,
+                rawPreciseChainageMillimetres = autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres,
                 statusMessage = heldStatus,
                 manualChainageMode = calibration.mode,
                 travelDirection = confirmedTravelDirection,
@@ -728,11 +891,12 @@ class ChainageProgressionTracker {
                 lastSpikeCandidatePoint = gpsPoint
             }
             if (consecutiveSpikeCount < 2) {
-                // Reject single GPS jump spike cleanly without corrupting chainage or anchor
-                val heldChainage = Chainage(previousMetres)
+                val heldChainage = Chainage.fromMillimetres(previousMm)
+                val heldFormatted = Chainage.formatMillimetres(previousMm)
                 val result = autoResult.copy(
                     chainage = heldChainage,
-                    customChainageText = heldChainage.format(),
+                    preciseChainageMillimetres = previousMm,
+                    customChainageText = heldFormatted,
                     confidence = MatchConfidence.LOW,
                     isManual = true,
                     isUncertain = true,
@@ -740,7 +904,8 @@ class ChainageProgressionTracker {
                     source = ChainageSource.MANUAL,
                     lastReliableChainage = heldChainage,
                     rawUncorrectedChainage = autoResult.rawUncorrectedChainage ?: autoResult.chainage,
-                    statusMessage = "GPS Jump Filtered (Holding ${heldChainage.format()})",
+                    rawPreciseChainageMillimetres = autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres,
+                    statusMessage = "GPS Jump Filtered (Holding $heldFormatted)",
                     manualChainageMode = calibration.mode,
                     travelDirection = confirmedTravelDirection,
                     manualCalibrationAnchorMetres = anchorMetres,
@@ -750,7 +915,6 @@ class ChainageProgressionTracker {
                 )
                 return ManualCalibrationResolution(result, calibration, false)
             }
-            // 2nd consistent fix confirmed real displacement: reset spike state and proceed
             consecutiveSpikeCount = 0
             lastSpikeCandidatePoint = null
         } else {
@@ -801,81 +965,75 @@ class ChainageProgressionTracker {
         calibration: ManualChainageCalibrationState,
         nowMs: Long
     ): ManualCalibrationResolution {
-        val currentBase = stableContinuousMetres
-            ?: (calibration.effectiveCurrentMetres ?: 0L).toDouble()
+        val currentBaseMm = stableContinuousMillimetres
+            ?: (calibration.effectiveCurrentMillimetres ?: 0L).toDouble()
         val alignedOk = isReliableAlignmentMatch(autoResult)
-        val rawAlignedM = if (alignedOk) (autoResult.rawUncorrectedChainage ?: autoResult.chainage)?.metres else null
+        val rawAlignedMm = if (alignedOk) (autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres) else null
         val distAlongM = if (alignedOk) autoResult.distanceAlongAlignmentMetres else null
         val alignName = if (alignedOk) autoResult.matchedAlignmentName else null
 
         val speedMps = locationState.speed
         val isStationaryFix = physicalMovedM < MANUAL_STATIONARY_DEADBAND_METRES &&
-            (speedMps == null || speedMps < 0.5f)
+            (speedMps != null && speedMps < STATIONARY_SENSOR_SPEED_MPS)
 
-        var signedDelta = 0.0
+        var signedDeltaMm = 0.0
         var acceptNewBaseline = true
 
         if (lastAcceptedGpsPoint == null) {
-            // Initial GPS lock after activating Stable mode: lock baseline with 0 jump
-            signedDelta = 0.0
+            signedDeltaMm = 0.0
         } else if (elapsedMs > MAX_SHORT_DROPOUT_BRIDGE_MS && physicalMovedM > 80.0) {
-            // Returning after a long GPS dropout: preserve retained chainage cleanly without jumping!
-            signedDelta = 0.0
+            signedDeltaMm = 0.0
         } else if (!isStationaryFix) {
-            val prevAlignedRaw = lastAcceptedAlignedRawMetres
+            val prevAlignedRawMm = lastAcceptedAlignedRawMillimetres
             val prevDistAlong = lastAcceptedDistAlongMetres
             val sameAlignment = alignName != null && lastAcceptedAlignmentName != null &&
                 alignName == lastAcceptedAlignmentName
 
-            signedDelta = when {
-                // Best case: both previous and current fixes are reliably matched on the alignment
-                // Uses actual alignment-interpolated chainage delta (respects curves, non-uniform
-                // KMZ intervals, and decreasing sections) — NEVER snaps to raw KMZ!
-                alignedOk && rawAlignedM != null && prevAlignedRaw != null &&
-                    (sameAlignment || abs(rawAlignedM - prevAlignedRaw) <= 120L) -> {
-                    val deltaM = (rawAlignedM - prevAlignedRaw).toDouble()
-                    if (abs(deltaM) < MANUAL_STATIONARY_DEADBAND_METRES) 0.0 else deltaM
+            signedDeltaMm = when {
+                alignedOk && rawAlignedMm != null && prevAlignedRawMm != null &&
+                    (sameAlignment || abs(rawAlignedMm - prevAlignedRawMm) <= 120_000L) -> {
+                    (rawAlignedMm - prevAlignedRawMm).toDouble()
                 }
-                // Secondary: alignment polyline distance delta oriented by alignment direction
                 alignedOk && distAlongM != null && prevDistAlong != null && sameAlignment -> {
                     val alignSign = if (autoResult.alignmentDirection.equals("DECREASING", ignoreCase = true)) -1.0 else 1.0
-                    val deltaM = alignSign * (distAlongM - prevDistAlong)
-                    if (abs(deltaM) < MANUAL_STATIONARY_DEADBAND_METRES) 0.0 else deltaM
+                    alignSign * (distAlongM - prevDistAlong) * Chainage.MILLIMETRES_PER_METRE
                 }
-                // Off-route / no alignment fallback: heading-projected GPS displacement
-                else -> computeOffRouteSignedDelta(lastAcceptedGpsPoint!!, gpsPoint, physicalMovedM)
+                else -> computeOffRouteSignedDelta(lastAcceptedGpsPoint!!, gpsPoint, physicalMovedM) * Chainage.MILLIMETRES_PER_METRE
             }
         } else {
-            // Stationary: hold steady and avoid drifting baseline on micro-jitter
             acceptNewBaseline = false
             if (confirmedTravelDirection != TravelChainageDirection.UNKNOWN) {
                 confirmedTravelDirection = TravelChainageDirection.STATIONARY
             }
         }
 
-        if (abs(signedDelta) >= MANUAL_STATIONARY_DEADBAND_METRES) {
-            updateTravelDirection(signedDelta, locationState.accuracy)
+        val signedDeltaM = signedDeltaMm / Chainage.MILLIMETRES_PER_METRE
+        if (abs(signedDeltaM) > 0.0) {
+            updateTravelDirection(signedDeltaM, locationState.accuracy)
         }
 
-        val updatedContinuous = (currentBase + signedDelta).coerceAtLeast(0.0)
-        stableContinuousMetres = updatedContinuous
-        val roundedMetres = updatedContinuous.roundToLong().coerceAtLeast(0L)
-        val prevDisplayed = lastReliableManualMetres ?: calibration.effectiveCurrentMetres ?: roundedMetres
-        lastReliableManualMetres = roundedMetres
+        val updatedContinuousMm = (currentBaseMm + signedDeltaMm).coerceAtLeast(0.0)
+        stableContinuousMillimetres = updatedContinuousMm
+        val finalMm = updatedContinuousMm.roundToLong().coerceAtLeast(0L)
+        val roundedMetres = Chainage.millimetresToRoundedMetres(finalMm)
+        val prevDisplayedMm = lastReliableManualMillimetres ?: calibration.effectiveCurrentMillimetres ?: finalMm
+        lastReliableManualMillimetres = finalMm
 
         if (acceptNewBaseline || lastAcceptedGpsPoint == null) {
             lastAcceptedGpsPoint = gpsPoint
             lastAcceptedGpsTimeMs = fixTimeMs
             if (alignedOk) {
-                lastAcceptedAlignedRawMetres = rawAlignedM
+                lastAcceptedAlignedRawMillimetres = rawAlignedMm
                 lastAcceptedDistAlongMetres = distAlongM
                 lastAcceptedAlignmentName = alignName
             }
         }
 
-        val finalChainage = Chainage(roundedMetres)
+        val finalChainage = Chainage.fromMillimetres(finalMm)
+        val formattedDisplay = Chainage.formatMillimetres(finalMm)
         val updatedCalibration = calibration.copy(
             currentChainageMetres = roundedMetres,
+            currentChainageMillimetres = finalMm,
             travelDirection = confirmedTravelDirection,
             lastUpdatedTimestampMs = nowMs
         )
@@ -887,7 +1045,8 @@ class ChainageProgressionTracker {
         } else ""
         val matchResult = autoResult.copy(
             chainage = finalChainage,
-            customChainageText = finalChainage.format(),
+            preciseChainageMillimetres = finalMm,
+            customChainageText = formattedDisplay,
             confidence = MatchConfidence.HIGH,
             isManual = true,
             isUncertain = false,
@@ -895,10 +1054,11 @@ class ChainageProgressionTracker {
             source = ChainageSource.MANUAL,
             lastReliableChainage = finalChainage,
             rawUncorrectedChainage = autoResult.rawUncorrectedChainage ?: autoResult.chainage,
-            statusMessage = "Stable Chainage (${finalChainage.format()}$dirTag)",
+            rawPreciseChainageMillimetres = autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres,
+            statusMessage = "Stable Chainage ($formattedDisplay$dirTag)",
             manualChainageMode = ManualChainageMode.CONTINUE_STABLE,
             travelDirection = confirmedTravelDirection,
-            manualCalibrationAnchorMetres = calibration.anchorChainageMetres ?: prevDisplayed,
+            manualCalibrationAnchorMetres = calibration.anchorChainageMetres ?: Chainage.millimetresToRoundedMetres(prevDisplayedMm),
             manualCalibrationOffsetMetres = null,
             isManualCalibrationPendingGps = false
         )
@@ -913,11 +1073,9 @@ class ChainageProgressionTracker {
     /**
      * MODE 2: Dynamic Chainage Correction.
      * - Anchors manually entered chainage ONCE to a reliable GPS alignment match.
-     * - Computes calibrated chainage directly from the immutable anchor:
-     *     calibrated = anchorManualMetres + (currentAlignedMetres - anchorAlignedMetres)
+     * - Computes calibrated chainage directly from the immutable anchor in millimetres:
+     *     calibratedMm = anchorManualMm + (currentAlignedMm - anchorAlignedMm)
      * - NEVER adds the offset cumulatively across repeated GPS updates.
-     * - Direction-aware along alignment geometry (handles curves, reverse driving, U-turns,
-     *   divided/parallel carriageways, non-uniform KMZ intervals, and decreasing sections).
      */
     private fun processDynamicCorrectionMode(
         autoResult: ChainageMatchResult,
@@ -929,20 +1087,24 @@ class ChainageProgressionTracker {
         calibration: ManualChainageCalibrationState,
         nowMs: Long
     ): ManualCalibrationResolution {
-        val anchorMetres = calibration.anchorChainageMetres ?: calibration.effectiveCurrentMetres ?: 0L
-        val previousMetres = lastReliableManualMetres ?: calibration.effectiveCurrentMetres ?: anchorMetres
+        val anchorMm = calibration.effectiveAnchorMillimetres ?: calibration.effectiveCurrentMillimetres ?: 0L
+        val anchorMetres = Chainage.millimetresToRoundedMetres(anchorMm)
+        val previousMm = lastReliableManualMillimetres ?: calibration.effectiveCurrentMillimetres ?: anchorMm
         val alignedOk = isReliableAlignmentMatch(autoResult)
-        val rawAlignedM = if (alignedOk) (autoResult.rawUncorrectedChainage ?: autoResult.chainage)?.metres else null
+        val rawAlignedMm = if (alignedOk) (autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres) else null
 
         var workingCal = calibration
         var anchorJustLocked = false
 
         // Step A: If Dynamic anchor is not yet calibrated, lock it ONCE on the first reliable aligned GPS fix
         if (!workingCal.isDynamicAnchorCalibrated) {
-            if (isReliableAnchorFix(locationState, autoResult, nowMs) && rawAlignedM != null) {
-                val computedOffset = anchorMetres - rawAlignedM
+            if (isReliableAnchorFix(locationState, autoResult, nowMs) && rawAlignedMm != null) {
+                val computedOffsetMm = anchorMm - rawAlignedMm
+                val computedOffset = Chainage.millimetresToRoundedMetres(computedOffsetMm)
+                val rawAlignedMetres = Chainage.millimetresToRoundedMetres(rawAlignedMm)
                 workingCal = workingCal.copy(
-                    anchorRawAlignmentChainageMetres = rawAlignedM,
+                    anchorRawAlignmentChainageMetres = rawAlignedMetres,
+                    anchorRawAlignmentChainageMillimetres = rawAlignedMm,
                     anchorDistanceAlongMetres = autoResult.distanceAlongAlignmentMetres,
                     anchorAlignmentName = autoResult.matchedAlignmentName,
                     anchorCarriagewaySide = effectiveSide,
@@ -951,23 +1113,26 @@ class ChainageProgressionTracker {
                     anchorTimestampMs = fixTimeMs,
                     isDynamicAnchorCalibrated = true,
                     computedOffsetMetres = computedOffset,
+                    computedOffsetMillimetres = computedOffsetMm,
                     currentChainageMetres = anchorMetres,
+                    currentChainageMillimetres = anchorMm,
                     lastUpdatedTimestampMs = nowMs
                 )
                 lastManualSessionKey = buildSessionKey(workingCal)
                 lastAcceptedGpsPoint = gpsPoint
                 lastAcceptedGpsTimeMs = fixTimeMs
-                lastAcceptedAlignedRawMetres = rawAlignedM
+                lastAcceptedAlignedRawMillimetres = rawAlignedMm
                 lastAcceptedDistAlongMetres = autoResult.distanceAlongAlignmentMetres
                 lastAcceptedAlignmentName = autoResult.matchedAlignmentName
-                lastReliableManualMetres = anchorMetres
+                lastReliableManualMillimetres = anchorMm
                 anchorJustLocked = true
             } else {
-                // Reliable aligned GPS not yet available — hold manual reference safely without jumping
-                val held = Chainage(previousMetres)
+                val held = Chainage.fromMillimetres(previousMm)
+                val heldFmt = Chainage.formatMillimetres(previousMm)
                 val result = autoResult.copy(
                     chainage = held,
-                    customChainageText = held.format(),
+                    preciseChainageMillimetres = previousMm,
+                    customChainageText = heldFmt,
                     confidence = MatchConfidence.MEDIUM,
                     isManual = true,
                     isUncertain = true,
@@ -975,6 +1140,7 @@ class ChainageProgressionTracker {
                     source = ChainageSource.MANUAL,
                     lastReliableChainage = held,
                     rawUncorrectedChainage = autoResult.rawUncorrectedChainage ?: autoResult.chainage,
+                    rawPreciseChainageMillimetres = autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres,
                     statusMessage = "Dynamic Calibration: Waiting for aligned GPS",
                     manualChainageMode = ManualChainageMode.DYNAMIC_CORRECTION,
                     travelDirection = confirmedTravelDirection,
@@ -987,11 +1153,13 @@ class ChainageProgressionTracker {
         }
 
         // Step B: If currently off-route or uncertain match, retain last reliable calibrated chainage cleanly
-        if (!alignedOk || rawAlignedM == null) {
-            val held = Chainage(previousMetres)
+        if (!alignedOk || rawAlignedMm == null) {
+            val held = Chainage.fromMillimetres(previousMm)
+            val heldFmt = Chainage.formatMillimetres(previousMm)
             val result = autoResult.copy(
                 chainage = held,
-                customChainageText = held.format(),
+                preciseChainageMillimetres = previousMm,
+                customChainageText = heldFmt,
                 confidence = MatchConfidence.LOW,
                 isManual = true,
                 isUncertain = true,
@@ -999,7 +1167,8 @@ class ChainageProgressionTracker {
                 source = ChainageSource.MANUAL,
                 lastReliableChainage = held,
                 rawUncorrectedChainage = autoResult.rawUncorrectedChainage ?: autoResult.chainage,
-                statusMessage = "Dynamic Chainage Retained (${held.format()}, off-alignment)",
+                rawPreciseChainageMillimetres = autoResult.effectiveRawPreciseMillimetres ?: autoResult.effectivePreciseMillimetres,
+                statusMessage = "Dynamic Chainage Retained ($heldFmt, off-alignment)",
                 manualChainageMode = ManualChainageMode.DYNAMIC_CORRECTION,
                 travelDirection = confirmedTravelDirection,
                 manualCalibrationAnchorMetres = anchorMetres,
@@ -1009,22 +1178,22 @@ class ChainageProgressionTracker {
             return ManualCalibrationResolution(result, workingCal, anchorJustLocked)
         }
 
-        // Step B2: Reject implausible raw-alignment drops/jumps (e.g. 171+000 -> 130+000) in calibrated
-        // Dynamic mode before applying (rawAlignedM - anchorRawM) offset math.
-        val prevAlignedM = lastAcceptedAlignedRawMetres
-        if (!anchorJustLocked && prevAlignedM != null) {
-            val rawAlignedDelta = abs(rawAlignedM - prevAlignedM)
+        // Step B2: Reject implausible raw-alignment drops/jumps (e.g. 171+000 -> 130+000) before applying offset math
+        val prevAlignedMm = lastAcceptedAlignedRawMillimetres
+        if (!anchorJustLocked && prevAlignedMm != null) {
+            val rawAlignedDeltaM = abs(rawAlignedMm - prevAlignedMm) / 1000.0
             val dynElapsedMs = if (lastAcceptedGpsTimeMs > 0L) abs(fixTimeMs - lastAcceptedGpsTimeMs) else 0L
             val dynDtSec = dynElapsedMs / 1000.0
             val maxAllowedRawDelta = maxOf(250.0, maxOf(physicalMovedM * 2.5, dynDtSec * 85.0 + 150.0))
-            if (rawAlignedDelta > maxAllowedRawDelta) {
+            val rawAlignedMetres = Chainage.millimetresToRoundedMetres(rawAlignedMm)
+            if (rawAlignedDeltaM > maxAllowedRawDelta) {
                 val candDeltaMs = if (pendingDynJumpRawMetres != null) fixTimeMs - pendingDynJumpFixTimeMs else -1L
                 val sameTime = pendingDynJumpRawMetres != null && fixTimeMs == pendingDynJumpFixTimeMs
                 val candStepM = maxOf(120L, ((candDeltaMs.coerceAtLeast(0L) / 1000.0) * 55.0 + 60.0).roundToLong())
                 val matchesPending = !sameTime &&
                     pendingDynJumpRawMetres != null &&
-                    candDeltaMs in 400L..15_000L &&
-                    abs(rawAlignedM - pendingDynJumpRawMetres!!) <= candStepM &&
+                    candDeltaMs in 1L..15_000L &&
+                    abs(rawAlignedMetres - pendingDynJumpRawMetres!!) <= candStepM &&
                     locationState.accuracy <= 25.0f
 
                 val nextCount = when {
@@ -1035,22 +1204,25 @@ class ChainageProgressionTracker {
                 }
                 if (nextCount < 3) {
                     if (!sameTime) {
-                        pendingDynJumpRawMetres = if (nextCount > 0) rawAlignedM else null
+                        pendingDynJumpRawMetres = if (nextCount > 0) rawAlignedMetres else null
                         pendingDynJumpFixTimeMs = if (nextCount > 0) fixTimeMs else 0L
                         pendingDynJumpCount = nextCount
                     }
-                    val held = Chainage(previousMetres)
+                    val held = Chainage.fromMillimetres(previousMm)
+                    val heldFmt = Chainage.formatMillimetres(previousMm)
                     val result = autoResult.copy(
                         chainage = held,
-                        customChainageText = held.format(),
+                        preciseChainageMillimetres = previousMm,
+                        customChainageText = heldFmt,
                         confidence = MatchConfidence.LOW,
                         isManual = true,
                         isUncertain = true,
                         detectedSide = effectiveSide,
                         source = ChainageSource.MANUAL,
                         lastReliableChainage = held,
-                        rawUncorrectedChainage = Chainage(prevAlignedM),
-                        statusMessage = "Alignment Jump Filtered (Holding ${held.format()})",
+                        rawUncorrectedChainage = Chainage.fromMillimetres(prevAlignedMm),
+                        rawPreciseChainageMillimetres = prevAlignedMm,
+                        statusMessage = "Alignment Jump Filtered (Holding $heldFmt)",
                         manualChainageMode = ManualChainageMode.DYNAMIC_CORRECTION,
                         travelDirection = confirmedTravelDirection,
                         manualCalibrationAnchorMetres = anchorMetres,
@@ -1069,57 +1241,55 @@ class ChainageProgressionTracker {
             }
         }
 
-        // Step C: Direct NON-CUMULATIVE dynamic calculation from the immutable anchor!
-        val anchorRawM = workingCal.anchorRawAlignmentChainageMetres
+        // Step C: Direct NON-CUMULATIVE dynamic calculation from the immutable anchor in millimetres
+        val anchorRawMm = workingCal.effectiveAnchorRawMillimetres
         val anchorDistAlong = workingCal.anchorDistanceAlongMetres
-        val rawCalibratedMetres: Long = when {
-            anchorRawM != null -> {
-                // Exact non-cumulative formula: anchorManual + (currentAligned - anchorAligned)
-                // Naturally preserves non-uniform KMZ intervals, curves, decreasing sections,
-                // parallel carriageways, and forward/reverse motion!
-                (anchorMetres + (rawAlignedM - anchorRawM)).coerceAtLeast(0L)
-            }
+        val rawCalibratedMm: Long = when {
+            anchorRawMm != null -> (anchorMm + (rawAlignedMm - anchorRawMm)).coerceAtLeast(0L)
             anchorDistAlong != null -> {
                 val alignSign = if (autoResult.alignmentDirection.equals("DECREASING", ignoreCase = true)) -1.0 else 1.0
-                (anchorMetres + (alignSign * (autoResult.distanceAlongAlignmentMetres - anchorDistAlong)).roundToLong())
-                    .coerceAtLeast(0L)
+                val deltaMm = Chainage.metresToMillimetres(alignSign * (autoResult.distanceAlongAlignmentMetres - anchorDistAlong))
+                (anchorMm + deltaMm).coerceAtLeast(0L)
             }
-            else -> anchorMetres
+            else -> anchorMm
         }
 
-        // Step D: Stationary anti-jitter deadband & multi-sample direction detection
+        // Step D: Stationary anti-jitter deadband & multi-sample direction detection (supports slow walking >= 1 km/h)
         val speedMps = locationState.speed
         val isStationaryJitter = !anchorJustLocked &&
             physicalMovedM < MANUAL_STATIONARY_DEADBAND_METRES &&
-            abs(rawCalibratedMetres - previousMetres) <= 2L &&
-            (speedMps == null || speedMps < 0.5f)
+            abs(rawCalibratedMm - previousMm) <= 2_000L &&
+            (speedMps != null && speedMps < STATIONARY_SENSOR_SPEED_MPS)
 
-        val finalMetres: Long
+        val finalMm: Long
         if (isStationaryJitter) {
-            finalMetres = previousMetres
+            finalMm = previousMm
             if (confirmedTravelDirection != TravelChainageDirection.UNKNOWN) {
                 confirmedTravelDirection = TravelChainageDirection.STATIONARY
             }
         } else {
-            val prevAlignedForDir = lastAcceptedAlignedRawMetres
+            val prevAlignedForDir = lastAcceptedAlignedRawMillimetres
             if (!anchorJustLocked && prevAlignedForDir != null) {
-                val stepDelta = (rawAlignedM - prevAlignedForDir).toDouble()
-                if (abs(stepDelta) >= MANUAL_STATIONARY_DEADBAND_METRES) {
-                    updateTravelDirection(stepDelta, locationState.accuracy)
+                val stepDeltaM = (rawAlignedMm - prevAlignedForDir) / 1000.0
+                if (abs(stepDeltaM) > 0.0) {
+                    updateTravelDirection(stepDeltaM, locationState.accuracy)
                 }
             }
-            finalMetres = rawCalibratedMetres
+            finalMm = rawCalibratedMm
             lastAcceptedGpsPoint = gpsPoint
             lastAcceptedGpsTimeMs = fixTimeMs
-            lastAcceptedAlignedRawMetres = rawAlignedM
+            lastAcceptedAlignedRawMillimetres = rawAlignedMm
             lastAcceptedDistAlongMetres = autoResult.distanceAlongAlignmentMetres
             lastAcceptedAlignmentName = autoResult.matchedAlignmentName
         }
 
-        lastReliableManualMetres = finalMetres
-        val finalChainage = Chainage(finalMetres)
+        lastReliableManualMillimetres = finalMm
+        val finalMetres = Chainage.millimetresToRoundedMetres(finalMm)
+        val finalChainage = Chainage.fromMillimetres(finalMm)
+        val formattedDisplay = Chainage.formatMillimetres(finalMm)
         val updatedCalibration = workingCal.copy(
             currentChainageMetres = finalMetres,
+            currentChainageMillimetres = finalMm,
             travelDirection = confirmedTravelDirection,
             lastUpdatedTimestampMs = nowMs
         )
@@ -1133,20 +1303,23 @@ class ChainageProgressionTracker {
         } else ""
         val matchResult = autoResult.copy(
             chainage = finalChainage,
-            customChainageText = finalChainage.format(),
+            preciseChainageMillimetres = finalMm,
+            customChainageText = formattedDisplay,
             confidence = autoResult.confidence.coerceAtLeast(MatchConfidence.MEDIUM),
             isManual = true,
             isUncertain = false,
             detectedSide = effectiveSide,
             source = ChainageSource.MANUAL,
             lastReliableChainage = finalChainage,
-            rawUncorrectedChainage = Chainage(rawAlignedM),
-            correctionPointInfo = "Dynamic Cal Ref ${Chainage(anchorMetres).format()}$offsetBadge",
-            statusMessage = "Dynamic Calibrated (${finalChainage.format()}$offsetBadge$dirArrow)",
+            rawUncorrectedChainage = Chainage.fromMillimetres(rawAlignedMm),
+            rawPreciseChainageMillimetres = rawAlignedMm,
+            correctionPointInfo = "Dynamic Cal Ref ${Chainage.formatMillimetres(anchorMm)}$offsetBadge",
+            statusMessage = "Dynamic Calibrated ($formattedDisplay$offsetBadge$dirArrow)",
             manualChainageMode = ManualChainageMode.DYNAMIC_CORRECTION,
             travelDirection = confirmedTravelDirection,
             manualCalibrationAnchorMetres = anchorMetres,
             manualCalibrationOffsetMetres = updatedCalibration.computedOffsetMetres,
+            calibrationReferenceMillimetres = anchorMm,
             isManualCalibrationPendingGps = false
         )
 
@@ -1158,38 +1331,57 @@ class ChainageProgressionTracker {
     }
 
     private fun updateTravelDirection(signedDeltaMetres: Double, gpsAccuracy: Float) {
-        if (abs(signedDeltaMetres) < MANUAL_STATIONARY_DEADBAND_METRES) return
+        val absDelta = abs(signedDeltaMetres)
+        if (absDelta < 0.0005) return
         val stepSign = if (signedDeltaMetres > 0.0) 1 else -1
 
         if (confirmedTravelDirection == TravelChainageDirection.UNKNOWN) {
-            confirmedTravelDirection = if (stepSign > 0) TravelChainageDirection.FORWARD else TravelChainageDirection.REVERSE
-            lastMovingDirectionSign = stepSign
-            pendingDirectionSign = 0
-            pendingDirectionSamples = 0
-            pendingDirectionAccumMetres = 0.0
+            // Accumulate small consistent walking steps (~0.28 m/fix at 1 km/h) so direction resolves quickly
+            if (initialDirectionSign == stepSign) {
+                initialDirectionAccumMetres += absDelta
+            } else {
+                initialDirectionSign = stepSign
+                initialDirectionAccumMetres = absDelta
+            }
+            if (initialDirectionAccumMetres >= INITIAL_DIRECTION_MIN_ACCUM_M ||
+                (absDelta >= 0.20 && gpsAccuracy <= 5.0f)
+            ) {
+                confirmedTravelDirection = if (stepSign > 0) TravelChainageDirection.FORWARD else TravelChainageDirection.REVERSE
+                lastMovingDirectionSign = stepSign
+                pendingDirectionSign = 0
+                pendingDirectionSamples = 0
+                pendingDirectionAccumMetres = 0.0
+                initialDirectionSign = 0
+                initialDirectionAccumMetres = 0.0
+            }
             return
         }
 
         if (stepSign == lastMovingDirectionSign) {
-            confirmedTravelDirection = if (stepSign > 0) TravelChainageDirection.FORWARD else TravelChainageDirection.REVERSE
+            if (absDelta >= 0.15 || gpsAccuracy <= 5.0f) {
+                confirmedTravelDirection = if (stepSign > 0) TravelChainageDirection.FORWARD else TravelChainageDirection.REVERSE
+            }
             pendingDirectionSign = 0
             pendingDirectionSamples = 0
             pendingDirectionAccumMetres = 0.0
             return
         }
 
+        // Ignore sub-noise tiny opposite flickers under noisy GPS
+        if (absDelta < 0.15 && gpsAccuracy > 5.0f) return
+
         // Opposite sign detected: apply multi-sample hysteresis so GPS noise never flips direction,
-        // while real U-turns / reverse driving respond cleanly within 1-2 fixes.
+        // while real reverse walking (1-5 km/h) and U-turns respond smoothly within 2 fixes.
         if (pendingDirectionSign == stepSign) {
             pendingDirectionSamples += 1
-            pendingDirectionAccumMetres += abs(signedDeltaMetres)
+            pendingDirectionAccumMetres += absDelta
         } else {
             pendingDirectionSign = stepSign
             pendingDirectionSamples = 1
-            pendingDirectionAccumMetres = abs(signedDeltaMetres)
+            pendingDirectionAccumMetres = absDelta
         }
 
-        val instantCleanFlip = abs(signedDeltaMetres) >= DIRECTION_FLIP_INSTANT_M && gpsAccuracy <= 15.0f
+        val instantCleanFlip = absDelta >= DIRECTION_FLIP_INSTANT_M && gpsAccuracy <= 15.0f
         if (instantCleanFlip ||
             (pendingDirectionSamples >= DIRECTION_FLIP_MIN_SAMPLES &&
                 pendingDirectionAccumMetres >= DIRECTION_FLIP_MIN_ACCUM_M)
@@ -1203,12 +1395,12 @@ class ChainageProgressionTracker {
     }
 
     private fun computeOffRouteSignedDelta(prev: GeoPoint, curr: GeoPoint, movedDist: Double): Double {
-        if (movedDist < MANUAL_STATIONARY_DEADBAND_METRES) return 0.0
+        if (movedDist < OFF_ROUTE_MIN_STEP_METRES) return 0.0
         val midLatRad = Math.toRadians((prev.latitude + curr.latitude) / 2.0)
         val dNorth = Math.toRadians(curr.latitude - prev.latitude) * GeoUtils.EARTH_RADIUS_METRES
         val dEast = Math.toRadians(curr.longitude - prev.longitude) * GeoUtils.EARTH_RADIUS_METRES * cos(midLatRad)
         val len = sqrt(dEast * dEast + dNorth * dNorth)
-        if (len < MANUAL_STATIONARY_DEADBAND_METRES) return 0.0
+        if (len < OFF_ROUTE_MIN_STEP_METRES) return 0.0
         val uE = dEast / len
         val uN = dNorth / len
 

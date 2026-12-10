@@ -404,17 +404,18 @@ class LockScreenNavStateResolver {
             else -> "Following active alignment"
         }
 
-        val staleStatus = if (!hasGpsFix || !screensaverResolved.isLiveGpsValid) {
-            if (lastReliableTimestampMs > 0L) {
-                val ageSec = ((nowMs - lastReliableTimestampMs).coerceAtLeast(0L)) / 1000L
-                when {
-                    ageSec < 60L -> "Last GPS update ${ageSec}s ago"
-                    ageSec < 3600L -> "Last GPS update ${ageSec / 60L}m ago"
-                    else -> "GPS signal unavailable"
+        val staleStatus = if (!hasGpsFix || !screensaverResolved.isLiveGpsValid || matchResult.isGpsStaleOrUnavailable) {
+            matchResult.gpsAvailabilityStatus?.takeIf { it.isNotBlank() && matchResult.isGpsStaleOrUnavailable }
+                ?: if (lastReliableTimestampMs > 0L) {
+                    val ageSec = ((nowMs - lastReliableTimestampMs).coerceAtLeast(0L)) / 1000L
+                    when {
+                        ageSec < 60L -> "Last GPS update ${ageSec}s ago"
+                        ageSec < 3600L -> "Last GPS update ${ageSec / 60L}m ago"
+                        else -> "GPS signal unavailable"
+                    }
+                } else {
+                    "Waiting for live GPS"
                 }
-            } else {
-                "Waiting for live GPS"
-            }
         } else {
             null
         }
@@ -476,7 +477,7 @@ class LockScreenNavStateResolver {
          */
         fun samplePreviewState(): LockScreenNavUiState {
             return LockScreenNavUiState(
-                chainageText = "204+320",
+                chainageText = "204+320.000",
                 reliableSide = "LHS",
                 directionArrow = "↑",
                 isIncreasingTrend = true,

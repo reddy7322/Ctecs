@@ -250,9 +250,10 @@ object SurveyGeometryEngine {
 
     /**
      * Intelligent GPS movement filtering:
-     * - Rejects stationary jitter (< 1.5m movement when speed is below 0.3 m/s)
+     * - Rejects stationary jitter (< 0.20m movement when speed is below 0.18 m/s) while allowing
+     *   genuine slow walking (~1 km/h = 0.28 m/s) and all higher speeds without dead-zone suppression.
      * - Rejects sudden GPS jumps (> 150m between successive points in normal interval)
-     * - Checks accuracy threshold (< 30m)
+     * - Checks accuracy threshold (< 25m default)
      */
     fun isMovementReliable(
         lastPoint: GeoPoint?,
@@ -270,8 +271,8 @@ object SurveyGeometryEngine {
 
         val distance = GeoUtils.distanceMetres(lastPoint, currentPoint)
 
-        // Stationary jitter rejection
-        if (distance < 1.5 && speedMps < 0.3f) {
+        // Stationary jitter rejection (supports 1 km/h walking = 0.28 m/s cleanly)
+        if (distance < 0.20 && speedMps < 0.18f) {
             return false
         }
 

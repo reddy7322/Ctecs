@@ -16,6 +16,8 @@ import com.example.model.RouteAlignment
 import com.example.model.RouteData
 import com.example.model.SmartDirectionPreferences
 import com.example.model.SmartDirectionState
+import com.example.model.TravelChainageDirection
+import com.example.parser.KmzParser
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -26,48 +28,88 @@ import kotlin.math.sqrt
 /**
  * Single Centralized Global LHS/RHS Direction Control Engine for CTECS.
  *
- * Strict Manual Override Priority:
- * 1. User manually selects LHS (or RHS, BHS, MEDIAN, NONE) -> selection stays strictly locked
- *    indefinitely ("MANUAL_LHS" / "MANUAL_RHS"). GPS fluctuations, vehicle speed, inactivity,
- *    temporary GPS loss, chainage updates, or camera recomposition NEVER overwrite or auto-switch
- *    the manual selection to AUTO.
- * 2. AUTO activates ONLY when the user explicitly selects the AUTO option.
- * 3. In AUTO mode, LHS or RHS is determined from the signed lateral offset between the current
- *    GPS position and the loaded KMZ/KML road alignment geometry (including curves, bends,
- *    irregular routes, and dual-carriageway LHS/RHS alignments).
- * 4. If valid KMZ/KML alignment or reliable GPS is unavailable in AUTO mode, retains the last
- *    reliable direction on the active route or reports an unavailable state without inventing LHS/RHS.
+ * Strict Priority & Geometric Accuracy:
+ * 1. Manual Override Priority: User manually selects LHS (or RHS, BHS, MEDIAN, NONE) ->
+ *    stays strictly locked indefinitely ("MANUAL_LHS" / "MANUAL_RHS") until user selects AUTO.
+ * 2. Automatic KMZ/KML Detection (AUTO mode):
+ *    - Uses actual KMZ/KML centreline geometry, local curve/bend tangent, carriageway & lane metadata,
+ *      AND actual GPS travel direction (displacement vector + GPS bearing across all speeds from
+ *      ~1 km/h walking to highway speeds).
+ *    - Determines Left (LHS) and Right (RHS) strictly relative to the active direction of travel
+ *      along the route geometry — NEVER screen orientation or north-up direction.
+ *    - When travel direction reverses, LHS and RHS flip cleanly relative to the new travel direction.
+ *    - Scores parallel carriageways & closely spaced parallel roads using perpendicular distance +
+ *      heading alignment + continuity hysteresis so nearby roads and GPS jitter never cause false flips.
+ *    - Classifies inner/outer/service lanes wherever source KMZ/KML data provides sufficient info.
+ *    - Never guesses when alignment is missing, GPS is weak/lost, or lateral position is ambiguous.
  */
 class SmartDirectionManager {
 
+    private data class CandidateAlignmentMatch(
+        val alignment: RouteAlignment,
+        val cached: ChainageMatcher.CachedAlignmentGeometry,
+        val projection: SegmentProjection,
+        val segmentIndex: Int,
+        val polylineTangentBearingDeg: Double,
+        val forwardTangentBearingDeg: Double,
+        val headingPenaltyMetres: Double,
+        val continuityPenaltyMetres: Double,
+        val totalScoreMetres: Double
+    )
+
+    private data class TravelDirectionResolution(
+        val travelSignAlongAlignment: Int, // +1 = forward along alignment increasing dir, -1 = reverse, 0 = unknown/stationary
+        val travelBearingDeg: Double?,
+        val justReversed: Boolean
+    )
+
     private data class KmzOffsetSample(
-        val side: String?, // "LHS", "RHS", or null when within centerline deadband / off-corridor
+        val side: String?, // "LHS", "RHS", or null when within deadband / ambiguous / off-corridor
         val signedOffsetMetres: Double,
         val distanceToAlignmentMetres: Double,
         val alignmentId: String?,
-        val isOffCorridor: Boolean = false
+        val isOffCorridor: Boolean = false,
+        val laneLabel: String? = null,
+        val carriagewayLabel: String? = null,
+        val travelDirectionRelativeToRoute: String? = null, // "FORWARD", "REVERSE", or null
+        val travelJustReversed: Boolean = false,
+        val isAmbiguousParallel: Boolean = false
     )
 
     // Active route & alignment context
     private var activeRouteId: String? = null
+    private var activeSelectedAlignmentId: String? = null
     private var activeAlignmentId: String? = null
     private var activeConvention: AlignmentDirectionConvention = AlignmentDirectionConvention.INCREASING_IS_LHS
 
-    // AUTO KMZ/KML offset confirmation state (single centralized state, zero legacy progression cues)
+    // AUTO KMZ/KML detection state (single centralized state)
     private var confirmedAutoSide: String? = null
+    private var confirmedAlignmentId: String? = null
+    private var confirmedLaneLabel: String? = null
+    private var confirmedCarriagewayLabel: String? = null
+    private var confirmedTravelDirLabel: String? = null
     private var lastConfirmedTimestampMs: Long = 0L
+    private var lastReliableFixTimestampMs: Long = 0L
     private var lastDirectionChangeTimestampMs: Long = 0L
     private var pendingOppositeSide: String? = null
     private var pendingOppositeCount: Int = 0
     private var lastOffsetEvaluatedFixTimeMs: Long = Long.MIN_VALUE
 
-    // Manual override & 10-minute photo-inactivity tracking
+    // Travel-direction tracking (works from ~1 km/h slow walking to highway speeds)
+    private var lastTravelAnchorPoint: GeoPoint? = null
+    private var lastTravelAnchorTimeMs: Long = Long.MIN_VALUE
+    private var confirmedTravelSign: Int = 0 // +1 forward along alignment, -1 reverse, 0 unknown
+    private var pendingTravelSign: Int = 0
+    private var pendingTravelSignCount: Int = 0
+    private var lastTravelBearingDeg: Double? = null
+
+    // Manual override tracking
     private var activeManualKey: String? = null
     private var manualActivityAnchorMs: Long = Long.MIN_VALUE
     private var manualExpiredToAuto: Boolean = false
     private var isVideoRecordingActive: Boolean = false
 
-    // Reliable consecutive >= 5 km/h speed trigger tracking
+    // Reliable consecutive >= 5 km/h speed trigger tracking (preserved for API compatibility)
     private var consecutiveHighSpeedSamples: Int = 0
     private var lastHighSpeedFixTimeMs: Long = Long.MIN_VALUE
     private var lastHighSpeedEvalMs: Long = 0L
@@ -78,24 +120,39 @@ class SmartDirectionManager {
     fun currentState(): SmartDirectionState = latestState
 
     /**
-     * Resets all automatic offset detection state (e.g. route unload or explicit reset).
+     * Resets all automatic offset & travel direction detection state (e.g. route unload or explicit reset).
      */
     @Synchronized
     fun reset() {
-        confirmedAutoSide = null
-        lastConfirmedTimestampMs = 0L
-        lastDirectionChangeTimestampMs = 0L
-        pendingOppositeSide = null
-        pendingOppositeCount = 0
-        lastOffsetEvaluatedFixTimeMs = Long.MIN_VALUE
+        clearAutoTrackingState()
         consecutiveHighSpeedSamples = 0
         lastHighSpeedFixTimeMs = Long.MIN_VALUE
         lastHighSpeedEvalMs = 0L
         latestState = SmartDirectionState.alignmentUnavailable(activeRouteId, activeAlignmentId)
     }
 
+    private fun clearAutoTrackingState() {
+        confirmedAutoSide = null
+        confirmedAlignmentId = null
+        confirmedLaneLabel = null
+        confirmedCarriagewayLabel = null
+        confirmedTravelDirLabel = null
+        lastConfirmedTimestampMs = 0L
+        lastReliableFixTimestampMs = 0L
+        lastDirectionChangeTimestampMs = 0L
+        pendingOppositeSide = null
+        pendingOppositeCount = 0
+        lastOffsetEvaluatedFixTimeMs = Long.MIN_VALUE
+        lastTravelAnchorPoint = null
+        lastTravelAnchorTimeMs = Long.MIN_VALUE
+        confirmedTravelSign = 0
+        pendingTravelSign = 0
+        pendingTravelSignCount = 0
+        lastTravelBearingDeg = null
+    }
+
     /**
-     * Clears stale route-bound AUTO direction immediately whenever route or alignment changes.
+     * Clears stale route-bound AUTO direction immediately whenever route or explicit alignment changes.
      * Does NOT erase an active valid manual selection.
      */
     @Synchronized
@@ -105,11 +162,7 @@ class SmartDirectionManager {
         activeRouteId = routeId
         activeAlignmentId = alignmentId
         if (routeChanged || alignChanged) {
-            confirmedAutoSide = null
-            lastConfirmedTimestampMs = 0L
-            pendingOppositeSide = null
-            pendingOppositeCount = 0
-            lastOffsetEvaluatedFixTimeMs = Long.MIN_VALUE
+            clearAutoTrackingState()
             if (!latestState.isManualOverride) {
                 latestState = SmartDirectionState.alignmentUnavailable(routeId, alignmentId)
             }
@@ -117,8 +170,7 @@ class SmartDirectionManager {
     }
 
     /**
-     * Records a new user manual direction selection (LHS, RHS, BOTH/BHS, MEDIAN, NONE),
-     * starting a fresh 10-minute photo-inactivity timer and clearing stale speed triggers.
+     * Records a new user manual direction selection (LHS, RHS, BOTH/BHS, MEDIAN, NONE).
      */
     @Synchronized
     fun onManualDirectionSelected(side: String, nowMs: Long = System.currentTimeMillis()) {
@@ -145,8 +197,7 @@ class SmartDirectionManager {
     }
 
     /**
-     * Resets the 10-minute manual-override inactivity timer ONLY when a photograph is
-     * successfully captured. Preview activity, phone movement, or GPS updates never call this.
+     * Preserved hook for camera capture notifications.
      */
     @Synchronized
     fun onPhotoCaptured(nowMs: Long = System.currentTimeMillis()) {
@@ -160,9 +211,7 @@ class SmartDirectionManager {
     }
 
     /**
-     * Updates active video recording state. While actively recording video, the 10-minute
-     * photo-inactivity timeout MUST NOT fire; stopping active recording resets the inactivity
-     * anchor because video recording counts as an active capture operation.
+     * Preserved hook for video recording state notifications.
      */
     @Synchronized
     fun onVideoRecordingStateChanged(isRecording: Boolean, nowMs: Long = System.currentTimeMillis()) {
@@ -179,7 +228,6 @@ class SmartDirectionManager {
 
     /**
      * Manual direction lock NEVER expires automatically due to inactivity or GPS movement.
-     * Always returns null so callers never schedule automatic fallback to AUTO.
      */
     @Synchronized
     fun remainingManualInactivityMs(
@@ -189,7 +237,7 @@ class SmartDirectionManager {
 
     /**
      * Centralized evaluation entry point shared across Camera, Home, Survey, Routes,
-     * Overlays, Foreground Services, and Widgets.
+     * Weather, Calibration, DPR/Notes, Overlays, Foreground Services, and Widgets.
      */
     @Synchronized
     fun evaluate(
@@ -201,6 +249,7 @@ class SmartDirectionManager {
     ): SmartDirectionState {
         val activeAlignment = resolveMatchedOrActiveAlignment(routeData, matchResult)
         val routeId = routeData?.id
+        val selectedAlignId = routeData?.selectedAlignmentId
         val alignmentId = activeAlignment?.id
         val effectiveConvention = resolveEffectiveConvention(
             routeData = routeData,
@@ -209,12 +258,23 @@ class SmartDirectionManager {
         )
         activeConvention = effectiveConvention
 
-        // Clear stale route-bound AUTO direction immediately when switching or unloading routes
-        if (routeId != activeRouteId || alignmentId != activeAlignmentId) {
+        // Clear stale route-bound AUTO direction immediately when switching/unloading routes
+        // or when the user explicitly switches selectedAlignmentId.
+        // For multi-alignment routes with selectedAlignmentId == null, keep continuity state
+        // across carriageway/lane switches so hysteresis works cleanly.
+        val routeChanged = routeId != activeRouteId
+        val explicitSelectionChanged = selectedAlignId != activeSelectedAlignmentId
+        val singleAlignSwitched = (routeData?.alignments?.size ?: 0) <= 1 && alignmentId != activeAlignmentId
+        if (routeChanged || explicitSelectionChanged || singleAlignSwitched) {
+            activeSelectedAlignmentId = selectedAlignId
             onAlignmentChanged(routeId, alignmentId)
+        } else {
+            activeRouteId = routeId
+            activeSelectedAlignmentId = selectedAlignId
+            activeAlignmentId = alignmentId
         }
 
-        // Track manual preference transitions cleanly (supports both ViewModel callbacks and direct pref injection)
+        // Track manual preference transitions cleanly
         val requestedManualSide = if (preferences.controlMode == DirectionControlMode.MANUAL_OVERRIDE) {
             preferences.normalizedManualSide
         } else {
@@ -237,7 +297,6 @@ class SmartDirectionManager {
             } else if (!activeManualKey!!.startsWith("$requestedManualSide@") ||
                 (preferences.manualSelectedAtMs > 0L && activeManualKey != prefKey)
             ) {
-                // User changed manual side or re-selected manual side with a newer timestamp
                 activeManualKey = prefKey
                 manualActivityAnchorMs = if (preferences.manualSelectedAtMs > 0L) preferences.manualSelectedAtMs else nowMs
                 manualExpiredToAuto = false
@@ -247,9 +306,7 @@ class SmartDirectionManager {
             }
         }
 
-        // Priority 1 (Strict Lock): Manual selection ALWAYS takes priority over background GPS,
-        // vehicle speed, inactivity, temporary GPS loss, or alignment updates until the user
-        // explicitly selects AUTO. Never auto-switch manual LHS/RHS to AUTO.
+        // Priority 1 (Strict Lock): Manual selection ALWAYS takes priority until user selects AUTO
         if (requestedManualSide != null) {
             manualExpiredToAuto = false
             val manualState = buildManualState(
@@ -263,8 +320,8 @@ class SmartDirectionManager {
             return manualState
         }
 
-        // Priority 2 (Explicit AUTO Mode): KMZ/KML offset-based LHS/RHS detection ONLY
-        val autoState = evaluateKmzOffsetAutoDirection(
+        // Priority 2 (Explicit AUTO Mode): KMZ/KML geometry + travel direction LHS/RHS detection
+        val autoState = evaluateKmzAutoDirection(
             locationState = locationState,
             matchResult = matchResult,
             routeData = routeData,
@@ -281,64 +338,10 @@ class SmartDirectionManager {
         return "$normalizedSide@$selectedAtMs"
     }
 
-    private fun resolveManualAnchorMs(preferences: SmartDirectionPreferences, nowMs: Long): Long {
-        if (manualActivityAnchorMs != Long.MIN_VALUE) return manualActivityAnchorMs
-        if (preferences.manualSelectedAtMs > 0L) {
-            manualActivityAnchorMs = preferences.manualSelectedAtMs
-            return manualActivityAnchorMs
-        }
-        manualActivityAnchorMs = nowMs
-        return manualActivityAnchorMs
-    }
-
     /**
-     * Tracks reliable consecutive GPS speed readings >= 5 km/h (1.3889 m/s).
-     * - Rejects inaccurate/unusable/stale fixes and impossible speed spikes.
-     * - Rejects duplicate evaluations of the exact same GPS fix timestamp.
-     * - Requires [SPEED_CONFIRM_CONSECUTIVE_SAMPLES] consecutive reliable readings >= 5 km/h
-     *   within [MAX_SPEED_SAMPLE_GAP_MS] so a single noisy GPS reading never triggers switching.
+     * KMZ/KML geometry + travel-direction-aware AUTO LHS/RHS detection.
      */
-    private fun updateAndCheckSpeedTrigger(locationState: LocationState?, nowMs: Long): Boolean {
-        if (locationState == null || !isReliableGpsForSpeed(locationState, nowMs)) {
-            return false
-        }
-        val rawSpeedMps = locationState.speed ?: return false
-        if (rawSpeedMps.isNaN() || rawSpeedMps.isInfinite() || rawSpeedMps < 0f || rawSpeedMps > MAX_SANE_SPEED_MPS) {
-            return false
-        }
-
-        val fixTime = locationState.lastFixTime
-        // Do not double-count repeated evaluations of the same GPS fix
-        if (fixTime > 0L && fixTime == lastHighSpeedFixTimeMs) {
-            return consecutiveHighSpeedSamples >= SPEED_CONFIRM_CONSECUTIVE_SAMPLES
-        }
-
-        val speedKmh = rawSpeedMps.toDouble() * 3.6
-        if (speedKmh >= SPEED_AUTO_TRIGGER_KMH - SPEED_EPSILON_KMH) {
-            val gapMs = if (lastHighSpeedEvalMs > 0L) abs(nowMs - lastHighSpeedEvalMs) else 0L
-            if (consecutiveHighSpeedSamples == 0 || gapMs <= MAX_SPEED_SAMPLE_GAP_MS) {
-                consecutiveHighSpeedSamples += 1
-            } else {
-                consecutiveHighSpeedSamples = 1
-            }
-            lastHighSpeedFixTimeMs = fixTime
-            lastHighSpeedEvalMs = nowMs
-        } else {
-            // Speed dropped below 5 km/h: reset pending consecutive trigger counter without ever switching
-            consecutiveHighSpeedSamples = 0
-            lastHighSpeedFixTimeMs = fixTime
-            lastHighSpeedEvalMs = nowMs
-        }
-
-        return consecutiveHighSpeedSamples >= SPEED_CONFIRM_CONSECUTIVE_SAMPLES
-    }
-
-    /**
-     * Pure KMZ/KML offset-based AUTO direction detection.
-     * Uses ONLY the loaded KMZ/KML route alignment geometry and current GPS position.
-     * Never uses old travel progression, fixed compass bearing, or hardcoded offsets.
-     */
-    private fun evaluateKmzOffsetAutoDirection(
+    private fun evaluateKmzAutoDirection(
         locationState: LocationState?,
         matchResult: ChainageMatchResult?,
         routeData: RouteData?,
@@ -353,9 +356,7 @@ class SmartDirectionManager {
         // 1. Require loaded KMZ/KML alignment geometry with at least 2 points
         val validAlignments = routeData?.alignments?.filter { it.points.size >= 2 }.orEmpty()
         if (routeData == null || validAlignments.isEmpty()) {
-            confirmedAutoSide = null
-            pendingOppositeSide = null
-            pendingOppositeCount = 0
+            clearAutoTrackingState()
             return SmartDirectionState.alignmentUnavailable(routeId, alignmentId).copy(
                 effectiveConvention = convention,
                 autoReactivatedReason = autoReactivatedReason
@@ -368,12 +369,20 @@ class SmartDirectionManager {
         if (!gpsReliable || gpsPoint == null) {
             pendingOppositeSide = null
             pendingOppositeCount = 0
+            pendingTravelSign = 0
+            pendingTravelSignCount = 0
+
             val retained = confirmedAutoSide
-            if (retained != null) {
+            val elapsedSinceReliableMs = if (lastReliableFixTimestampMs > 0L && nowMs >= lastReliableFixTimestampMs) {
+                nowMs - lastReliableFixTimestampMs
+            } else {
+                Long.MAX_VALUE
+            }
+            if (retained != null && elapsedSinceReliableMs <= MAX_RETAIN_SIDE_ON_WEAK_GPS_MS) {
                 return buildConfirmedAutoState(
                     side = retained,
                     routeId = routeId,
-                    alignmentId = alignmentId,
+                    alignmentId = confirmedAlignmentId ?: alignmentId,
                     convention = convention,
                     nowMs = nowMs,
                     signedOffsetMetres = latestState.signedLateralOffsetMetres,
@@ -383,8 +392,17 @@ class SmartDirectionManager {
                         reactivation = autoReactivatedReason
                     ),
                     changedFrom = null,
-                    autoReactivatedReason = autoReactivatedReason
+                    autoReactivatedReason = autoReactivatedReason,
+                    laneLabel = confirmedLaneLabel,
+                    carriagewayLabel = confirmedCarriagewayLabel,
+                    travelDirectionRelativeToRoute = confirmedTravelDirLabel
                 )
+            }
+            // Prolonged GPS loss or cold start with weak GPS -> report GPS_SIGNAL_WEAK rather than guessing
+            if (retained != null && elapsedSinceReliableMs > MAX_RETAIN_SIDE_ON_WEAK_GPS_MS) {
+                confirmedAutoSide = null
+                confirmedTravelSign = 0
+                confirmedTravelDirLabel = null
             }
             return SmartDirectionState(
                 detectionState = DirectionDetectionState.GPS_SIGNAL_WEAK,
@@ -399,30 +417,43 @@ class SmartDirectionManager {
                 effectiveConvention = convention,
                 statusLabel = DirectionDetectionState.GPS_SIGNAL_WEAK.displayLabel,
                 detailReason = formatAutoDetailReason(
-                    base = "Waiting for reliable GPS fix for KMZ/KML offset",
+                    base = "Waiting for reliable GPS fix for KMZ/KML LHS/RHS detection",
                     reactivation = autoReactivatedReason
                 ),
                 autoReactivatedReason = autoReactivatedReason
             )
         }
 
-        // 3. Compute exact signed lateral offset from the actual KMZ/KML alignment geometry
+        val fixTime = locationState.lastFixTime
+        val isNewFix = fixTime <= 0L || fixTime != lastOffsetEvaluatedFixTimeMs
+        lastOffsetEvaluatedFixTimeMs = fixTime
+        lastReliableFixTimestampMs = nowMs
+
+        // 3. Compute travel-direction-aware KMZ/KML offset, carriageway & lane sample
         val offsetSample = computeKmzOffsetSample(
             gpsPoint = gpsPoint,
+            locationState = locationState,
             routeData = routeData,
             activeAlignment = activeAlignment,
-            matchResult = matchResult
+            matchResult = matchResult,
+            isNewFix = isNewFix,
+            nowMs = nowMs
         )
 
         if (offsetSample == null || offsetSample.isOffCorridor) {
             pendingOppositeSide = null
             pendingOppositeCount = 0
             val retained = confirmedAutoSide
-            if (retained != null) {
+            val elapsedSinceConfirmedMs = if (lastConfirmedTimestampMs > 0L && nowMs >= lastConfirmedTimestampMs) {
+                nowMs - lastConfirmedTimestampMs
+            } else {
+                Long.MAX_VALUE
+            }
+            if (retained != null && elapsedSinceConfirmedMs <= MAX_RETAIN_SIDE_ON_WEAK_GPS_MS) {
                 return buildConfirmedAutoState(
                     side = retained,
                     routeId = routeId,
-                    alignmentId = alignmentId,
+                    alignmentId = confirmedAlignmentId ?: alignmentId,
                     convention = convention,
                     nowMs = nowMs,
                     signedOffsetMetres = offsetSample?.signedOffsetMetres,
@@ -432,7 +463,10 @@ class SmartDirectionManager {
                         reactivation = autoReactivatedReason
                     ),
                     changedFrom = null,
-                    autoReactivatedReason = autoReactivatedReason
+                    autoReactivatedReason = autoReactivatedReason,
+                    laneLabel = confirmedLaneLabel,
+                    carriagewayLabel = confirmedCarriagewayLabel,
+                    travelDirectionRelativeToRoute = confirmedTravelDirLabel
                 )
             }
             return SmartDirectionState(
@@ -461,17 +495,17 @@ class SmartDirectionManager {
         val initialDeadband = CENTERLINE_DEADBAND_M
         val switchHysteresis = max(SWITCH_HYSTERESIS_OFFSET_M, gpsAccuracy * ACCURACY_HYSTERESIS_FACTOR)
 
-        // 4. Handle centerline deadband smoothly without guessing or noisy oscillation
+        // 4. Handle centerline deadband or ambiguous equidistant parallel roads without guessing
         val detectedSide = offsetSample.side
-        if (detectedSide == null || absOffset < initialDeadband) {
+        if (detectedSide == null || absOffset < initialDeadband || offsetSample.isAmbiguousParallel) {
             pendingOppositeSide = null
             pendingOppositeCount = 0
             val retained = confirmedAutoSide
-            if (retained != null) {
+            if (retained != null && !offsetSample.isAmbiguousParallel) {
                 return buildConfirmedAutoState(
                     side = retained,
                     routeId = routeId,
-                    alignmentId = offsetSample.alignmentId ?: alignmentId,
+                    alignmentId = offsetSample.alignmentId ?: confirmedAlignmentId ?: alignmentId,
                     convention = convention,
                     nowMs = nowMs,
                     signedOffsetMetres = offsetSample.signedOffsetMetres,
@@ -486,7 +520,19 @@ class SmartDirectionManager {
                         reactivation = autoReactivatedReason
                     ),
                     changedFrom = null,
-                    autoReactivatedReason = autoReactivatedReason
+                    autoReactivatedReason = autoReactivatedReason,
+                    laneLabel = offsetSample.laneLabel ?: confirmedLaneLabel,
+                    carriagewayLabel = offsetSample.carriagewayLabel ?: confirmedCarriagewayLabel,
+                    travelDirectionRelativeToRoute = offsetSample.travelDirectionRelativeToRoute ?: confirmedTravelDirLabel
+                )
+            }
+            val reasonText = if (offsetSample.isAmbiguousParallel) {
+                "Between parallel carriageways — waiting for movement direction"
+            } else {
+                String.format(
+                    Locale.US,
+                    "On KMZ/KML centerline (%.1fm) — waiting for clear lateral offset",
+                    offsetSample.signedOffsetMetres
                 )
             }
             return SmartDirectionState(
@@ -501,58 +547,75 @@ class SmartDirectionManager {
                 alignmentId = offsetSample.alignmentId ?: alignmentId,
                 effectiveConvention = convention,
                 statusLabel = DirectionDetectionState.DIRECTION_UNCERTAIN.displayLabel,
-                detailReason = formatAutoDetailReason(
-                    base = String.format(
-                        Locale.US,
-                        "On KMZ/KML centerline (%.1fm) — waiting for clear lateral offset",
-                        offsetSample.signedOffsetMetres
-                    ),
-                    reactivation = autoReactivatedReason
-                ),
+                detailReason = formatAutoDetailReason(reasonText, autoReactivatedReason),
                 autoReactivatedReason = autoReactivatedReason,
-                signedLateralOffsetMetres = offsetSample.signedOffsetMetres
+                signedLateralOffsetMetres = offsetSample.signedOffsetMetres,
+                laneLabel = offsetSample.laneLabel,
+                carriagewayLabel = offsetSample.carriagewayLabel,
+                travelDirectionRelativeToRoute = offsetSample.travelDirectionRelativeToRoute
             )
         }
 
         // 5. Initial confirmation vs hysteresis-filtered opposite-side transition
         val currentConfirmed = confirmedAutoSide
-        val fixTime = locationState.lastFixTime
-        val isNewFix = fixTime <= 0L || fixTime != lastOffsetEvaluatedFixTimeMs
-        lastOffsetEvaluatedFixTimeMs = fixTime
-
         var changedFrom: String? = null
 
         if (currentConfirmed == null) {
-            // Cold start or fresh route: confirm immediately from clear reliable KMZ/KML lateral offset
             confirmedAutoSide = detectedSide
+            confirmedAlignmentId = offsetSample.alignmentId
+            confirmedLaneLabel = offsetSample.laneLabel
+            confirmedCarriagewayLabel = offsetSample.carriagewayLabel
+            confirmedTravelDirLabel = offsetSample.travelDirectionRelativeToRoute
             lastConfirmedTimestampMs = nowMs
             pendingOppositeSide = null
             pendingOppositeCount = 0
         } else if (detectedSide == currentConfirmed) {
-            // Consistent with current confirmed side
+            confirmedAlignmentId = offsetSample.alignmentId ?: confirmedAlignmentId
+            confirmedLaneLabel = offsetSample.laneLabel
+            confirmedCarriagewayLabel = offsetSample.carriagewayLabel
+            confirmedTravelDirLabel = offsetSample.travelDirectionRelativeToRoute ?: confirmedTravelDirLabel
             lastConfirmedTimestampMs = nowMs
             pendingOppositeSide = null
             pendingOppositeCount = 0
         } else {
-            // Opposite side detected: require clear lateral hysteresis + consecutive reliable fixes
-            // so a single noisy GPS reading NEVER triggers a sudden direction flip.
+            // Opposite side detected:
+            // If travel direction just completed its own 2-sample reversal confirmation, commit immediately
+            // when lateral offset clears switch hysteresis. Otherwise require SWITCH_CONFIRM_SAMPLES consecutive
+            // reliable fixes clearing adaptive hysteresis so GPS jitter never causes false switches.
             if (absOffset >= switchHysteresis) {
-                if (pendingOppositeSide == detectedSide) {
-                    if (isNewFix) {
-                        pendingOppositeCount += 1
-                    }
-                } else {
-                    pendingOppositeSide = detectedSide
-                    pendingOppositeCount = 1
-                }
-
-                if (pendingOppositeCount >= SWITCH_CONFIRM_SAMPLES) {
+                if (offsetSample.travelJustReversed) {
                     changedFrom = currentConfirmed
                     confirmedAutoSide = detectedSide
+                    confirmedAlignmentId = offsetSample.alignmentId
+                    confirmedLaneLabel = offsetSample.laneLabel
+                    confirmedCarriagewayLabel = offsetSample.carriagewayLabel
+                    confirmedTravelDirLabel = offsetSample.travelDirectionRelativeToRoute
                     lastConfirmedTimestampMs = nowMs
                     lastDirectionChangeTimestampMs = nowMs
                     pendingOppositeSide = null
                     pendingOppositeCount = 0
+                } else {
+                    if (pendingOppositeSide == detectedSide) {
+                        if (isNewFix) {
+                            pendingOppositeCount += 1
+                        }
+                    } else {
+                        pendingOppositeSide = detectedSide
+                        pendingOppositeCount = 1
+                    }
+
+                    if (pendingOppositeCount >= SWITCH_CONFIRM_SAMPLES) {
+                        changedFrom = currentConfirmed
+                        confirmedAutoSide = detectedSide
+                        confirmedAlignmentId = offsetSample.alignmentId
+                        confirmedLaneLabel = offsetSample.laneLabel
+                        confirmedCarriagewayLabel = offsetSample.carriagewayLabel
+                        confirmedTravelDirLabel = offsetSample.travelDirectionRelativeToRoute
+                        lastConfirmedTimestampMs = nowMs
+                        lastDirectionChangeTimestampMs = nowMs
+                        pendingOppositeSide = null
+                        pendingOppositeCount = 0
+                    }
                 }
             } else {
                 // Opposite offset still within hysteresis margin — hold current confirmed side steadily
@@ -563,19 +626,22 @@ class SmartDirectionManager {
 
         val finalSide = confirmedAutoSide ?: detectedSide
         val confidence = ((absOffset / (absOffset + gpsAccuracy * 0.5)).toFloat()).coerceIn(0.60f, 0.99f)
+        val laneSuffix = confirmedLaneLabel?.let { " · $it" }.orEmpty()
         val detailBase = if (pendingOppositeSide != null && pendingOppositeSide != finalSide) {
             String.format(
                 Locale.US,
-                "AUTO %s (KMZ offset %+.1fm, verifying %s)",
+                "AUTO %s%s (KMZ offset %+.1fm, verifying %s)",
                 finalSide,
+                laneSuffix,
                 offsetSample.signedOffsetMetres,
                 pendingOppositeSide
             )
         } else {
             String.format(
                 Locale.US,
-                "AUTO %s from KMZ/KML offset (%+.1fm)",
+                "AUTO %s%s from KMZ/KML (%+.1fm)",
                 finalSide,
+                laneSuffix,
                 offsetSample.signedOffsetMetres
             )
         }
@@ -583,7 +649,7 @@ class SmartDirectionManager {
         return buildConfirmedAutoState(
             side = finalSide,
             routeId = routeId,
-            alignmentId = offsetSample.alignmentId ?: alignmentId,
+            alignmentId = confirmedAlignmentId ?: offsetSample.alignmentId ?: alignmentId,
             convention = convention,
             nowMs = nowMs,
             signedOffsetMetres = offsetSample.signedOffsetMetres,
@@ -591,157 +657,550 @@ class SmartDirectionManager {
             detailReason = formatAutoDetailReason(detailBase, autoReactivatedReason),
             changedFrom = changedFrom,
             autoReactivatedReason = autoReactivatedReason,
-            pendingSide = pendingOppositeSide
+            pendingSide = pendingOppositeSide,
+            laneLabel = confirmedLaneLabel,
+            carriagewayLabel = confirmedCarriagewayLabel,
+            travelDirectionRelativeToRoute = confirmedTravelDirLabel
         )
     }
 
     /**
-     * Computes signed lateral offset of [gpsPoint] relative to the actual loaded KMZ/KML route geometry.
-     *
-     * Supports:
-     * - Dual-carriageway KMZ/KML routes with explicit separate LHS and RHS alignment polylines.
-     * - Single-centerline or multi-alignment KMZ/KML routes with straight segments, sweeping curves,
-     *   sharp 90°/180° bends (vertex bisector tangent), and irregular polyline geometry.
+     * Resolves active ground travel bearing using consecutive GPS displacement (works at 1 km/h slow walking
+     * even when GPS sensor bearing is missing) and GPS bearing (with displacement overriding faulty compasses).
+     */
+    private fun resolveEffectiveTravelBearing(
+        gpsPoint: GeoPoint,
+        locationState: LocationState,
+        isNewFix: Boolean,
+        nowMs: Long
+    ): Double? {
+        val prevAnchor = lastTravelAnchorPoint
+        var displacementBearing: Double? = null
+        var displacementDistM = 0.0
+
+        if (prevAnchor != null) {
+            displacementDistM = GeoUtils.distanceMetres(prevAnchor, gpsPoint)
+            val anchorAgeMs = if (lastTravelAnchorTimeMs != Long.MIN_VALUE && nowMs >= lastTravelAnchorTimeMs) {
+                nowMs - lastTravelAnchorTimeMs
+            } else {
+                0L
+            }
+            if (displacementDistM > MAX_TELEPORT_DISPLACEMENT_M || anchorAgeMs > MAX_TRAVEL_ANCHOR_AGE_MS) {
+                // Large jump or stale anchor -> reset anchor cleanly
+                lastTravelAnchorPoint = gpsPoint
+                lastTravelAnchorTimeMs = nowMs
+                displacementDistM = 0.0
+            } else if (displacementDistM >= MIN_DISPLACEMENT_FOR_HEADING_M) {
+                displacementBearing = GeoUtils.bearingDegrees(prevAnchor, gpsPoint)
+                if (isNewFix) {
+                    // Advance anchor smoothly once we have a crisp movement vector
+                    lastTravelAnchorPoint = gpsPoint
+                    lastTravelAnchorTimeMs = nowMs
+                }
+            }
+        } else {
+            lastTravelAnchorPoint = gpsPoint
+            lastTravelAnchorTimeMs = nowMs
+        }
+
+        val speedMps = locationState.speed?.takeIf { it.isFinite() && it >= 0f && it <= MAX_SANE_SPEED_MPS }
+        val sensorBearing = locationState.bearing?.takeIf { it.isFinite() }?.let { normalizeBearing(it.toDouble()) }
+
+        // If genuine ground displacement >= 3.5m was observed, trust true ground movement over a potentially
+        // noisy/inverted sensor bearing (e.g., phone held backward or faulty magnetometer).
+        if (displacementBearing != null && displacementDistM >= STRONG_DISPLACEMENT_OVERRIDE_M) {
+            lastTravelBearingDeg = displacementBearing
+            return displacementBearing
+        }
+
+        // If moving (including slow walking >= 0.22 m/s ~ 0.8 km/h) with valid GPS bearing:
+        if (sensorBearing != null && (speedMps == null || speedMps >= MIN_MOVING_SPEED_FOR_BEARING_MPS)) {
+            if (displacementBearing != null) {
+                // Both displacement and sensor bearing exist: prefer displacement when they strongly disagree
+                val diff = shortestAngleDiffDeg(displacementBearing, sensorBearing)
+                val chosen = if (diff >= 100.0) displacementBearing else sensorBearing
+                lastTravelBearingDeg = chosen
+                return chosen
+            }
+            lastTravelBearingDeg = sensorBearing
+            return sensorBearing
+        }
+
+        // Slow walking without GPS bearing -> displacement vector gives exact travel heading
+        if (displacementBearing != null) {
+            lastTravelBearingDeg = displacementBearing
+            return displacementBearing
+        }
+
+        // Stationary (speed < 0.22 m/s and displacement < 1.8 m): do not emit new heading
+        return null
+    }
+
+    /**
+     * Updates and returns confirmed travel sign (+1 = forward along [forwardTangentBearingDeg],
+     * -1 = reverse, 0 = unknown/stationary) with 2-sample consecutive confirmation on reversal.
+     */
+    private fun resolveTravelSignAlongTangent(
+        travelBearingDeg: Double?,
+        forwardTangentBearingDeg: Double,
+        matchResult: ChainageMatchResult?,
+        isNewFix: Boolean
+    ): TravelDirectionResolution {
+        val candidateSign = when {
+            travelBearingDeg != null -> {
+                val diff = shortestAngleDiffDeg(travelBearingDeg, forwardTangentBearingDeg)
+                when {
+                    diff <= FORWARD_HEADING_TOLERANCE_DEG -> +1
+                    diff >= REVERSE_HEADING_TOLERANCE_DEG -> -1
+                    else -> 0
+                }
+            }
+            confirmedTravelSign == 0 && matchResult?.travelDirection == TravelChainageDirection.FORWARD -> +1
+            confirmedTravelSign == 0 && matchResult?.travelDirection == TravelChainageDirection.REVERSE -> -1
+            else -> 0
+        }
+
+        if (candidateSign == 0) {
+            // Stationary or crossing perpendicular: retain confirmed travel direction steadily
+            pendingTravelSign = 0
+            pendingTravelSignCount = 0
+            return TravelDirectionResolution(
+                travelSignAlongAlignment = confirmedTravelSign,
+                travelBearingDeg = travelBearingDeg ?: lastTravelBearingDeg,
+                justReversed = false
+            )
+        }
+
+        if (confirmedTravelSign == 0) {
+            // Cold start with clear movement along alignment -> accept immediately
+            confirmedTravelSign = candidateSign
+            pendingTravelSign = 0
+            pendingTravelSignCount = 0
+            return TravelDirectionResolution(
+                travelSignAlongAlignment = confirmedTravelSign,
+                travelBearingDeg = travelBearingDeg,
+                justReversed = false
+            )
+        }
+
+        if (candidateSign == confirmedTravelSign) {
+            pendingTravelSign = 0
+            pendingTravelSignCount = 0
+            return TravelDirectionResolution(
+                travelSignAlongAlignment = confirmedTravelSign,
+                travelBearingDeg = travelBearingDeg,
+                justReversed = false
+            )
+        }
+
+        // Opposite travel direction detected -> confirm across TRAVEL_REVERSAL_CONFIRM_SAMPLES fixes
+        if (pendingTravelSign == candidateSign) {
+            if (isNewFix) {
+                pendingTravelSignCount += 1
+            }
+        } else {
+            pendingTravelSign = candidateSign
+            pendingTravelSignCount = 1
+        }
+
+        if (pendingTravelSignCount >= TRAVEL_REVERSAL_CONFIRM_SAMPLES) {
+            confirmedTravelSign = candidateSign
+            pendingTravelSign = 0
+            pendingTravelSignCount = 0
+            return TravelDirectionResolution(
+                travelSignAlongAlignment = confirmedTravelSign,
+                travelBearingDeg = travelBearingDeg,
+                justReversed = true
+            )
+        }
+
+        return TravelDirectionResolution(
+            travelSignAlongAlignment = confirmedTravelSign,
+            travelBearingDeg = travelBearingDeg,
+            justReversed = false
+        )
+    }
+
+    /**
+     * Computes travel-direction-aware signed lateral offset, carriageway match, and lane classification
+     * relative to the actual loaded KMZ/KML route geometry.
      */
     private fun computeKmzOffsetSample(
         gpsPoint: GeoPoint,
+        locationState: LocationState,
         routeData: RouteData,
         activeAlignment: RouteAlignment?,
-        matchResult: ChainageMatchResult?
+        matchResult: ChainageMatchResult?,
+        isNewFix: Boolean,
+        nowMs: Long
     ): KmzOffsetSample? {
         val validAlignments = routeData.alignments.filter { it.points.size >= 2 }
         if (validAlignments.isEmpty()) return null
 
-        // Case A: Explicit Dual-Carriageway KMZ/KML (both LHS and RHS polylines present & no single alignment forced)
-        if (routeData.selectedAlignmentId == null) {
-            val lhsAlignments = validAlignments.filter { isExplicitCarriageway(it, "LHS") }
-            val rhsAlignments = validAlignments.filter { isExplicitCarriageway(it, "RHS") }
-            if (lhsAlignments.isNotEmpty() && rhsAlignments.isNotEmpty()) {
-                val nearestLhs = findNearestAlignmentProjection(gpsPoint, lhsAlignments, routeData)
-                val nearestRhs = findNearestAlignmentProjection(gpsPoint, rhsAlignments, routeData)
-                if (nearestLhs != null && nearestRhs != null) {
-                    val distLhs = nearestLhs.second.perpendicularDistance
-                    val distRhs = nearestRhs.second.perpendicularDistance
-                    val minDist = min(distLhs, distRhs)
-                    val margin = distRhs - distLhs // > 0 => closer to LHS, < 0 => closer to RHS
-                    if (minDist > MAX_ALIGNMENT_CORRIDOR_OFFSET_M) {
-                        return KmzOffsetSample(
-                            side = null,
-                            signedOffsetMetres = margin,
-                            distanceToAlignmentMetres = minDist,
-                            alignmentId = if (distLhs <= distRhs) nearestLhs.first.alignmentId else nearestRhs.first.alignmentId,
-                            isOffCorridor = true
-                        )
-                    }
-                    val side = when {
-                        abs(margin) < CENTERLINE_DEADBAND_M -> null
-                        margin > 0.0 -> "LHS"
-                        else -> "RHS"
-                    }
-                    return KmzOffsetSample(
-                        side = side,
-                        signedOffsetMetres = margin,
-                        distanceToAlignmentMetres = minDist,
-                        alignmentId = if (distLhs <= distRhs) nearestLhs.first.alignmentId else nearestRhs.first.alignmentId,
-                        isOffCorridor = false
-                    )
-                }
-            }
-        }
+        val liveTravelBearing = resolveEffectiveTravelBearing(
+            gpsPoint = gpsPoint,
+            locationState = locationState,
+            isNewFix = isNewFix,
+            nowMs = nowMs
+        )
 
-        // Case B: Single-centerline or matched alignment polyline — exact signed perpendicular lateral offset
         val candidateAlignments = when {
             routeData.selectedAlignmentId != null -> {
                 val selected = validAlignments.filter { it.id == routeData.selectedAlignmentId }
                 if (selected.isNotEmpty()) selected else validAlignments
             }
-            activeAlignment != null && activeAlignment.points.size >= 2 && validAlignments.size == 1 -> {
-                listOf(activeAlignment)
-            }
             else -> validAlignments
         }
 
-        val nearest = findNearestAlignmentProjection(gpsPoint, candidateAlignments, routeData) ?: return null
-        val (cached, proj, segIdx) = nearest
+        // Project onto every candidate alignment and score by perpendicular distance +
+        // heading alignment + active-carriageway continuity hysteresis.
+        val scoredCandidates = scoreCandidateAlignments(
+            gpsPoint = gpsPoint,
+            alignments = candidateAlignments,
+            routeData = routeData,
+            travelBearingDeg = liveTravelBearing
+        )
+        if (scoredCandidates.isEmpty()) return null
 
-        if (proj.perpendicularDistance > MAX_ALIGNMENT_CORRIDOR_OFFSET_M) {
+        val best = scoredCandidates.first()
+        if (best.projection.perpendicularDistance > MAX_ALIGNMENT_CORRIDOR_OFFSET_M) {
             return KmzOffsetSample(
                 side = null,
                 signedOffsetMetres = 0.0,
-                distanceToAlignmentMetres = proj.perpendicularDistance,
-                alignmentId = cached.alignmentId,
+                distanceToAlignmentMetres = best.projection.perpendicularDistance,
+                alignmentId = best.alignment.id,
                 isOffCorridor = true
             )
         }
 
+        val travelResolution = resolveTravelSignAlongTangent(
+            travelBearingDeg = liveTravelBearing,
+            forwardTangentBearingDeg = best.forwardTangentBearingDeg,
+            matchResult = matchResult,
+            isNewFix = isNewFix
+        )
+        val travelDirLabel = when (travelResolution.travelSignAlongAlignment) {
+            +1 -> "FORWARD"
+            -1 -> "REVERSE"
+            else -> null
+        }
+
+        // Case A: Explicit Dual-Carriageway KMZ/KML (separate LHS and RHS polylines present)
+        if (routeData.selectedAlignmentId == null) {
+            val lhsCandidates = scoredCandidates.filter { isExplicitCarriageway(it.alignment, "LHS") }
+            val rhsCandidates = scoredCandidates.filter { isExplicitCarriageway(it.alignment, "RHS") }
+            if (lhsCandidates.isNotEmpty() && rhsCandidates.isNotEmpty()) {
+                val bestLhs = lhsCandidates.first()
+                val bestRhs = rhsCandidates.first()
+                val bestDual = if (bestLhs.totalScoreMetres <= bestRhs.totalScoreMetres) bestLhs else bestRhs
+                val otherDual = if (bestDual === bestLhs) bestRhs else bestLhs
+                val minDist = bestDual.projection.perpendicularDistance
+
+                if (minDist > MAX_ALIGNMENT_CORRIDOR_OFFSET_M) {
+                    return KmzOffsetSample(
+                        side = null,
+                        signedOffsetMetres = 0.0,
+                        distanceToAlignmentMetres = minDist,
+                        alignmentId = bestDual.alignment.id,
+                        isOffCorridor = true
+                    )
+                }
+
+                // Signed score margin (>0 favors LHS, <0 favors RHS)
+                val rawScoreMargin = bestRhs.totalScoreMetres - bestLhs.totalScoreMetres
+                val isBestExplicitLhs = isExplicitCarriageway(bestDual.alignment, "LHS")
+                val taggedSide = if (isBestExplicitLhs) "LHS" else "RHS"
+
+                // Check whether the vehicle is moving opposite to the matched carriageway's own digitized direction.
+                // - On opposite-direction dual carriageways (LHS northbound 0°, RHS southbound 180°):
+                //   normal traffic is aligned (0° diff) with its matched carriageway -> keeps LHS / RHS.
+                // - On same-direction dual carriageways (both digitized North) OR wrong-way travel:
+                //   reversing travel direction (180° opposite to the carriageway's forward tangent)
+                //   inverts Left/Right relative to the new travel direction!
+                val isReverseRelativeToMatchedPolyline = when {
+                    liveTravelBearing != null -> {
+                        val diffToPolyline = shortestAngleDiffDeg(liveTravelBearing, bestDual.polylineTangentBearingDeg)
+                        diffToPolyline >= REVERSE_HEADING_TOLERANCE_DEG
+                    }
+                    travelResolution.travelSignAlongAlignment < 0 &&
+                        !bestDual.alignment.direction.equals("DECREASING", ignoreCase = true) -> true
+                    else -> false
+                }
+
+                // Check equidistant ambiguity when stationary / no heading separator
+                val scoreGap = abs(otherDual.totalScoreMetres - bestDual.totalScoreMetres)
+                if (scoreGap < CENTERLINE_DEADBAND_M && liveTravelBearing == null) {
+                    return KmzOffsetSample(
+                        side = null,
+                        signedOffsetMetres = rawScoreMargin,
+                        distanceToAlignmentMetres = minDist,
+                        alignmentId = bestDual.alignment.id,
+                        isOffCorridor = false,
+                        laneLabel = resolveLaneLabel(bestDual, scoredCandidates),
+                        carriagewayLabel = resolveCarriagewayLabel(bestDual.alignment),
+                        travelDirectionRelativeToRoute = travelDirLabel,
+                        isAmbiguousParallel = true
+                    )
+                }
+
+                val effectiveSide = if (isReverseRelativeToMatchedPolyline) {
+                    if (taggedSide == "LHS") "RHS" else "LHS"
+                } else {
+                    taggedSide
+                }
+                val signedMagnitude = max(abs(rawScoreMargin), abs(bestRhs.projection.perpendicularDistance - bestLhs.projection.perpendicularDistance))
+                    .coerceAtLeast(if (bestDual.headingPenaltyMetres + 3.0 < otherDual.headingPenaltyMetres) 5.0 else 0.0)
+                val signedOffset = if (effectiveSide == "LHS") signedMagnitude else -signedMagnitude
+
+                return KmzOffsetSample(
+                    side = effectiveSide,
+                    signedOffsetMetres = signedOffset,
+                    distanceToAlignmentMetres = minDist,
+                    alignmentId = bestDual.alignment.id,
+                    isOffCorridor = false,
+                    laneLabel = resolveLaneLabel(bestDual, scoredCandidates),
+                    carriagewayLabel = resolveCarriagewayLabel(bestDual.alignment),
+                    travelDirectionRelativeToRoute = travelDirLabel,
+                    travelJustReversed = travelResolution.justReversed
+                )
+            }
+        }
+
+        // Case B: Single-centerline or non-dual-carriageway alignment — exact curve-aware signed lateral offset
+        // oriented relative to the active direction of travel!
         val rawSignedOffset = computeCurveAwareSignedLateralOffset(
             gpsPoint = gpsPoint,
-            cached = cached,
-            segIdx = segIdx,
-            proj = proj
+            cached = best.cached,
+            segIdx = best.segmentIndex,
+            proj = best.projection
         )
 
-        val isDecreasingGeometry = cached.direction.equals("DECREASING", ignoreCase = true)
-        val orientedOffset = if (isDecreasingGeometry) -rawSignedOffset else rawSignedOffset
+        val isDecreasingGeometry = best.cached.direction.equals("DECREASING", ignoreCase = true)
+        val forwardSignedOffset = if (isDecreasingGeometry) -rawSignedOffset else rawSignedOffset
+
+        // Orient Left/Right relative to the active direction of travel:
+        // - Moving FORWARD along alignment (or stationary on cold start): +1 -> Left of forward = LHS, Right = RHS
+        // - Moving REVERSE along alignment: -1 -> Left & Right invert relative to the new travel direction!
+        val effectiveTravelMultiplier = if (travelResolution.travelSignAlongAlignment < 0) -1.0 else 1.0
+        val travelRelativeOffset = forwardSignedOffset * effectiveTravelMultiplier
+
         val side = when {
-            abs(orientedOffset) < CENTERLINE_DEADBAND_M -> null
-            orientedOffset > 0.0 -> "LHS"
+            abs(travelRelativeOffset) < CENTERLINE_DEADBAND_M -> null
+            travelRelativeOffset > 0.0 -> "LHS"
             else -> "RHS"
         }
 
         return KmzOffsetSample(
             side = side,
-            signedOffsetMetres = orientedOffset,
-            distanceToAlignmentMetres = proj.perpendicularDistance,
-            alignmentId = cached.alignmentId,
-            isOffCorridor = false
+            signedOffsetMetres = travelRelativeOffset,
+            distanceToAlignmentMetres = best.projection.perpendicularDistance,
+            alignmentId = best.alignment.id,
+            isOffCorridor = false,
+            laneLabel = resolveLaneLabel(best, scoredCandidates),
+            carriagewayLabel = resolveCarriagewayLabel(best.alignment),
+            travelDirectionRelativeToRoute = travelDirLabel,
+            travelJustReversed = travelResolution.justReversed
         )
     }
 
     /**
-     * Projects [gpsPoint] onto the closest segment across [alignments] using cached alignment geometry.
-     * Guarantees exact nearest-segment selection even on tight curves, hairpins, and irregular routes.
+     * Scores all candidate alignments using:
+     * 1) Exact perpendicular distance to nearest segment
+     * 2) Heading alignment penalty (prevents jumping to opposite-direction or diverging parallel roads)
+     * 3) Active-alignment continuity hysteresis (prevents flickering between closely spaced parallel roads)
      */
-    private fun findNearestAlignmentProjection(
+    private fun scoreCandidateAlignments(
         gpsPoint: GeoPoint,
         alignments: List<RouteAlignment>,
-        routeData: RouteData
-    ): Triple<ChainageMatcher.CachedAlignmentGeometry, SegmentProjection, Int>? {
-        var bestCached: ChainageMatcher.CachedAlignmentGeometry? = null
-        var bestProj: SegmentProjection? = null
-        var bestSegIdx = -1
-        var minDist = Double.MAX_VALUE
+        routeData: RouteData,
+        travelBearingDeg: Double?
+    ): List<CandidateAlignmentMatch> {
+        val results = mutableListOf<CandidateAlignmentMatch>()
 
         for (align in alignments) {
             if (align.points.size < 2) continue
             val cached = ChainageMatcher.getOrCreateCachedGeometry(align, routeData.markers)
-            val pts = cached.points
-            val useFastCull = cached.segmentCount > 500
-            for (i in 0 until cached.segmentCount) {
-                val p1 = pts[i]
-                val p2 = pts[i + 1]
-                if (useFastCull) {
-                    val minLat = min(p1.latitude, p2.latitude) - 0.004
-                    val maxLat = max(p1.latitude, p2.latitude) + 0.004
-                    val minLng = min(p1.longitude, p2.longitude) - 0.004
-                    val maxLng = max(p1.longitude, p2.longitude) + 0.004
-                    if (gpsPoint.latitude !in minLat..maxLat || gpsPoint.longitude !in minLng..maxLng) {
-                        continue
+            val projPair = findNearestSegmentOnAlignment(gpsPoint, cached) ?: continue
+            val (proj, segIdx) = projPair
+
+            val polylineTangent = computeLocalTangentBearingDeg(cached, segIdx, proj)
+            val forwardTangent = if (cached.direction.equals("DECREASING", ignoreCase = true)) {
+                normalizeBearing(polylineTangent + 180.0)
+            } else {
+                polylineTangent
+            }
+
+            val isDirectionalCarriageway = isExplicitCarriageway(align, "LHS") || isExplicitCarriageway(align, "RHS")
+            val headingPenalty = if (travelBearingDeg != null) {
+                val diffToPolyline = shortestAngleDiffDeg(travelBearingDeg, polylineTangent)
+                if (isDirectionalCarriageway) {
+                    // Strong heading preference for directional carriageways (LHS vs RHS)
+                    when {
+                        diffToPolyline <= 45.0 -> 0.0
+                        diffToPolyline >= 135.0 -> OPPOSITE_CARRIAGEWAY_HEADING_PENALTY_M
+                        else -> ((diffToPolyline - 45.0) / 90.0) * OPPOSITE_CARRIAGEWAY_HEADING_PENALTY_M
+                    }
+                } else {
+                    // Bidirectional / general parallel roads: prefer roads running parallel to vehicle motion
+                    val bidirectionalDiff = min(diffToPolyline, abs(180.0 - diffToPolyline))
+                    when {
+                        bidirectionalDiff <= 35.0 -> 0.0
+                        bidirectionalDiff >= 85.0 -> PARALLEL_ROAD_MISALIGNMENT_PENALTY_M
+                        else -> ((bidirectionalDiff - 35.0) / 50.0) * PARALLEL_ROAD_MISALIGNMENT_PENALTY_M
                     }
                 }
-                val proj = GeoUtils.projectPointToSegment(gpsPoint, p1, p2)
-                if (proj.perpendicularDistance < minDist) {
-                    minDist = proj.perpendicularDistance
-                    bestCached = cached
-                    bestProj = proj
-                    bestSegIdx = i
+            } else {
+                0.0
+            }
+
+            val continuityPenalty = if (confirmedAlignmentId != null && align.id != confirmedAlignmentId) {
+                PARALLEL_ROAD_CONTINUITY_HYSTERESIS_M
+            } else {
+                0.0
+            }
+
+            results.add(
+                CandidateAlignmentMatch(
+                    alignment = align,
+                    cached = cached,
+                    projection = proj,
+                    segmentIndex = segIdx,
+                    polylineTangentBearingDeg = polylineTangent,
+                    forwardTangentBearingDeg = forwardTangent,
+                    headingPenaltyMetres = headingPenalty,
+                    continuityPenaltyMetres = continuityPenalty,
+                    totalScoreMetres = proj.perpendicularDistance + headingPenalty + continuityPenalty
+                )
+            )
+        }
+
+        return results.sortedBy { it.totalScoreMetres }
+    }
+
+    private fun findNearestSegmentOnAlignment(
+        gpsPoint: GeoPoint,
+        cached: ChainageMatcher.CachedAlignmentGeometry
+    ): Pair<SegmentProjection, Int>? {
+        var bestProj: SegmentProjection? = null
+        var bestSegIdx = -1
+        var minDist = Double.MAX_VALUE
+
+        val pts = cached.points
+        val useFastCull = cached.segmentCount > 500
+        for (i in 0 until cached.segmentCount) {
+            val p1 = pts[i]
+            val p2 = pts[i + 1]
+            if (useFastCull) {
+                val minLat = min(p1.latitude, p2.latitude) - 0.004
+                val maxLat = max(p1.latitude, p2.latitude) + 0.004
+                val minLng = min(p1.longitude, p2.longitude) - 0.004
+                val maxLng = max(p1.longitude, p2.longitude) + 0.004
+                if (gpsPoint.latitude !in minLat..maxLat || gpsPoint.longitude !in minLng..maxLng) {
+                    continue
                 }
+            }
+            val proj = GeoUtils.projectPointToSegment(gpsPoint, p1, p2)
+            if (proj.perpendicularDistance < minDist) {
+                minDist = proj.perpendicularDistance
+                bestProj = proj
+                bestSegIdx = i
             }
         }
 
-        val chosenCached = bestCached ?: return null
-        val chosenProj = bestProj ?: return null
-        return Triple(chosenCached, chosenProj, bestSegIdx)
+        val chosen = bestProj ?: return null
+        return chosen to bestSegIdx
+    }
+
+    /**
+     * Resolves inner/outer/middle/service lane classification ONLY when source KMZ/KML
+     * metadata or parallel multi-lane geometry provides clear evidence. Returns null otherwise.
+     */
+    private fun resolveLaneLabel(
+        matched: CandidateAlignmentMatch,
+        allCandidates: List<CandidateAlignmentMatch>
+    ): String? {
+        val explicitLane = matched.alignment.laneType
+            .ifBlank { KmzParser.detectLaneType(matched.alignment.name) }
+            .trim()
+            .uppercase(Locale.ROOT)
+        when (explicitLane) {
+            "INNER" -> return "Inner Lane"
+            "OUTER" -> return "Outer Lane"
+            "MIDDLE" -> return "Middle Lane"
+            "SERVICE" -> return "Service Lane"
+        }
+        if (matched.alignment.carriagewayType.equals("SERVICE", ignoreCase = true)) {
+            return "Service Lane"
+        }
+
+        // Geometric inner/outer lane inference when multiple parallel alignments exist on the same carriageway side
+        val matchedSide = when {
+            isExplicitCarriageway(matched.alignment, "LHS") -> "LHS"
+            isExplicitCarriageway(matched.alignment, "RHS") -> "RHS"
+            else -> return null
+        }
+        val sameSideSiblings = allCandidates.filter {
+            isExplicitCarriageway(it.alignment, matchedSide) &&
+                !it.alignment.carriagewayType.equals("SERVICE", ignoreCase = true)
+        }
+        if (sameSideSiblings.size < 2) return null
+
+        // Measure each sibling's projected point distance to median/centreline or opposite carriageway
+        val referenceCandidate = allCandidates.firstOrNull {
+            it.alignment.carriagewayType.equals("BHS", ignoreCase = true) ||
+                it.alignment.carriagewayType.equals("MAIN", ignoreCase = true) ||
+                isExplicitCarriageway(it.alignment, if (matchedSide == "LHS") "RHS" else "LHS")
+        } ?: return null
+
+        val siblingDistancesToMedian = sameSideSiblings.map { cand ->
+            cand.alignment.id to GeoUtils.distanceMetres(cand.projection.projectedPoint, referenceCandidate.projection.projectedPoint)
+        }.sortedBy { it.second }
+
+        val minDist = siblingDistancesToMedian.first().second
+        val maxDist = siblingDistancesToMedian.last().second
+        if (maxDist - minDist < 1.5) return null
+
+        val rank = siblingDistancesToMedian.indexOfFirst { it.first == matched.alignment.id }
+        return when {
+            rank == 0 -> "Inner Lane"
+            rank == siblingDistancesToMedian.lastIndex -> "Outer Lane"
+            rank > 0 -> "Middle Lane"
+            else -> null
+        }
+    }
+
+    private fun resolveCarriagewayLabel(alignment: RouteAlignment): String {
+        val cw = alignment.carriagewayType.trim().uppercase(Locale.ROOT)
+        return when {
+            cw == "SERVICE" || alignment.name.lowercase(Locale.ROOT).contains("service") -> "Service Road"
+            isExplicitCarriageway(alignment, "LHS") -> "LHS Carriageway"
+            isExplicitCarriageway(alignment, "RHS") -> "RHS Carriageway"
+            cw == "BHS" -> "Median / Centreline"
+            else -> "Mainline"
+        }
+    }
+
+    private fun computeLocalTangentBearingDeg(
+        cached: ChainageMatcher.CachedAlignmentGeometry,
+        segIdx: Int,
+        proj: SegmentProjection
+    ): Double {
+        val pts = cached.points
+        if (segIdx !in 0 until cached.segmentCount) return 0.0
+        val p1 = pts[segIdx]
+        val p2 = pts[segIdx + 1]
+        if (proj.t > VERTEX_EPSILON && proj.t < 1.0 - VERTEX_EPSILON) {
+            return GeoUtils.bearingDegrees(p1, p2)
+        }
+        val vertexIdx = if (proj.t <= VERTEX_EPSILON) segIdx else segIdx + 1
+        if (vertexIdx in 1 until pts.lastIndex) {
+            val prev = pts[vertexIdx - 1]
+            val next = pts[vertexIdx + 1]
+            if (GeoUtils.distanceMetres(prev, next) > 0.1) {
+                return GeoUtils.bearingDegrees(prev, next)
+            }
+        }
+        return GeoUtils.bearingDegrees(p1, p2)
     }
 
     /**
@@ -817,7 +1276,8 @@ class SmartDirectionManager {
         if (!locationState.isUsable || locationState.point == null) return false
         if (locationState.status == LocationStatus.POOR_ACCURACY ||
             locationState.status == LocationStatus.DISABLED ||
-            locationState.status == LocationStatus.PERMISSION_DENIED
+            locationState.status == LocationStatus.PERMISSION_DENIED ||
+            locationState.status == LocationStatus.STALE
         ) {
             return false
         }
@@ -828,10 +1288,6 @@ class SmartDirectionManager {
             if (age > MAX_GPS_FIX_AGE_MS) return false
         }
         return true
-    }
-
-    private fun isReliableGpsForSpeed(locationState: LocationState, nowMs: Long): Boolean {
-        return isReliableGpsForOffset(locationState, nowMs) && locationState.speed != null
     }
 
     private fun buildManualState(
@@ -891,9 +1347,18 @@ class SmartDirectionManager {
         detailReason: String,
         changedFrom: String?,
         autoReactivatedReason: DirectionAutoReactivationReason?,
-        pendingSide: String? = null
+        pendingSide: String? = null,
+        laneLabel: String? = null,
+        carriagewayLabel: String? = null,
+        travelDirectionRelativeToRoute: String? = null
     ): SmartDirectionState {
-        val isInc = isIncreasingForSide(side, convention)
+        // When actual travel direction along the route is known, reflect real forward/reverse progression;
+        // when stationary/unknown, derive from confirmed side + project alignment convention.
+        val isInc = when (travelDirectionRelativeToRoute) {
+            "FORWARD" -> true
+            "REVERSE" -> false
+            else -> isIncreasingForSide(side, convention)
+        }
         val detState = if (side == "LHS") {
             DirectionDetectionState.LHS_CONFIRMED
         } else {
@@ -923,7 +1388,10 @@ class SmartDirectionManager {
             lastDirectionChangeTimestampMs = lastDirectionChangeTimestampMs,
             directionChangedFrom = changedFrom,
             autoReactivatedReason = autoReactivatedReason,
-            signedLateralOffsetMetres = signedOffsetMetres
+            signedLateralOffsetMetres = signedOffsetMetres,
+            laneLabel = laneLabel,
+            carriagewayLabel = carriagewayLabel,
+            travelDirectionRelativeToRoute = travelDirectionRelativeToRoute
         )
     }
 
@@ -939,26 +1407,43 @@ class SmartDirectionManager {
     }
 
     companion object {
-        // 10 continuous minutes of photo inactivity before manual override expires to AUTO
+        // Preserved constants
         const val MANUAL_INACTIVITY_TIMEOUT_MS = 10L * 60L * 1000L
-
-        // Vehicle speed threshold: >= 5 km/h confirmed across consecutive reliable GPS readings
         const val SPEED_AUTO_TRIGGER_KMH = 5.0
         const val SPEED_AUTO_TRIGGER_MPS = 5.0f / 3.6f
         const val SPEED_CONFIRM_CONSECUTIVE_SAMPLES = 2
-        private const val SPEED_EPSILON_KMH = 0.001
         private const val MAX_SANE_SPEED_MPS = 70.0f // ~252 km/h sanity upper bound
-        private const val MAX_SPEED_SAMPLE_GAP_MS = 10_000L
 
         // GPS accuracy, freshness & KMZ/KML offset filtering
         const val MAX_RELIABLE_GPS_ACCURACY_M = 25.0f
         const val MAX_GPS_FIX_AGE_MS = 20_000L
+        const val MAX_RETAIN_SIDE_ON_WEAK_GPS_MS = 20_000L
         const val MAX_ALIGNMENT_CORRIDOR_OFFSET_M = 120.0
         const val CENTERLINE_DEADBAND_M = 1.5
         const val SWITCH_HYSTERESIS_OFFSET_M = 2.0
         const val SWITCH_CONFIRM_SAMPLES = 2
         private const val ACCURACY_HYSTERESIS_FACTOR = 0.25
         private const val VERTEX_EPSILON = 1e-4
+
+        // Travel direction & parallel carriageway matching constants
+        private const val MIN_MOVING_SPEED_FOR_BEARING_MPS = 0.22f // ~0.8 km/h slow walking support
+        private const val MIN_DISPLACEMENT_FOR_HEADING_M = 1.8
+        private const val STRONG_DISPLACEMENT_OVERRIDE_M = 3.5
+        private const val MAX_TELEPORT_DISPLACEMENT_M = 400.0
+        private const val MAX_TRAVEL_ANCHOR_AGE_MS = 60_000L
+        private const val FORWARD_HEADING_TOLERANCE_DEG = 60.0
+        private const val REVERSE_HEADING_TOLERANCE_DEG = 120.0
+        private const val TRAVEL_REVERSAL_CONFIRM_SAMPLES = 2
+        private const val OPPOSITE_CARRIAGEWAY_HEADING_PENALTY_M = 14.0
+        private const val PARALLEL_ROAD_MISALIGNMENT_PENALTY_M = 6.0
+        private const val PARALLEL_ROAD_CONTINUITY_HYSTERESIS_M = 3.0
+
+        fun normalizeBearing(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
+
+        fun shortestAngleDiffDeg(a: Double, b: Double): Double {
+            val diff = abs(normalizeBearing(a) - normalizeBearing(b))
+            return if (diff > 180.0) 360.0 - diff else diff
+        }
 
         fun normalizeManualSide(raw: String?): String? {
             return when (raw?.trim()?.uppercase(Locale.ROOT)) {

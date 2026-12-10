@@ -645,13 +645,15 @@ object VideoOverlayProcessor {
 
         fun withUpdatedChainage(
             base: com.example.model.ChainageMatchResult,
-            newMetres: Long
+            newMillimetres: Long
         ): com.example.model.ChainageMatchResult {
-            val ch = com.example.model.Chainage(newMetres.coerceAtLeast(0L))
+            val clampedMm = newMillimetres.coerceAtLeast(0L)
+            val ch = com.example.model.Chainage.fromMillimetres(clampedMm)
             return base.copy(
                 chainage = ch,
+                preciseChainageMillimetres = clampedMm,
                 customChainageText = if (base.isManual || !base.customChainageText.isNullOrBlank()) {
-                    ch.format()
+                    com.example.model.Chainage.formatMillimetres(clampedMm)
                 } else {
                     base.customChainageText
                 }
@@ -660,9 +662,13 @@ object VideoOverlayProcessor {
 
         fun extrapolateSingle(snap: CaptureSnapshot, extraMs: Long, outTimestamp: Long): CaptureSnapshot {
             val loc = snap.location
-            val chainage = snap.matchResult.chainage
+            val preciseMm = snap.matchResult.effectivePreciseMillimetres
             val speed = snap.speedMps ?: 0f
-            val canExtrapolate = loc != null && !snap.isGpsRetained && !snap.matchResult.isUncertain && speed > 0.5f
+            val canExtrapolate = loc != null &&
+                !snap.isGpsRetained &&
+                !snap.matchResult.isUncertain &&
+                !snap.matchResult.isGpsStaleOrUnavailable &&
+                speed > 0.5f
 
             val newLoc = if (canExtrapolate && loc != null) {
                 val distMetres = (extraMs / 1000.0) * speed
@@ -679,9 +685,9 @@ object VideoOverlayProcessor {
                 com.example.model.TravelChainageDirection.UNKNOWN -> if (canExtrapolate) 1L else 0L
             }
 
-            val newMatch = if (chainage != null && canExtrapolate && dirSign != 0L) {
-                val delta = ((extraMs / 1000.0) * speed).toLong()
-                withUpdatedChainage(snap.matchResult, chainage.metres + dirSign * delta)
+            val newMatch = if (preciseMm != null && canExtrapolate && dirSign != 0L) {
+                val deltaMm = com.example.model.Chainage.metresToMillimetres((extraMs / 1000.0) * speed)
+                withUpdatedChainage(snap.matchResult, preciseMm + dirSign * deltaMm)
             } else snap.matchResult
 
             return snap.copy(
@@ -763,14 +769,19 @@ object VideoOverlayProcessor {
         val interpAzimuth = lerpAngle(snapA.compassAzimuth, snapB.compassAzimuth, t)
         val interpHeading = formatHeading(interpAzimuth)
 
-        // Interpolate Chainage Metres (respects forward, reverse, GPS retention, and manual modes!)
-        val cA = snapA.matchResult.chainage?.metres
-        val cB = snapB.matchResult.chainage?.metres
+        // Interpolate Chainage Millimetres (respects forward, reverse, GPS retention, and manual modes!)
+        val cAMm = snapA.matchResult.effectivePreciseMillimetres
+        val cBMm = snapB.matchResult.effectivePreciseMillimetres
         val anchorMatch = if (t >= 0.5f) snapB.matchResult else snapA.matchResult
-        val interpMatch = if (cA != null && cB != null) {
-            val m = Math.round(cA + t.toDouble() * (cB - cA))
-            withUpdatedChainage(anchorMatch, m)
-        } else if (cA != null && !snapA.isGpsRetained && !snapA.matchResult.isUncertain && interpSpeed > 0.5f) {
+        val interpMatch = if (cAMm != null && cBMm != null) {
+            val mm = Math.round(cAMm + t.toDouble() * (cBMm - cAMm))
+            withUpdatedChainage(anchorMatch, mm)
+        } else if (cAMm != null &&
+            !snapA.isGpsRetained &&
+            !snapA.matchResult.isUncertain &&
+            !snapA.matchResult.isGpsStaleOrUnavailable &&
+            interpSpeed > 0.5f
+        ) {
             val dirSign = when (snapA.matchResult.travelDirection) {
                 com.example.model.TravelChainageDirection.FORWARD -> 1L
                 com.example.model.TravelChainageDirection.REVERSE -> -1L
@@ -778,8 +789,8 @@ object VideoOverlayProcessor {
             }
             if (dirSign != 0L) {
                 val elapsedSec = (targetClock - timeA) / 1000.0
-                val m = cA + dirSign * (elapsedSec * interpSpeed).toLong()
-                withUpdatedChainage(snapA.matchResult, m)
+                val deltaMm = com.example.model.Chainage.metresToMillimetres(elapsedSec * interpSpeed)
+                withUpdatedChainage(snapA.matchResult, cAMm + dirSign * deltaMm)
             } else {
                 snapA.matchResult
             }

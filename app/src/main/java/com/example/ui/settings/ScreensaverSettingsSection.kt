@@ -649,7 +649,9 @@ fun ScreensaverSettingsSectionContent(
             AmoledAodPreviewBox(
                 settings = settings,
                 chainageText = matchResult.chainage?.format() ?: "204+320",
-                sideText = (matchResult.detectedSide ?: "LHS") + " ↑",
+                sideText = matchResult.smartDirectionState?.compactDisplayText
+                    ?: matchResult.detectedSide.takeIf { it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true) }?.let { "$it ↑" }
+                    ?: "Uncertain",
                 modifier = Modifier.fillMaxWidth()
             )
 

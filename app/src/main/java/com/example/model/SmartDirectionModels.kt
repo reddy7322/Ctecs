@@ -215,7 +215,10 @@ data class SmartDirectionState(
     val lastDirectionChangeTimestampMs: Long = 0L,
     val directionChangedFrom: String? = null,
     val autoReactivatedReason: DirectionAutoReactivationReason? = null,
-    val signedLateralOffsetMetres: Double? = null
+    val signedLateralOffsetMetres: Double? = null,
+    val laneLabel: String? = null,
+    val carriagewayLabel: String? = null,
+    val travelDirectionRelativeToRoute: String? = null
 ) {
     /**
      * Strictly returns "LHS" or "RHS" only when a binary highway direction is confirmed (or manually set).
