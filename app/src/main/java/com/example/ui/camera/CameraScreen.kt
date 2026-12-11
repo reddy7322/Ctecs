@@ -118,6 +118,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -735,6 +736,7 @@ fun CameraScreen(
     var showExposureSlider by remember { mutableStateOf(false) }
     var showZoomSlider by remember { mutableStateOf(false) }
     var showQuickSettingsPopup by remember { mutableStateOf(false) }
+    var showDeviceSoundsDialog by remember { mutableStateOf(false) }
     var showCustomCommentDialog by remember { mutableStateOf(false) }
     var commentInput by remember { mutableStateOf("") }
     var isTopToolbarExpanded by remember { mutableStateOf(true) }
@@ -746,6 +748,7 @@ fun CameraScreen(
     var controlsInteractionToken by remember { mutableIntStateOf(0) }
 
     val isAnyOverlayModalOpen = showQuickSettingsPopup ||
+        showDeviceSoundsDialog ||
         showManualDialog ||
         showQuickCalSwitchDialog ||
         showFullCalManagerDialog ||
@@ -851,6 +854,7 @@ fun CameraScreen(
                 onEvent = { event, recFile, hasOverlay ->
                     when (event) {
                         is androidx.camera.video.VideoRecordEvent.Start -> {
+                            com.example.camera.CameraSoundManager.playVideoStartSound(context, cameraSettings)
                             viewModel.showInfo("Recording video...")
                         }
                         is androidx.camera.video.VideoRecordEvent.Pause -> {
@@ -860,6 +864,7 @@ fun CameraScreen(
                             viewModel.onVideoRecordingPaused(false)
                         }
                         is androidx.camera.video.VideoRecordEvent.Finalize -> {
+                            com.example.camera.CameraSoundManager.playVideoStopSound(context, cameraSettings)
                             viewModel.onVideoRecordingStopped()
                             if (!isFinalizedRecordingValid(event.hasError(), event.error, recFile)) {
                                 android.util.Log.e(
@@ -921,6 +926,7 @@ fun CameraScreen(
             frontCameraMirror = cameraSettings.frontCameraMirror,
             playShutterSound = cameraSettings.captureSound,
             playCaptureHaptic = cameraSettings.captureHapticFeedback,
+            cameraSettings = cameraSettings,
             onSuccessWithExif = { bitmap, cameraExif ->
                 val settingsNow = viewModel.cameraSettings.value
                 if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled || settingsNow.galleryIconAnimationEnabled) {
@@ -1053,6 +1059,7 @@ fun CameraScreen(
             currentSnapshotProvider = { viewModel.createCurrentSnapshot() },
             overlayManager = overlayManager,
             videoManager = videoManager,
+            cameraSettings = cameraSettings,
             onExposureChanged = { newEv -> viewModel.setExposureCompensation(newEv) },
             onZoomChanged = { newZoom -> viewModel.setZoomRatio(newZoom) },
             onAutoBrightnessChanged = { enabled -> viewModel.setCameraAutoBrightness(enabled) },
@@ -2210,6 +2217,7 @@ fun CameraScreen(
                                     frontCameraMirror = cameraSettings.frontCameraMirror,
                                     playShutterSound = cameraSettings.captureSound,
                                     playCaptureHaptic = cameraSettings.captureHapticFeedback,
+                                    cameraSettings = cameraSettings,
                                     onSuccessWithExif = { bitmap, cameraExif ->
                                         val settingsNow = viewModel.cameraSettings.value
                                         if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled || settingsNow.galleryIconAnimationEnabled) {
@@ -3384,6 +3392,7 @@ fun CameraScreen(
                                         frontCameraMirror = cameraSettings.frontCameraMirror,
                                         playShutterSound = cameraSettings.captureSound,
                                         playCaptureHaptic = cameraSettings.captureHapticFeedback,
+                                        cameraSettings = cameraSettings,
                                         onSuccessWithExif = { bitmap, cameraExif ->
                                             val settingsNow = viewModel.cameraSettings.value
                                             if (settingsNow.photoPreviewEnabled || settingsNow.galleryAddAnimationEnabled || settingsNow.galleryIconAnimationEnabled) {
@@ -4491,7 +4500,16 @@ fun CameraScreen(
                 onUpdateCameraSettings = { updated -> viewModel.saveCameraSettingsSilent(updated) },
                 onUpdateOverlayConfig = { updated -> viewModel.saveOverlayConfigSilent(updated) },
                 onNavigateToFullSettings = { onNavigateToSettings() },
+                onOpenDeviceSounds = { showDeviceSoundsDialog = true },
                 onDismiss = { showQuickSettingsPopup = false }
+            )
+        }
+
+        if (showDeviceSoundsDialog) {
+            com.example.ui.camera.DeviceSoundsDialog(
+                cameraSettings = cameraSettings,
+                onUpdateCameraSettings = { updated -> viewModel.saveCameraSettingsSilent(updated) },
+                onDismiss = { showDeviceSoundsDialog = false }
             )
         }
 
@@ -4598,6 +4616,7 @@ fun CameraQuickSettingsDialog(
     onUpdateCameraSettings: (com.example.model.CameraSettings) -> Unit,
     onUpdateOverlayConfig: (OverlayConfig) -> Unit,
     onNavigateToFullSettings: () -> Unit,
+    onOpenDeviceSounds: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val dialogColors = com.example.ui.theme.rememberDialogColors()
@@ -4710,6 +4729,39 @@ fun CameraQuickSettingsDialog(
                         checked = cameraSettings.captureSound,
                         onCheckedChange = { onUpdateCameraSettings(cameraSettings.copy(captureSound = it)) },
                         colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
+                    )
+                }
+
+                // Device Sounds Selection Dialog Trigger
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDeviceSounds() }
+                        .padding(vertical = 4.dp)
+                        .testTag("camera_device_sounds_button"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Device Sounds & Tones", color = dialogColors.textColor, fontSize = 13.sp)
+                        val soundSummary = if (!cameraSettings.captureSound) {
+                            "Muted"
+                        } else {
+                            cameraSettings.photoCaptureSoundTitle.takeIf { it.isNotBlank() } ?: "System Shutter"
+                        }
+                        Text(
+                            text = soundSummary,
+                            color = dialogColors.textSecondaryColor,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.VolumeUp,
+                        contentDescription = "Configure Device Sounds",
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 

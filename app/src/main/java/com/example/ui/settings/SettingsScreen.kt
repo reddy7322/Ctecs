@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.School
@@ -254,6 +255,7 @@ fun SettingsScreen(
     // Dialog states for File Name Format and Signature
     var showFileNameFormatDialog by remember { mutableStateOf(false) }
     var showSignatureDrawDialog by remember { mutableStateOf(false) }
+    var showDeviceSoundsDialog by remember { mutableStateOf(false) }
 
     // Query real camera hardware capabilities
     val cameraHardwareCapabilities = remember(isFrontCamera) {
@@ -660,6 +662,40 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(captureSound = it)) },
                         tag = "switch_shutter_sound"
                     )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showDeviceSoundsDialog = true }
+                            .padding(vertical = 8.dp)
+                            .testTag("settings_device_sounds_button"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Device Sounds & Tones",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val summary = if (!currentCameraSettings.captureSound) {
+                                "Muted"
+                            } else {
+                                currentCameraSettings.photoCaptureSoundTitle.takeIf { it.isNotBlank() } ?: "System Shutter"
+                            }
+                            Text(
+                                text = "Photo capture, video start/stop & focus sounds ($summary)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.VolumeUp,
+                            contentDescription = "Configure Device Sounds",
+                            tint = primaryAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -3229,6 +3265,14 @@ fun SettingsScreen(
                 viewModel.saveOverlayConfigSilent(currentOverlay.copy(watermarkPosition = newPos))
             },
             onDismiss = { showTimestampPreviewPopup = false }
+        )
+    }
+
+    if (showDeviceSoundsDialog) {
+        com.example.ui.camera.DeviceSoundsDialog(
+            cameraSettings = currentCameraSettings,
+            onUpdateCameraSettings = { updated -> viewModel.saveCameraSettingsSilent(updated) },
+            onDismiss = { showDeviceSoundsDialog = false }
         )
     }
 }

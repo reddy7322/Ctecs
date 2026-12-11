@@ -1,10 +1,36 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-11T03:43:30Z",
+  "last_updated": "2026-12-11T08:00:00Z",
   "stable": {
-    "latest_version": "1.0.39",
-    "latest_build": "100390",
+    "latest_version": "1.0.40",
+    "latest_build": "100400",
     "releases": [
+      {
+        "version": "1.0.40",
+        "build": "100400",
+        "previous_version": "1.0.39",
+        "previous_build": "100390",
+        "date": "2026-12-11",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "High-Quality Resolution-Independent Timestamp Rendering with subpixel anti-aliasing and proportional scaling on photos and videos.",
+              "Configurable Device Sounds selection for Photo Capture, Video Start, Video Stop, Focus Lock, and UI Feedback via RingtoneManager.",
+              "Smart audio preview with Volume / Silent mode detection, debounced playback, and Mute support."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Shutter sound playback triggered strictly upon successful image capture verification.",
+              "Sharp typography with linear text flags, dithering, hinting, and rounded stroke miter caps.",
+              "Comprehensive stable release audit across GPS tracking, chainage calibration priority, and camera pipeline."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.39",
         "build": "100390",

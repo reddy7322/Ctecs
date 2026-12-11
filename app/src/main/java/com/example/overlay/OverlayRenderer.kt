@@ -312,10 +312,11 @@ object OverlayRenderer {
         val match = snapshot.matchResult
 
         val isLandscape = width > height
+        // Resolution-independent typography scaling proportional to actual output resolution
         val baseFontSize = if (isLandscape) {
-            (config.fontSizeSp * 1.45f * scale).coerceIn(16f, 60f)
+            (config.fontSizeSp * 1.50f * scale).coerceIn(12f * scale, 85f * scale)
         } else {
-            (config.fontSizeSp * 1.65f * scale).coerceIn(18f, 75f)
+            (config.fontSizeSp * 1.65f * scale).coerceIn(14f * scale, 100f * scale)
         }
 
         val customTypeface = resolveTypeface(config.fontFamily, config.fontStyle, config.customFontPath)
@@ -346,21 +347,32 @@ object OverlayRenderer {
 
         var currentFontSize = baseFontSize
 
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // High-precision anti-aliased subpixel typography paint
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+            isFilterBitmap = true
+            isDither = true
+            hinting = Paint.HINTING_ON
             color = textColorWithAlpha
             textSize = currentFontSize
             typeface = customTypeface
             textAlign = align
+            letterSpacing = 0.012f
         }
 
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+            isFilterBitmap = true
+            isDither = true
+            hinting = Paint.HINTING_ON
             color = Color.argb((alphaVal * 0.85f).toInt(), 0, 0, 0)
             textSize = currentFontSize
             typeface = customTypeface
             textAlign = align
+            letterSpacing = 0.012f
             style = Paint.Style.STROKE
-            strokeWidth = (currentFontSize * (config.textStrokeWidthDp / 20f)).coerceAtLeast(2f * scale)
+            strokeWidth = (currentFontSize * (config.textStrokeWidthDp / 20f)).coerceAtLeast(1.8f * scale)
             strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            strokeMiter = 4f
         }
 
         // Calculate available width for text to guarantee no clipping and no map overlap

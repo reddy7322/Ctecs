@@ -338,6 +338,21 @@ class PreferencesManager(context: Context) {
         val KEY_GALLERY_ICON_ANIMATION_ENABLED = booleanPreferencesKey("camera_gallery_icon_animation_enabled")
         val KEY_CAPTURE_PREVIEW_DURATION_MS = intPreferencesKey("camera_capture_preview_duration_ms")
         val KEY_CAPTURE_ANIMATION_STYLE = stringPreferencesKey("camera_capture_animation_style")
+        val KEY_PHOTO_CAPTURE_SOUND_OPTION = stringPreferencesKey("camera_photo_capture_sound_option")
+        val KEY_PHOTO_CAPTURE_SOUND_URI = stringPreferencesKey("camera_photo_capture_sound_uri")
+        val KEY_PHOTO_CAPTURE_SOUND_TITLE = stringPreferencesKey("camera_photo_capture_sound_title")
+        val KEY_VIDEO_START_SOUND_OPTION = stringPreferencesKey("camera_video_start_sound_option")
+        val KEY_VIDEO_START_SOUND_URI = stringPreferencesKey("camera_video_start_sound_uri")
+        val KEY_VIDEO_START_SOUND_TITLE = stringPreferencesKey("camera_video_start_sound_title")
+        val KEY_VIDEO_STOP_SOUND_OPTION = stringPreferencesKey("camera_video_stop_sound_option")
+        val KEY_VIDEO_STOP_SOUND_URI = stringPreferencesKey("camera_video_stop_sound_uri")
+        val KEY_VIDEO_STOP_SOUND_TITLE = stringPreferencesKey("camera_video_stop_sound_title")
+        val KEY_FOCUS_SOUND_OPTION = stringPreferencesKey("camera_focus_sound_option")
+        val KEY_FOCUS_SOUND_URI = stringPreferencesKey("camera_focus_sound_uri")
+        val KEY_FOCUS_SOUND_TITLE = stringPreferencesKey("camera_focus_sound_title")
+        val KEY_UI_FEEDBACK_SOUND_OPTION = stringPreferencesKey("camera_ui_feedback_sound_option")
+        val KEY_UI_FEEDBACK_SOUND_URI = stringPreferencesKey("camera_ui_feedback_sound_uri")
+        val KEY_UI_FEEDBACK_SOUND_TITLE = stringPreferencesKey("camera_ui_feedback_sound_title")
         val KEY_GALLERY_VIEW_MODE = stringPreferencesKey("gallery_view_mode")
         val KEY_GALLERY_SORT_OPTION = stringPreferencesKey("gallery_sort_option")
         val KEY_GALLERY_GROUP_OPTION = stringPreferencesKey("gallery_group_option")
@@ -920,7 +935,22 @@ class PreferencesManager(context: Context) {
             galleryAddAnimationEnabled = prefs[KEY_GALLERY_ADD_ANIMATION_ENABLED] ?: true,
             galleryIconAnimationEnabled = prefs[KEY_GALLERY_ICON_ANIMATION_ENABLED] ?: true,
             capturePreviewDurationMs = (prefs[KEY_CAPTURE_PREVIEW_DURATION_MS] ?: 1500).coerceIn(600, 3500),
-            captureAnimationStyle = com.example.model.CaptureAnimationStyle.fromString(prefs[KEY_CAPTURE_ANIMATION_STYLE])
+            captureAnimationStyle = com.example.model.CaptureAnimationStyle.fromString(prefs[KEY_CAPTURE_ANIMATION_STYLE]),
+            photoCaptureSoundOption = prefs[KEY_PHOTO_CAPTURE_SOUND_OPTION] ?: "Default",
+            photoCaptureSoundUri = prefs[KEY_PHOTO_CAPTURE_SOUND_URI] ?: "",
+            photoCaptureSoundTitle = prefs[KEY_PHOTO_CAPTURE_SOUND_TITLE] ?: "System Shutter",
+            videoStartSoundOption = prefs[KEY_VIDEO_START_SOUND_OPTION] ?: "Default",
+            videoStartSoundUri = prefs[KEY_VIDEO_START_SOUND_URI] ?: "",
+            videoStartSoundTitle = prefs[KEY_VIDEO_START_SOUND_TITLE] ?: "System Record Start",
+            videoStopSoundOption = prefs[KEY_VIDEO_STOP_SOUND_OPTION] ?: "Default",
+            videoStopSoundUri = prefs[KEY_VIDEO_STOP_SOUND_URI] ?: "",
+            videoStopSoundTitle = prefs[KEY_VIDEO_STOP_SOUND_TITLE] ?: "System Record Stop",
+            focusSoundOption = prefs[KEY_FOCUS_SOUND_OPTION] ?: "None",
+            focusSoundUri = prefs[KEY_FOCUS_SOUND_URI] ?: "",
+            focusSoundTitle = prefs[KEY_FOCUS_SOUND_TITLE] ?: "None",
+            uiFeedbackSoundOption = prefs[KEY_UI_FEEDBACK_SOUND_OPTION] ?: "None",
+            uiFeedbackSoundUri = prefs[KEY_UI_FEEDBACK_SOUND_URI] ?: "",
+            uiFeedbackSoundTitle = prefs[KEY_UI_FEEDBACK_SOUND_TITLE] ?: "None"
         )
     }
 
@@ -1450,6 +1480,21 @@ class PreferencesManager(context: Context) {
         prefs[KEY_GALLERY_ICON_ANIMATION_ENABLED] = settings.galleryIconAnimationEnabled
         prefs[KEY_CAPTURE_PREVIEW_DURATION_MS] = settings.capturePreviewDurationMs.coerceIn(600, 3500)
         prefs[KEY_CAPTURE_ANIMATION_STYLE] = settings.captureAnimationStyle.name
+        prefs[KEY_PHOTO_CAPTURE_SOUND_OPTION] = settings.photoCaptureSoundOption
+        prefs[KEY_PHOTO_CAPTURE_SOUND_URI] = settings.photoCaptureSoundUri
+        prefs[KEY_PHOTO_CAPTURE_SOUND_TITLE] = settings.photoCaptureSoundTitle
+        prefs[KEY_VIDEO_START_SOUND_OPTION] = settings.videoStartSoundOption
+        prefs[KEY_VIDEO_START_SOUND_URI] = settings.videoStartSoundUri
+        prefs[KEY_VIDEO_START_SOUND_TITLE] = settings.videoStartSoundTitle
+        prefs[KEY_VIDEO_STOP_SOUND_OPTION] = settings.videoStopSoundOption
+        prefs[KEY_VIDEO_STOP_SOUND_URI] = settings.videoStopSoundUri
+        prefs[KEY_VIDEO_STOP_SOUND_TITLE] = settings.videoStopSoundTitle
+        prefs[KEY_FOCUS_SOUND_OPTION] = settings.focusSoundOption
+        prefs[KEY_FOCUS_SOUND_URI] = settings.focusSoundUri
+        prefs[KEY_FOCUS_SOUND_TITLE] = settings.focusSoundTitle
+        prefs[KEY_UI_FEEDBACK_SOUND_OPTION] = settings.uiFeedbackSoundOption
+        prefs[KEY_UI_FEEDBACK_SOUND_URI] = settings.uiFeedbackSoundUri
+        prefs[KEY_UI_FEEDBACK_SOUND_TITLE] = settings.uiFeedbackSoundTitle
     }
 
     suspend fun updateIsFlashOn(enabled: Boolean) {

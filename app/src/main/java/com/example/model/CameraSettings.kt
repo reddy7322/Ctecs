@@ -403,5 +403,22 @@ data class CameraSettings(
     val galleryAddAnimationEnabled: Boolean = true,
     val galleryIconAnimationEnabled: Boolean = true,
     val capturePreviewDurationMs: Int = 1500,
-    val captureAnimationStyle: CaptureAnimationStyle = CaptureAnimationStyle.SMOOTH
+    val captureAnimationStyle: CaptureAnimationStyle = CaptureAnimationStyle.SMOOTH,
+
+    // Device Sounds (Selectable Capture and Notification Sounds)
+    val photoCaptureSoundOption: String = "Default",
+    val photoCaptureSoundUri: String = "",
+    val photoCaptureSoundTitle: String = "System Shutter",
+    val videoStartSoundOption: String = "Default",
+    val videoStartSoundUri: String = "",
+    val videoStartSoundTitle: String = "System Record Start",
+    val videoStopSoundOption: String = "Default",
+    val videoStopSoundUri: String = "",
+    val videoStopSoundTitle: String = "System Record Stop",
+    val focusSoundOption: String = "None",
+    val focusSoundUri: String = "",
+    val focusSoundTitle: String = "None",
+    val uiFeedbackSoundOption: String = "None",
+    val uiFeedbackSoundUri: String = "",
+    val uiFeedbackSoundTitle: String = "None"
 )

@@ -114,6 +114,8 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+import com.example.camera.CameraSoundManager
+import com.example.model.CameraSettings
 import com.example.model.OverlayTemplate
 import com.example.overlay.OverlayRenderer
 import com.example.ui.theme.HighlightYellow
@@ -179,6 +181,7 @@ fun CameraPreview(
     onZoomCapabilitiesChanged: ((com.example.camera.CameraLensZoomCapabilities) -> Unit)? = null,
     onPreviewViewportChanged: ((com.example.camera.FramingPreviewRect) -> Unit)? = null,
     onDeviceCapabilitiesChanged: ((com.example.camera.DeviceCameraProfile) -> Unit)? = null,
+    cameraSettings: CameraSettings? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -345,6 +348,9 @@ fun CameraPreview(
                 try {
                     val result = future.get()
                     focusStatus = if (result.isFocusSuccessful) {
+                        try {
+                            CameraSoundManager.playFocusSound(context, cameraSettings)
+                        } catch (ignored: Exception) {}
                         try {
                             // Haptic vibration feedback on successful autofocus lock
                             val vibrator = context.getSystemService(android.os.Vibrator::class.java)
@@ -1827,6 +1833,7 @@ fun capturePhoto(
     frontCameraMirror: Boolean = false,
     playShutterSound: Boolean = false,
     playCaptureHaptic: Boolean = true,
+    cameraSettings: CameraSettings? = null,
     onSuccess: (Bitmap) -> Unit = {},
     onSuccessWithExif: ((Bitmap, Map<String, String>) -> Unit)? = null,
     onError: (Throwable) -> Unit
@@ -1850,14 +1857,6 @@ fun capturePhoto(
             mainExecutor.execute { onError(IllegalStateException("Photo capture use case is unavailable: ${e.message}", e)) }
             return
         }
-    }
-
-    if (playShutterSound) {
-        try {
-            android.media.MediaActionSound().apply {
-                play(android.media.MediaActionSound.SHUTTER_CLICK)
-            }
-        } catch (ignored: Throwable) {}
     }
 
     fun executeTakePicture(allowFallbackRetry: Boolean) {
@@ -1945,6 +1944,17 @@ fun capturePhoto(
                             } else {
                                 normalizedBitmap
                             }
+
+                            // Play photo capture sound strictly upon successful capture frame acquisition
+                            try {
+                                if (cameraSettings != null) {
+                                    CameraSoundManager.playPhotoCaptureSound(context, cameraSettings)
+                                } else if (playShutterSound) {
+                                    android.media.MediaActionSound().apply {
+                                        play(android.media.MediaActionSound.SHUTTER_CLICK)
+                                    }
+                                }
+                            } catch (ignored: Throwable) {}
 
                             com.example.camera.CameraCaptureHapticHelper.triggerPhotoCaptureSuccessHaptic(
                                 context = context,
