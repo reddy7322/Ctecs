@@ -60,7 +60,7 @@ fun Modifier.smartFadeSurface(
     surfaceColor: Color,
     accentGlowColor: Color = Color.Transparent,
     cornerRadius: Dp = 18.dp,
-    edgeAlpha: Float = 0.35f,
+    edgeAlpha: Float = 0.28f,
     centerAlpha: Float = 0.96f
 ): Modifier = this
     .clip(RoundedCornerShape(cornerRadius))
@@ -68,9 +68,18 @@ fun Modifier.smartFadeSurface(
         drawRect(
             brush = Brush.horizontalGradient(
                 0.0f to surfaceColor.copy(alpha = edgeAlpha),
-                0.10f to surfaceColor.copy(alpha = centerAlpha),
-                0.90f to surfaceColor.copy(alpha = centerAlpha),
+                0.12f to surfaceColor.copy(alpha = centerAlpha),
+                0.88f to surfaceColor.copy(alpha = centerAlpha),
                 1.0f to surfaceColor.copy(alpha = edgeAlpha)
+            )
+        )
+        // Soft vertical margin feathering so top and bottom edges blend seamlessly
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.0f to Color.Transparent,
+                0.14f to surfaceColor.copy(alpha = centerAlpha * 0.22f),
+                0.86f to surfaceColor.copy(alpha = centerAlpha * 0.22f),
+                1.0f to Color.Transparent
             )
         )
         if (accentGlowColor != Color.Transparent) {

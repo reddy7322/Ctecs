@@ -19,12 +19,12 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -82,6 +83,8 @@ import com.example.model.GeoPoint
 import com.example.model.MiniMapOrientationMode
 import com.example.model.RouteData
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.smartMapEdgeFade
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -131,6 +134,14 @@ fun HomeKmzCentrelineMiniMap(
     showLayerSwitch: Boolean = true,
     showCompassSwitch: Boolean = true,
     isStationary: Boolean = false,
+    showSideSelector: Boolean = false,
+    selectedSideMode: String = "AUTO",
+    resolvedAutoSide: String? = null,
+    isDirectionUncertain: Boolean = false,
+    onSelectSideAuto: (() -> Unit)? = null,
+    onSelectSideLhs: (() -> Unit)? = null,
+    onSelectSideRhs: (() -> Unit)? = null,
+    containerFadeColor: Color = CtecsTheme.colors.background,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -363,13 +374,13 @@ fun HomeKmzCentrelineMiniMap(
 
     BoxWithConstraints(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(canvasBg)
-            .border(0.75.dp, borderColor, RoundedCornerShape(16.dp))
             .testTag("home_kmz_centreline_mini_map")
     ) {
         val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val isTightMiniMapWidth = maxWidth < 290.dp
 
         // Default ~1 km top-down view around live GPS; fit full route if GPS unavailable
         val defaultCamera = remember(
@@ -534,6 +545,12 @@ fun HomeKmzCentrelineMiniMap(
             modifier = Modifier
                 .fillMaxSize()
                 .then(pinchModifier)
+                .smartMapEdgeFade(
+                    fadeToColor = containerFadeColor,
+                    edgeSize = 10.dp,
+                    cornerRadius = 18.dp,
+                    showSubtleOutline = false
+                )
                 .semantics {
                     contentDescription = "MiniMap layer=$activeMapType zoom=${"%.2f".format(animatedZoom)} rangeM=${currentGroundRangeMetres.toInt()}"
                 }
@@ -974,14 +991,14 @@ fun HomeKmzCentrelineMiniMap(
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp),
+                    .padding(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 if (showCompassSwitch && (hasCentreline || hasGps)) {
                     val compassBg by animateColorAsState(
                         targetValue = if (isDirectionUpActive) {
-                            Color(0xD90A1C30)
+                            Color(0xDC0A1C30)
                         } else {
                             if (isDark || isSatellite) Color(0xCC060C14) else Color(0xEBFFFFFF)
                         },
@@ -996,13 +1013,8 @@ fun HomeKmzCentrelineMiniMap(
                     val compassInteraction = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(compassBg)
-                            .border(
-                                0.75.dp,
-                                if (isDirectionUpActive) ctecsBlue.copy(alpha = 0.65f) else borderColor,
-                                RoundedCornerShape(9.dp)
-                            )
                             .clickable(
                                 interactionSource = compassInteraction,
                                 indication = null
@@ -1014,7 +1026,7 @@ fun HomeKmzCentrelineMiniMap(
                                 }
                                 onToggleOrientation?.invoke()
                             }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .padding(horizontal = 7.dp, vertical = 4.5.dp)
                             .testTag("home_minimap_compass_toggle"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -1027,9 +1039,13 @@ fun HomeKmzCentrelineMiniMap(
                                 .size(12.dp)
                                 .rotate(animatedRotationDeg)
                         )
-                        val sideSuffix = sideLabel?.takeIf {
-                            it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true)
-                        }?.uppercase()
+                        val sideSuffix = if (showSideSelector) {
+                            null
+                        } else {
+                            sideLabel?.takeIf {
+                                it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true)
+                            }?.uppercase()
+                        }
                         Text(
                             text = buildString {
                                 append(if (isDirectionUpActive) "DIR" else "N")
@@ -1056,11 +1072,6 @@ fun HomeKmzCentrelineMiniMap(
                         animationSpec = tween(220),
                         label = "layer_switch_bg"
                     )
-                    val switchBorder by animateColorAsState(
-                        targetValue = if (isSatellite) ctecsBlue.copy(alpha = 0.8f) else borderColor,
-                        animationSpec = tween(220),
-                        label = "layer_switch_border"
-                    )
                     val switchContentColor = if (isSatellite) {
                         Color(0xFF7DD3FC)
                     } else if (isDark) {
@@ -1071,9 +1082,8 @@ fun HomeKmzCentrelineMiniMap(
                     val layerInteraction = remember { MutableInteractionSource() }
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(switchBg)
-                            .border(0.8.dp, switchBorder, RoundedCornerShape(9.dp))
                             .clickable(
                                 interactionSource = layerInteraction,
                                 indication = null
@@ -1082,7 +1092,7 @@ fun HomeKmzCentrelineMiniMap(
                                 activeMapType = nextLayer
                                 onToggleMapLayer?.invoke(nextLayer)
                             }
-                            .padding(horizontal = 6.5.dp, vertical = 4.dp)
+                            .padding(horizontal = 7.dp, vertical = 4.5.dp)
                             .testTag("home_minimap_layer_toggle"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp)
@@ -1114,38 +1124,151 @@ fun HomeKmzCentrelineMiniMap(
             }
         }
 
-        // Read-only GPS weak / unavailable visual status badge (NEVER fakes or invents location)
-        if (!hasGps || isWeakGps) {
-            val statusText = when {
-                !hasGps -> gpsStatusLabel?.takeIf { it.isNotBlank() } ?: "GPS Unavailable"
-                gpsAccuracy.isFinite() && gpsAccuracy > 25f -> "Weak GPS · ±${gpsAccuracy.toInt()}m"
-                else -> gpsStatusLabel?.takeIf { it.isNotBlank() } ?: "Weak GPS Signal"
-            }
-            Row(
+        // Top-left integrated route-side selector (AUTO | LHS | RHS + status) and weak GPS badge
+        val hasWeakOrMissingGpsBadge = !hasGps || isWeakGps
+        if (showSideSelector || hasWeakOrMissingGpsBadge) {
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isDark || isSatellite) Color(0xE01A1205) else Color(0xF0FEF3C7))
-                    .border(0.6.dp, gpsWarningAmber.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.5.dp)
-                    .testTag("home_minimap_gps_status_badge"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(5.5.dp)
-                        .clip(CircleShape)
-                        .background(gpsWarningAmber)
-                )
-                Text(
-                    text = statusText,
-                    color = if (isDark || isSatellite) Color(0xFFFDE68A) else Color(0xFF92400E),
-                    fontSize = 8.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold
-                )
+                if (showSideSelector) {
+                    val normalizedSelected = selectedSideMode.trim().uppercase(Locale.ROOT)
+                    val statusColor = when {
+                        normalizedSelected == "LHS" -> c.success
+                        normalizedSelected == "RHS" -> c.accent
+                        isDirectionUncertain -> gpsWarningAmber
+                        else -> c.accent
+                    }
+                    val statusText = when {
+                        normalizedSelected == "LHS" -> "LOCKED · LHS"
+                        normalizedSelected == "RHS" -> "LOCKED · RHS"
+                        isDirectionUncertain -> "Uncertain"
+                        !resolvedAutoSide.isNullOrBlank() -> resolvedAutoSide.uppercase(Locale.ROOT)
+                        else -> "AUTO"
+                    }
+                    val selectorSurfaceBg = if (isDark || isSatellite) Color(0xD4060C14) else Color(0xF0FFFFFF)
+                    val isTightWidth = isTightMiniMapWidth
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(selectorSurfaceBg)
+                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                            .testTag("home_side_selector_bar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val sideOptions = listOf(
+                            Triple("AUTO", "home_side_selector_auto", onSelectSideAuto),
+                            Triple("LHS", "home_side_selector_lhs", onSelectSideLhs),
+                            Triple("RHS", "home_side_selector_rhs", onSelectSideRhs)
+                        )
+                        for ((label, tag, action) in sideOptions) {
+                            val isSelected = normalizedSelected == label
+                            val chipBg by animateColorAsState(
+                                targetValue = when {
+                                    isSelected && label == "LHS" -> c.success
+                                    isSelected -> c.accent
+                                    else -> Color.Transparent
+                                },
+                                animationSpec = tween(180),
+                                label = "minimap_side_chip_$label"
+                            )
+                            val chipFg = if (isSelected) {
+                                if (label == "LHS") Color.White else c.onAccent
+                            } else {
+                                if (isDark || isSatellite) Color(0xFFCBD5E1) else Color(0xFF334155)
+                            }
+                            val chipInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(chipBg)
+                                    .then(
+                                        if (action != null) {
+                                            Modifier.clickable(
+                                                interactionSource = chipInteraction,
+                                                indication = null,
+                                                onClick = action
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .padding(horizontal = if (isTightWidth) 5.5.dp else 7.dp, vertical = 2.5.dp)
+                                    .testTag(tag),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = chipFg,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.3.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (!isTightWidth) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+                                modifier = Modifier
+                                    .padding(start = 2.dp, end = 3.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor)
+                                )
+                                Text(
+                                    text = statusText,
+                                    color = statusColor,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("home_side_selector_status")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (hasWeakOrMissingGpsBadge) {
+                    val statusText = when {
+                        !hasGps -> gpsStatusLabel?.takeIf { it.isNotBlank() } ?: "GPS Unavailable"
+                        gpsAccuracy.isFinite() && gpsAccuracy > 25f -> "Weak GPS · ±${gpsAccuracy.toInt()}m"
+                        else -> gpsStatusLabel?.takeIf { it.isNotBlank() } ?: "Weak GPS Signal"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (isDark || isSatellite) Color(0xE01A1205) else Color(0xF0FEF3C7))
+                            .padding(horizontal = 6.dp, vertical = 2.5.dp)
+                            .testTag("home_minimap_gps_status_badge"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.5.dp)
+                                .clip(CircleShape)
+                                .background(gpsWarningAmber)
+                        )
+                        Text(
+                            text = statusText,
+                            color = if (isDark || isSatellite) Color(0xFFFDE68A) else Color(0xFF92400E),
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
 

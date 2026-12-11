@@ -144,7 +144,7 @@ fun NavigateToChainageQuickButton(
 
     val c = CtecsTheme.colors
     val effectiveAccent = if (hasActiveTarget) c.success else c.accent
-    val buttonSize = if (isCompact) 50.dp else 54.dp
+    val buttonSize = if (isCompact) 54.dp else 58.dp
 
     Box(
         modifier = modifier

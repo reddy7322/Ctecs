@@ -69,6 +69,25 @@ data class Chainage(val metres: Long) : Comparable<Chainage> {
         }
 
         /**
+         * Splits a fixed-point millimetre chainage into truncated metre chainage and
+         * 3-digit fractional millimetre component, e.g. 133_067_681L -> ("133+067", ".681").
+         */
+        fun splitMetreAndMillimetreParts(millimetres: Long): Pair<String, String> {
+            val isNegative = millimetres < 0L
+            val absMm = if (millimetres == Long.MIN_VALUE) Long.MAX_VALUE else Math.abs(millimetres)
+            val km = absMm / MILLIMETRES_PER_KM
+            val remMetres = (absMm % MILLIMETRES_PER_KM) / MILLIMETRES_PER_METRE
+            val remMm = absMm % MILLIMETRES_PER_METRE
+            val metrePart = if (isNegative) {
+                String.format(Locale.US, "-%d+%03d", km, remMetres)
+            } else {
+                String.format(Locale.US, "%d+%03d", km, remMetres)
+            }
+            val fractionPart = String.format(Locale.US, ".%03d", remMm)
+            return metrePart to fractionPart
+        }
+
+        /**
          * Formats a signed calibration offset in whole metres for visible display (e.g., "+30 m", "-4 m", "0 m").
          */
         fun formatOffsetMetresStandard(offsetMillimetres: Long): String {

@@ -235,18 +235,20 @@ fun MainScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(c.background)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0.0f to c.background.copy(alpha = 0.0f),
+                                0.28f to c.secondaryBackground.copy(alpha = if (c.isDark) 0.90f else 0.96f),
+                                1.0f to c.background
+                            )
+                        )
                         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
                         .guideAnchor("main_bottom_nav")
                 ) {
-                    // Subtle smart fade top transition into seamless bottom navigation
-                    com.example.ui.theme.SmartFadeDivider(
-                        color = if (c.isDark) c.elevatedSurface.copy(alpha = 0.65f) else c.secondarySurface
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         horizontalArrangement = Arrangement.SpaceAround,
                         verticalAlignment = Alignment.CenterVertically
                     ) {

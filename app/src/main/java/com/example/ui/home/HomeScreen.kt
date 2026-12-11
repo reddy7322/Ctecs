@@ -580,9 +580,9 @@ fun HomeScreen(
             val isUltraCompact = maxH < 570.dp
             val isCompactHeight = maxH < 670.dp
             val verticalGap = when {
-                isUltraCompact -> 4.dp
-                isCompactHeight -> 5.5.dp
-                else -> 7.dp
+                isUltraCompact -> 5.dp
+                isCompactHeight -> 6.5.dp
+                else -> 8.dp
             }
 
         Column(
@@ -686,6 +686,18 @@ fun HomeScreen(
             val detectedSide = smartDirectionState.confirmedSide
                 ?: smartDirectionState.detectionState.shortLabel
 
+            val hasValidLivePrecision = activeRoute != null &&
+                matchResult.chainage != null &&
+                matchResult.confidence != MatchConfidence.NO_MATCH &&
+                !matchResult.isUncertain &&
+                !matchResult.isGpsStaleOrUnavailable &&
+                matchResult.source != ChainageSource.MANUAL
+            val livePrecisionMillimetres = if (hasValidLivePrecision) {
+                matchResult.effectivePreciseMillimetres
+            } else {
+                null
+            }
+
             CentralChainageDisplay(
                 chainageText = displayChainageText,
                 detectedSide = detectedSide,
@@ -706,6 +718,8 @@ fun HomeScreen(
                 isAwaitingReliableFix = isAwaitingReliableFix,
                 gpsAvailabilityStatus = matchResult.gpsAvailabilityStatus,
                 isGpsStaleOrUnavailable = matchResult.isGpsStaleOrUnavailable,
+                preciseChainageMillimetres = livePrecisionMillimetres,
+                showPrecisionIndicator = hasValidLivePrecision,
                 onForceRefreshChainage = { viewModel.triggerHomeChainageForceRefresh() },
                 onClick = { showChainageManagementDialog = true },
                 onSelectManualSide = { chosenSide ->
@@ -771,7 +785,13 @@ fun HomeScreen(
                 )
             }
 
-            // 4. Smart Navigation Mini Map (OpenStreetMap / Satellite + 1 km Top-View + Two-Finger Pinch Zoom)
+            // 4. Smart Navigation Mini Map with integrated top AUTO/LHS/RHS controls (no duplicate card below)
+            val activeSideSelectorMode = if (smartDirectionState.isManualOverride) {
+                smartDirectionState.confirmedBinarySide
+                    ?: projectProfile.roadSide.name
+            } else {
+                "AUTO"
+            }
             if (screensaverSettings.miniMapVisible) {
                 val isTravelIncreasingForMap = smartDirectionState.isIncreasingChainage
                     ?: (matchResult.travelDirection != com.example.model.TravelChainageDirection.REVERSE)
@@ -782,7 +802,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .heightIn(min = if (isUltraCompact) 100.dp else 118.dp)
+                        .heightIn(min = if (isUltraCompact) 110.dp else 132.dp)
                         .alpha(
                             screensaverSettings.miniMapOpacity.coerceIn(
                                 HomeScreensaverSettings.MIN_MINI_MAP_OPACITY,
@@ -823,33 +843,20 @@ fun HomeScreen(
                         showLayerSwitch = true,
                         showCompassSwitch = true,
                         isStationary = isStationaryForMap,
+                        showSideSelector = true,
+                        selectedSideMode = activeSideSelectorMode,
+                        resolvedAutoSide = smartDirectionState.confirmedBinarySide,
+                        isDirectionUncertain = !smartDirectionState.isManualOverride && !smartDirectionState.hasConfirmedDirection,
+                        onSelectSideAuto = { viewModel.resetSideToAuto() },
+                        onSelectSideLhs = { viewModel.updateSide(com.example.model.RoadSide.LHS) },
+                        onSelectSideRhs = { viewModel.updateSide(com.example.model.RoadSide.RHS) },
+                        containerFadeColor = pageBgColor,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             } else {
                 Spacer(modifier = Modifier.weight(1f))
             }
-
-            // 4b. Direct Route-Side Application Selector (AUTO | LHS | RHS)
-            val activeSideSelectorMode = if (smartDirectionState.isManualOverride) {
-                smartDirectionState.confirmedBinarySide
-                    ?: projectProfile.roadSide.name
-            } else {
-                "AUTO"
-            }
-            HomeRouteSideSelectorBar(
-                selectedMode = activeSideSelectorMode,
-                resolvedAutoSide = smartDirectionState.confirmedBinarySide,
-                isManualLocked = smartDirectionState.isManualOverride,
-                isDirectionUncertain = !smartDirectionState.isManualOverride && !smartDirectionState.hasConfirmedDirection,
-                onSelectAuto = { viewModel.resetSideToAuto() },
-                onSelectLhs = { viewModel.updateSide(com.example.model.RoadSide.LHS) },
-                onSelectRhs = { viewModel.updateSide(com.example.model.RoadSide.RHS) },
-                cardBgColor = cardBgColor,
-                cardBorderColor = cardBorderColor,
-                isDark = isDark,
-                isCompact = isCompactHeight || isUltraCompact
-            )
 
             // 5. Prominent Next KM Stone & 500 m Marker Panel
             val nextKmTracker = remember { NextKmStoneTracker() }
@@ -1176,7 +1183,9 @@ fun CentralChainageDisplay(
     onClick: () -> Unit = {},
     onToggleSide: (() -> Unit)? = null,
     onSelectManualSide: ((RoadSide) -> Unit)? = null,
-    onResetSideToAuto: (() -> Unit)? = null
+    onResetSideToAuto: (() -> Unit)? = null,
+    preciseChainageMillimetres: Long? = null,
+    showPrecisionIndicator: Boolean = true
 ) {
     val c = CtecsTheme.colors
     var showDirectionMenu by remember { mutableStateOf(false) }
@@ -1497,12 +1506,23 @@ fun CentralChainageDisplay(
                 }
 
                 val compactOffsetText = String.format(Locale.US, "%.1fm", offsetMetres)
+                val hasBottomRightPrecision = showPrecisionIndicator &&
+                    (preciseChainageMillimetres != null ||
+                        (hasActiveRoute && !isAwaitingReliableFix && !isGpsStaleOrUnavailable &&
+                            confidence != MatchConfidence.NO_MATCH && source != ChainageSource.MANUAL))
+                val metadataSideReserve = if (hasBottomRightPrecision) {
+                    if (containerWidth < 360.dp) 52.dp else 62.dp
+                } else {
+                    0.dp
+                }
 
                 if (containerWidth < 350.dp || fontScale > 1.25f) {
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = metadataSideReserve)
                     ) {
                         ChainageSourceBadge(source = source, isDark = isDark)
                         if (sourceDetail.isNotEmpty()) {
@@ -1521,7 +1541,9 @@ fun CentralChainageDisplay(
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = metadataSideReserve)
                     ) {
                         Text(
                             text = compactOffsetText,
@@ -1547,7 +1569,9 @@ fun CentralChainageDisplay(
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = metadataSideReserve)
                     ) {
                         ChainageSourceBadge(source = source, isDark = isDark)
                         if (sourceDetail.isNotEmpty()) {
@@ -1590,29 +1614,77 @@ fun CentralChainageDisplay(
             }
         }
 
-        // Exclusive tiny "mm" precision visual indicator at the bottom-right corner of the Home Page Chainage Card
-        val mmColor by animateColorAsState(
-            targetValue = if (source == ChainageSource.CUSTOM_CORRECTION) {
-                c.accentSecondary.copy(alpha = if (isDark) 0.72f else 0.78f)
-            } else {
-                subTextColor.copy(alpha = if (isDark) 0.56f else 0.64f)
-            },
-            animationSpec = tween(durationMillis = 280),
-            label = "home_chainage_mm_color"
-        )
-        Text(
-            text = "mm",
-            color = mmColor,
-            fontSize = 8.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            letterSpacing = 0.4.sp,
-            maxLines = 1,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = if (isCompact) 7.dp else 10.dp, bottom = if (isCompact) 3.dp else 4.dp)
-                .testTag("home_chainage_card_mm_indicator")
-        )
+        // Compact secondary precision chainage indicator in the bottom-right corner:
+        // Displays truncated standard metre chainage (smaller, subtle) above millimetre fraction (larger, CTECS blue)
+        // derived directly from the single authoritative central chainage result.
+        if (showPrecisionIndicator && preciseChainageMillimetres != null) {
+            val (precisionMetrePart, precisionFractionPart) = remember(preciseChainageMillimetres) {
+                com.example.model.Chainage.splitMetreAndMillimetreParts(preciseChainageMillimetres)
+            }
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = if (isCompact) 9.dp else 12.dp, bottom = if (isCompact) 4.dp else 5.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Mathematical chainage precision $precisionMetrePart$precisionFractionPart metres"
+                    }
+                    .testTag("home_chainage_card_mm_indicator")
+            ) {
+                Text(
+                    text = precisionMetrePart,
+                    color = subTextColor.copy(alpha = if (isDark) 0.72f else 0.78f),
+                    fontSize = if (isCompact) 8.5.sp else 9.5.sp,
+                    lineHeight = if (isCompact) 9.5.sp else 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("home_chainage_precision_metres")
+                )
+                Text(
+                    text = precisionFractionPart,
+                    color = c.accent,
+                    fontSize = if (isCompact) 12.5.sp else 14.sp,
+                    lineHeight = if (isCompact) 13.5.sp else 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("home_chainage_precision_fraction")
+                )
+            }
+        } else if (showPrecisionIndicator &&
+            hasActiveRoute &&
+            !isAwaitingReliableFix &&
+            !isGpsStaleOrUnavailable &&
+            confidence != MatchConfidence.NO_MATCH &&
+            source != ChainageSource.MANUAL
+        ) {
+            val mmColor by animateColorAsState(
+                targetValue = if (source == ChainageSource.CUSTOM_CORRECTION) {
+                    c.accentSecondary.copy(alpha = if (isDark) 0.72f else 0.78f)
+                } else {
+                    subTextColor.copy(alpha = if (isDark) 0.56f else 0.64f)
+                },
+                animationSpec = tween(durationMillis = 280),
+                label = "home_chainage_mm_color"
+            )
+            Text(
+                text = "mm",
+                color = mmColor,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = if (isCompact) 7.dp else 10.dp, bottom = if (isCompact) 3.dp else 4.dp)
+                    .testTag("home_chainage_card_mm_indicator")
+            )
+        }
     }
 }
 
@@ -2516,9 +2588,12 @@ fun HomeRouteSideSelectorBar(
         modifier = modifier
             .fillMaxWidth()
             .height(if (isCompact) 30.dp else 33.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(cardBgColor)
-            .border(0.75.dp, cardBorderColor, RoundedCornerShape(10.dp))
+            .smartFadeSurface(
+                surfaceColor = cardBgColor,
+                cornerRadius = 10.dp,
+                edgeAlpha = 0.65f,
+                centerAlpha = 1f
+            )
             .padding(horizontal = 8.dp, vertical = 3.dp)
             .testTag("home_side_selector_bar"),
         verticalAlignment = Alignment.CenterVertically,
@@ -2681,12 +2756,12 @@ fun NextChainageCard(
 
     Box(
         modifier = modifier
-            .height(if (isCompact) 50.dp else 54.dp)
+            .height(if (isCompact) 54.dp else 58.dp)
             .smartFadeSurface(
                 surfaceColor = cardBgColor,
-                cornerRadius = 14.dp,
-                edgeAlpha = 0.78f,
-                centerAlpha = 1f
+                cornerRadius = 16.dp,
+                edgeAlpha = 0.62f,
+                centerAlpha = 0.98f
             )
             .testTag("next_chainage_card")
     ) {
@@ -2831,7 +2906,7 @@ fun NextChainageCard(
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(2.dp)
-                    .background(c.secondarySurface)
+                    .background(c.secondarySurface.copy(alpha = 0.45f))
             ) {
                 Box(
                     modifier = Modifier
