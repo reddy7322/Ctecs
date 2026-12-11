@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-10T23:42:09Z",
+  "last_updated": "2026-12-11T00:38:33Z",
   "stable": {
     "latest_version": "1.0.38",
     "latest_build": "100380",
@@ -80,9 +80,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.39-beta.7",
-    "latest_build": "100397",
+    "latest_version": "1.0.39-beta.8",
+    "latest_build": "100398",
     "releases": [
+      {
+        "version": "1.0.39-beta.8",
+        "build": "100398",
+        "previous_version": "1.0.39-beta.7",
+        "previous_build": "100397",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add live chainage precision support and refine UI layouts."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.39-beta.7",
         "build": "100397",
