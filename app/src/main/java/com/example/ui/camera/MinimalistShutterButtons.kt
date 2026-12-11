@@ -7,14 +7,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -25,8 +33,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.CaptureMode
 
 private val MinimalShutterWhite = Color(0xFFFFFFFF)
 private val MinimalShutterDarkInk = Color(0xFF0E131D)
@@ -327,3 +338,145 @@ fun MinimalistQuickPhotoButton(
         }
     }
 }
+
+private val MinimalScanCyan = Color(0xFF60A5FA)
+private val MinimalScanFill = Color(0xCC0B182E)
+private val MinimalScanIconTint = Color(0xFF93C5FD)
+
+/**
+ * Primary circular Document & Book Scanner action button shown exclusively when [CaptureMode.SCAN] is active.
+ */
+@Composable
+fun MinimalistScanActionButton(
+    enabled: Boolean,
+    iconRotationDegrees: Float,
+    testTagName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    touchTargetSize: Dp = 52.dp,
+    visualSize: Dp = 44.dp
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.88f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 620f),
+        label = "minimal_scan_press_scale"
+    )
+
+    Box(
+        modifier = modifier
+            .size(touchTargetSize)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .testTag(testTagName),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(visualSize)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                    rotationZ = -iconRotationDegrees
+                }
+                .clip(CircleShape)
+                .background(MinimalScanFill)
+                .border(1.4.dp, MinimalScanCyan.copy(alpha = 0.9f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DocumentScanner,
+                contentDescription = "Document & Book Scanner",
+                tint = MinimalScanIconTint,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Clean glass mode selector pill shared by Portrait & Landscape expanded controls:
+ * `PHOTO | VIDEO | SCAN`.
+ */
+@Composable
+fun CameraCaptureModeSelectorPill(
+    selectedMode: CaptureMode,
+    onSelectMode: (CaptureMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeYellow = Color(0xFFFFB52E)
+    val activeRed = Color(0xFFFF5263)
+    val activeBlue = Color(0xFF60A5FA)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0x99101726),
+        modifier = modifier.testTag("capture_mode_selector")
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val options = listOf(
+                Triple(CaptureMode.PHOTO, "PHOTO", "mode_selector_photo"),
+                Triple(CaptureMode.VIDEO, "VIDEO", "mode_selector_video"),
+                Triple(CaptureMode.SCAN, "SCAN", "mode_selector_scan")
+            )
+            for ((mode, label, tag) in options) {
+                val isSelected = selectedMode == mode
+                val activeColor = when (mode) {
+                    CaptureMode.PHOTO -> activeYellow
+                    CaptureMode.VIDEO -> activeRed
+                    CaptureMode.SCAN -> activeBlue
+                }
+                val bg = when {
+                    !isSelected -> Color.Transparent
+                    mode == CaptureMode.PHOTO -> Color(0x38FFB52E)
+                    mode == CaptureMode.VIDEO -> Color(0x38FF5263)
+                    else -> Color(0x3860A5FA)
+                }
+                val fg = if (isSelected) activeColor else Color.White.copy(alpha = 0.82f)
+                val icon = when (mode) {
+                    CaptureMode.PHOTO -> Icons.Default.CameraAlt
+                    CaptureMode.VIDEO -> Icons.Default.Videocam
+                    CaptureMode.SCAN -> Icons.Rounded.DocumentScanner
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(bg)
+                        .clickable { onSelectMode(mode) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .testTag(tag)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(13.5.dp)
+                        )
+                        Text(
+                            text = label,
+                            color = fg,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

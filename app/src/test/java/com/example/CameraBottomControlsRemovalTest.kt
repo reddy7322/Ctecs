@@ -26,7 +26,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [33])
 class CameraBottomControlsRemovalTest {
 
     @get:Rule
@@ -51,7 +51,8 @@ class CameraBottomControlsRemovalTest {
                 Box(modifier = Modifier.fillMaxSize()) {
                     CameraScreen(
                         viewModel = viewModel,
-                        onNavigateToPhotos = {}
+                        onNavigateToPhotos = {},
+                        initialControlsVisible = true
                     )
                 }
             }
@@ -80,14 +81,23 @@ class CameraBottomControlsRemovalTest {
             shutterBounds.bottom.value >= 865f && shutterBounds.bottom.value <= 891f
         )
 
-        // Photo <-> Video capture mode switching continues working cleanly
-        composeTestRule.onNodeWithText("VIDEO").assertIsDisplayed().performClick()
+        // Photo <-> Video <-> Scan capture mode switching continues working cleanly & shows only active button
+        composeTestRule.onNodeWithTag("mode_selector_video").assertIsDisplayed().performClick()
         advanceAndIdle(150L)
         assertEquals(CaptureMode.VIDEO, viewModel.captureMode.value)
+        composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("shutter_button").assertDoesNotExist()
 
-        composeTestRule.onNodeWithText("PHOTO").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed().performClick()
+        advanceAndIdle(150L)
+        assertEquals(CaptureMode.SCAN, viewModel.captureMode.value)
+        composeTestRule.onNodeWithTag("camera_document_scanner_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("portrait_video_record_button").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed().performClick()
         advanceAndIdle(150L)
         assertEquals(CaptureMode.PHOTO, viewModel.captureMode.value)
+        composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
     }
 
     @Test
@@ -103,7 +113,8 @@ class CameraBottomControlsRemovalTest {
                 Box(modifier = Modifier.fillMaxSize()) {
                     CameraScreen(
                         viewModel = viewModel,
-                        onNavigateToPhotos = {}
+                        onNavigateToPhotos = {},
+                        initialControlsVisible = true
                     )
                 }
             }
@@ -119,7 +130,7 @@ class CameraBottomControlsRemovalTest {
 
         // Preserved core landscape camera controls, dock, toolbar, zoom & highway functions
         composeTestRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("landscape_video_record_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("landscape_gallery_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_camera_flip_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_highway_functions_column").assertIsDisplayed()

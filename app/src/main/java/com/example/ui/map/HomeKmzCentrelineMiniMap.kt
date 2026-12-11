@@ -4,8 +4,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -34,8 +37,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,9 +83,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.geo.GeoUtils
 import com.example.geo.OsmTileManager
+import com.example.model.CalibrationVerificationStatus
+import com.example.model.ChainageMatchResult
 import com.example.model.GeoPoint
+import com.example.model.KmzManualCalibration
 import com.example.model.MiniMapOrientationMode
 import com.example.model.RouteData
+import com.example.model.SmartCalibrationNavSummary
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.smartMapEdgeFade
 import java.util.Locale
@@ -124,23 +132,29 @@ fun HomeKmzCentrelineMiniMap(
     isGpsWeakOrUnavailable: Boolean = false,
     gpsStatusLabel: String? = null,
     orientationMode: MiniMapOrientationMode = MiniMapOrientationMode.DIRECTION_UP,
-    sideLabel: String? = null,
+    @Suppress("UNUSED_PARAMETER") sideLabel: String? = null,
     mapType: String = "standard",
     onToggleMapLayer: ((String) -> Unit)? = null,
     onToggleOrientation: (() -> Unit)? = null,
     isTravelIncreasing: Boolean = true,
     defaultGroundRangeMetres: Double = MiniMapViewportMath.DEFAULT_TOP_VIEW_GROUND_RANGE_METRES,
     enablePinchZoom: Boolean = true,
+    enableSingleFingerPan: Boolean = true,
     showLayerSwitch: Boolean = true,
     showCompassSwitch: Boolean = true,
+    showCalibrationToggle: Boolean = true,
     isStationary: Boolean = false,
-    showSideSelector: Boolean = false,
-    selectedSideMode: String = "AUTO",
-    resolvedAutoSide: String? = null,
-    isDirectionUncertain: Boolean = false,
-    onSelectSideAuto: (() -> Unit)? = null,
-    onSelectSideLhs: (() -> Unit)? = null,
-    onSelectSideRhs: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") showSideSelector: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") selectedSideMode: String = "AUTO",
+    @Suppress("UNUSED_PARAMETER") resolvedAutoSide: String? = null,
+    @Suppress("UNUSED_PARAMETER") isDirectionUncertain: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") onSelectSideAuto: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onSelectSideLhs: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onSelectSideRhs: (() -> Unit)? = null,
+    calibrations: List<KmzManualCalibration> = emptyList(),
+    matchResult: ChainageMatchResult? = null,
+    activeCalibration: KmzManualCalibration? = null,
+    smartCalibrationSummary: SmartCalibrationNavSummary? = null,
     containerFadeColor: Color = CtecsTheme.colors.background,
     modifier: Modifier = Modifier
 ) {
@@ -196,6 +210,45 @@ fun HomeKmzCentrelineMiniMap(
     ) {
         KmzCentrelineMiniMapEngine.buildModel(routeData)
     }
+
+    // Strict verified-only calibration corridors derived read-only from centralized engine state
+    val verifiedCalibrations = remember(calibrations, smartCalibrationSummary?.allRouteCalibrations) {
+        val raw = if (calibrations.isNotEmpty()) {
+            calibrations
+        } else {
+            smartCalibrationSummary?.allRouteCalibrations.orEmpty()
+        }
+        raw.filter { it.isEnabled && it.verificationStatus == CalibrationVerificationStatus.VERIFIED }
+    }
+    val verifiedRangeGeometries = remember(
+        routeData?.id,
+        routeData?.selectedAlignmentId,
+        verifiedCalibrations
+    ) {
+        HomeMiniMapCalibrationEngine.buildRangeGeometries(routeData, verifiedCalibrations)
+    }
+    val calSnapshot = remember(
+        routeData?.id,
+        matchResult,
+        location,
+        gpsAccuracy,
+        verifiedCalibrations,
+        activeCalibration,
+        smartCalibrationSummary
+    ) {
+        HomeMiniMapCalibrationEngine.resolveSnapshot(
+            routeData = routeData,
+            matchResult = matchResult,
+            location = location,
+            gpsAccuracy = gpsAccuracy,
+            calibrations = verifiedCalibrations,
+            activeCalibration = activeCalibration?.takeIf {
+                it.isEnabled && it.verificationStatus == CalibrationVerificationStatus.VERIFIED
+            },
+            navSummary = smartCalibrationSummary
+        )
+    }
+    var showCalibrationRanges by remember(mapModel.routeId) { mutableStateOf(true) }
 
     val hasCentreline = mapModel.hasCentreline
     val hasGps = location != null
@@ -319,6 +372,32 @@ fun HomeKmzCentrelineMiniMap(
         0.35f
     }
 
+    val flowingLightPhase = if (shouldAnimate && showCalibrationRanges && calSnapshot.activeCalibration != null) {
+        val transition = rememberInfiniteTransition(label = "home_kmz_cal_flowing_light")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "flowing_light_phase"
+        ).value
+    } else {
+        0f
+    }
+    val activeHighlightStrength by animateFloatAsState(
+        targetValue = if (calSnapshot.activeCalibration != null) 1f else 0f,
+        animationSpec = tween(durationMillis = if (shouldAnimate) 420 else 0, easing = FastOutSlowInEasing),
+        label = "home_minimap_cal_active_highlight"
+    )
+    val animatedCoverageProgress by animateFloatAsState(
+        targetValue = calSnapshot.coverageProgressFraction.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = if (shouldAnimate) 360 else 0, easing = FastOutSlowInEasing),
+        label = "home_minimap_cal_progress"
+    )
+    val calMarkerHits = remember { mutableListOf<Pair<KmzManualCalibration, Offset>>() }
+
     // Smooth visual crossfade flash when switching Normal <-> Satellite
     var layerSwitchSeq by remember { mutableStateOf(0) }
     LaunchedEffect(activeMapType) { layerSwitchSeq++ }
@@ -425,10 +504,28 @@ fun HomeKmzCentrelineMiniMap(
             }
         }
 
-        // Visual-only two-finger pinch-zoom state (strictly local to mini map display)
+        // Visual-only Google Maps-style pan & zoom state (strictly local to mini map display)
         var userPinchZoom by remember(mapModel.routeId) { mutableStateOf<Float?>(null) }
-        var pinchOffsetLat by remember(mapModel.routeId) { mutableStateOf(0.0) }
-        var pinchOffsetLng by remember(mapModel.routeId) { mutableStateOf(0.0) }
+        var isTrackingGps by remember(mapModel.routeId) { mutableStateOf(true) }
+        var manualCameraCenter by remember(mapModel.routeId) { mutableStateOf<GeoPoint?>(null) }
+        var recenterFromCenter by remember(mapModel.routeId) { mutableStateOf<GeoPoint?>(null) }
+        var recenterTrigger by remember(mapModel.routeId) { mutableStateOf(0) }
+        val recenterAnimFraction = remember(mapModel.routeId) { Animatable(1f) }
+        LaunchedEffect(recenterTrigger) {
+            if (recenterTrigger > 0 && recenterFromCenter != null) {
+                if (shouldAnimate) {
+                    recenterAnimFraction.snapTo(0f)
+                    recenterAnimFraction.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                    )
+                } else {
+                    recenterAnimFraction.snapTo(1f)
+                }
+                manualCameraCenter = null
+                recenterFromCenter = null
+            }
+        }
 
         val targetContinuousZoom = (userPinchZoom ?: defaultCamera.second).coerceIn(
             MiniMapViewportMath.MIN_MINI_MAP_PINCH_ZOOM,
@@ -467,11 +564,27 @@ fun HomeKmzCentrelineMiniMap(
             }
         }
 
-        val activeCameraCenter = remember(baseFollowCenter, pinchOffsetLat, pinchOffsetLng) {
-            GeoPoint(
-                latitude = (baseFollowCenter.latitude + pinchOffsetLat).coerceIn(-85.0, 85.0),
-                longitude = baseFollowCenter.longitude + pinchOffsetLng
-            )
+        val activeCameraCenter = remember(
+            baseFollowCenter,
+            isTrackingGps,
+            manualCameraCenter,
+            recenterFromCenter,
+            recenterAnimFraction.value
+        ) {
+            val recStart = recenterFromCenter
+            val manual = manualCameraCenter
+            when {
+                !isTrackingGps && manual != null -> manual
+                isTrackingGps && recStart != null && recenterAnimFraction.value < 0.999f -> {
+                    val t = recenterAnimFraction.value.toDouble().coerceIn(0.0, 1.0)
+                    GeoPoint(
+                        latitude = (recStart.latitude + (baseFollowCenter.latitude - recStart.latitude) * t)
+                            .coerceIn(-85.0, 85.0),
+                        longitude = recStart.longitude + (baseFollowCenter.longitude - recStart.longitude) * t
+                    )
+                }
+                else -> baseFollowCenter
+            }
         }
 
         val currentGroundRangeMetres = remember(activeCameraCenter.latitude, viewportWidthPx, viewportHeightPx, animatedZoom) {
@@ -515,36 +628,50 @@ fun HomeKmzCentrelineMiniMap(
             )
         }
 
-        // Strict two-finger-only pinch zoom modifier (single-finger touches do NOTHING)
-        val pinchModifier = Modifier.miniMapTwoFingerPinchZoom(
-            enabled = enablePinchZoom,
-            onPinchZoom = { centroid, zoomFactor ->
+        // Google Maps-style single-finger pan (H/V/diagonal) + two-finger pinch zoom (strictly visual)
+        val navGestureModifier = Modifier.miniMapNavigationGestures(
+            enabled = enablePinchZoom || enableSingleFingerPan,
+            onTransform = { centroid, pan, zoom ->
                 val currentZ = userPinchZoom ?: defaultCamera.second
-                val (newCenter, newZoom) = MiniMapViewportMath.applyTwoFingerPinchZoom(
+                val effectiveZoom = if (enablePinchZoom) zoom else 1f
+                val effectivePanX = if (enableSingleFingerPan || !isTrackingGps) pan.x else 0f
+                val effectivePanY = if (enableSingleFingerPan || !isTrackingGps) pan.y else 0f
+                val (candidateCenter, candidateZoom) = MiniMapViewportMath.applyFocalPinchAndPan(
                     currentCenter = activeCameraCenter,
                     currentZoom = currentZ,
-                    zoomFactor = zoomFactor,
                     focalX = centroid.x,
                     focalY = centroid.y,
                     viewportWidthPx = viewportWidthPx,
                     viewportHeightPx = viewportHeightPx,
-                    mapRotationDeg = animatedRotationDeg,
-                    minZoom = MiniMapViewportMath.MIN_MINI_MAP_PINCH_ZOOM,
-                    maxZoom = MiniMapViewportMath.MAX_MINI_MAP_PINCH_ZOOM
+                    panX = effectivePanX,
+                    panY = effectivePanY,
+                    zoomChange = effectiveZoom,
+                    mapRotationDeg = animatedRotationDeg
                 )
-                userPinchZoom = newZoom
-                // Preserve subtle focus shift around pinch midpoint while staying anchored to live GPS
-                val dLat = (newCenter.latitude - baseFollowCenter.latitude).coerceIn(-0.08, 0.08)
-                val dLng = (newCenter.longitude - baseFollowCenter.longitude).coerceIn(-0.08, 0.08)
-                pinchOffsetLat = dLat
-                pinchOffsetLng = dLng
+                val clampedZoom = candidateZoom.coerceIn(
+                    MiniMapViewportMath.MIN_MINI_MAP_PINCH_ZOOM,
+                    MiniMapViewportMath.MAX_MINI_MAP_PINCH_ZOOM
+                )
+                if (enablePinchZoom && zoom != 1f) {
+                    userPinchZoom = clampedZoom
+                }
+                val didPan = hypot(effectivePanX, effectivePanY) > 0.25f
+                if (didPan) {
+                    isTrackingGps = false
+                    recenterFromCenter = null
+                    manualCameraCenter = candidateCenter
+                } else if (!isTrackingGps) {
+                    manualCameraCenter = candidateCenter
+                }
             }
         )
+
+        val calActiveCode = calSnapshot.activeCalibrationCode ?: "none"
 
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .then(pinchModifier)
+                .then(navGestureModifier)
                 .smartMapEdgeFade(
                     fadeToColor = containerFadeColor,
                     edgeSize = 10.dp,
@@ -552,7 +679,11 @@ fun HomeKmzCentrelineMiniMap(
                     showSubtleOutline = false
                 )
                 .semantics {
-                    contentDescription = "MiniMap layer=$activeMapType zoom=${"%.2f".format(animatedZoom)} rangeM=${currentGroundRangeMetres.toInt()}"
+                    contentDescription =
+                        "MiniMap layer=$activeMapType zoom=${"%.2f".format(Locale.US, animatedZoom)} " +
+                            "rangeM=${currentGroundRangeMetres.toInt()} tracking=$isTrackingGps " +
+                            "center=${"%.5f,%.5f".format(Locale.US, activeCameraCenter.latitude, activeCameraCenter.longitude)} " +
+                            "verifiedCalCount=${verifiedRangeGeometries.size} activeCal=$calActiveCode calVisible=$showCalibrationRanges"
                 }
                 .testTag("home_kmz_centreline_canvas")
         ) {
@@ -748,6 +879,26 @@ fun HomeKmzCentrelineMiniMap(
                         style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
+            }
+
+            // 3c. Verified Chainage Correction Calibration Coverage Ranges (active glowing CTECS cyan + flowing wave; others soft verified green-teal)
+            if (showCalibrationRanges && verifiedRangeGeometries.isNotEmpty()) {
+                drawCalibrationCoverageOverlays(
+                    rangeGeometries = verifiedRangeGeometries,
+                    snapshot = calSnapshot,
+                    inspectedCalibrationId = null,
+                    activeHighlightStrength = activeHighlightStrength,
+                    transitionPulseFraction = pulsePhase,
+                    animatedCoverageProgress = animatedCoverageProgress,
+                    mapRotationDeg = animatedRotationDeg,
+                    isDark = isDark || isSatellite,
+                    isExpandedMode = false,
+                    toScreen = ::toScreen,
+                    outMarkerHits = calMarkerHits,
+                    flowingLightPhase = flowingLightPhase,
+                    useCtecsCyanActiveStyle = true,
+                    onlyVerified = true
+                )
             }
 
             val marginPx = 24f
@@ -987,7 +1138,9 @@ fun HomeKmzCentrelineMiniMap(
         }
 
         // Top-right visual-only control cluster: Tiny Animated Compass (N / DIR) + Normal/Satellite Switch
-        if (showLayerSwitch || showCompassSwitch) {
+        // Top-right visual-only control cluster: Optional Verified Ranges toggle + Tiny Animated Compass (N / DIR) + Normal/Satellite Switch
+        val hasCalToggle = showCalibrationToggle && verifiedRangeGeometries.isNotEmpty()
+        if (showLayerSwitch || showCompassSwitch || hasCalToggle) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -995,6 +1148,53 @@ fun HomeKmzCentrelineMiniMap(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                if (hasCalToggle) {
+                    val calToggleBg by animateColorAsState(
+                        targetValue = if (showCalibrationRanges) {
+                            Color(0xDC082238)
+                        } else {
+                            if (isDark || isSatellite) Color(0xCC060C14) else Color(0xEBFFFFFF)
+                        },
+                        animationSpec = tween(200),
+                        label = "cal_toggle_bg"
+                    )
+                    val calToggleFg = if (showCalibrationRanges) {
+                        Color(0xFF22D3EE)
+                    } else {
+                        if (isDark || isSatellite) Color(0xFF94A3B8) else Color(0xFF475569)
+                    }
+                    val calToggleInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(calToggleBg)
+                            .clickable(
+                                interactionSource = calToggleInteraction,
+                                indication = null
+                            ) {
+                                showCalibrationRanges = !showCalibrationRanges
+                            }
+                            .padding(horizontal = 6.5.dp, vertical = 4.5.dp)
+                            .testTag("home_minimap_calibration_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Timeline,
+                            contentDescription = if (showCalibrationRanges) "Hide calibration ranges" else "Show calibration ranges",
+                            tint = calToggleFg,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "CAL",
+                            color = calToggleFg,
+                            fontSize = 8.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 if (showCompassSwitch && (hasCentreline || hasGps)) {
                     val compassBg by animateColorAsState(
                         targetValue = if (isDirectionUpActive) {
@@ -1039,21 +1239,8 @@ fun HomeKmzCentrelineMiniMap(
                                 .size(12.dp)
                                 .rotate(animatedRotationDeg)
                         )
-                        val sideSuffix = if (showSideSelector) {
-                            null
-                        } else {
-                            sideLabel?.takeIf {
-                                it.equals("LHS", ignoreCase = true) || it.equals("RHS", ignoreCase = true)
-                            }?.uppercase()
-                        }
                         Text(
-                            text = buildString {
-                                append(if (isDirectionUpActive) "DIR" else "N")
-                                if (!sideSuffix.isNullOrBlank()) {
-                                    append("·")
-                                    append(sideSuffix)
-                                }
-                            },
+                            text = if (isDirectionUpActive) "DIR" else "N",
                             color = compassFg,
                             fontSize = 8.5.sp,
                             fontFamily = FontFamily.Monospace,
@@ -1124,121 +1311,17 @@ fun HomeKmzCentrelineMiniMap(
             }
         }
 
-        // Top-left integrated route-side selector (AUTO | LHS | RHS + status) and weak GPS badge
+        // Top-left read-only status badges (Weak/Unavailable GPS + compact active verified calibration pill; NO LHS/RHS direction overlays)
         val hasWeakOrMissingGpsBadge = !hasGps || isWeakGps
-        if (showSideSelector || hasWeakOrMissingGpsBadge) {
+        val activeVerifiedCal = if (showCalibrationRanges) calSnapshot.activeCalibration else null
+        val showActiveCalPill = activeVerifiedCal != null && maxHeight >= 150.dp
+        if (hasWeakOrMissingGpsBadge || showActiveCalPill) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(7.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (showSideSelector) {
-                    val normalizedSelected = selectedSideMode.trim().uppercase(Locale.ROOT)
-                    val statusColor = when {
-                        normalizedSelected == "LHS" -> c.success
-                        normalizedSelected == "RHS" -> c.accent
-                        isDirectionUncertain -> gpsWarningAmber
-                        else -> c.accent
-                    }
-                    val statusText = when {
-                        normalizedSelected == "LHS" -> "LOCKED · LHS"
-                        normalizedSelected == "RHS" -> "LOCKED · RHS"
-                        isDirectionUncertain -> "Uncertain"
-                        !resolvedAutoSide.isNullOrBlank() -> resolvedAutoSide.uppercase(Locale.ROOT)
-                        else -> "AUTO"
-                    }
-                    val selectorSurfaceBg = if (isDark || isSatellite) Color(0xD4060C14) else Color(0xF0FFFFFF)
-                    val isTightWidth = isTightMiniMapWidth
-
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(selectorSurfaceBg)
-                            .padding(horizontal = 4.dp, vertical = 3.dp)
-                            .testTag("home_side_selector_bar"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        val sideOptions = listOf(
-                            Triple("AUTO", "home_side_selector_auto", onSelectSideAuto),
-                            Triple("LHS", "home_side_selector_lhs", onSelectSideLhs),
-                            Triple("RHS", "home_side_selector_rhs", onSelectSideRhs)
-                        )
-                        for ((label, tag, action) in sideOptions) {
-                            val isSelected = normalizedSelected == label
-                            val chipBg by animateColorAsState(
-                                targetValue = when {
-                                    isSelected && label == "LHS" -> c.success
-                                    isSelected -> c.accent
-                                    else -> Color.Transparent
-                                },
-                                animationSpec = tween(180),
-                                label = "minimap_side_chip_$label"
-                            )
-                            val chipFg = if (isSelected) {
-                                if (label == "LHS") Color.White else c.onAccent
-                            } else {
-                                if (isDark || isSatellite) Color(0xFFCBD5E1) else Color(0xFF334155)
-                            }
-                            val chipInteraction = remember { MutableInteractionSource() }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(chipBg)
-                                    .then(
-                                        if (action != null) {
-                                            Modifier.clickable(
-                                                interactionSource = chipInteraction,
-                                                indication = null,
-                                                onClick = action
-                                            )
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
-                                    .padding(horizontal = if (isTightWidth) 5.5.dp else 7.dp, vertical = 2.5.dp)
-                                    .testTag(tag),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = chipFg,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 0.3.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        if (!isTightWidth) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                                modifier = Modifier
-                                    .padding(start = 2.dp, end = 3.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor)
-                                )
-                                Text(
-                                    text = statusText,
-                                    color = statusColor,
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("home_side_selector_status")
-                                )
-                            }
-                        }
-                    }
-                }
-
                 if (hasWeakOrMissingGpsBadge) {
                     val statusText = when {
                         !hasGps -> gpsStatusLabel?.takeIf { it.isNotBlank() } ?: "GPS Unavailable"
@@ -1269,6 +1352,91 @@ fun HomeKmzCentrelineMiniMap(
                         )
                     }
                 }
+
+                if (showActiveCalPill && activeVerifiedCal != null) {
+                    val distFromRefStr = calSnapshot.distanceFromReferenceMetres?.let {
+                        HomeMiniMapCalibrationEngine.formatDistanceCompact(it)
+                    } ?: "0 m"
+                    val calPillBg = if (isDark || isSatellite) Color(0xDC06182A) else Color(0xF2FFFFFF)
+                    val calPillText = if (isDark || isSatellite) Color(0xFFE0F7FA) else Color(0xFF0F172A)
+                    val calPillSub = if (isDark || isSatellite) Color(0xFF7DD3FC) else Color(0xFF0369A1)
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(calPillBg)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("home_minimap_calibration_info"),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF22D3EE))
+                            )
+                            Text(
+                                text = "${activeVerifiedCal.displayCode} · Ref ${activeVerifiedCal.formattedManualReference}",
+                                color = calPillText,
+                                fontSize = 8.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!isTightMiniMapWidth) {
+                            Text(
+                                text = "${activeVerifiedCal.startChainage.format()}–${activeVerifiedCal.endChainage.format()} · $distFromRefStr · Verified",
+                                color = calPillSub,
+                                fontSize = 7.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tiny animated Recenter button (visible ONLY when map was panned away from live GPS)
+        AnimatedVisibility(
+            visible = !isTrackingGps && hasGps,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.78f, animationSpec = tween(200)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.78f, animationSpec = tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 7.dp, bottom = 22.dp)
+        ) {
+            val recenterInteraction = remember { MutableInteractionSource() }
+            val recenterBg = if (isDark || isSatellite) Color(0xE60B2239) else Color(0xF5FFFFFF)
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(recenterBg)
+                    .clickable(
+                        interactionSource = recenterInteraction,
+                        indication = null
+                    ) {
+                        recenterFromCenter = activeCameraCenter
+                        isTrackingGps = true
+                        recenterTrigger++
+                    }
+                    .testTag("home_minimap_recenter_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MyLocation,
+                    contentDescription = "Recenter on live GPS location",
+                    tint = ctecsBlue,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
 

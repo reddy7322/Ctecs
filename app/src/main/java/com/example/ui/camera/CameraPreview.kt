@@ -41,7 +41,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -104,12 +103,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.camera.CameraBrightnessEngine
 import com.example.camera.CaptureExposureController
 import com.example.model.CaptureSnapshot
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
@@ -177,8 +174,8 @@ fun CameraPreview(
     onManualBrightnessChanged: ((Float) -> Unit)? = null,
     onCaptureExposureTelemetry: ((Float, Float, Boolean) -> Unit)? = null,
     onTouchToCapture: (() -> Unit)? = null,
-    onDoubleTapSwitchCamera: (() -> Unit)? = null,
-    onDoubleTapPreview: (() -> Unit)? = null,
+    onSwipeUpRevealControls: (() -> Unit)? = null,
+    onSwipeDownHideControls: (() -> Unit)? = null,
     onZoomCapabilitiesChanged: ((com.example.camera.CameraLensZoomCapabilities) -> Unit)? = null,
     onPreviewViewportChanged: ((com.example.camera.FramingPreviewRect) -> Unit)? = null,
     onDeviceCapabilitiesChanged: ((com.example.camera.DeviceCameraProfile) -> Unit)? = null,
@@ -186,23 +183,22 @@ fun CameraPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val gestureScope = rememberCoroutineScope()
     val latestSnapshotProvider by rememberUpdatedState(currentSnapshotProvider)
     val latestOnAutoBrightnessChanged by rememberUpdatedState(onAutoBrightnessChanged)
     val latestOnManualBrightnessChanged by rememberUpdatedState(onManualBrightnessChanged)
     val latestOnCaptureExposureTelemetry by rememberUpdatedState(onCaptureExposureTelemetry)
     val latestOnTouchToCapture by rememberUpdatedState(onTouchToCapture)
-    val latestOnDoubleTapSwitchCamera by rememberUpdatedState(onDoubleTapSwitchCamera)
-    val latestOnDoubleTapPreview by rememberUpdatedState(onDoubleTapPreview)
+    val latestOnSwipeUpRevealControls by rememberUpdatedState(onSwipeUpRevealControls)
+    val latestOnSwipeDownHideControls by rememberUpdatedState(onSwipeDownHideControls)
     val latestOnZoomCapabilitiesChanged by rememberUpdatedState(onZoomCapabilitiesChanged)
     val latestOnPreviewViewportChanged by rememberUpdatedState(onPreviewViewportChanged)
     val latestOnDeviceCapabilitiesChanged by rememberUpdatedState(onDeviceCapabilitiesChanged)
     val latestZoomRatio by rememberUpdatedState(zoomRatio)
     val latestUseStandaloneUltraWide by rememberUpdatedState(useStandaloneUltraWide)
     val latestTouchToCapture by rememberUpdatedState(touchToCapture)
-    val latestEasyToggleCameras by rememberUpdatedState(easyToggleCameras)
     val latestIsVideoMode by rememberUpdatedState(isVideoMode)
-    val latestIsVideoRecording by rememberUpdatedState(isVideoRecording)
+    @Suppress("UNUSED_VARIABLE")
+    val unusedEasyToggle = easyToggleCameras
     var activePreviewScale by remember { mutableFloatStateOf(1f) }
 
     // Camera Hardware Zoom Range State
@@ -212,18 +208,8 @@ fun CameraPreview(
     var liveHardwareMaxZoom by remember { mutableFloatStateOf(10.0f) }
     var zoomCapabilities by remember { mutableStateOf(com.example.camera.CameraLensZoomCapabilities()) }
     var cameraBindEpoch by remember { mutableIntStateOf(0) }
-    var lastTapTimeMs by remember { mutableStateOf(-1L) }
-    var lastTapPosition by remember { mutableStateOf(Offset.Unspecified) }
-    var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
     val latestZoomCapabilities by rememberUpdatedState(zoomCapabilities)
     val latestMaxZoomRatio by rememberUpdatedState(maxZoomRatio)
-
-    DisposableEffect(Unit) {
-        onDispose {
-            pendingSingleTapJob?.cancel()
-            pendingSingleTapJob = null
-        }
-    }
 
     DisposableEffect(controller, lifecycleOwner) {
         val observer = androidx.lifecycle.Observer<androidx.camera.core.ZoomState> { state ->
@@ -1126,26 +1112,27 @@ fun CameraPreview(
                     )
                 }
 
-                // 2. Gesture Detector Layer for Pinch-to-Zoom, Touch-to-Focus, Double-Tap Reveal & Existing Right-Side Brightness Drag
+                // 2. Gesture Detector Layer: Two-Finger Pinch Zoom, Immediate Touch-to-Focus,
+                //    Middle-Screen Swipe-Up (Reveal Controls) & Swipe-Down (Hide Controls), Right-Side Exposure Drag
+                //    (Double-tap gestures completely removed.)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("camera_preview_gesture_layer")
                         .pointerInput(isLandscape, minZoomRatio, maxZoomRatio, totalWidth, totalHeight) {
                             val touchSlop = viewConfiguration.touchSlop * 0.65f
+                            val swipeThresholdPx = 42.dp.toPx()
                             val dragSpanPx = (totalHeight * 0.65f).coerceAtLeast(180f)
-                            val doubleTapSlopPx = 100.dp.toPx()
-                            val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(240L, 340L)
 
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val startPos = down.position
-                                val downTimeMs = down.uptimeMillis
                                 val inRightZone = startPos.x in rightZoneStart..rightZoneEnd
 
                                 var isDraggingDisplayBrightness = false
                                 var isPinchActive = false
                                 var hasMovedPastSlop = false
+                                var hasTriggeredSwipe = false
                                 var lastY = startPos.y
                                 var previousSpan = -1f
                                 var activeZoom = latestZoomRatio
@@ -1158,10 +1145,6 @@ fun CameraPreview(
                                         // Two-finger pinch to zoom!
                                         isPinchActive = true
                                         hasMovedPastSlop = true
-                                        pendingSingleTapJob?.cancel()
-                                        pendingSingleTapJob = null
-                                        lastTapTimeMs = -1L
-                                        lastTapPosition = Offset.Unspecified
 
                                         if (isDraggingDisplayBrightness) {
                                             isDraggingDisplayBrightness = false
@@ -1202,13 +1185,22 @@ fun CameraPreview(
                                                 isDraggingDisplayBrightness = true
                                                 isDraggingBrightness = true
                                                 showBrightnessIndicator = true
-                                                pendingSingleTapJob?.cancel()
-                                                pendingSingleTapJob = null
-                                                lastTapTimeMs = -1L
-                                                lastTapPosition = Offset.Unspecified
                                                 change.consume()
                                                 updateContinuousCaptureExposure(totalDistY, dragSpanPx)
                                                 lastY = currentPos.y
+                                            } else if (
+                                                !inRightZone &&
+                                                !hasTriggeredSwipe &&
+                                                kotlin.math.abs(totalDistY) >= swipeThresholdPx &&
+                                                kotlin.math.abs(totalDistY) > kotlin.math.abs(totalDistX) * 1.15f
+                                            ) {
+                                                hasTriggeredSwipe = true
+                                                change.consume()
+                                                if (totalDistY < 0f) {
+                                                    latestOnSwipeUpRevealControls?.invoke()
+                                                } else {
+                                                    latestOnSwipeDownHideControls?.invoke()
+                                                }
                                             }
                                         } else {
                                             change.consume()
@@ -1219,61 +1211,16 @@ fun CameraPreview(
 
                                     if (pressedPointers.isEmpty()) {
                                         // All fingers lifted
-                                        if (!isDraggingDisplayBrightness && !hasMovedPastSlop && !isPinchActive) {
-                                            val isWithinTime = lastTapTimeMs >= 0L &&
-                                                (downTimeMs - lastTapTimeMs) in 1L..doubleTapTimeoutMs
-                                            val isWithinDistance = lastTapPosition == Offset.Unspecified ||
-                                                (startPos - lastTapPosition).getDistance() <= doubleTapSlopPx
-                                            val isDoubleTap = isWithinTime && isWithinDistance
-
-                                            if (latestOnDoubleTapPreview != null) {
-                                                if (isDoubleTap) {
-                                                    pendingSingleTapJob?.cancel()
-                                                    pendingSingleTapJob = null
-                                                    lastTapTimeMs = -1L
-                                                    lastTapPosition = Offset.Unspecified
-                                                    latestOnDoubleTapPreview?.invoke()
-                                                } else {
-                                                    lastTapTimeMs = downTimeMs
-                                                    lastTapPosition = startPos
-                                                    pendingSingleTapJob?.cancel()
-                                                    pendingSingleTapJob = gestureScope.launch {
-                                                        delay(doubleTapTimeoutMs)
-                                                        triggerTouchToFocus(startPos, constraints.maxWidth, constraints.maxHeight)
-                                                        if (!latestIsVideoMode && latestTouchToCapture) {
-                                                            latestOnTouchToCapture?.invoke()
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                lastTapTimeMs = downTimeMs
-                                                lastTapPosition = startPos
-                                                if (!latestTouchToCapture &&
-                                                    latestEasyToggleCameras &&
-                                                    !latestIsVideoRecording &&
-                                                    isDoubleTap &&
-                                                    latestOnDoubleTapSwitchCamera != null
-                                                ) {
-                                                    lastTapTimeMs = -1L
-                                                    lastTapPosition = Offset.Unspecified
-                                                    latestOnDoubleTapSwitchCamera?.invoke()
-                                                } else {
-                                                    // Tap detected! Focus at exact touched position
-                                                    triggerTouchToFocus(startPos, constraints.maxWidth, constraints.maxHeight)
-                                                    if (!latestIsVideoMode && latestTouchToCapture) {
-                                                        latestOnTouchToCapture?.invoke()
-                                                    }
-                                                }
+                                        if (!isDraggingDisplayBrightness && !hasMovedPastSlop && !isPinchActive && !hasTriggeredSwipe) {
+                                            // Immediate single-tap autofocus (and optional touch-to-capture) with ZERO double-tap delay
+                                            triggerTouchToFocus(startPos, constraints.maxWidth, constraints.maxHeight)
+                                            if (!latestIsVideoMode && latestTouchToCapture) {
+                                                latestOnTouchToCapture?.invoke()
                                             }
                                         } else if (isDraggingDisplayBrightness) {
                                             isDraggingBrightness = false
                                             persistCurrentCaptureExposure()
                                             brightnessDismissKey++
-                                        } else {
-                                            pendingSingleTapJob?.cancel()
-                                            pendingSingleTapJob = null
-                                            lastTapTimeMs = -1L
-                                            lastTapPosition = Offset.Unspecified
                                         }
                                         break
                                     }
@@ -1364,15 +1311,65 @@ fun CameraPreview(
                     .fillMaxSize()
                     .background(PrimaryBackground)
                     .testTag("camera_preview_gesture_layer")
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                latestOnDoubleTapPreview?.invoke()
+                    .pointerInput(isLandscape) {
+                        val touchSlop = viewConfiguration.touchSlop * 0.65f
+                        val swipeThresholdPx = 42.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            val totalW = size.width.toFloat().coerceAtLeast(1f)
+                            val rightZoneWidth = maxOf(92.dp.toPx(), totalW * 0.28f)
+                            val rightZoneMargin = if (isLandscape) 96.dp.toPx() else 0f
+                            val rightZoneStart = (totalW - rightZoneMargin - rightZoneWidth).coerceAtLeast(0f)
+                            val inRightZone = startPos.x in rightZoneStart..(totalW - rightZoneMargin)
+
+                            var hasMovedPastSlop = false
+                            var hasTriggeredSwipe = false
+                            var isPinch = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
+                                    isPinch = true
+                                    hasMovedPastSlop = true
+                                    event.changes.forEach { it.consume() }
+                                } else if (pressed.size == 1 && !isPinch) {
+                                    val change = pressed[0]
+                                    val totalDistY = change.position.y - startPos.y
+                                    val totalDistX = change.position.x - startPos.x
+                                    if (kotlin.math.abs(totalDistY) > touchSlop || kotlin.math.abs(totalDistX) > touchSlop) {
+                                        hasMovedPastSlop = true
+                                    }
+                                    if (
+                                        !inRightZone &&
+                                        !hasTriggeredSwipe &&
+                                        kotlin.math.abs(totalDistY) >= swipeThresholdPx &&
+                                        kotlin.math.abs(totalDistY) > kotlin.math.abs(totalDistX) * 1.15f
+                                    ) {
+                                        hasTriggeredSwipe = true
+                                        change.consume()
+                                        if (totalDistY < 0f) {
+                                            latestOnSwipeUpRevealControls?.invoke()
+                                        } else {
+                                            latestOnSwipeDownHideControls?.invoke()
+                                        }
+                                    }
+                                }
+                                if (pressed.isEmpty()) {
+                                    if (!hasMovedPastSlop && !hasTriggeredSwipe && !isPinch) {
+                                        triggerTouchToFocus(startPos, size.width, size.height)
+                                    }
+                                    break
+                                }
                             }
-                        )
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
+                CameraFocusIndicator(
+                    status = focusStatus,
+                    position = focusPosition
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(24.dp)

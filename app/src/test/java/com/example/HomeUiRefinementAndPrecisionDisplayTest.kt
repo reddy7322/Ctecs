@@ -233,10 +233,9 @@ class HomeUiRefinementAndPrecisionDisplayTest {
     }
 
     @Test
-    fun homeMiniMap_integratesTopSideSelectorWithoutDuplicateBelow() {
+    fun homeMiniMap_rendersCleanSurfaceWithoutLhsRhsDirectionOverlays() {
         val route = buildSampleRoute()
         val gps = route.alignments.first().points[5]
-        var selectedMode by mutableStateOf("AUTO")
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
@@ -247,41 +246,26 @@ class HomeUiRefinementAndPrecisionDisplayTest {
                     bearing = 0f,
                     animationsEnabled = false,
                     showSideSelector = true,
-                    selectedSideMode = selectedMode,
+                    selectedSideMode = "AUTO",
                     resolvedAutoSide = "LHS",
+                    sideLabel = "LHS",
                     isDirectionUncertain = false,
-                    onSelectSideAuto = { selectedMode = "AUTO" },
-                    onSelectSideLhs = { selectedMode = "LHS" },
-                    onSelectSideRhs = { selectedMode = "RHS" },
                     modifier = Modifier.size(340.dp, 210.dp)
                 )
             }
         }
 
         composeRule.onNodeWithTag("home_kmz_centreline_mini_map").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_side_selector_bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_side_selector_auto").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_side_selector_lhs").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_side_selector_rhs").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_side_selector_status").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_side_selector_status").assertTextEquals("LHS")
         composeRule.onNodeWithTag("home_minimap_layer_toggle").assertIsDisplayed()
         composeRule.onNodeWithTag("home_minimap_compass_toggle").assertIsDisplayed()
-
-        // Interactive switching inside mini map top controls
-        composeRule.onNodeWithTag("home_side_selector_lhs").performClick()
-        composeRule.waitForIdle()
-        assertEquals("LHS", selectedMode)
-        composeRule.onNodeWithText("LOCKED · LHS").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("home_side_selector_rhs").performClick()
-        composeRule.waitForIdle()
-        assertEquals("RHS", selectedMode)
-        composeRule.onNodeWithText("LOCKED · RHS").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("home_side_selector_auto").performClick()
-        composeRule.waitForIdle()
-        assertEquals("AUTO", selectedMode)
-        composeRule.onNodeWithTag("home_side_selector_status").assertTextEquals("LHS")
+        // Zero LHS/RHS/AUTO direction overlays or badges allowed on the mini map surface
+        composeRule.onNodeWithTag("home_side_selector_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_side_selector_auto").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_side_selector_lhs").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_side_selector_rhs").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_side_selector_status").assertDoesNotExist()
+        composeRule.onNodeWithText("LHS", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("RHS", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("AUTO", substring = true).assertDoesNotExist()
     }
 }

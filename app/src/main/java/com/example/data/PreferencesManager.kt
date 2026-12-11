@@ -575,7 +575,8 @@ class PreferencesManager(context: Context) {
     fun getInitialIsFrontCamera(): Boolean = getInitialPreferences()[KEY_IS_FRONT_CAMERA] ?: false
     fun getInitialCaptureMode(): CaptureMode {
         val raw = getInitialPreferences()[KEY_CAPTURE_MODE]
-        return CaptureMode.entries.find { it.name.equals(raw, ignoreCase = true) } ?: CaptureMode.PHOTO
+        val parsed = CaptureMode.entries.find { it.name.equals(raw, ignoreCase = true) }
+        return if (parsed == null || parsed == CaptureMode.SCAN) CaptureMode.PHOTO else parsed
     }
 
     fun getInitialPreferredExternalNavAppId(): String? =

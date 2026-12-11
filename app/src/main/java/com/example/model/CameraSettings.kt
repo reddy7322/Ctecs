@@ -63,7 +63,8 @@ enum class VideoQualityOption(val label: String) {
 
 enum class CaptureMode(val label: String) {
     PHOTO("Photo"),
-    VIDEO("Video")
+    VIDEO("Video"),
+    SCAN("Scan")
 }
 
 enum class CameraMode(val label: String) {

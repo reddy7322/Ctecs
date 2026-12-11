@@ -409,10 +409,10 @@ class AdvancedHomeMiniMapAndSideSelectionTest {
     }
 
     // =========================================================================
-    // Scenario 6: Single-finger touches & drags do NOT pan, zoom, or trigger
+    // Scenario 6: Google Maps-style single-finger drag pans freely + Recenter
     // =========================================================================
     @Test
-    fun scenario06_singleFingerTouchAndDragNeverPanZoomOrTriggerActions() {
+    fun scenario06_singleFingerDragPansFreelyAndRecenterReturnsToGpsWithoutZoomChange() {
         val route = buildCommonCentrelineRoute()
         val gps = route.alignments.first().points[8]
         var layerToggleCount = 0
@@ -434,6 +434,13 @@ class AdvancedHomeMiniMapAndSideSelectionTest {
         }
 
         val initialZoom = extractZoomFromSemantics()
+        val initialDesc = composeRule.onNodeWithTag("home_kmz_centreline_canvas")
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ContentDescription]
+            .first()
+        assertTrue(initialDesc.contains("tracking=true"))
+        composeRule.onNodeWithTag("home_minimap_recenter_button").assertDoesNotExist()
+
         composeRule.onNodeWithTag("home_kmz_centreline_canvas").performTouchInput {
             swipeLeft()
             swipeUp()
@@ -441,9 +448,23 @@ class AdvancedHomeMiniMapAndSideSelectionTest {
         composeRule.waitForIdle()
 
         val afterDragZoom = extractZoomFromSemantics()
+        val afterDragDesc = composeRule.onNodeWithTag("home_kmz_centreline_canvas")
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ContentDescription]
+            .first()
         assertEquals("Single-finger drag must NOT change zoom", initialZoom, afterDragZoom, 0.001f)
+        assertTrue("Expected tracking=false after single-finger drag: $afterDragDesc", afterDragDesc.contains("tracking=false"))
         assertEquals("Single-finger drag must NOT trigger layer toggle", 0, layerToggleCount)
         assertEquals("Single-finger drag must NOT trigger compass toggle", 0, orientationToggleCount)
+
+        composeRule.onNodeWithTag("home_minimap_recenter_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        val recenteredDesc = composeRule.onNodeWithTag("home_kmz_centreline_canvas")
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ContentDescription]
+            .first()
+        assertTrue("Expected tracking=true after recenter: $recenteredDesc", recenteredDesc.contains("tracking=true"))
+        composeRule.onNodeWithTag("home_minimap_recenter_button").assertDoesNotExist()
     }
 
     // =========================================================================

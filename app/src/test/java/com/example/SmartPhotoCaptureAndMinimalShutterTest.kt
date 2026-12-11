@@ -18,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.PreferencesManager
 import com.example.model.CameraSettings
 import com.example.model.CaptureAnimationStyle
+import com.example.model.CaptureMode
 import com.example.ui.MainViewModel
 import com.example.ui.camera.CameraScreen
 import com.example.ui.camera.SmartCaptureEffectsState
@@ -233,9 +234,19 @@ class SmartPhotoCaptureAndMinimalShutterTest {
         }
         advanceAndIdle(250L)
 
-        // Minimalist circular shutter and video controls remain immediately visible & distinct
+        // Default Photo mode renders ONLY Photo shutter button (hides Video & Scan buttons)
         composeRule.onNodeWithTag("shutter_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("portrait_video_record_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("camera_document_scanner_button").assertDoesNotExist()
+
+        // Switching to VIDEO mode dynamically swaps to the single minimalist Video Record button
+        vm.setCaptureMode(CaptureMode.VIDEO)
+        advanceAndIdle(150L)
         composeRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("shutter_button").assertDoesNotExist()
+
+        vm.setCaptureMode(CaptureMode.PHOTO)
+        advanceAndIdle(150L)
 
         // Simulate successful photo saved -> instant Smart Photo Preview card appears
         vm.notifyPhotoAddedToGallery(photoId = 42L)
@@ -275,7 +286,12 @@ class SmartPhotoCaptureAndMinimalShutterTest {
         advanceAndIdle(250L)
 
         composeRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("landscape_video_record_button").assertDoesNotExist()
         composeRule.onNodeWithTag("landscape_timestamp_overlay").assertIsDisplayed()
+
+        vm.setCaptureMode(CaptureMode.VIDEO)
+        advanceAndIdle(150L)
+        composeRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("landscape_shutter_button").assertDoesNotExist()
     }
 }

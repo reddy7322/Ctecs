@@ -434,7 +434,12 @@ class DocumentScannerAndCameraTimestampTest {
                 }
             }
         }
-        advanceAndIdle(300L)
+        advanceAndIdle(150L)
+        viewModel.setManualChainage("174+250")
+        viewModel.updateSide(RoadSide.RHS)
+        viewModel.updateLane("MCW")
+        viewModel.updateActivity("BC")
+        advanceAndIdle(250L)
 
         // Even in default minimal mode, live timestamp & dynamic chainage MUST be visible
         composeTestRule.onNodeWithTag("portrait_timestamp_card")
@@ -452,9 +457,12 @@ class DocumentScannerAndCameraTimestampTest {
         composeTestRule.onNodeWithTag("camera_live_timestamp_chainage", useUnmergedTree = true)
             .assertTextContains("176+800", substring = true)
 
-        // Dedicated Document Scanner shortcut is visible & separate from shutter/video controls
+        // Default Photo mode displays ONLY Photo shutter; switching to SCAN displays ONLY Scan action button & opens scanner
         composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("portrait_video_record_button").assertDoesNotExist()
+        viewModel.setCaptureMode(com.example.model.CaptureMode.SCAN)
+        advanceAndIdle(150L)
+        composeTestRule.onNodeWithTag("shutter_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("camera_document_scanner_button")
             .assertIsDisplayed()
             .performClick()
@@ -484,13 +492,18 @@ class DocumentScannerAndCameraTimestampTest {
                 }
             }
         }
-        advanceAndIdle(300L)
+        advanceAndIdle(150L)
+        viewModel.setManualChainage("188+450")
+        advanceAndIdle(250L)
 
-        // Landscape minimal mode keeps live timestamp/chainage HUD & compact scanner button visible
+        // Landscape minimal mode keeps live timestamp/chainage HUD & active shutter visible
         composeTestRule.onNodeWithTag("landscape_timestamp_overlay").assertIsDisplayed()
         composeTestRule.onNodeWithText("188+450", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("landscape_video_record_button").assertDoesNotExist()
+        viewModel.setCaptureMode(com.example.model.CaptureMode.SCAN)
+        advanceAndIdle(150L)
+        composeTestRule.onNodeWithTag("landscape_shutter_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("landscape_document_scanner_button")
             .assertIsDisplayed()
             .performClick()

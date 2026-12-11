@@ -6,12 +6,16 @@ import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
+import com.example.model.CaptureMode
 import com.example.ui.MainViewModel
 import com.example.ui.camera.CAMERA_CONTROLS_AUTO_HIDE_TIMEOUT_MS
 import com.example.ui.camera.CameraScreen
@@ -39,36 +43,57 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.waitForIdle()
     }
 
+    private fun performPreviewSwipeUp() {
+        composeTestRule.onNodeWithTag("camera_preview_gesture_layer").performTouchInput {
+            swipeUp(
+                startY = centerY + 120f,
+                endY = centerY - 140f
+            )
+        }
+        advanceAndIdle(250L)
+    }
+
+    private fun performPreviewSwipeDown() {
+        composeTestRule.onNodeWithTag("camera_preview_gesture_layer").performTouchInput {
+            swipeDown(
+                startY = centerY - 120f,
+                endY = centerY + 140f
+            )
+        }
+        advanceAndIdle(250L)
+    }
+
     private fun performPreviewDoubleTap() {
         composeTestRule.onNodeWithTag("camera_preview_gesture_layer").performTouchInput {
-            down(center)
-            advanceEventTime(30L)
+            down(Offset(centerX * 0.6f, centerY))
+            advanceEventTime(25L)
             up()
-            advanceEventTime(110L)
-            down(center)
-            advanceEventTime(30L)
+            advanceEventTime(90L)
+            down(Offset(centerX * 0.6f, centerY))
+            advanceEventTime(25L)
             up()
         }
-        advanceAndIdle(350L)
+        advanceAndIdle(300L)
     }
 
     private fun performPreviewSingleTap() {
         composeTestRule.onNodeWithTag("camera_preview_gesture_layer").performTouchInput {
-            down(center)
+            down(Offset(centerX * 0.6f, centerY))
             advanceEventTime(30L)
             up()
         }
-        advanceAndIdle(450L)
+        advanceAndIdle(250L)
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-port")
-    fun portraitDefaultMinimalMode_hidesSecondaryControlsAndCalibrationCards_keepsShutterAndRecordVisible() {
+    fun portraitDefaultMinimalMode_hidesSecondaryControls_andShowsSinglePhotoShutter() {
         composeTestRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
         val viewModel = MainViewModel(app)
         viewModel.setManualChainage("170+000")
+        val initialFront = viewModel.isFrontCamera.value
 
         composeTestRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
@@ -85,18 +110,13 @@ class CameraMinimalUiAndAutoHideTest {
         // Default timeout must be exactly 10 seconds
         assertEquals(10_000L, CAMERA_CONTROLS_AUTO_HIDE_TIMEOUT_MS)
 
-        // Essential minimal mode controls must be visible on initial launch
+        // App opens in Photo mode with ONLY Photo shutter & live timestamp HUD visible
+        assertEquals(CaptureMode.PHOTO, viewModel.captureMode.value)
         composeTestRule.onNodeWithTag("camera_preview_gesture_layer").assertIsDisplayed()
         composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
-
-        // Smart Calibration Active cards & banners must be completely removed
-        composeTestRule.onNodeWithTag("smart_minimap_calibration_hud").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("saved_calibration_auto_reuse_banner").assertDoesNotExist()
-
-        // Live timestamp & chainage HUD and compact Document Scanner shortcut stay visible in minimal mode
         composeTestRule.onNodeWithTag("portrait_timestamp_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("camera_document_scanner_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("portrait_video_record_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("camera_document_scanner_button").assertDoesNotExist()
 
         // Secondary UI controls must be hidden initially in minimal mode
         composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
@@ -104,15 +124,18 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("gps_sim_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("portrait_highway_functions_bar").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("portrait_minimap_preview").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertDoesNotExist()
         composeTestRule.onNodeWithTag("zoom_preset_1").assertDoesNotExist()
 
-        // Single tap must NOT reveal controls
+        // Single tap & double-tap must NOT reveal controls or switch camera
         performPreviewSingleTap()
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("camera_focus_indicator").assertIsDisplayed()
+
+        performPreviewDoubleTap()
+        assertEquals(initialFront, viewModel.isFrontCamera.value)
+        composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertDoesNotExist()
 
         // Underlying calibration / chainage engine continues working in the background
         assertEquals("170+000", viewModel.createCurrentSnapshot().matchResult.chainage?.format())
@@ -120,13 +143,12 @@ class CameraMinimalUiAndAutoHideTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-port")
-    fun portraitDoubleTap_revealsAllControls_resets10sTimerOnInteraction_andAutoHidesAfterInactivity() {
+    fun portraitSwipeUp_revealsAllControls_resets10sTimerOnInteraction_andSwipeDownHidesImmediately() {
         composeTestRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
         val viewModel = MainViewModel(app)
         viewModel.setManualChainage("170+000")
-        val initialFrontCamera = viewModel.isFrontCamera.value
 
         composeTestRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
@@ -140,23 +162,18 @@ class CameraMinimalUiAndAutoHideTest {
         }
         advanceAndIdle(250L)
 
-        // Double-tap preview reveals all existing controls without flipping camera
-        performPreviewDoubleTap()
-        assertEquals(initialFrontCamera, viewModel.isFrontCamera.value)
+        // Middle-screen swipe-up reveals all expanded controls including 3-way mode selector
+        performPreviewSwipeUp()
 
         composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("flash_toggle_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("gps_sim_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("portrait_timestamp_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("portrait_highway_functions_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertIsDisplayed()
         composeTestRule.onNodeWithTag("zoom_preset_1").assertIsDisplayed()
-
-        // Smart Calibration Active cards must remain removed even when expanded
-        composeTestRule.onNodeWithTag("smart_minimap_calibration_hud").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("saved_calibration_auto_reuse_banner").assertDoesNotExist()
 
         // Advance 6 seconds (below 10s timeout) -> controls still visible
         advanceAndIdle(6_000L)
@@ -166,23 +183,26 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("flash_toggle_button").performClick()
         advanceAndIdle(200L)
 
-        // Advance 6 seconds after interaction (12.2s total since double-tap, only 6.2s since click) -> still visible
+        // Advance 6 seconds after interaction -> still visible
         advanceAndIdle(6_000L)
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("flash_toggle_button").assertIsDisplayed()
 
-        // Advance past remaining 4 seconds + exit animation -> auto-hides secondary controls
+        // Advance past remaining 4 seconds -> auto-hides secondary controls cleanly
         advanceAndIdle(4_500L)
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("portrait_highway_functions_bar").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertDoesNotExist()
 
-        // Capture buttons, scanner shortcut & live timestamp/chainage HUD remain visible after auto-hide
+        // Swipe up again -> swipe down hides controls immediately without waiting 10 seconds
+        performPreviewSwipeUp()
+        composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()
+        performPreviewSwipeDown()
+        composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("portrait_timestamp_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("camera_document_scanner_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("portrait_video_record_button").assertIsDisplayed()
     }
 
     @Test
@@ -206,8 +226,8 @@ class CameraMinimalUiAndAutoHideTest {
         }
         advanceAndIdle(250L)
 
-        // Reveal controls and open the Quick Settings panel
-        performPreviewDoubleTap()
+        // Swipe up to reveal controls and open Quick Settings panel
+        performPreviewSwipeUp()
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed().performClick()
         advanceAndIdle(300L)
 
@@ -219,7 +239,7 @@ class CameraMinimalUiAndAutoHideTest {
 
     @Test
     @Config(qualifiers = "w891dp-h411dp-land")
-    fun landscapeMinimalMode_doubleTapReveal_and10sAutoHide_preservesEssentialCaptureControls() {
+    fun landscapeMinimalMode_swipeUpReveal_swipeDownHide_and10sAutoHide_preservesActiveModeButton() {
         composeTestRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -238,55 +258,47 @@ class CameraMinimalUiAndAutoHideTest {
         }
         advanceAndIdle(250L)
 
-        // Minimal mode in Landscape shows preview, Shutter, Video Record, Scanner shortcut & live Timestamp/Chainage HUD
+        // Minimal mode in Landscape shows preview, single active Photo Shutter & live Timestamp/Chainage HUD
         composeTestRule.onNodeWithTag("camera_preview_gesture_layer").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("landscape_document_scanner_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("landscape_video_record_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("landscape_document_scanner_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("landscape_timestamp_overlay").assertIsDisplayed()
 
-        // Secondary landscape controls & calibration cards hidden
-        composeTestRule.onNodeWithTag("smart_minimap_calibration_hud").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("saved_calibration_auto_reuse_banner").assertDoesNotExist()
+        // Secondary landscape controls hidden initially
         composeTestRule.onNodeWithTag("landscape_toolbar_toggle").assertDoesNotExist()
         composeTestRule.onNodeWithTag("landscape_settings_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_gallery_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_camera_flip_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_tune_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_highway_functions_column").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("zoom_preset_1").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertDoesNotExist()
 
-        // Double-tap reveals all landscape controls
-        performPreviewDoubleTap()
+        // Middle-screen swipe-up reveals all landscape controls & mode selector
+        performPreviewSwipeUp()
         composeTestRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_toolbar_toggle").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_settings_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_gallery_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_camera_flip_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_tune_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_highway_functions_column").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertIsDisplayed()
         composeTestRule.onNodeWithTag("zoom_preset_1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("smart_minimap_calibration_hud").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("saved_calibration_auto_reuse_banner").assertDoesNotExist()
+
+        // Select VIDEO mode in landscape -> swaps shutter to Video Record and persists past auto-hide
+        composeTestRule.onNodeWithTag("mode_selector_video").performClick()
+        advanceAndIdle(150L)
+        composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("landscape_shutter_button").assertDoesNotExist()
 
         // Auto-hide after 10 seconds of inactivity
         advanceAndIdle(10_500L)
         composeTestRule.onNodeWithTag("landscape_toolbar_toggle").assertDoesNotExist()
         composeTestRule.onNodeWithTag("landscape_settings_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_gallery_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_camera_flip_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_tune_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("landscape_highway_functions_column").assertDoesNotExist()
-
-        // Shutter and Video Record remain visible
-        composeTestRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("capture_mode_selector").assertDoesNotExist()
         composeTestRule.onNodeWithTag("landscape_video_record_button").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-port")
-    fun activeVideoRecording_keepsRecordingIndicatorAndControlsVisibleThroughAutoHide() {
+    fun activeVideoRecording_keepsRecordingIndicatorAndControlsVisibleThroughAutoHideAndSwipeDown() {
         composeTestRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -314,11 +326,10 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("quick_photo_capture_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
 
-        // Double-tap reveals secondary controls without interrupting recording
-        performPreviewDoubleTap()
+        // Swipe-up reveals secondary controls without interrupting recording
+        performPreviewSwipeUp()
         assertTrue(viewModel.isRecording.value)
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("portrait_recording_indicator").assertIsDisplayed()
 
         // After 10s auto-hide: secondary controls hide, recording continues uninterrupted & controls stay visible
         advanceAndIdle(10_500L)

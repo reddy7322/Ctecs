@@ -615,10 +615,20 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
     isDark: Boolean,
     isExpandedMode: Boolean,
     toScreen: (GeoPoint) -> Offset,
-    outMarkerHits: MutableList<Pair<KmzManualCalibration, Offset>>
+    outMarkerHits: MutableList<Pair<KmzManualCalibration, Offset>>,
+    flowingLightPhase: Float = 0f,
+    useCtecsCyanActiveStyle: Boolean = false,
+    onlyVerified: Boolean = false
 ) {
     outMarkerHits.clear()
     if (rangeGeometries.isEmpty()) return
+
+    val visibleRanges = if (onlyVerified) {
+        rangeGeometries.filter { !it.isDisabledOrUnverified }
+    } else {
+        rangeGeometries
+    }
+    if (visibleRanges.isEmpty()) return
 
     val w = size.width
     val h = size.height
@@ -628,7 +638,7 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
     val approachingId = snapshot.approachingCalibration?.id
 
     // Draw order: disabled -> saved -> approaching -> inspected -> active (always on top)
-    val ordered = rangeGeometries.sortedBy { range ->
+    val ordered = visibleRanges.sortedBy { range ->
         val id = range.calibration.id
         when {
             id == activeId -> 4
@@ -638,6 +648,10 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
             else -> 0
         }
     }
+
+    val ctecsActiveBlue = Color(0xFF00B4FF)
+    val ctecsActiveCyan = Color(0xFF22D3EE)
+    val otherVerifiedGreenTeal = Color(0xFF10B981)
 
     val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = if (isDark) Color(0xE60B1220).toArgb() else Color(0xF2FFFFFF).toArgb()
@@ -661,7 +675,7 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
         color = if (isDark) Color(0xFFE2E8F0).toArgb() else Color(0xFF0F172A).toArgb()
     }
 
-    for (range in ordered) {
+    for ((idx, range) in ordered.withIndex()) {
         val cal = range.calibration
         val isActive = cal.id == activeId && !range.isDisabledOrUnverified
         val isApproaching = cal.id == approachingId && !range.isDisabledOrUnverified && !isActive
@@ -684,8 +698,9 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
 
         val rangeColor = when {
             range.isDisabledOrUnverified -> SmartCalibrationColors.DisabledGrey
-            isActive -> SmartCalibrationColors.ActiveGreen
+            isActive -> if (useCtecsCyanActiveStyle) ctecsActiveCyan else SmartCalibrationColors.ActiveGreen
             isApproaching -> SmartCalibrationColors.UpcomingBlue
+            useCtecsCyanActiveStyle -> otherVerifiedGreenTeal
             else -> SmartCalibrationColors.SavedCyan
         }
 
@@ -711,34 +726,61 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
                 )
             } else {
                 val glowAlpha = when {
-                    isActive -> (0.28f * activeHighlightStrength + 0.16f * transitionPulseFraction).coerceIn(0.12f, 0.48f)
+                    isActive -> (0.30f * activeHighlightStrength + 0.18f * transitionPulseFraction).coerceIn(0.14f, 0.52f)
                     isInspected -> 0.28f
-                    isApproaching -> 0.24f
-                    else -> 0.16f
+                    isApproaching -> 0.22f
+                    else -> 0.14f
                 }
                 val glowWidth = when {
-                    isActive -> (17.dp.toPx() + 4.dp.toPx() * transitionPulseFraction)
+                    isActive -> (18.dp.toPx() + 4.dp.toPx() * transitionPulseFraction)
                     isInspected -> 15.dp.toPx()
-                    isApproaching -> 13.5.dp.toPx()
-                    else -> 11.dp.toPx()
+                    isApproaching -> 13.dp.toPx()
+                    else -> (11.5f + (idx % 2) * 1.5f).dp.toPx()
                 }
                 drawPath(
                     path = covPath,
-                    color = rangeColor.copy(alpha = glowAlpha),
+                    color = (if (isActive && useCtecsCyanActiveStyle) ctecsActiveBlue else rangeColor).copy(alpha = glowAlpha),
                     style = Stroke(width = glowWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
 
                 val coreWidth = when {
-                    isActive -> 6.2.dp.toPx()
+                    isActive -> 6.4.dp.toPx()
                     isInspected -> 5.2.dp.toPx()
-                    isApproaching -> 4.8.dp.toPx()
-                    else -> 3.8.dp.toPx()
+                    isApproaching -> 4.4.dp.toPx()
+                    else -> 3.6.dp.toPx()
                 }
                 drawPath(
                     path = covPath,
-                    color = rangeColor.copy(alpha = if (isActive || isInspected || isApproaching) 0.92f else 0.72f),
+                    color = rangeColor.copy(
+                        alpha = when {
+                            isActive -> (0.78f + 0.18f * activeHighlightStrength).coerceIn(0.70f, 0.96f)
+                            isInspected || isApproaching -> 0.86f
+                            else -> 0.62f
+                        }
+                    ),
                     style = Stroke(width = coreWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
+
+                // Subtle animated flowing light wave along active calibration corridor
+                if (isActive && useCtecsCyanActiveStyle) {
+                    val dashLenPx = 28.dp.toPx()
+                    val gapLenPx = 36.dp.toPx()
+                    val periodPx = dashLenPx + gapLenPx
+                    val phaseOffset = -(flowingLightPhase.coerceIn(0f, 1f) * periodPx)
+                    drawPath(
+                        path = covPath,
+                        color = Color(0xFFE0F7FA).copy(alpha = 0.68f * activeHighlightStrength.coerceAtLeast(0.45f)),
+                        style = Stroke(
+                            width = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(
+                                intervals = floatArrayOf(dashLenPx, gapLenPx),
+                                phase = phaseOffset
+                            )
+                        )
+                    )
+                }
             }
 
             // 2. Animated moving progress highlight within active ±2.5 km coverage
@@ -753,26 +795,26 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
                 )
                 if (progressGeo.size >= 2) {
                     val progressPath = Path()
-                    progressGeo.forEachIndexed { idx, pt ->
+                    progressGeo.forEachIndexed { ptIdx, pt ->
                         val off = toScreen(pt)
-                        if (idx == 0) progressPath.moveTo(off.x, off.y) else progressPath.lineTo(off.x, off.y)
+                        if (ptIdx == 0) progressPath.moveTo(off.x, off.y) else progressPath.lineTo(off.x, off.y)
                     }
                     drawPath(
                         path = progressPath,
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
             }
         }
 
-        // 3. Draw Start & End Chainage Boundary Markers
+        // 3. Draw Start & End Chainage Boundary Markers (animated on active, distinct on all verified ranges)
         val startOff = toScreen(range.startBoundaryPoint)
         val endOff = toScreen(range.endBoundaryPoint)
         val boundaryRadius = when {
             isActive || isInspected -> 5.2.dp.toPx()
             isApproaching -> 4.4.dp.toPx()
-            else -> 3.6.dp.toPx()
+            else -> 3.8.dp.toPx()
         }
         val boundaryList = listOf(
             startOff to cal.startChainage.format(),
@@ -780,6 +822,14 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
         )
         for ((bOff, bLabel) in boundaryList) {
             if (bOff.x in -boundPad..(w + boundPad) && bOff.y in -boundPad..(h + boundPad)) {
+                if (isActive) {
+                    val bPulseR = boundaryRadius + (3.2f + 2.4f * transitionPulseFraction).dp.toPx()
+                    drawCircle(
+                        color = rangeColor.copy(alpha = (0.34f * (1f - transitionPulseFraction * 0.4f)).coerceIn(0.14f, 0.36f)),
+                        radius = bPulseR,
+                        center = bOff
+                    )
+                }
                 drawCircle(
                     color = Color.White,
                     radius = boundaryRadius + 1.5.dp.toPx(),
@@ -790,8 +840,7 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
                     radius = boundaryRadius,
                     center = bOff
                 )
-                // Show start/end chainage boundary pills in expanded mode or when active/inspected
-                if ((isExpandedMode && (isActive || isInspected || isApproaching)) || isInspected) {
+                if ((isExpandedMode && (isActive || isInspected || isApproaching)) || isInspected || isActive) {
                     drawCounterRotatedMapLabel(
                         text = bLabel,
                         anchor = bOff,
@@ -805,15 +854,15 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
             }
         }
 
-        // 4. Draw Prominent Reference Point Marker (tappable)
+        // 4. Draw Prominent Reference Point Marker (pulsing halo for active & other verified ranges)
         if (refScreen.x in -boundPad..(w + boundPad) && refScreen.y in -boundPad..(h + boundPad)) {
             outMarkerHits.add(cal to refScreen)
 
             if (isActive) {
                 val activeHaloR = 16.dp.toPx() + 8.dp.toPx() * transitionPulseFraction
                 drawCircle(
-                    color = SmartCalibrationColors.ActiveGreen.copy(
-                        alpha = (0.26f * activeHighlightStrength + 0.20f * transitionPulseFraction).coerceIn(0.12f, 0.45f)
+                    color = rangeColor.copy(
+                        alpha = (0.28f * activeHighlightStrength + 0.20f * transitionPulseFraction).coerceIn(0.12f, 0.48f)
                     ),
                     radius = activeHaloR,
                     center = refScreen
@@ -824,16 +873,17 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
                     radius = 15.dp.toPx(),
                     center = refScreen
                 )
-            } else if (isApproaching) {
+            } else if (!range.isDisabledOrUnverified) {
+                val pulseHaloR = (if (isApproaching) 12.5f else 10.5f + 2.8f * transitionPulseFraction).dp.toPx()
                 drawCircle(
-                    color = SmartCalibrationColors.UpcomingBlue.copy(alpha = 0.24f),
-                    radius = 13.dp.toPx(),
+                    color = rangeColor.copy(alpha = if (isApproaching) 0.26f else 0.16f + 0.10f * transitionPulseFraction),
+                    radius = pulseHaloR,
                     center = refScreen
                 )
             }
 
             val outerPinR = when {
-                isActive -> 9.2.dp.toPx()
+                isActive -> 9.4.dp.toPx()
                 isInspected -> 8.5.dp.toPx()
                 isApproaching -> 7.8.dp.toPx()
                 range.isDisabledOrUnverified -> 5.8.dp.toPx()
@@ -845,19 +895,22 @@ internal fun DrawScope.drawCalibrationCoverageOverlays(
             drawCircle(color = Color.White, radius = outerPinR, center = refScreen)
             drawCircle(color = rangeColor, radius = midPinR, center = refScreen)
             drawCircle(
-                color = if (range.isDisabledOrUnverified) Color.White else SmartCalibrationColors.ReferenceOrange,
+                color = if (range.isDisabledOrUnverified) Color.White else if (isActive && useCtecsCyanActiveStyle) Color.White else SmartCalibrationColors.ReferenceOrange,
                 radius = corePinR,
                 center = refScreen
             )
 
-            // Upright calibration ID badge beside reference marker (counter-rotated for Direction-Up maps)
             val labelText = if (isExpandedMode || isActive || isInspected) {
                 "${cal.displayCode} · ${cal.manualReferenceChainage.format()}"
             } else {
                 cal.displayCode
             }
             labelTextPaint.color = if (isActive) {
-                if (isDark) SmartCalibrationColors.ActiveGreen.toArgb() else Color(0xFF047857).toArgb()
+                if (useCtecsCyanActiveStyle) {
+                    if (isDark) Color(0xFF67E8F9).toArgb() else Color(0xFF0369A1).toArgb()
+                } else {
+                    if (isDark) SmartCalibrationColors.ActiveGreen.toArgb() else Color(0xFF047857).toArgb()
+                }
             } else if (isDark) {
                 Color(0xFFF8FAFC).toArgb()
             } else {

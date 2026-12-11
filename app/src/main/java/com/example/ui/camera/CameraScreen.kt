@@ -861,9 +861,6 @@ fun CameraScreen(
                         }
                         is androidx.camera.video.VideoRecordEvent.Finalize -> {
                             viewModel.onVideoRecordingStopped()
-                            if (isLandscape && captureMode != CaptureMode.PHOTO) {
-                                viewModel.setCaptureMode(CaptureMode.PHOTO)
-                            }
                             if (!isFinalizedRecordingValid(event.hasError(), event.error, recFile)) {
                                 android.util.Log.e(
                                     "CameraScreen",
@@ -1064,12 +1061,8 @@ fun CameraScreen(
                 viewModel.updateCaptureExposureTelemetry(level, evStops, hwSupported)
             },
             onTouchToCapture = { triggerPhotoCapture() },
-            onDoubleTapSwitchCamera = {
-                if (!isRecording && !isVideoPreparing) {
-                    viewModel.toggleCameraFacing()
-                }
-            },
-            onDoubleTapPreview = { revealCameraControls() },
+            onSwipeUpRevealControls = { revealCameraControls() },
+            onSwipeDownHideControls = { areCameraControlsVisible = false },
             onZoomCapabilitiesChanged = { caps -> zoomCapabilities = caps },
             onPreviewViewportChanged = { rect -> previewViewportRect = rect },
             onDeviceCapabilitiesChanged = { profile -> deviceCameraProfile = profile },
@@ -2008,7 +2001,27 @@ fun CameraScreen(
                 )
             }
 
-            // 4. BOTTOM-RIGHT LIVE TIMESTAMP & DYNAMIC CHAINAGE OVERLAY (ALWAYS VISIBLE in landscape)
+            // 3c. LANDSCAPE MODE SELECTOR PILL (PHOTO | VIDEO | SCAN — revealed inside expanded controls)
+            AnimatedVisibility(
+                visible = areCameraControlsVisible && !isRecording,
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = maxOf(10.dp, vpBottomDp + 6.dp))
+            ) {
+                CameraCaptureModeSelectorPill(
+                    selectedMode = captureMode,
+                    onSelectMode = { mode ->
+                        recordControlsInteraction()
+                        viewModel.setCaptureMode(mode)
+                    },
+                    modifier = Modifier.resetControlsTimerOnInteraction { recordControlsInteraction() }
+                )
+            }
+
+            // 4. BOTTOM-RIGHT LIVE TIMESTAMP & DYNAMIC CHAINAGE OVERLAY (ALWAYS VISIBLE in landscape; tap passes through to focus camera)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -2017,7 +2030,6 @@ fun CameraScreen(
                         end = maxOf(94.dp, vpEndDp + 10.dp),
                         bottom = maxOf(12.dp, vpBottomDp + 10.dp)
                     )
-                    .clickable { viewModel.openManualChainageDialog() }
                     .testTag("landscape_timestamp_overlay")
             ) {
                 Column(
@@ -2224,60 +2236,36 @@ fun CameraScreen(
                             }
                         )
                     } else {
-                        MinimalistPhotoShutterButton(
-                            isPhotoPrimary = true,
-                            isCapturing = isCapturing,
-                            enabled = !isCapturing && !isCountingDown,
-                            externalScale = shutterScale,
-                            iconRotationDegrees = 0f,
-                            testTagName = "landscape_shutter_button",
-                            onClick = {
-                                if (captureMode != CaptureMode.PHOTO) {
-                                    viewModel.setCaptureMode(CaptureMode.PHOTO)
-                                }
-                                triggerPhotoCapture()
+                        when (captureMode) {
+                            CaptureMode.PHOTO -> {
+                                MinimalistPhotoShutterButton(
+                                    isPhotoPrimary = true,
+                                    isCapturing = isCapturing,
+                                    enabled = !isCapturing && !isCountingDown,
+                                    externalScale = shutterScale,
+                                    iconRotationDegrees = 0f,
+                                    testTagName = "landscape_shutter_button",
+                                    onClick = { triggerPhotoCapture() }
+                                )
                             }
-                        )
-                    }
-
-                    // 4. Video Recording Button (ALWAYS VISIBLE — tiny minimalist redesign)
-                    if (isRecording) {
-                        MinimalistStopVideoButton(
-                            testTagName = "landscape_stop_video_button",
-                            onClick = { toggleVideoRecording() }
-                        )
-                    } else {
-                        MinimalistVideoRecordButton(
-                            isVideoModeActive = captureMode == CaptureMode.VIDEO,
-                            enabled = !isVideoPreparing,
-                            testTagName = "landscape_video_record_button",
-                            onClick = {
-                                if (captureMode != CaptureMode.VIDEO) {
-                                    viewModel.setCaptureMode(CaptureMode.VIDEO)
-                                }
-                                toggleVideoRecording()
+                            CaptureMode.VIDEO -> {
+                                MinimalistVideoRecordButton(
+                                    isVideoModeActive = true,
+                                    enabled = !isVideoPreparing,
+                                    touchTargetSize = 52.dp,
+                                    visualSize = 44.dp,
+                                    testTagName = "landscape_video_record_button",
+                                    onClick = { toggleVideoRecording() }
+                                )
                             }
-                        )
-                    }
-
-                    // 4b. Dedicated Document & Book Scanner Shortcut (ALWAYS visible when not recording)
-                    if (!isRecording) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x990B1526))
-                                .border(1.dp, Color(0xAA60A5FA), CircleShape)
-                                .clickable(enabled = !isVideoPreparing) { openDocumentScanner() }
-                                .testTag("landscape_document_scanner_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DocumentScanner,
-                                contentDescription = "Document & Book Scanner",
-                                tint = Color(0xFF93C5FD),
-                                modifier = Modifier.size(19.dp)
-                            )
+                            CaptureMode.SCAN -> {
+                                MinimalistScanActionButton(
+                                    enabled = !isVideoPreparing && !isCapturing,
+                                    iconRotationDegrees = 0f,
+                                    testTagName = "landscape_document_scanner_button",
+                                    onClick = { openDocumentScanner() }
+                                )
+                            }
                         }
                     }
 
@@ -2835,15 +2823,15 @@ fun CameraScreen(
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(top = portraitTimestampTopOffset, end = 8.dp)
             ) {
-                FloatingGlassCard(
-                    shape = RoundedCornerShape(12.dp),
-                    backgroundColor = Color(0x30101726),
-                    borderColor = Color(0x45FFFFFF),
-                    borderWidth = 0.6.dp,
-                    onClick = { viewModel.openManualChainageDialog() },
+                val timestampCardShape = RoundedCornerShape(12.dp)
+                Box(
                     modifier = Modifier
                         .widthIn(min = 128.dp, max = 186.dp)
                         .wrapContentHeight()
+                        .clip(timestampCardShape)
+                        .background(Color(0x30101726), timestampCardShape)
+                        .border(0.6.dp, Color(0x45FFFFFF), timestampCardShape)
+                        .semantics(mergeDescendants = true) {}
                         .testTag("portrait_timestamp_card")
                 ) {
                     Column(
@@ -3324,69 +3312,15 @@ fun CameraScreen(
                         .padding(horizontal = 12.dp, vertical = 1.dp)
                 )
 
-                // Tiny Sleek Segmented Mode Switcher Pill: PHOTO | VIDEO (4dp blur, 10% opacity)
-                FloatingGlassCard(
-                    shape = RoundedCornerShape(16.dp),
-                    backgroundColor = Color(0x1A101726),
-                    borderColor = Color(0x35FFFFFF),
+                // Clean Mode Selector Pill: PHOTO | VIDEO | SCAN (revealed on middle-screen swipe-up)
+                CameraCaptureModeSelectorPill(
+                    selectedMode = captureMode,
+                    onSelectMode = { mode ->
+                        recordControlsInteraction()
+                        viewModel.setCaptureMode(mode)
+                    },
                     modifier = Modifier.padding(vertical = 4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (captureMode == CaptureMode.PHOTO) Color(0x38FFB52E) else Color.Transparent)
-                                .clickable { viewModel.setCaptureMode(CaptureMode.PHOTO) }
-                                .padding(horizontal = 14.dp, vertical = 5.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CameraAlt,
-                                    contentDescription = null,
-                                    tint = if (captureMode == CaptureMode.PHOTO) HighlightYellow else Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "PHOTO",
-                                    color = if (captureMode == CaptureMode.PHOTO) HighlightYellow else Color.White.copy(alpha = 0.8f),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (captureMode == CaptureMode.VIDEO) Color(0x38FF5263) else Color.Transparent)
-                                .clickable { viewModel.setCaptureMode(CaptureMode.VIDEO) }
-                                .padding(horizontal = 14.dp, vertical = 5.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Videocam,
-                                    contentDescription = null,
-                                    tint = if (captureMode == CaptureMode.VIDEO) AccentRed else Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "VIDEO",
-                                    color = if (captureMode == CaptureMode.VIDEO) AccentRed else Color.White.copy(alpha = 0.8f),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
+                )
                 }
                 }
 
@@ -3556,64 +3490,37 @@ fun CameraScreen(
                             }
                         }
 
-                        // Essential Capture Cluster: Dedicated Document Scanner + Photo Shutter + Video Record (ALWAYS VISIBLE)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            // Dedicated Compact Document & Book Scanner Shortcut (completely independent of photo/video capture)
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .graphicsLayer { rotationZ = -animatedRotation }
-                                    .clip(CircleShape)
-                                    .background(Color(0x990B1526))
-                                    .border(1.1.dp, Color(0xAA60A5FA), CircleShape)
-                                    .clickable(enabled = !isVideoPreparing && !isCapturing) { openDocumentScanner() }
-                                    .testTag("camera_document_scanner_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DocumentScanner,
-                                    contentDescription = "Document & Book Scanner",
-                                    tint = Color(0xFF93C5FD),
-                                    modifier = Modifier.size(19.dp)
+                        // Single Dynamic Primary Action Button matching active CaptureMode (PHOTO | VIDEO | SCAN)
+                        when (captureMode) {
+                            CaptureMode.PHOTO -> {
+                                MinimalistPhotoShutterButton(
+                                    isPhotoPrimary = true,
+                                    isCapturing = isCapturing,
+                                    enabled = !isCapturing && !isCountingDown,
+                                    externalScale = shutterScale,
+                                    iconRotationDegrees = animatedRotation,
+                                    testTagName = "shutter_button",
+                                    onClick = { triggerPhotoCapture() }
                                 )
                             }
-
-                            // Photo Shutter Button (tiny minimalist circular control — preserves all modes & touch comfort)
-                            val showPhotoPrimary = !areCameraControlsVisible || captureMode == CaptureMode.PHOTO
-                            MinimalistPhotoShutterButton(
-                                isPhotoPrimary = showPhotoPrimary,
-                                isCapturing = isCapturing,
-                                enabled = (!isCapturing && !isCountingDown) || !showPhotoPrimary,
-                                externalScale = shutterScale,
-                                iconRotationDegrees = animatedRotation,
-                                testTagName = "shutter_button",
-                                onClick = {
-                                    if (showPhotoPrimary) {
-                                        if (captureMode != CaptureMode.PHOTO) {
-                                            viewModel.setCaptureMode(CaptureMode.PHOTO)
-                                        }
-                                        triggerPhotoCapture()
-                                    } else {
-                                        toggleVideoRecording()
-                                    }
-                                }
-                            )
-
-                            // Dedicated Video Record Button (tiny minimalist circular control — distinct crimson dot)
-                            MinimalistVideoRecordButton(
-                                isVideoModeActive = captureMode == CaptureMode.VIDEO,
-                                enabled = !isVideoPreparing,
-                                testTagName = "portrait_video_record_button",
-                                onClick = {
-                                    if (captureMode != CaptureMode.VIDEO) {
-                                        viewModel.setCaptureMode(CaptureMode.VIDEO)
-                                    }
-                                    toggleVideoRecording()
-                                }
-                            )
+                            CaptureMode.VIDEO -> {
+                                MinimalistVideoRecordButton(
+                                    isVideoModeActive = true,
+                                    enabled = !isVideoPreparing,
+                                    touchTargetSize = 52.dp,
+                                    visualSize = 44.dp,
+                                    testTagName = "portrait_video_record_button",
+                                    onClick = { toggleVideoRecording() }
+                                )
+                            }
+                            CaptureMode.SCAN -> {
+                                MinimalistScanActionButton(
+                                    enabled = !isVideoPreparing && !isCapturing,
+                                    iconRotationDegrees = animatedRotation,
+                                    testTagName = "camera_document_scanner_button",
+                                    onClick = { openDocumentScanner() }
+                                )
+                            }
                         }
 
                         // GPS Location Simulator / Target Preset Button (hidden in minimal mode)

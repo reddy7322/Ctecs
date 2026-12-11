@@ -328,7 +328,8 @@ class UniversalNativeCameraExperienceTest {
                 Box(modifier = Modifier.fillMaxSize()) {
                     CameraScreen(
                         viewModel = viewModel,
-                        onNavigateToPhotos = {}
+                        onNavigateToPhotos = {},
+                        initialControlsVisible = true
                     )
                 }
             }

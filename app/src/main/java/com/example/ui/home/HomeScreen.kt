@@ -785,13 +785,7 @@ fun HomeScreen(
                 )
             }
 
-            // 4. Smart Navigation Mini Map with integrated top AUTO/LHS/RHS controls (no duplicate card below)
-            val activeSideSelectorMode = if (smartDirectionState.isManualOverride) {
-                smartDirectionState.confirmedBinarySide
-                    ?: projectProfile.roadSide.name
-            } else {
-                "AUTO"
-            }
+            // 4. Smart Navigation Mini Map (Clean borderless map surface with Google Maps gestures & verified calibration overlay)
             if (screensaverSettings.miniMapVisible) {
                 val isTravelIncreasingForMap = smartDirectionState.isIncreasingChainage
                     ?: (matchResult.travelDirection != com.example.model.TravelChainageDirection.REVERSE)
@@ -829,7 +823,6 @@ fun HomeScreen(
                             locationState.status == com.example.location.LocationStatus.DISABLED,
                         gpsStatusLabel = matchResult.gpsAvailabilityStatus,
                         orientationMode = screensaverSettings.miniMapOrientation,
-                        sideLabel = smartDirectionState.confirmedSide,
                         mapType = effectiveMiniMapLayer,
                         onToggleMapLayer = { nextLayer ->
                             viewModel.setMiniMapLayerForActiveProject(nextLayer)
@@ -843,13 +836,10 @@ fun HomeScreen(
                         showLayerSwitch = true,
                         showCompassSwitch = true,
                         isStationary = isStationaryForMap,
-                        showSideSelector = true,
-                        selectedSideMode = activeSideSelectorMode,
-                        resolvedAutoSide = smartDirectionState.confirmedBinarySide,
-                        isDirectionUncertain = !smartDirectionState.isManualOverride && !smartDirectionState.hasConfirmedDirection,
-                        onSelectSideAuto = { viewModel.resetSideToAuto() },
-                        onSelectSideLhs = { viewModel.updateSide(com.example.model.RoadSide.LHS) },
-                        onSelectSideRhs = { viewModel.updateSide(com.example.model.RoadSide.RHS) },
+                        calibrations = routeCalibrations,
+                        matchResult = matchResult,
+                        activeCalibration = activeCalibration,
+                        smartCalibrationSummary = smartCalibrationNavSummary,
                         containerFadeColor = pageBgColor,
                         modifier = Modifier.fillMaxSize()
                     )
