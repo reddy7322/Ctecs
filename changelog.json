@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-11T08:49:13Z",
+  "last_updated": "2026-12-11T10:35:09Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.1",
-    "latest_build": "100401",
+    "latest_version": "1.0.40-beta.2",
+    "latest_build": "100402",
     "releases": [
+      {
+        "version": "1.0.40-beta.2",
+        "build": "100402",
+        "previous_version": "1.0.40-beta.1",
+        "previous_build": "100401",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Improve landscape recording dock and add button audit tests."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.1",
         "build": "100401",
