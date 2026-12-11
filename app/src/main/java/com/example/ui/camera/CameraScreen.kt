@@ -2085,7 +2085,7 @@ fun CameraScreen(
 
             // 5. RIGHT CORNER: ADAPTIVE CAPTURE & RECORDING DOCK (Minimal: Shutter + Record only; Expanded: full dock)
             val landscapeDockBg by animateColorAsState(
-                targetValue = if (areCameraControlsVisible) Color(0x88000000) else Color.Transparent,
+                targetValue = if (areCameraControlsVisible || isRecording) Color(0x88000000) else Color.Transparent,
                 animationSpec = tween(220),
                 label = "landscape_dock_bg"
             )
@@ -2095,8 +2095,9 @@ fun CameraScreen(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(80.dp)
                     .windowInsetsPadding(WindowInsets.navigationBars)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .width(84.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -2104,7 +2105,9 @@ fun CameraScreen(
                         .background(Color.Transparent)
                         .padding(vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = if (areCameraControlsVisible) {
+                    verticalArrangement = if (isRecording) {
+                        Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
+                    } else if (areCameraControlsVisible) {
                         Arrangement.SpaceBetween
                     } else {
                         Arrangement.spacedBy(20.dp, Alignment.CenterVertically)
@@ -2184,14 +2187,19 @@ fun CameraScreen(
                         }
                     }
 
-                    // 3. Main Shutter Button (ALWAYS VISIBLE — tiny minimalist redesign)
+                    // 3. Main Shutter Button & Recording Actions (ALWAYS VISIBLE)
                     if (isRecording) {
-                        // Quick Photo Capture while Video Recording
+                        // ====================================================================
+                        // ACTIVE RECORDING MODE (ALWAYS VISIBLE, NEVER HIDDEN BY 10s AUTO-HIDE)
+                        // ====================================================================
+
+                        // 1. Quick Photo Capture Button while Video Recording
                         MinimalistQuickPhotoButton(
                             enabled = !isCapturing,
                             externalScale = shutterScale,
                             iconRotationDegrees = 0f,
                             testTagName = "landscape_quick_photo_capture",
+                            secondaryTestTagName = "quick_photo_capture_button",
                             onClick = {
                                 viewModel.setCapturing(true)
                                 if (cameraSettings.shutterAnimationEnabled) {
@@ -2248,6 +2256,44 @@ fun CameraScreen(
                                 )
                             }
                         )
+
+                        // 2. STOP VIDEO RECORDING BUTTON (ALWAYS VISIBLE & PROMINENT IN LANDSCAPE)
+                        MinimalistStopVideoButton(
+                            testTagName = "landscape_stop_video_button",
+                            secondaryTestTagName = "stop_video_button",
+                            touchTargetSize = 56.dp,
+                            visualSize = 48.dp,
+                            onClick = { toggleVideoRecording() }
+                        )
+
+                        // 3. PAUSE / RESUME VIDEO RECORDING BUTTON (ALWAYS VISIBLE)
+                        IconButton(
+                            onClick = {
+                                if (isRecordingPaused) {
+                                    videoManager.resume()
+                                    viewModel.onVideoRecordingPaused(false)
+                                    viewModel.showInfo("Video recording resumed")
+                                } else {
+                                    videoManager.pause()
+                                    viewModel.onVideoRecordingPaused(true)
+                                    viewModel.showInfo("Video recording paused")
+                                }
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(if (isRecordingPaused) hudPillActiveBg else hudPillBg)
+                                .testTag("landscape_pause_resume_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isRecordingPaused) "Resume Recording" else "Pause Recording",
+                                tint = if (isRecordingPaused) HighlightYellow else PrimaryText,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .testTag("pause_resume_video_button")
+                            )
+                        }
                     } else {
                         when (captureMode) {
                             CaptureMode.PHOTO -> {
@@ -2280,36 +2326,8 @@ fun CameraScreen(
                                 )
                             }
                         }
-                    }
 
-                    // 5. Bottom Action: Pause/Resume ALWAYS visible when recording; Exposure Tune hidden in minimal mode
-                    if (isRecording) {
-                        IconButton(
-                            onClick = {
-                                if (isRecordingPaused) {
-                                    videoManager.resume()
-                                    viewModel.onVideoRecordingPaused(false)
-                                    viewModel.showInfo("Video recording resumed")
-                                } else {
-                                    videoManager.pause()
-                                    viewModel.onVideoRecordingPaused(true)
-                                    viewModel.showInfo("Video recording paused")
-                                }
-                            },
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(if (isRecordingPaused) hudPillActiveBg else hudPillBg)
-                                .testTag("landscape_pause_resume_button")
-                        ) {
-                            Icon(
-                                imageVector = if (isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                contentDescription = if (isRecordingPaused) "Resume Recording" else "Pause Recording",
-                                tint = if (isRecordingPaused) HighlightYellow else PrimaryText,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    } else {
+                        // 4. Bottom Action: Exposure / Settings Tune (hidden in minimal mode)
                         AnimatedVisibility(
                             visible = areCameraControlsVisible,
                             enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),

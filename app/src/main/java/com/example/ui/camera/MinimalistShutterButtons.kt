@@ -232,6 +232,7 @@ fun MinimalistStopVideoButton(
     testTagName: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    secondaryTestTagName: String? = null,
     touchTargetSize: Dp = 52.dp,
     visualSize: Dp = 44.dp
 ) {
@@ -265,7 +266,8 @@ fun MinimalistStopVideoButton(
                 }
                 .clip(CircleShape)
                 .background(MinimalVideoCrimson.copy(alpha = 0.16f))
-                .border(1.4.dp, MinimalVideoCrimson, CircleShape),
+                .border(1.4.dp, MinimalVideoCrimson, CircleShape)
+                .then(if (secondaryTestTagName != null) Modifier.testTag(secondaryTestTagName) else Modifier),
             contentAlignment = Alignment.Center
         ) {
             Box(
@@ -289,6 +291,7 @@ fun MinimalistQuickPhotoButton(
     testTagName: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    secondaryTestTagName: String? = null,
     touchTargetSize: Dp = 44.dp,
     visualSize: Dp = 36.dp
 ) {
@@ -324,7 +327,8 @@ fun MinimalistQuickPhotoButton(
                 }
                 .clip(CircleShape)
                 .background(MinimalVideoDarkFill)
-                .border(1.2.dp, MinimalShutterWhite.copy(alpha = 0.82f), CircleShape),
+                .border(1.2.dp, MinimalShutterWhite.copy(alpha = 0.82f), CircleShape)
+                .then(if (secondaryTestTagName != null) Modifier.testTag(secondaryTestTagName) else Modifier),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -333,7 +337,7 @@ fun MinimalistQuickPhotoButton(
                 tint = MinimalShutterWhite,
                 modifier = Modifier
                     .size(16.dp)
-                    .graphicsLayer { rotationZ = -iconRotationDegrees }
+                    .graphicsLayer { rotationZ = iconRotationDegrees }
             )
         }
     }
