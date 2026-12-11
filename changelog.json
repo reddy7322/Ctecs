@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-11T00:38:33Z",
+  "last_updated": "2026-12-11T03:32:28Z",
   "stable": {
     "latest_version": "1.0.38",
     "latest_build": "100380",
@@ -80,9 +80,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.39-beta.8",
-    "latest_build": "100398",
+    "latest_version": "1.0.39-beta.9",
+    "latest_build": "100399",
     "releases": [
+      {
+        "version": "1.0.39-beta.9",
+        "build": "100399",
+        "previous_version": "1.0.39-beta.8",
+        "previous_build": "100398",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add SCAN capture mode and update gesture controls."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.39-beta.8",
         "build": "100398",
