@@ -1043,9 +1043,15 @@ fun CameraPreview(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+    Box(
+        modifier = modifier.fillMaxSize().background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
         if (hasCameraPermission) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
                 val totalWidth = constraints.maxWidth.toFloat()
                 val totalHeight = constraints.maxHeight.toFloat()
                 val edgeToEdgeTransform = remember(totalWidth, totalHeight, effectivePreviewAspectRatio, cropMode, isLandscape) {
@@ -1057,12 +1063,24 @@ fun CameraPreview(
                         isLandscape = isLandscape
                     )
                 }
-                val animatedPreviewScale by animateFloatAsState(
-                    targetValue = edgeToEdgeTransform.previewScale,
-                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                    label = "edge_to_edge_preview_scale"
-                )
-                activePreviewScale = animatedPreviewScale
+                // Camera Opening – No Intro Animation:
+                // Show live camera preview immediately at correct target scale without entrance zoom-in or fade-in delay.
+                // Subsequent intentional crop mode changes animate smoothly.
+                var isInitialPreviewScaleSet by remember { mutableStateOf(false) }
+                val previewScaleAnim = remember { androidx.compose.animation.core.Animatable(edgeToEdgeTransform.previewScale) }
+                LaunchedEffect(edgeToEdgeTransform.previewScale, cropMode, isLandscape) {
+                    if (!isInitialPreviewScaleSet) {
+                        previewScaleAnim.snapTo(edgeToEdgeTransform.previewScale)
+                        isInitialPreviewScaleSet = true
+                    } else {
+                        previewScaleAnim.animateTo(
+                            targetValue = edgeToEdgeTransform.previewScale,
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        )
+                    }
+                }
+                val activeScale = if (!isInitialPreviewScaleSet) edgeToEdgeTransform.previewScale else previewScaleAnim.value
+                activePreviewScale = activeScale
                 LaunchedEffect(edgeToEdgeTransform.visibleViewportRect) {
                     latestOnPreviewViewportChanged?.invoke(edgeToEdgeTransform.visibleViewportRect)
                 }
@@ -1078,10 +1096,12 @@ fun CameraPreview(
                 //      (preserving 100% native 4:3 sensor resolution e.g. 4000x3000 in FULL mode!).
                 //    - Uniform GPU graphicsLayer scaling expands the TextureView live feed edge-to-edge
                 //      with zero black bars in FULL mode and 1:1 framing alignment in CROP modes.
+                //    - Strictly centered via Alignment.Center and TransformOrigin.Center in both portrait & landscape.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clipToBounds()
+                        .clipToBounds(),
+                    contentAlignment = Alignment.Center
                 ) {
                     AndroidView(
                         factory = { ctx ->
@@ -1106,8 +1126,9 @@ fun CameraPreview(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = animatedPreviewScale
-                                scaleY = animatedPreviewScale
+                                scaleX = activeScale
+                                scaleY = activeScale
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
                             }
                     )
                 }

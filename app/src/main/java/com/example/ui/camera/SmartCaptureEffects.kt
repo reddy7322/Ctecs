@@ -1,5 +1,6 @@
 package com.example.ui.camera
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -15,10 +16,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +71,21 @@ import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * Detects system reduced-motion / 0x animator duration scale preference.
+ */
+fun isReducedMotion(context: Context): Boolean {
+    return try {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1.0f
+        ) == 0f
+    } catch (_: Throwable) {
+        false
+    }
+}
 
 /**
  * Lightweight immutable token representing a single photo capture visual event.
@@ -116,6 +136,9 @@ class SmartCaptureEffectsState {
     var galleryIconPulseToken by mutableLongStateOf(0L)
         private set
 
+    var captureSuccessConfirmationToken by mutableLongStateOf(0L)
+        private set
+
     /**
      * Fires shutter flash animation immediately on capture trigger (never delays shutter).
      */
@@ -134,6 +157,7 @@ class SmartCaptureEffectsState {
         filePath: String?,
         settings: CameraSettings
     ) {
+        captureSuccessConfirmationToken++
         val id = nextTokenId++
         val token = CaptureVisualToken(
             id = id,
@@ -227,7 +251,7 @@ fun rememberSmartCaptureEffectsState(): SmartCaptureEffectsState {
 }
 
 /**
- * Smooth shutter flash veil + delicate border capture frame animation.
+ * Elegant, premium shutter flash veil + subtle aperture frame animation.
  * Completely skipped when [CameraSettings.shutterAnimationEnabled] is false.
  */
 @Composable
@@ -239,24 +263,33 @@ fun SmartShutterFlashOverlay(
 ) {
     if (!enabled || flashToken <= 0L) return
 
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { isReducedMotion(context) }
     val flashAlpha = remember { Animatable(0f) }
     val frameAlpha = remember { Animatable(0f) }
 
-    LaunchedEffect(flashToken, animationStyle) {
+    LaunchedEffect(flashToken, animationStyle, reducedMotion) {
+        if (reducedMotion) {
+            flashAlpha.snapTo(0.18f)
+            frameAlpha.snapTo(0.35f)
+            flashAlpha.animateTo(0f, tween(40))
+            frameAlpha.animateTo(0f, tween(40))
+            return@LaunchedEffect
+        }
         val isSmooth = animationStyle == CaptureAnimationStyle.SMOOTH
-        flashAlpha.snapTo(if (isSmooth) 0.44f else 0.28f)
-        frameAlpha.snapTo(if (isSmooth) 0.85f else 0.50f)
+        flashAlpha.snapTo(if (isSmooth) 0.38f else 0.24f)
+        frameAlpha.snapTo(if (isSmooth) 0.72f else 0.42f)
         flashAlpha.animateTo(
             targetValue = 0f,
             animationSpec = tween(
-                durationMillis = if (isSmooth) 190 else 105,
+                durationMillis = if (isSmooth) 150 else 90,
                 easing = FastOutSlowInEasing
             )
         )
         frameAlpha.animateTo(
             targetValue = 0f,
             animationSpec = tween(
-                durationMillis = if (isSmooth) 140 else 80,
+                durationMillis = if (isSmooth) 120 else 70,
                 easing = FastOutLinearInEasing
             )
         )
@@ -268,7 +301,7 @@ fun SmartShutterFlashOverlay(
                 .fillMaxSize()
                 .background(Color.White.copy(alpha = flashAlpha.value))
                 .border(
-                    width = if (animationStyle == CaptureAnimationStyle.SMOOTH) 2.5.dp else 1.5.dp,
+                    width = if (animationStyle == CaptureAnimationStyle.SMOOTH) 2.dp else 1.2.dp,
                     color = Color.White.copy(alpha = frameAlpha.value)
                 )
                 .testTag("smart_shutter_flash_overlay")
@@ -410,6 +443,91 @@ fun SmartPhotoPreviewAndFlyOverlay(
                 )
             }
         }
+
+        // 3. Small Animated Capture Confirmation Indicator (starts strictly after capture succeeds)
+        SmartCaptureConfirmationBadge(
+            confirmationToken = state.captureSuccessConfirmationToken,
+            isLandscape = isLandscape,
+            animationStyle = cameraSettings.captureAnimationStyle
+        )
+    }
+}
+
+/**
+ * Small animated confirmation indicator shown briefly upon verified capture success.
+ * Starts strictly after capture succeeds and never on failure.
+ */
+@Composable
+fun SmartCaptureConfirmationBadge(
+    confirmationToken: Long,
+    isLandscape: Boolean,
+    animationStyle: CaptureAnimationStyle,
+    modifier: Modifier = Modifier
+) {
+    if (confirmationToken <= 0L) return
+
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { isReducedMotion(context) }
+    var visible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(confirmationToken) {
+        visible = true
+        delay(if (animationStyle == CaptureAnimationStyle.SMOOTH && !reducedMotion) 750L else 450L)
+        visible = false
+    }
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = if (isLandscape) Alignment.BottomCenter else Alignment.BottomCenter
+    ) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (reducedMotion) fadeIn(tween(40)) else {
+                fadeIn(tween(130)) + scaleIn(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 550f),
+                    initialScale = 0.82f
+                ) + slideInVertically(tween(140)) { it / 4 }
+            },
+            exit = if (reducedMotion) fadeOut(tween(40)) else {
+                fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.86f) + slideOutVertically(tween(180)) { it / 4 }
+            },
+            modifier = Modifier.padding(bottom = if (isLandscape) 24.dp else 116.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xDD0D131F),
+                border = BorderStroke(1.dp, Color(0x664ADE80)),
+                shadowElevation = 4.dp,
+                modifier = Modifier.testTag("capture_confirmation_indicator")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF16A34A)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(10.5.dp)
+                        )
+                    }
+                    Text(
+                        text = "Captured",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -421,16 +539,23 @@ private fun FlyToGalleryThumbnailItem(
     animationStyle: CaptureAnimationStyle,
     onFinished: () -> Unit
 ) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { isReducedMotion(context) }
     val progress = remember(token.id) { Animatable(0f) }
     val density = LocalDensity.current
-    val thumbSizePx = with(density) { 58.dp.toPx() }
-    val isSmooth = animationStyle == CaptureAnimationStyle.SMOOTH
+    val thumbSizePx = with(density) { 56.dp.toPx() }
+    val isSmooth = animationStyle == CaptureAnimationStyle.SMOOTH && !reducedMotion
 
     LaunchedEffect(token.id) {
+        if (reducedMotion) {
+            progress.snapTo(1f)
+            onFinished()
+            return@LaunchedEffect
+        }
         progress.animateTo(
             targetValue = 1f,
             animationSpec = tween(
-                durationMillis = if (isSmooth) 460 else 260,
+                durationMillis = if (isSmooth) 360 else 220,
                 easing = FastOutSlowInEasing
             )
         )
@@ -439,10 +564,10 @@ private fun FlyToGalleryThumbnailItem(
 
     val t = progress.value
     val oneMinusT = 1f - t
-    // Subtle parabolic lift in Smooth mode; direct clean linear glide in Minimal mode
+    // Smooth natural arc to gallery target without excessive bouncing
     val controlX = (startCenter.x + targetCenter.x) * 0.5f
     val controlY = if (isSmooth) {
-        kotlin.math.min(startCenter.y, targetCenter.y) - with(density) { 64.dp.toPx() }
+        kotlin.math.min(startCenter.y, targetCenter.y) - with(density) { 46.dp.toPx() }
     } else {
         (startCenter.y + targetCenter.y) * 0.5f
     }
@@ -454,8 +579,9 @@ private fun FlyToGalleryThumbnailItem(
         (2f * oneMinusT * t * controlY) +
         (t * t * targetCenter.y)
 
-    val scale = 1.0f - (0.70f * t)
-    val alpha = if (t < 0.72f) 0.96f else ((1f - t) / 0.28f).coerceIn(0f, 1f)
+    // Smooth scaling from preview size down to thumbnail size without tilting or spinning
+    val scale = 1.0f - (0.66f * t)
+    val alpha = if (t < 0.76f) 0.98f else ((1f - t) / 0.24f).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
@@ -465,16 +591,16 @@ private fun FlyToGalleryThumbnailItem(
                     y = (curY - thumbSizePx * 0.5f).roundToInt()
                 )
             }
-            .size(58.dp)
+            .size(56.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
                 this.alpha = alpha
-                rotationZ = if (isSmooth) -8f * t else 0f
+                rotationZ = 0f // No spinning or tilting for clean professional appearance
             }
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xCC0B0E14))
-            .border(1.2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(10.dp))
+            .background(Color(0xDD0B0E14))
+            .border(1.2.dp, Color.White.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
             .testTag("smart_gallery_fly_thumbnail")
     ) {
         CaptureTokenImage(token = token, modifier = Modifier.fillMaxSize())
@@ -529,31 +655,33 @@ fun rememberGalleryIconPulseScale(
     enabled: Boolean,
     animationStyle: CaptureAnimationStyle
 ): Float {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) { isReducedMotion(context) }
     var pulsing by remember { mutableStateOf(false) }
 
     LaunchedEffect(pulseToken, enabled) {
-        if (enabled && pulseToken > 0L) {
+        if (enabled && pulseToken > 0L && !reducedMotion) {
             pulsing = true
-            delay(if (animationStyle == CaptureAnimationStyle.SMOOTH) 220L else 130L)
+            delay(if (animationStyle == CaptureAnimationStyle.SMOOTH) 160L else 100L)
             pulsing = false
         }
     }
 
     val targetScale = when {
-        !pulsing -> 1.0f
-        animationStyle == CaptureAnimationStyle.SMOOTH -> 1.18f
-        else -> 1.09f
+        !pulsing || reducedMotion -> 1.0f
+        animationStyle == CaptureAnimationStyle.SMOOTH -> 1.08f
+        else -> 1.05f
     }
 
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = if (animationStyle == CaptureAnimationStyle.SMOOTH) {
+        animationSpec = if (animationStyle == CaptureAnimationStyle.SMOOTH && !reducedMotion) {
             spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMediumLow
             )
         } else {
-            tween(durationMillis = 120, easing = FastOutSlowInEasing)
+            tween(durationMillis = 90, easing = FastOutSlowInEasing)
         },
         label = "gallery_icon_pulse_scale"
     )

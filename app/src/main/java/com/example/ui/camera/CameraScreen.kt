@@ -1287,7 +1287,16 @@ fun CameraScreen(
             val hudPillActiveBg = Color(0xCC171E2B)
 
             // Always-visible Landscape Recording Indicator (remains visible in both minimal & expanded modes)
-            if (isRecording) {
+            AnimatedVisibility(
+                visible = isRecording,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f) + slideInVertically(tween(180)) { -it / 3 },
+                exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f) + slideOutVertically(tween(160)) { -it / 3 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = 10.dp)
+            ) {
                 val infiniteTransition = rememberInfiniteTransition(label = "pulse_rec_landscape")
                 val recAlpha by infiniteTransition.animateFloat(
                     initialValue = 0.3f,
@@ -1298,12 +1307,7 @@ fun CameraScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = AccentRed.copy(alpha = 0.28f),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(top = 10.dp)
-                        .testTag("landscape_recording_indicator")
+                    modifier = Modifier.testTag("landscape_recording_indicator")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1322,6 +1326,7 @@ fun CameraScreen(
                         Text(
                             text = String.format(Locale.US, "REC %02d:%02d", mins, secs),
                             color = PrimaryText,
+                            fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -2326,7 +2331,15 @@ fun CameraScreen(
             }
         } else {
             // Always-visible Portrait Recording Indicator (visible in both minimal & expanded modes)
-            if (isRecording && !areCameraControlsVisible) {
+            AnimatedVisibility(
+                visible = isRecording && !areCameraControlsVisible,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f) + slideInVertically(tween(180)) { -it / 3 },
+                exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f) + slideOutVertically(tween(160)) { -it / 3 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 12.dp)
+            ) {
                 val infiniteTransition = rememberInfiniteTransition(label = "pulse_portrait_min")
                 val alpha by infiniteTransition.animateFloat(
                     initialValue = 0.3f,
@@ -2337,11 +2350,7 @@ fun CameraScreen(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = AccentRed.copy(alpha = 0.28f),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(top = 12.dp)
-                        .testTag("portrait_recording_indicator")
+                    modifier = Modifier.testTag("portrait_recording_indicator")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -2359,6 +2368,7 @@ fun CameraScreen(
                         Text(
                             text = String.format(Locale.US, "REC %02d:%02d", mins, secs),
                             color = PrimaryText,
+                            fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -2754,7 +2764,11 @@ fun CameraScreen(
                 }
 
                 // Video Recording Banner
-                if (isRecording) {
+                AnimatedVisibility(
+                    visible = isRecording,
+                    enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f) + slideInVertically(tween(180)) { -it / 3 },
+                    exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f) + slideOutVertically(tween(160)) { -it / 3 }
+                ) {
                     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
                     val alpha by infiniteTransition.animateFloat(
                         initialValue = 0.3f,
@@ -2789,8 +2803,9 @@ fun CameraScreen(
                                 val mins = recordingDurationSec / 60
                                 val secs = recordingDurationSec % 60
                                 Text(
-                                    text = String.format("REC %02d:%02d", mins, secs),
+                                    text = String.format(Locale.US, "REC %02d:%02d", mins, secs),
                                     color = PrimaryText,
+                                    fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
