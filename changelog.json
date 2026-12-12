@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T18:35:27Z",
+  "last_updated": "2026-12-12T19:31:17Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -18,7 +18,20 @@
             "items": [
               "High-Quality Resolution-Independent Timestamp Rendering with subpixel anti-aliasing and proportional scaling on photos and videos.",
               "Configurable Device Sounds selection for Photo Capture, Video Start, Video Stop, Focus Lock, and UI Feedback via RingtoneManager.",
-              "Smart audio preview with Volume / Silent mode detection, debounced playback, and Mute support."
+              "Smart audio preview with Volume / Silent mode detection, debounced playback, and Mute support.",
+              "Enforce strict stable build isolation.",
+              "Add comprehensive in-app update UI state management.",
+              "Add local usage analytics engine and battery policy support.",
+              "Add theme switcher button to home screen header.",
+              "Update themes and add borderless settings watermark test.",
+              "Add first-time launch terms of use and disclaimer gate.",
+              "Add weather share menu and enhance PDF export pipeline.",
+              "Add weather export options dialog and site photo support to reports.",
+              "Add PDF report generation and preview dialog.",
+              "Add weather report snapshot and image sharing functionality.",
+              "Improve landscape recording dock and add button audit tests.",
+              "Add customizable sound options and improve overlay rendering.",
+              "Optimize preview intro and add recording animations."
             ]
           },
           {
@@ -27,6 +40,12 @@
               "Shutter sound playback triggered strictly upon successful image capture verification.",
               "Sharp typography with linear text flags, dithering, hinting, and rounded stroke miter caps.",
               "Comprehensive stable release audit across GPS tracking, chainage calibration priority, and camera pipeline."
+            ]
+          },
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Update project quick settings to compact layout."
             ]
           }
         ]
