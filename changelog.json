@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T17:55:22Z",
+  "last_updated": "2026-12-12T18:35:27Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.13",
-    "latest_build": "100413",
+    "latest_version": "1.0.40-beta.14",
+    "latest_build": "100414",
     "releases": [
+      {
+        "version": "1.0.40-beta.14",
+        "build": "100414",
+        "previous_version": "1.0.40-beta.13",
+        "previous_build": "100413",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Enforce strict stable build isolation."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.13",
         "build": "100413",
