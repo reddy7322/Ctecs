@@ -119,6 +119,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -459,13 +460,14 @@ fun SettingsScreen(
                                     tag = "settings_help_button"
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = c.surface,
-                                border = BorderStroke(0.75.dp, c.subtleSeparator),
+                            Box(
                                 modifier = Modifier
                                     .padding(end = 6.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(
+                                        if (isDark) Color(0xFF141822).copy(alpha = 0.85f)
+                                        else Color(0xFFF1F5F9)
+                                    )
                                     .clickable {
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
@@ -474,7 +476,7 @@ fun SettingsScreen(
                                     .testTag("settings_admin_button")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
@@ -495,7 +497,6 @@ fun SettingsScreen(
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.75.dp, color = c.subtleSeparator)
             }
         },
         containerColor = c.background,
@@ -509,6 +510,12 @@ fun SettingsScreen(
                 .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
+            // Fixed, non-interactive transparent CTECS logo watermark at exactly 10% visibility
+            SettingsWatermarkBackgroundLayer(
+                isDark = isDark,
+                modifier = Modifier.fillMaxSize()
+            )
+
             val activeDestination = selectedDestination
             if (activeDestination == null) {
                 val analyticsLocConsent by viewModel.analyticsLocationConsent.collectAsStateWithLifecycle()
@@ -569,7 +576,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp)
-                            .background(c.background)
+                            .background(Color.Transparent)
                             .pointerInput(Unit) {
                                 detectTapGestures(onTap = {
                                     focusManager.clearFocus()
@@ -3540,271 +3547,335 @@ private fun SettingsCategoryIndex(
         )
     }
 
-    LazyColumn(
-        modifier = modifier
-            .background(c.background)
-            .testTag("settings_category_index"),
-        contentPadding = PaddingValues(bottom = 20.dp)
-    ) {
-        // 1. Compact App Information
-        if (trimmedQuery.isEmpty()) {
-            item(key = "settings_app_info_permanent") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    appInfoContent()
-                }
-                HorizontalDivider(thickness = 0.75.dp, color = c.subtleSeparator)
-            }
+    val searchBarGradient = remember(c.isDark) {
+        if (c.isDark) {
+            Brush.horizontalGradient(
+                0.0f to Color(0xFF141822).copy(alpha = 0.84f),
+                0.5f to Color(0xFF10141D).copy(alpha = 0.78f),
+                1.0f to Color(0xFF0E121A).copy(alpha = 0.74f)
+            )
+        } else {
+            Brush.horizontalGradient(
+                0.0f to Color(0xFFF2F6FB).copy(alpha = 0.90f),
+                1.0f to Color(0xFFEAF0F7).copy(alpha = 0.82f)
+            )
         }
+    }
 
-        // 2. Compact Settings Search
-        item(key = "settings_search") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.surface)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "Search",
-                    tint = c.accent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search settings",
-                            color = c.textMuted,
-                            fontSize = 12.5.sp,
-                            maxLines = 1
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            color = c.textPrimary,
-                            fontSize = 12.5.sp
-                        ),
-                        cursorBrush = SolidColor(c.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onSearchDone() }),
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+                .testTag("settings_category_index"),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // 1. Borderless Compact App Information
+            if (trimmedQuery.isEmpty()) {
+                item(key = "settings_app_info_permanent") {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("settings_search_input")
-                    )
-                }
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.size(26.dp)
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Clear,
-                            contentDescription = "Clear search",
-                            tint = c.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
+                        appInfoContent()
                     }
                 }
             }
-            HorizontalDivider(thickness = 0.75.dp, color = c.subtleSeparator)
-        }
 
-        if (trimmedQuery.isNotEmpty()) {
-            if (filteredDestinations.isEmpty() && !matchesLegalSetting && !matchesBottomStripSetting) {
-                item(key = "search_empty") {
-                    Text(
-                        text = "No matching settings",
-                        fontSize = 13.sp,
-                        color = c.textSecondary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)
+            // 2. Borderless Compact Settings Search
+            item(key = "settings_search") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(searchBarGradient)
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = c.accent,
+                        modifier = Modifier.size(16.dp)
                     )
-                }
-            } else {
-                items(filteredDestinations, key = { it.name }) { destination ->
-                    SettingsDestinationRow(
-                        destination = destination,
-                        indented = false,
-                        onClick = { onOpenDestination(destination) }
-                    )
-                    HorizontalDivider(thickness = 0.75.dp, color = c.subtleSeparator)
-                }
-                if (matchesLegalSetting) {
-                    item(key = "settings_legal_privacy_search") {
-                        SettingsLegalAndPrivacySection(
-                            expanded = true,
-                            onToggleExpanded = { legalExpanded = !legalExpanded },
-                            termsAcceptanceState = termsAcceptanceState,
-                            analyticsLocationConsent = analyticsLocationConsent
-                        )
-                    }
-                }
-                if (matchesBottomStripSetting) {
-                    item(key = "settings_bottom_strip_search") {
-                        Box(
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search settings",
+                                color = c.textMuted,
+                                fontSize = 12.5.sp,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = c.textPrimary,
+                                fontSize = 12.5.sp
+                            ),
+                            cursorBrush = SolidColor(c.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSearchDone() }),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("settings_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.size(26.dp)
                         ) {
-                            SettingsCompactBottomInfoStrip(
-                                guideCompletedSteps = guideCompletedSteps,
-                                guideTotalSteps = guideTotalSteps,
-                                onOpenBeginnerGuide = onOpenBeginnerGuide,
-                                analyticsLocationConsent = analyticsLocationConsent,
-                                onToggleAnalyticsLocationConsent = onToggleAnalyticsLocationConsent,
-                                dailyWhatsAppInviteEnabled = dailyWhatsAppInviteEnabled,
-                                onToggleDailyWhatsAppInvite = { enabled ->
-                                    dailyWhatsAppInviteEnabled = enabled
-                                    whatsAppInviteManager.setDailyInvitationEnabled(enabled)
-                                }
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear search",
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                 }
             }
-        } else {
-            // 3. Compact Expandable Settings Categories
-            items(SettingsCategory.entries, key = { it.name }) { category ->
-                val isExpanded = category in expandedCategories
-                val arrowRotation by animateFloatAsState(
-                    targetValue = if (isExpanded) 180f else 0f,
-                    animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
-                    label = "settings_category_arrow_${category.id}"
-                )
 
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 42.dp)
-                            .background(c.background)
-                            .clickable { onToggleCategory(category) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                            .testTag("settings_category_${category.name.lowercase()}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = settingsCategoryIcon(category),
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(17.dp)
-                        )
+            if (trimmedQuery.isNotEmpty()) {
+                if (filteredDestinations.isEmpty() && !matchesLegalSetting && !matchesBottomStripSetting) {
+                    item(key = "search_empty") {
                         Text(
-                            text = category.title,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = if (isExpanded) "Collapse ${category.title}" else "Expand ${category.title}",
-                            tint = c.textMuted,
-                            modifier = Modifier
-                                .size(17.dp)
-                                .rotate(arrowRotation)
+                            text = "No matching settings",
+                            fontSize = 13.sp,
+                            color = c.textSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                         )
                     }
-
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = fadeIn(tween(140)) + expandVertically(tween(170)),
-                        exit = fadeOut(tween(110)) + shrinkVertically(tween(140))
-                    ) {
-                        Column(
+                } else {
+                    items(filteredDestinations, key = { it.name }) { destination ->
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(c.background)
-                        ) {
-                            category.destinations.forEach { destination ->
-                                HorizontalDivider(
-                                    thickness = 0.75.dp,
-                                    color = c.subtleSeparator,
-                                    modifier = Modifier.padding(start = 40.dp, end = 14.dp)
+                                .padding(horizontal = 12.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (c.isDark) Color(0xFF0E121B).copy(alpha = 0.56f)
+                                    else Color(0xFFF5F8FC).copy(alpha = 0.72f)
                                 )
-                                SettingsDestinationRow(
-                                    destination = destination,
-                                    indented = true,
-                                    onClick = { onOpenDestination(destination) }
+                        ) {
+                            SettingsDestinationRow(
+                                destination = destination,
+                                indented = false,
+                                onClick = { onOpenDestination(destination) }
+                            )
+                        }
+                    }
+                    if (matchesLegalSetting) {
+                        item(key = "settings_legal_privacy_search") {
+                            SettingsLegalAndPrivacySection(
+                                expanded = true,
+                                onToggleExpanded = { legalExpanded = !legalExpanded },
+                                termsAcceptanceState = termsAcceptanceState,
+                                analyticsLocationConsent = analyticsLocationConsent
+                            )
+                        }
+                    }
+                    if (matchesBottomStripSetting) {
+                        item(key = "settings_bottom_strip_search") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                SettingsCompactBottomInfoStrip(
+                                    guideCompletedSteps = guideCompletedSteps,
+                                    guideTotalSteps = guideTotalSteps,
+                                    onOpenBeginnerGuide = onOpenBeginnerGuide,
+                                    analyticsLocationConsent = analyticsLocationConsent,
+                                    onToggleAnalyticsLocationConsent = onToggleAnalyticsLocationConsent,
+                                    dailyWhatsAppInviteEnabled = dailyWhatsAppInviteEnabled,
+                                    onToggleDailyWhatsAppInvite = { enabled ->
+                                        dailyWhatsAppInviteEnabled = enabled
+                                        whatsAppInviteManager.setDailyInvitationEnabled(enabled)
+                                    }
                                 )
                             }
                         }
                     }
-
-                    HorizontalDivider(thickness = 0.75.dp, color = c.subtleSeparator)
                 }
-            }
-
-            // Compact Expandable Legal & Privacy Section
-            item(key = "settings_legal_and_privacy") {
-                SettingsLegalAndPrivacySection(
-                    expanded = legalExpanded,
-                    onToggleExpanded = { legalExpanded = !legalExpanded },
-                    termsAcceptanceState = termsAcceptanceState,
-                    analyticsLocationConsent = analyticsLocationConsent
-                )
-            }
-
-            // 4. Compact Three-Item Information Strip: [ Beginner Guide ] | [ Approx. Location ] | [ Community ]
-            item(key = "settings_bottom_info_strip") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)
-                ) {
-                    SettingsCompactBottomInfoStrip(
-                        guideCompletedSteps = guideCompletedSteps,
-                        guideTotalSteps = guideTotalSteps,
-                        onOpenBeginnerGuide = onOpenBeginnerGuide,
-                        analyticsLocationConsent = analyticsLocationConsent,
-                        onToggleAnalyticsLocationConsent = onToggleAnalyticsLocationConsent,
-                        dailyWhatsAppInviteEnabled = dailyWhatsAppInviteEnabled,
-                        onToggleDailyWhatsAppInvite = { enabled ->
-                            dailyWhatsAppInviteEnabled = enabled
-                            whatsAppInviteManager.setDailyInvitationEnabled(enabled)
-                        }
+            } else {
+                // 3. Borderless Compact Expandable Settings Categories
+                items(SettingsCategory.entries, key = { it.name }) { category ->
+                    val isExpanded = category in expandedCategories
+                    val arrowRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 180f else 0f,
+                        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+                        label = "settings_category_arrow_${category.id}"
                     )
-                }
-            }
+                    val groupBg by androidx.compose.animation.animateColorAsState(
+                        targetValue = when {
+                            isExpanded && c.isDark -> Color(0xFF10141D).copy(alpha = 0.78f)
+                            isExpanded && !c.isDark -> Color(0xFFF1F5F9).copy(alpha = 0.84f)
+                            c.isDark -> Color(0xFF0C0F16).copy(alpha = 0.42f)
+                            else -> Color(0xFFF6F8FB).copy(alpha = 0.56f)
+                        },
+                        animationSpec = tween(durationMillis = 170),
+                        label = "settings_category_bg_${category.id}"
+                    )
 
-            // 5. Existing CTECS Footer Credit immediately below the 3-item information strip
-            item(key = "settings_developer_credit_footer") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Made with ❤️ madhureddyainala",
-                        color = c.textSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("app_info_developer_credit")
+                            .padding(horizontal = 12.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(groupBg)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 42.dp)
+                                .clickable { onToggleCategory(category) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("settings_category_${category.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = settingsCategoryIcon(category),
+                                contentDescription = null,
+                                tint = c.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = category.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (isExpanded) "Collapse ${category.title}" else "Expand ${category.title}",
+                                tint = c.textMuted,
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .rotate(arrowRotation)
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = fadeIn(tween(140)) + expandVertically(tween(170)),
+                            exit = fadeOut(tween(110)) + shrinkVertically(tween(140))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 5.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                category.destinations.forEach { destination ->
+                                    SettingsDestinationRow(
+                                        destination = destination,
+                                        indented = true,
+                                        onClick = { onOpenDestination(destination) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Borderless Compact Expandable Legal & Privacy Section
+                item(key = "settings_legal_and_privacy") {
+                    SettingsLegalAndPrivacySection(
+                        expanded = legalExpanded,
+                        onToggleExpanded = { legalExpanded = !legalExpanded },
+                        termsAcceptanceState = termsAcceptanceState,
+                        analyticsLocationConsent = analyticsLocationConsent
                     )
+                }
+
+                // 4. Borderless Three-Item Bottom Information Strip: [ Beginner Guide ] [ Approx. Location ] [ Community ]
+                item(key = "settings_bottom_info_strip") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
+                    ) {
+                        SettingsCompactBottomInfoStrip(
+                            guideCompletedSteps = guideCompletedSteps,
+                            guideTotalSteps = guideTotalSteps,
+                            onOpenBeginnerGuide = onOpenBeginnerGuide,
+                            analyticsLocationConsent = analyticsLocationConsent,
+                            onToggleAnalyticsLocationConsent = onToggleAnalyticsLocationConsent,
+                            dailyWhatsAppInviteEnabled = dailyWhatsAppInviteEnabled,
+                            onToggleDailyWhatsAppInvite = { enabled ->
+                                dailyWhatsAppInviteEnabled = enabled
+                                whatsAppInviteManager.setDailyInvitationEnabled(enabled)
+                            }
+                        )
+                    }
+                }
+
+                // 5. Minimal Borderless CTECS Footer Credit immediately below the 3-item information strip
+                item(key = "settings_developer_credit_footer") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Made with ❤️ madhureddyainala",
+                            color = c.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_info_developer_credit")
+                        )
+                    }
                 }
             }
         }
+
+        // Subtle top smart fade margin blending scrolled content under the borderless header
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to c.background,
+                        1.0f to Color.Transparent
+                    )
+                )
+        )
+
+        // Subtle bottom smart fade margin blending scrolled content into the bottom navigation
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(12.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to c.background
+                    )
+                )
+        )
     }
 }
 
@@ -3818,13 +3889,14 @@ private fun SettingsDestinationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 38.dp)
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(
-                start = if (indented) 40.dp else 14.dp,
-                end = 14.dp,
-                top = 7.dp,
-                bottom = 7.dp
+                start = if (indented) 38.dp else 12.dp,
+                end = 12.dp,
+                top = 6.dp,
+                bottom = 6.dp
             )
             .testTag("settings_item_${destination.name.lowercase()}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -3838,7 +3910,7 @@ private fun SettingsDestinationRow(
         )
         Text(
             text = destination.title,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             color = c.textPrimary,
             maxLines = 1,

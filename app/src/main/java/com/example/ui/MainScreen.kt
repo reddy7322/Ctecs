@@ -290,8 +290,8 @@ fun MainScreen(
                         .fillMaxWidth()
                         .background(
                             androidx.compose.ui.graphics.Brush.verticalGradient(
-                                0.0f to c.background.copy(alpha = 0.0f),
-                                0.28f to c.secondaryBackground.copy(alpha = if (c.isDark) 0.90f else 0.96f),
+                                0.0f to Color.Transparent,
+                                0.24f to c.background.copy(alpha = if (c.isDark) 0.88f else 0.94f),
                                 1.0f to c.background
                             )
                         )

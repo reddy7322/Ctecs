@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -288,14 +289,35 @@ fun AlwaysVisibleAppInfoSection(
         }
     }
 
+    val appInfoGradient = remember(c.isDark) {
+        if (c.isDark) {
+            Brush.verticalGradient(
+                0.0f to Color(0xFF151923).copy(alpha = 0.86f),
+                0.65f to Color(0xFF10141C).copy(alpha = 0.78f),
+                1.0f to Color(0xFF0A0D14).copy(alpha = 0.62f)
+            )
+        } else {
+            Brush.verticalGradient(
+                0.0f to Color(0xFFF3F6FB).copy(alpha = 0.92f),
+                0.65f to Color(0xFFEDF2F8).copy(alpha = 0.84f),
+                1.0f to Color(0xFFE7EDF6).copy(alpha = 0.70f)
+            )
+        }
+    }
+    val softActionSurface = if (c.isDark) {
+        Color(0xFF1B2130).copy(alpha = 0.64f)
+    } else {
+        Color(0xFFFFFFFF).copy(alpha = 0.76f)
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.surface)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(appInfoGradient)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("settings_app_info_section"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         // Compact App Icon + CTECS Name + Share App + Version & Build
         Row(
@@ -459,8 +481,8 @@ fun AlwaysVisibleAppInfoSection(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(c.secondarySurface)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(softActionSurface)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -474,8 +496,8 @@ fun AlwaysVisibleAppInfoSection(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 34.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(c.secondarySurface)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(softActionSurface)
                         .clickable(onClick = onCheckForUpdate)
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                         .testTag("app_info_check_updates_btn"),
@@ -504,7 +526,7 @@ fun AlwaysVisibleAppInfoSection(
                 modifier = Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 34.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(c.error.copy(alpha = if (c.isDark) 0.14f else 0.09f))
                     .clickable(onClick = onRequestResetDefaults)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -530,13 +552,13 @@ fun AlwaysVisibleAppInfoSection(
             }
         }
 
-        // Compact What's New & Change Log Row
+        // Compact Borderless What's New & Change Log Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 32.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(c.secondarySurface)
+                .clip(RoundedCornerShape(10.dp))
+                .background(softActionSurface)
                 .clickable {
                     showReleaseHistoryDialog = true
                     onRefreshReleaseNotes()

@@ -399,4 +399,42 @@ class FirstLaunchTermsAndCompactSettingsTest {
         composeRule.onNodeWithTag("settings_legal_terms_row").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_legal_privacy_row").assertIsDisplayed()
     }
+
+    @Test
+    fun borderlessSettings_displaysCentered10PercentWatermarkInDarkAndLightThemesWithoutBlockingTouch() {
+        assertEquals(0.10f, com.example.ui.settings.SETTINGS_WATERMARK_ALPHA, 0.0001f)
+
+        val vm = MainViewModel(app)
+        vm.acceptCurrentTerms()
+        idleMain()
+
+        composeRule.setContent {
+            val mode by vm.themeMode.collectAsStateWithLifecycle()
+            MyApplicationTheme(themeMode = mode) {
+                SettingsScreen(viewModel = vm, onNavigateBack = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Dark AMOLED mode: watermark background & square centered CTECS logo visible
+        composeRule.onNodeWithTag("settings_watermark_background").assertIsDisplayed()
+        val logoBounds = composeRule.onNodeWithTag("settings_watermark_logo")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val logoWidth = (logoBounds.right - logoBounds.left).value
+        val logoHeight = (logoBounds.bottom - logoBounds.top).value
+        assertTrue("Watermark logo should be large and proportional", logoWidth >= 200f && logoHeight >= 200f)
+        assertEquals("Watermark logo must preserve 1:1 proportions without stretching", logoWidth, logoHeight, 2f)
+
+        // 2. Watermark never intercepts touch on foreground categories
+        composeRule.onNodeWithTag("settings_category_camera_media").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_item_camera_video").assertIsDisplayed()
+
+        // 3. Light theme: watermark remains displayed and proportional
+        vm.setThemeMode("light")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_watermark_background").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_watermark_logo").assertIsDisplayed()
+    }
 }
