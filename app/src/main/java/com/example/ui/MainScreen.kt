@@ -483,6 +483,7 @@ fun MainScreen(
                         projectMorthProfile = activeManagedProj?.morthSpecProfile
                             ?: com.example.morth.ProjectMorthSpecProfile(),
                         activeProjectName = activeManagedProj?.name.orEmpty(),
+                        activeProjectId = activeManagedProj?.let { it.projectCode.ifBlank { it.id } }.orEmpty(),
                         onConfirmSixthRevision = activeManagedProj?.let { proj ->
                             { viewModel.confirmProjectSixthRevisionAdoption(proj.id) }
                         },

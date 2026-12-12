@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.CircularProgressIndicator
@@ -155,6 +156,7 @@ fun WeatherDashboardScreen(
     vehicleBearingDegrees: Float? = null,
     projectMorthProfile: ProjectMorthSpecProfile = ProjectMorthSpecProfile(),
     activeProjectName: String = "",
+    activeProjectId: String = "",
     onConfirmSixthRevision: (() -> Unit)? = null,
     onOpenHelp: (() -> Unit)? = null,
     miniMapLayer: String = "standard",
@@ -189,6 +191,7 @@ fun WeatherDashboardScreen(
     }
 
     var showWeatherSettingsPopup by remember { mutableStateOf(false) }
+    var reportSnapshotToShare by remember { mutableStateOf<WeatherReportSnapshot?>(null) }
     var localWeatherSettingsOverride by remember(settings) { mutableStateOf(settings) }
     val activeSettings = if (onUpdateWeatherSettings != null) settings else localWeatherSettingsOverride
     val handleUpdateWeatherSettings: ((WeatherIntelligenceSettings) -> WeatherIntelligenceSettings) -> Unit = { transform ->
@@ -439,6 +442,40 @@ fun WeatherDashboardScreen(
                             tint = if (isRefreshing) atmosphereColor else c.textPrimary,
                             size = 19.dp,
                             contentDescription = "Refresh weather"
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            reportSnapshotToShare = WeatherReportSnapshot(
+                                generatedAtMs = System.currentTimeMillis(),
+                                observation = activeObservation,
+                                weatherUiState = weatherUiState,
+                                forecastBundle = forecastBundle,
+                                is24HourFormat = is24HourFormat,
+                                settings = activeSettings,
+                                liveHighwayLocation = liveHighwayLocation,
+                                resolvedLocationName = displayLocation,
+                                activeProjectName = activeProjectName,
+                                activeProjectId = activeProjectId,
+                                siteMeasurements = siteMeasurements,
+                                rainAdvisory = rainAdvisory,
+                                activityWorkCautions = activityWorkCautions,
+                                assessments = assessments,
+                                delayRiskSummary = delayRiskSummary,
+                                actionableAlerts = uniqueAlerts,
+                                projectMorthProfile = effectiveMorthProfile
+                            )
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("weather_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share Weather Report",
+                            tint = c.textPrimary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
@@ -751,6 +788,14 @@ fun WeatherDashboardScreen(
         onManualRefresh = onRefreshWeather,
         onDismiss = { showWeatherSettingsPopup = false }
     )
+
+    // Comprehensive 16:9 Weather Report Screenshot Preview & Share Dialog
+    reportSnapshotToShare?.let { snapshot ->
+        WeatherReportShareDialog(
+            snapshot = snapshot,
+            onDismiss = { reportSnapshotToShare = null }
+        )
+    }
 }
 
 /**
