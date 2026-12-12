@@ -42,7 +42,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class HomeSettingsAndWatermarkEnhancementsTest {
 
     @get:Rule

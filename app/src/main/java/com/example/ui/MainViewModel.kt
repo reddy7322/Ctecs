@@ -7343,6 +7343,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope
     )
 
+    // First-Time Launch Disclaimer & Terms of Use persistence (local-only, versioned)
+    val termsOfUseManager = com.example.legal.TermsOfUseManager(application)
+    val termsAcceptanceState: StateFlow<com.example.legal.TermsAcceptanceState> = termsOfUseManager.state
+
+    fun acceptCurrentTerms() {
+        termsOfUseManager.recordAcceptance(com.example.legal.TermsOfUseManager.CURRENT_TERMS_VERSION)
+    }
+
     private val _analyticsLocationConsent = MutableStateFlow(
         anonymousInstallationTracker.isLocationAnalyticsConsentGranted()
     )

@@ -291,38 +291,38 @@ fun AlwaysVisibleAppInfoSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.surface)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
             .testTag("settings_app_info_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // App Icon + CTECS Name + Animated Share App + Version & Build
+        // Compact App Icon + CTECS Name + Share App + Version & Build
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (appIconBitmap != null) {
                 Image(
                     bitmap = appIconBitmap,
                     contentDescription = "$appName app icon",
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(c.accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "CT",
                         color = c.accent,
-                        fontSize = 16.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -330,7 +330,7 @@ fun AlwaysVisibleAppInfoSection(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -340,7 +340,7 @@ fun AlwaysVisibleAppInfoSection(
                     Text(
                         text = if (appName.equals("Ctecs", ignoreCase = true)) "CTECS" else appName,
                         color = c.textPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -359,22 +359,24 @@ fun AlwaysVisibleAppInfoSection(
                 Text(
                     text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                     color = c.textSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("app_info_version")
                 )
             }
         }
 
-        // Available Update Status (preserved exactly from existing implementation)
+        // Available Update Status (preserved exactly from existing implementation, compacted)
         availableUpdate?.let { updateInfo ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(c.secondarySurface)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -383,25 +385,25 @@ fun AlwaysVisibleAppInfoSection(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SystemUpdate,
                             contentDescription = null,
                             tint = channelColor,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "Update Available: ${updateInfo.tagName}",
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             color = c.textPrimary
                         )
                     }
                     if (updateInfo.apkSize > 0) {
                         Text(
                             text = "%.1f MB".format(updateInfo.apkSize / (1024.0 * 1024.0)),
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             color = c.textSecondary
                         )
                     }
@@ -412,10 +414,10 @@ fun AlwaysVisibleAppInfoSection(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Downloading update...", fontSize = 11.sp, color = channelColor)
+                        Text("Downloading update...", fontSize = 10.5.sp, color = channelColor)
                         Text(
                             "${(updateDownloadProgress * 100).toInt()}%",
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = c.textPrimary
                         )
@@ -426,7 +428,7 @@ fun AlwaysVisibleAppInfoSection(
                         trackColor = c.elevatedSurface,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(5.dp)
+                            .height(4.dp)
                             .clip(CircleShape)
                     )
                 } else {
@@ -434,48 +436,48 @@ fun AlwaysVisibleAppInfoSection(
                         onClick = onDownloadAndInstallUpdate,
                         colors = ButtonDefaults.buttonColors(containerColor = channelColor, contentColor = Color.White),
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(9.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
+                            .defaultMinSize(minHeight = 36.dp)
                     ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Download & Install Update", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Download & Install Update", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
 
-        // Sleek Action Row: Check for Updates + Reset All Settings
+        // Compact Action Row: Beta/Check Updates + Reset Defaults (distinct destructive style)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             if (isCheckingUpdate) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .defaultMinSize(minHeight = 34.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(c.secondarySurface)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = channelColor)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Checking...", fontSize = 12.sp, color = c.textSecondary)
+                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = channelColor)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Checking...", fontSize = 11.sp, color = c.textSecondary)
                 }
             } else {
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .defaultMinSize(minHeight = 34.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(c.secondarySurface)
                         .clickable(onClick = onCheckForUpdate)
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                         .testTag("app_info_check_updates_btn"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -484,13 +486,13 @@ fun AlwaysVisibleAppInfoSection(
                         imageVector = Icons.Rounded.SystemUpdate,
                         contentDescription = "Check for updates",
                         tint = channelColor,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = if (isBetaApp) "Beta Updates" else "Check Updates",
                         color = c.textPrimary,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -501,11 +503,11 @@ fun AlwaysVisibleAppInfoSection(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 44.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .defaultMinSize(minHeight = 34.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(c.error.copy(alpha = if (c.isDark) 0.14f else 0.09f))
                     .clickable(onClick = onRequestResetDefaults)
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("app_info_reset_defaults_btn"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
@@ -514,13 +516,13 @@ fun AlwaysVisibleAppInfoSection(
                     imageVector = Icons.Rounded.Restore,
                     contentDescription = "Reset all settings to defaults",
                     tint = c.error,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = "Reset Defaults",
                     color = c.error,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -528,37 +530,37 @@ fun AlwaysVisibleAppInfoSection(
             }
         }
 
-        // What's New & Change Log History Entry
+        // Compact What's New & Change Log Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 38.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .defaultMinSize(minHeight = 32.dp)
+                .clip(RoundedCornerShape(9.dp))
                 .background(c.secondarySurface)
                 .clickable {
                     showReleaseHistoryDialog = true
                     onRefreshReleaseNotes()
                 }
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
                 .testTag("app_info_changelog_btn"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.History,
                     contentDescription = "What's New and Change Log",
                     tint = c.accent,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = "What's New & Change Log",
                     color = c.textPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -566,7 +568,7 @@ fun AlwaysVisibleAppInfoSection(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 val summaryLabel = when {
                     releaseHistory.isNotEmpty() -> "v${releaseHistory.first().versionName}"
@@ -576,14 +578,14 @@ fun AlwaysVisibleAppInfoSection(
                 Text(
                     text = summaryLabel,
                     color = c.textMuted,
-                    fontSize = 11.sp,
+                    fontSize = 10.5.sp,
                     maxLines = 1
                 )
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
                     contentDescription = null,
                     tint = c.textMuted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -666,27 +668,27 @@ private fun CompactAnimatedShareAppButton(
 
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 30.dp)
+            .defaultMinSize(minHeight = 26.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(c.accent.copy(alpha = glowAlpha))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag("app_info_share_app_btn"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Icon(
             imageVector = Icons.Rounded.Share,
             contentDescription = "Share App",
             tint = c.accent,
             modifier = Modifier
-                .size(13.dp)
+                .size(12.dp)
                 .scale(iconScale)
         )
         Text(
             text = "Share App",
             color = c.accent,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )

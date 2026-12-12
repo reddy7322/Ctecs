@@ -104,21 +104,62 @@ import com.example.ui.theme.SurfaceDark
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
+    onExitApp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val termsAcceptanceState by viewModel.termsAcceptanceState.collectAsStateWithLifecycle()
+    val requiresTermsAcceptance = termsAcceptanceState.requiresAcceptance()
+
+    // First-time launch gate (or material Terms version update): block main app until explicitly accepted.
+    // Never requests Android permissions before acceptance; Exit App closes without entering Home.
+    if (requiresTermsAcceptance) {
+        com.example.ui.legal.FirstLaunchTermsGateScreen(
+            acceptanceState = termsAcceptanceState,
+            onAcceptAndContinue = { viewModel.acceptCurrentTerms() },
+            onExitApp = {
+                if (onExitApp != null) {
+                    onExitApp()
+                } else {
+                    val activity = context as? android.app.Activity
+                    activity?.finishAffinity() ?: activity?.finish()
+                }
+            },
+            modifier = modifier
+        )
+        return
+    }
+
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val guideUiState by viewModel.beginnerGuideController.uiState.collectAsStateWithLifecycle()
     val guideAnchorRegistry = remember { GuideAnchorRegistry() }
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Request permissions on startup
-    val permissionsLauncher = rememberLauncherForActivityResult(
+    fun hasAnyLocationPermission(): Boolean {
+        val fine = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val coarse = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
+    var showLocationPermissionRationale by remember { mutableStateOf(false) }
+    var locationRationaleDismissedThisSession by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    // Request ONLY location permissions when user explicitly approves the contextual rationale on a GPS-dependent feature
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val fineLocationGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
-        val cameraGranted = permissions[Manifest.permission.CAMERA] == true
-        if (fineLocationGranted) {
+        val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (fineGranted || coarseGranted) {
             viewModel.startLocation()
         }
     }
@@ -126,13 +167,11 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         viewModel.checkForFreshInstallRecoveryOnLaunch()
         viewModel.syncAnonymousInstallationOnLaunch()
-        permissionsLauncher.launch(
-            arrayOf(
-                Manifest.permission.CAMERA,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            )
-        )
+        // Do NOT request all Android permissions immediately on first launch.
+        // Start location silently only if the user has already granted OS location permission.
+        if (hasAnyLocationPermission()) {
+            viewModel.startLocation()
+        }
     }
 
     LaunchedEffect(currentTab) {
@@ -150,6 +189,14 @@ fun MainScreen(
             AppTab.SETTINGS -> GuideScreenId.SETTINGS
         }
         viewModel.beginnerGuideController.onScreenVisited(screenId)
+
+        // Explain & request location permission only when opening a GPS-dependent feature without permission
+        val isGpsDependentTab = currentTab == AppTab.ROUTES ||
+            currentTab == AppTab.SURVEY ||
+            currentTab == AppTab.WEATHER
+        if (isGpsDependentTab && !hasAnyLocationPermission() && !locationRationaleDismissedThisSession) {
+            showLocationPermissionRationale = true
+        }
     }
 
     LaunchedEffect(guideUiState.pendingNavigationScreen) {
@@ -172,18 +219,24 @@ fun MainScreen(
         viewModel.beginnerGuideController.consumePendingNavigation()
     }
 
-    // True lifecycle-aware GPS & sensor management: starts on ON_START and cleanly stops
-    // hardware sensors + idle GPS on ON_STOP when app enters background or screen locks.
+    // True lifecycle-aware GPS & sensor management: starts on ON_START (when location permission granted)
+    // and cleanly stops hardware sensors + idle GPS on ON_STOP when app enters background or screen locks.
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.startLocation()
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    if (hasAnyLocationPermission()) {
+                        viewModel.startLocation()
+                    }
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.stopLocationIfIdle()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+            hasAnyLocationPermission()
+        ) {
             viewModel.startLocation()
         }
         onDispose {
@@ -248,7 +301,7 @@ fun MainScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceAround,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -283,7 +336,7 @@ fun MainScreen(
 
                             Column(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         if (tab == AppTab.HIGHWAY_TOOLS) {
                                             previousTabBeforeTools = currentTab
@@ -293,17 +346,17 @@ fun MainScreen(
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                     .testTag("nav_item_${tab.name.lowercase()}"),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .height(30.dp)
-                                        .width(if (isSelected) 48.dp else 40.dp)
+                                        .height(26.dp)
+                                        .width(if (isSelected) 44.dp else 38.dp)
                                         .graphicsLayer {
                                             scaleX = itemScale
                                             scaleY = itemScale
                                         }
-                                        .clip(RoundedCornerShape(15.dp))
+                                        .clip(RoundedCornerShape(13.dp))
                                         .background(bgTint),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -311,7 +364,7 @@ fun MainScreen(
                                         imageVector = icon,
                                         contentDescription = label,
                                         tint = iconTint,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                                 Text(
@@ -749,6 +802,29 @@ fun MainScreen(
         state = startupLoaderState,
         onRetry = { viewModel.retryStartupInitialization() }
     )
+
+    // Contextual Location Permission Rationale (only when opening a GPS-dependent feature without permission)
+    if (showLocationPermissionRationale && !showAdminPortal) {
+        com.example.ui.legal.ContextualPermissionRationaleDialog(
+            title = "Location Access for GPS Features",
+            message = "CTECS uses your device location only when needed for GPS chainage tracking, route matching, mini-map positioning, and local weather updates. Denying this permission will not block unrelated features.",
+            isCameraPermission = false,
+            onContinue = {
+                showLocationPermissionRationale = false
+                locationRationaleDismissedThisSession = true
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            },
+            onNotNow = {
+                showLocationPermissionRationale = false
+                locationRationaleDismissedThisSession = true
+            }
+        )
+    }
 
     // Completely separate Admin Portal (Passcode Login -> Admin Dashboard; not in regular nav)
     if (showAdminPortal) {

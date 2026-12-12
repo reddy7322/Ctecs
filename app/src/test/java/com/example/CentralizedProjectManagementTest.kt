@@ -520,6 +520,7 @@ class CentralizedProjectManagementTest {
     @Test
     fun test05_bottomNavHasNoRoutes_mainSettingsHasNoDuplicateProjectSections_dashboardHas12Sections() {
         val vm = MainViewModel(app)
+        vm.acceptCurrentTerms()
         runBlocking {
             vm.initializeCentralizedProjects()
             vm.createManagedProjectSync(
