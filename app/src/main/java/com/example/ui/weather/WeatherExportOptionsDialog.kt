@@ -8,10 +8,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -92,6 +96,183 @@ import java.io.File
 import java.util.TimeZone
 
 /**
+ * Compact, minimalist AMOLED dark popup / bottom-sheet opened by the unified Share button
+ * in the Weather Page top navigation bar.
+ *
+ * Exposes exactly two selectable export formats:
+ * 1. Screenshot — Minimalist 16:9 Weather Summary PNG
+ * 2. PDF Report — Complete Official A4 Multi-Page Weather Report
+ *
+ * Dismisses cleanly on outside tap or Android Back.
+ */
+@Composable
+fun WeatherShareMenuDialog(
+    onSelectOption: (WeatherExportType) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xB802050A))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .padding(horizontal = 16.dp, vertical = 22.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(
+                    animationSpec = tween(220),
+                    initialOffsetY = { it / 3 }
+                ) + fadeIn(animationSpec = tween(200)),
+                exit = slideOutVertically(
+                    animationSpec = tween(160),
+                    targetOffsetY = { it / 3 }
+                ) + fadeOut(animationSpec = tween(150))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF050A14))
+                        .border(1.dp, Color(0xFF1D3252), RoundedCornerShape(22.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("weather_share_menu_sheet"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Subtle drag handle indicator
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .width(34.dp)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF263B5E))
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Share Weather",
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .testTag("weather_share_menu_close")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close share options",
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        WeatherShareOptionTile(
+                            icon = Icons.Rounded.Image,
+                            label = "Screenshot",
+                            accentColor = Color(0xFF38BDF8),
+                            iconBg = Color(0xFF0E2542),
+                            tag = "weather_share_option_screenshot",
+                            onClick = { onSelectOption(WeatherExportType.SCREENSHOT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        WeatherShareOptionTile(
+                            icon = Icons.Rounded.PictureAsPdf,
+                            label = "PDF Report",
+                            accentColor = Color(0xFF60A5FA),
+                            iconBg = Color(0xFF132A52),
+                            tag = "weather_share_option_pdf",
+                            onClick = { onSelectOption(WeatherExportType.PDF_REPORT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeatherShareOptionTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    accentColor: Color,
+    iconBg: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF0B1424))
+            .border(1.dp, Color(0xFF1E3559), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 16.dp, horizontal = 12.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(iconBg)
+                .border(0.75.dp, Color(0xFF2563EB).copy(alpha = 0.45f), RoundedCornerShape(13.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accentColor,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Text(
+            text = label,
+            color = Color(0xFFF8FAFC),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
  * Clean, minimalist export options modal displayed before generating a Weather Screenshot or
  * Official PDF Weather Report.
  *
@@ -118,6 +299,7 @@ fun WeatherExportOptionsDialog(
     var includeSitePhotos by remember { mutableStateOf(initialIncludeSitePhotos) }
     var selectedPhotos by remember { mutableStateOf(initialSitePhotos) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     // Pending camera / single-replace state
@@ -145,7 +327,7 @@ fun WeatherExportOptionsDialog(
             val extracted = withContext(Dispatchers.IO) {
                 runCatching {
                     val prevCaption = selectedPhotos.firstOrNull { it.id == targetReplaceId }?.caption.orEmpty()
-                    WeatherSitePhotoProcessor.extractPhotoMetadata(
+                    WeatherSitePhotoProcessor.stageAndExtractPhotoMetadata(
                         context = context,
                         uri = target.second,
                         source = WeatherSitePhotoSource.CAMERA,
@@ -240,7 +422,7 @@ fun WeatherExportOptionsDialog(
             val added = withContext(Dispatchers.IO) {
                 uris.take(remainingSlots).mapNotNull { uri ->
                     runCatching {
-                        WeatherSitePhotoProcessor.extractPhotoMetadata(
+                        WeatherSitePhotoProcessor.stageAndExtractPhotoMetadata(
                             context = context,
                             uri = uri,
                             source = WeatherSitePhotoSource.GALLERY,
@@ -275,7 +457,7 @@ fun WeatherExportOptionsDialog(
             val replacement = withContext(Dispatchers.IO) {
                 runCatching {
                     val prevCaption = selectedPhotos.firstOrNull { it.id == targetId }?.caption.orEmpty()
-                    WeatherSitePhotoProcessor.extractPhotoMetadata(
+                    WeatherSitePhotoProcessor.stageAndExtractPhotoMetadata(
                         context = context,
                         uri = uri,
                         source = WeatherSitePhotoSource.GALLERY,
@@ -755,12 +937,14 @@ fun WeatherExportOptionsDialog(
 
                     Button(
                         onClick = {
+                            if (isSubmitting) return@Button
+                            isSubmitting = true
                             if (!includeSitePhotos && selectedPhotos.isNotEmpty()) {
                                 WeatherSitePhotoProcessor.cleanupTempFiles(selectedPhotos)
                             }
                             onProceed(photosToInclude)
                         },
-                        enabled = !isProcessingPhoto,
+                        enabled = !isProcessingPhoto && !isSubmitting,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = accentBlue,
                             contentColor = Color.White,
@@ -802,12 +986,12 @@ private fun SitePhotoItemCard(
     onRemove: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumbBitmap by remember(photo.id, photo.uri) { mutableStateOf<Bitmap?>(null) }
+    var thumbBitmap by remember(photo.id, photo.uri, photo.stagedLocalPath) { mutableStateOf<Bitmap?>(null) }
     var showSuggestions by remember(photo.id) { mutableStateOf(false) }
 
-    LaunchedEffect(photo.id, photo.uri) {
+    LaunchedEffect(photo.id, photo.uri, photo.stagedLocalPath) {
         val decoded = withContext(Dispatchers.IO) {
-            WeatherSitePhotoProcessor.decodeThumbnail(context, photo.uri, maxEdgePx = 300)
+            WeatherSitePhotoProcessor.decodeThumbnail(context, photo, maxEdgePx = 300)
         }
         val old = thumbBitmap
         thumbBitmap = decoded

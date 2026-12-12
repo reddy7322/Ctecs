@@ -38,6 +38,7 @@ import com.example.morth.ProjectMorthSpecProfile
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.weather.LiveHighwayLocationSnapshot
 import com.example.ui.weather.ReportAdvisoryStatus
+import com.example.ui.weather.SitePhotoFailureReason
 import com.example.ui.weather.WeatherDashboardScreen
 import com.example.ui.weather.WeatherExportOptionsDialog
 import com.example.ui.weather.WeatherExportType
@@ -45,6 +46,7 @@ import com.example.ui.weather.WeatherPdfReportGenerator
 import com.example.ui.weather.WeatherReportDataBuilder
 import com.example.ui.weather.WeatherReportFileHelper
 import com.example.ui.weather.WeatherReportImageRenderer
+import com.example.ui.weather.WeatherReportShareDialog
 import com.example.ui.weather.WeatherReportSnapshot
 import com.example.ui.weather.WeatherSitePhoto
 import com.example.ui.weather.WeatherSitePhotoProcessor
@@ -431,11 +433,11 @@ class WeatherReportShareTest {
         val ts = makeTimeMs(2026, Calendar.APRIL, 15, 14, 5)
         val model = WeatherReportDataBuilder.build(buildRichSnapshot(nowMs = ts))
 
-        // Verify meaningful PDF filename format
+        // Verify standardized PDF filename format CTECS_Weather_Report_YYYY-MM-DD_HH-MM.pdf
         val expectedName = WeatherReportFileHelper.generatePdfFilename("NH-44 6-Laning Pkg-II", ts, istTz)
-        assertEquals("CTECS_Weather_Report_NH_44_6_Laning_Pkg_II_2026-04-15.pdf", expectedName)
+        assertEquals("CTECS_Weather_Report_2026-04-15_14-05.pdf", expectedName)
         val fallbackName = WeatherReportFileHelper.generatePdfFilename("", ts, istTz)
-        assertEquals("CTECS_Weather_Report_2026-04-15.pdf", fallbackName)
+        assertEquals("CTECS_Weather_Report_2026-04-15_14-05.pdf", fallbackName)
 
         // Generate 6-page A4 PDF
         val report = WeatherPdfReportGenerator.generatePdfReport(context, model, istTz)
@@ -505,14 +507,19 @@ class WeatherReportShareTest {
             }
         }
 
-        // Both compact export actions + existing Weather header buttons are visible
+        // Unified single Share button (duplicate top-bar PDF button removed) + existing Weather controls
         composeRule.onNodeWithTag("weather_share_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("weather_pdf_report_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_pdf_report_button").assertDoesNotExist()
         composeRule.onNodeWithTag("weather_dashboard_refresh_button").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_settings_button").assertIsDisplayed()
 
-        // 1. Tap Share -> opens Export Options (Include Site Photos OFF by default) -> Screenshot Preview
+        // 1. Tap unified Share -> compact 2-option menu -> Screenshot -> Export Options -> Screenshot Preview
         composeRule.onNodeWithTag("weather_share_button").performClick()
+        composeRule.onNodeWithTag("weather_share_menu_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_share_option_screenshot").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_share_option_pdf").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_share_option_screenshot").performClick()
+
         composeRule.onNodeWithTag("weather_export_options_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_include_site_photos_switch").assertIsOff()
         composeRule.onNodeWithTag("weather_export_options_generate").performClick()
@@ -530,8 +537,11 @@ class WeatherReportShareTest {
         composeRule.onNodeWithTag("weather_report_close_action").performClick()
         composeRule.onNodeWithTag("weather_report_preview_dialog").assertDoesNotExist()
 
-        // 2. Tap PDF Report -> opens Export Options (Include Site Photos OFF by default) -> 6-page A4 PDF Preview
-        composeRule.onNodeWithTag("weather_pdf_report_button").performClick()
+        // 2. Tap unified Share -> compact 2-option menu -> PDF Report -> Export Options -> 6-page A4 PDF Preview
+        composeRule.onNodeWithTag("weather_share_button").performClick()
+        composeRule.onNodeWithTag("weather_share_menu_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_share_option_pdf").performClick()
+
         composeRule.onNodeWithTag("weather_export_options_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_include_site_photos_switch").assertIsOff()
         composeRule.onNodeWithTag("weather_export_options_generate").performClick()
@@ -802,5 +812,161 @@ class WeatherReportShareTest {
 
         f1.delete()
         f2.delete()
+    }
+
+    @Test
+    fun sharedPhotoPipelineStagesMultipleFormatsAndClassifiesIndividualFailuresWithoutDiscardingHealthyPhotos() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snapshot = buildRichSnapshot()
+        val dir = File(context.cacheDir, "test_multi_format").apply { mkdirs() }
+
+        // Create genuine JPEG & PNG files + 1 corrupt file + 1 missing file
+        val (jpgFile, jpgUri) = createTempSitePhotoFile(context, "surface_check.jpg", 720, 540, Color.rgb(40, 120, 200))
+        val pngFile = File(dir, "tack_coat.png")
+        val pngBmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        Canvas(pngBmp).drawColor(Color.rgb(20, 160, 90))
+        FileOutputStream(pngFile).use { out ->
+            pngBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.flush()
+        }
+        pngBmp.recycle()
+        val pngUri = Uri.fromFile(pngFile)
+
+        val corruptFile = File(dir, "corrupt_photo.jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)) }
+        val missingFile = File(dir, "deleted_photo.jpg")
+
+        val stagedJpg = WeatherSitePhotoProcessor.stageAndExtractPhotoMetadata(
+            context = context,
+            uri = jpgUri,
+            source = WeatherSitePhotoSource.GALLERY,
+            snapshot = snapshot,
+            existingCaption = "Existing road surface"
+        )
+        val stagedPng = WeatherSitePhotoProcessor.stageAndExtractPhotoMetadata(
+            context = context,
+            uri = pngUri,
+            source = WeatherSitePhotoSource.GALLERY,
+            snapshot = snapshot,
+            existingCaption = "Tack coat verification"
+        )
+        // Verify original gallery files are staged into private cache and never altered
+        assertNotNull(stagedJpg.stagedLocalPath)
+        assertNotNull(stagedPng.stagedLocalPath)
+        assertTrue(jpgFile.exists())
+        assertTrue(pngFile.exists())
+
+        val corruptPhoto = WeatherSitePhoto(
+            id = "bad_corrupt",
+            uri = Uri.fromFile(corruptFile),
+            source = WeatherSitePhotoSource.GALLERY,
+            displayName = "corrupt_photo.jpg"
+        )
+        val missingPhoto = WeatherSitePhoto(
+            id = "bad_missing",
+            uri = Uri.fromFile(missingFile),
+            source = WeatherSitePhotoSource.GALLERY,
+            displayName = "deleted_photo.jpg"
+        )
+
+        val prep = WeatherSitePhotoProcessor.preparePhotosForExport(
+            context = context,
+            photos = listOf(stagedJpg, corruptPhoto, stagedPng, missingPhoto)
+        )
+        // Both healthy photos must succeed while both bad photos are individually classified
+        assertEquals(2, prep.prepared.size)
+        assertEquals(2, prep.failed.size)
+        assertEquals(SitePhotoFailureReason.CORRUPT_IMAGE, prep.failed.first { it.photo.id == "bad_corrupt" }.reason)
+        assertEquals(SitePhotoFailureReason.FILE_NOT_FOUND, prep.failed.first { it.photo.id == "bad_missing" }.reason)
+
+        // Generate & validate BOTH Screenshot PNG and Official PDF from the shared prepared photos
+        val model = WeatherReportDataBuilder.build(snapshot)
+        val screenshotResult = WeatherReportImageRenderer.generateAndValidateScreenshotFiles(
+            context = context,
+            model = model,
+            preparedPhotos = prep.prepared
+        )
+        assertEquals(1, screenshotResult.pngFiles.size)
+        assertEquals(2, screenshotResult.embeddedPhotoCount)
+        assertTrue(WeatherReportFileHelper.validatePngFile(screenshotResult.pngFiles.first()))
+
+        val pdfResult = WeatherPdfReportGenerator.generatePdfReportFromPrepared(
+            context = context,
+            model = model,
+            preparedPhotos = prep.prepared,
+            timeZone = istTz
+        )
+        assertEquals(7, pdfResult.pageCount)
+        assertEquals(2, pdfResult.embeddedPhotoCount)
+        assertTrue(WeatherPdfReportGenerator.validateGeneratedPdfFile(pdfResult.file, expectedPageCount = 7))
+
+        // Cleanup
+        WeatherSitePhotoProcessor.cleanupPreparedFiles(prep.prepared)
+        WeatherSitePhotoProcessor.cleanupTempFiles(listOf(stagedJpg, stagedPng))
+        screenshotResult.pngFiles.forEach { it.delete() }
+        pdfResult.file.delete()
+        jpgFile.delete()
+        pngFile.delete()
+        corruptFile.delete()
+    }
+
+    @Test
+    fun perPhotoRecoveryPanelPreservesHealthyPhotosAndRecoversWhenRemovingFailedPhoto() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snapshot = buildRichSnapshot()
+        val (goodFile, goodUri) = createTempSitePhotoFile(context, "good_surface.jpg", 640, 480, Color.rgb(30, 140, 210))
+        val missingFile = File(context.cacheDir, "missing_nonexistent_photo.jpg")
+
+        val goodPhoto = WeatherSitePhotoProcessor.stageAndExtractPhotoMetadata(
+            context = context,
+            uri = goodUri,
+            source = WeatherSitePhotoSource.CAMERA,
+            snapshot = snapshot,
+            localTempFilePath = goodFile.absolutePath,
+            existingCaption = "Dry DBM base verified"
+        )
+        val brokenPhoto = WeatherSitePhoto(
+            id = "broken_1",
+            uri = Uri.fromFile(missingFile),
+            source = WeatherSitePhotoSource.GALLERY,
+            displayName = "missing_nonexistent_photo.jpg",
+            caption = "Missing shot"
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                WeatherReportShareDialog(
+                    snapshot = snapshot,
+                    sitePhotos = listOf(goodPhoto, brokenPhoto),
+                    onDismiss = {}
+                )
+            }
+        }
+
+        // Wait for per-photo recovery panel identifying the failed photo without discarding the good photo
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("weather_photo_failure_recovery_panel").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("weather_failed_photo_item_2").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_photo_recovery_retry").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_photo_recovery_remove_failed").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_photo_recovery_continue_without").assertIsDisplayed()
+
+        // Tap Remove Failed -> keeps the 1 healthy photo and renders the validated Screenshot PNG!
+        composeRule.onNodeWithTag("weather_photo_recovery_remove_failed").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("weather_report_preview_image").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("weather_report_share_action").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_report_save_action").assertIsDisplayed()
+
+        WeatherSitePhotoProcessor.cleanupTempFiles(listOf(goodPhoto))
+        goodFile.delete()
     }
 }

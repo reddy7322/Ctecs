@@ -34,7 +34,8 @@ data class GeneratedWeatherPdfReport(
     val fileSizeBytes: Long,
     val model: WeatherReportDataModel,
     val timeZone: TimeZone,
-    val sitePhotos: List<WeatherSitePhoto> = emptyList()
+    val sitePhotos: List<WeatherSitePhoto> = emptyList(),
+    val embeddedPhotoCount: Int = 0
 )
 
 /**
@@ -128,8 +129,63 @@ object WeatherPdfReportGenerator {
     }
 
     /**
-     * Generates the complete A4 PDF report (6 base pages + optional Site Photographic Documentation
-     * pages) and writes it into the app share cache. Safe to run on Dispatchers.Default / IO.
+     * Generates the complete A4 PDF report from already-prepared, validated site photographs
+     * produced by the shared [WeatherSitePhotoProcessor.preparePhotosForExport] pipeline.
+     *
+     * Decodes each prepared photograph one at a time directly from disk during PDF drawing and
+     * recycles it immediately, keeping peak RAM low even for multi-photo reports.
+     */
+    fun generatePdfReportFromPrepared(
+        context: Context,
+        model: WeatherReportDataModel,
+        preparedPhotos: List<PreparedSitePhoto> = emptyList(),
+        timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault(),
+        onStageChange: ((WeatherExportStage) -> Unit)? = null
+    ): GeneratedWeatherPdfReport {
+        onStageChange?.invoke(WeatherExportStage.GENERATING_REPORT)
+        val outputFile = WeatherReportFileHelper.preparePdfCacheFile(
+            context = context,
+            projectName = model.projectInfo.projectName,
+            generatedAtMs = model.snapshot.generatedAtMs,
+            timeZone = timeZone
+        )
+        val sitePhotos = preparedPhotos.map { it.photo }
+        val preparedById = preparedPhotos.associateBy { it.photo.id }
+        val totalPages = computeTotalPages(sitePhotos)
+
+        val embeddedCount = writePdfToFileInternal(
+            model = model,
+            outputFile = outputFile,
+            context = context,
+            sitePhotos = sitePhotos,
+            preparedById = preparedById,
+            timeZone = timeZone
+        )
+
+        onStageChange?.invoke(WeatherExportStage.VERIFYING_OUTPUT)
+        if (!validateGeneratedPdfFile(outputFile, expectedPageCount = totalPages)) {
+            throw IllegalStateException("Generated PDF report failed integrity validation.")
+        }
+        if (preparedPhotos.isNotEmpty() && embeddedCount < preparedPhotos.size) {
+            throw IllegalStateException(
+                "Only $embeddedCount of ${preparedPhotos.size} selected photographs could be embedded in the PDF."
+            )
+        }
+
+        return GeneratedWeatherPdfReport(
+            file = outputFile,
+            pageCount = totalPages,
+            fileSizeBytes = outputFile.length(),
+            model = model,
+            timeZone = timeZone,
+            sitePhotos = sitePhotos,
+            embeddedPhotoCount = embeddedCount
+        )
+    }
+
+    /**
+     * Generates the complete A4 PDF report (6 base pages + optional SITE PHOTOGRAPHIC DOCUMENTATION
+     * pages) using the shared [WeatherSitePhotoProcessor.preparePhotosForExport] pipeline.
      */
     fun generatePdfReport(
         context: Context,
@@ -137,37 +193,38 @@ object WeatherPdfReportGenerator {
         timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault(),
         sitePhotos: List<WeatherSitePhoto> = emptyList()
     ): GeneratedWeatherPdfReport {
-        val outputFile = WeatherReportFileHelper.preparePdfCacheFile(
+        if (sitePhotos.isEmpty()) {
+            return generatePdfReportFromPrepared(
+                context = context,
+                model = model,
+                preparedPhotos = emptyList(),
+                timeZone = timeZone
+            )
+        }
+        val prep = WeatherSitePhotoProcessor.preparePhotosForExport(
             context = context,
-            projectName = model.projectInfo.projectName,
-            generatedAtMs = model.snapshot.generatedAtMs,
-            timeZone = timeZone
+            photos = sitePhotos,
+            maxLongEdgePx = 1600
         )
-        val totalPages = computeTotalPages(sitePhotos)
-        writePdfToFile(
-            model = model,
-            outputFile = outputFile,
-            context = context,
-            sitePhotos = sitePhotos,
-            timeZone = timeZone
-        )
-        return GeneratedWeatherPdfReport(
-            file = outputFile,
-            pageCount = totalPages,
-            fileSizeBytes = outputFile.length(),
-            model = model,
-            timeZone = timeZone,
-            sitePhotos = sitePhotos
-        )
+        try {
+            if (prep.prepared.isEmpty()) {
+                val firstErr = prep.failed.firstOrNull()?.detailMessage
+                    ?: "Selected site photographs could not be read for PDF report."
+                throw IllegalStateException(firstErr)
+            }
+            return generatePdfReportFromPrepared(
+                context = context,
+                model = model,
+                preparedPhotos = prep.prepared,
+                timeZone = timeZone
+            )
+        } finally {
+            WeatherSitePhotoProcessor.cleanupPreparedFiles(prep.prepared)
+        }
     }
 
     /**
      * Writes the multi-page A4 vector PDF directly into [outputFile].
-     *
-     * Uses Android's native vector [PdfDocument] as the primary engine on device. If native
-     * [PdfDocument] is unavailable in the host runtime (for example, JVM Robolectric tests where
-     * native Skia PDF handles return 0), falls back to a standards-compliant PDF 1.4 writer
-     * embedding high-resolution renderings of the exact same A4 pages.
      */
     fun writePdfToFile(
         model: WeatherReportDataModel,
@@ -176,35 +233,67 @@ object WeatherPdfReportGenerator {
         sitePhotos: List<WeatherSitePhoto> = emptyList(),
         timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
     ) {
+        if (sitePhotos.isNotEmpty() && context != null) {
+            val prep = WeatherSitePhotoProcessor.preparePhotosForExport(
+                context = context,
+                photos = sitePhotos,
+                maxLongEdgePx = 1600
+            )
+            try {
+                if (prep.prepared.isEmpty()) {
+                    val firstErr = prep.failed.firstOrNull()?.detailMessage
+                        ?: "Selected site photographs could not be read for PDF report."
+                    throw IllegalStateException(firstErr)
+                }
+                writePdfToFileInternal(
+                    model = model,
+                    outputFile = outputFile,
+                    context = context,
+                    sitePhotos = prep.prepared.map { it.photo },
+                    preparedById = prep.prepared.associateBy { it.photo.id },
+                    timeZone = timeZone
+                )
+            } finally {
+                WeatherSitePhotoProcessor.cleanupPreparedFiles(prep.prepared)
+            }
+        } else {
+            writePdfToFileInternal(
+                model = model,
+                outputFile = outputFile,
+                context = context,
+                sitePhotos = sitePhotos,
+                preparedById = emptyMap(),
+                timeZone = timeZone
+            )
+        }
+    }
+
+    private fun writePdfToFileInternal(
+        model: WeatherReportDataModel,
+        outputFile: File,
+        context: Context?,
+        sitePhotos: List<WeatherSitePhoto>,
+        preparedById: Map<String, PreparedSitePhoto>,
+        timeZone: TimeZone
+    ): Int {
         outputFile.parentFile?.mkdirs()
         val photoPages = planPhotoPages(sitePhotos)
         val totalPages = TOTAL_PAGES + photoPages.size
 
-        // Validate at least one attached site photograph is decodable before committing if photos were requested
-        if (sitePhotos.isNotEmpty() && context != null) {
-            val probeOk = sitePhotos.any { photo ->
-                val bmp = WeatherSitePhotoProcessor.decodeOrientedBitmap(context, photo.uri, maxLongEdgePx = 256)
-                val ok = bmp != null && !bmp.isRecycled
-                if (bmp != null && !bmp.isRecycled) runCatching { bmp.recycle() }
-                ok
-            }
-            if (!probeOk) {
-                throw IllegalStateException("Unable to read selected site photographs for PDF report.")
-            }
-        }
-
+        var embeddedCounter = 0
         val nativeWritten = runCatching {
             val document = PdfDocument()
             try {
                 for (pageIdx in 0 until totalPages) {
                     val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageIdx + 1).create()
                     val page = document.startPage(pageInfo)
-                    renderPage(
+                    embeddedCounter += renderPage(
                         pageIndex = pageIdx,
                         canvas = page.canvas,
                         model = model,
                         context = context,
                         sitePhotos = sitePhotos,
+                        preparedById = preparedById,
                         photoPages = photoPages,
                         totalPages = totalPages,
                         timeZone = timeZone
@@ -222,16 +311,47 @@ object WeatherPdfReportGenerator {
         }.getOrDefault(false)
 
         if (!nativeWritten) {
-            writeFallbackPdf14ToFile(
+            embeddedCounter = writeFallbackPdf14ToFile(
                 model = model,
                 outputFile = outputFile,
                 context = context,
                 sitePhotos = sitePhotos,
+                preparedById = preparedById,
                 photoPages = photoPages,
                 totalPages = totalPages,
                 timeZone = timeZone
             )
         }
+        return embeddedCounter
+    }
+
+    /**
+     * Validates that the generated PDF exists, has valid `%PDF-` / `%%EOF` structure, and
+     * matches [expectedPageCount] when Android's native [android.graphics.pdf.PdfRenderer] is available.
+     */
+    fun validateGeneratedPdfFile(pdfFile: File, expectedPageCount: Int): Boolean {
+        if (!pdfFile.exists() || pdfFile.length() < 256L) return false
+        val headerAndTailOk = runCatching {
+            val bytes = pdfFile.readBytes()
+            if (bytes.size < 32) return@runCatching false
+            val header = String(bytes.copyOfRange(0, 5), StandardCharsets.US_ASCII)
+            val tail = String(bytes.copyOfRange(max(0, bytes.size - 32), bytes.size), StandardCharsets.US_ASCII)
+            header == "%PDF-" && tail.contains("%%EOF")
+        }.getOrDefault(false)
+        if (!headerAndTailOk) return false
+
+        // When running on an actual Android device, confirm native PdfRenderer parses every page cleanly
+        val rendererPageCount = runCatching {
+            android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
+                    renderer.pageCount
+                }
+            }
+        }.getOrNull()
+        if (rendererPageCount != null && rendererPageCount > 0 && rendererPageCount != expectedPageCount) {
+            return false
+        }
+        return true
     }
 
     /**
@@ -243,12 +363,14 @@ object WeatherPdfReportGenerator {
         outputFile: File,
         context: Context?,
         sitePhotos: List<WeatherSitePhoto>,
+        preparedById: Map<String, PreparedSitePhoto>,
         photoPages: List<List<PdfPhotoRow>>,
         totalPages: Int,
         timeZone: TimeZone
-    ) {
+    ): Int {
         val totalObjects = 2 + totalPages * 3
         val offsets = LongArray(totalObjects + 1)
+        var embeddedCount = 0
 
         FileOutputStream(outputFile).use { fos ->
             var cursor = 0L
@@ -281,16 +403,18 @@ object WeatherPdfReportGenerator {
                 val contentObjId = 4 + pageIdx * 3
                 val imageObjId = 5 + pageIdx * 3
 
-                val bitmap = renderPreviewPageBitmapInternal(
+                val (bitmap, pageEmbedded) = renderPreviewPageBitmapInternal(
                     model = model,
                     pageIndex = pageIdx,
                     targetWidthPx = 1190,
                     context = context,
                     sitePhotos = sitePhotos,
+                    preparedById = preparedById,
                     photoPages = photoPages,
                     totalPages = totalPages,
                     timeZone = timeZone
                 )
+                embeddedCount += pageEmbedded
                 val imgW = bitmap.width
                 val imgH = bitmap.height
                 val jpegBytes = ByteArrayOutputStream().use { baos ->
@@ -341,6 +465,7 @@ object WeatherPdfReportGenerator {
             )
             fos.flush()
         }
+        return embeddedCount
     }
 
     /**
@@ -363,10 +488,11 @@ object WeatherPdfReportGenerator {
             targetWidthPx = targetWidthPx,
             context = context,
             sitePhotos = sitePhotos,
+            preparedById = emptyMap(),
             photoPages = photoPages,
             totalPages = totalPages,
             timeZone = timeZone
-        )
+        ).first
     }
 
     private fun renderPreviewPageBitmapInternal(
@@ -375,26 +501,28 @@ object WeatherPdfReportGenerator {
         targetWidthPx: Int,
         context: Context?,
         sitePhotos: List<WeatherSitePhoto>,
+        preparedById: Map<String, PreparedSitePhoto>,
         photoPages: List<List<PdfPhotoRow>>,
         totalPages: Int,
         timeZone: TimeZone
-    ): Bitmap {
+    ): Pair<Bitmap, Int> {
         val scale = targetWidthPx.toFloat() / A4_WIDTH_PT.toFloat()
         val targetHeightPx = (A4_HEIGHT_PT * scale).roundToInt()
         val bmp = Bitmap.createBitmap(targetWidthPx, targetHeightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.scale(scale, scale)
-        renderPage(
+        val embedded = renderPage(
             pageIndex = pageIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0)),
             canvas = canvas,
             model = model,
             context = context,
             sitePhotos = sitePhotos,
+            preparedById = preparedById,
             photoPages = photoPages,
             totalPages = totalPages,
             timeZone = timeZone
         )
-        return bmp
+        return bmp to embedded
     }
 
     private fun renderPage(
@@ -403,11 +531,13 @@ object WeatherPdfReportGenerator {
         model: WeatherReportDataModel,
         context: Context?,
         sitePhotos: List<WeatherSitePhoto>,
+        preparedById: Map<String, PreparedSitePhoto>,
         photoPages: List<List<PdfPhotoRow>>,
         totalPages: Int,
         timeZone: TimeZone
-    ) {
+    ): Int {
         canvas.drawColor(COLOR_PAGE_BG)
+        var embeddedOnPage = 0
         when (pageIndex) {
             0 -> drawCoverPage(canvas, model, sitePhotoCount = sitePhotos.size, totalPages = totalPages)
             1 -> {
@@ -434,10 +564,11 @@ object WeatherPdfReportGenerator {
                 drawRunningHeader(canvas, model)
                 val photoPageIdx = pageIndex - TOTAL_PAGES
                 val rows = photoPages.getOrNull(photoPageIdx).orEmpty()
-                drawPhotoDocumentationPage(
+                embeddedOnPage = drawPhotoDocumentationPage(
                     canvas = canvas,
                     model = model,
                     context = context,
+                    preparedById = preparedById,
                     rows = rows,
                     isContinuation = photoPageIdx > 0,
                     totalPhotoCount = sitePhotos.size,
@@ -446,6 +577,7 @@ object WeatherPdfReportGenerator {
             }
         }
         drawRunningFooter(canvas, pageNumber = pageIndex + 1, totalPages = totalPages, reportId = model.reportId)
+        return embeddedOnPage
     }
 
     // -------------------------------------------------------------------------
@@ -1483,15 +1615,16 @@ object WeatherPdfReportGenerator {
         canvas: Canvas,
         model: WeatherReportDataModel,
         context: Context?,
+        preparedById: Map<String, PreparedSitePhoto>,
         rows: List<PdfPhotoRow>,
         isContinuation: Boolean,
         totalPhotoCount: Int,
         timeZone: TimeZone
-    ) {
+    ): Int {
         val headerTitle = if (isContinuation) {
-            "Site Photographic Documentation (Cont.)"
+            "SITE PHOTOGRAPHIC DOCUMENTATION (CONT.)"
         } else {
-            "Site Photographic Documentation"
+            "SITE PHOTOGRAPHIC DOCUMENTATION"
         }
         val tag = "$totalPhotoCount PHOTO${if (totalPhotoCount == 1) "" else "S"}"
         drawSectionHeading(canvas, "SECTION 9", headerTitle, tag, CONTENT_TOP)
@@ -1502,57 +1635,72 @@ object WeatherPdfReportGenerator {
         val colGap = 13f
         val halfW = (CONTENT_W - colGap) / 2f
 
+        var embeddedCount = 0
         rows.forEachIndexed { rowIdx, row ->
             val top = startY + rowIdx * (rowHeight + rowGap)
             val bottom = min(top + rowHeight, CONTENT_BOTTOM)
             when (row) {
                 is PdfPhotoRow.SingleWide -> {
                     val cardRect = RectF(MARGIN_L, top, MARGIN_R, bottom)
-                    drawPdfSitePhotoCard(
-                        canvas = canvas,
-                        item = row.item,
-                        cardRect = cardRect,
-                        context = context,
-                        is24HourFormat = model.snapshot.is24HourFormat,
-                        timeZone = timeZone,
-                        isWideCard = true
-                    )
+                    if (drawPdfSitePhotoCard(
+                            canvas = canvas,
+                            item = row.item,
+                            prepared = preparedById[row.item.photo.id],
+                            cardRect = cardRect,
+                            context = context,
+                            is24HourFormat = model.snapshot.is24HourFormat,
+                            timeZone = timeZone,
+                            isWideCard = true
+                        )
+                    ) {
+                        embeddedCount++
+                    }
                 }
                 is PdfPhotoRow.PairRow -> {
                     val leftRect = RectF(MARGIN_L, top, MARGIN_L + halfW, bottom)
                     val rightRect = RectF(MARGIN_L + halfW + colGap, top, MARGIN_R, bottom)
-                    drawPdfSitePhotoCard(
-                        canvas = canvas,
-                        item = row.left,
-                        cardRect = leftRect,
-                        context = context,
-                        is24HourFormat = model.snapshot.is24HourFormat,
-                        timeZone = timeZone,
-                        isWideCard = false
-                    )
-                    drawPdfSitePhotoCard(
-                        canvas = canvas,
-                        item = row.right,
-                        cardRect = rightRect,
-                        context = context,
-                        is24HourFormat = model.snapshot.is24HourFormat,
-                        timeZone = timeZone,
-                        isWideCard = false
-                    )
+                    if (drawPdfSitePhotoCard(
+                            canvas = canvas,
+                            item = row.left,
+                            prepared = preparedById[row.left.photo.id],
+                            cardRect = leftRect,
+                            context = context,
+                            is24HourFormat = model.snapshot.is24HourFormat,
+                            timeZone = timeZone,
+                            isWideCard = false
+                        )
+                    ) {
+                        embeddedCount++
+                    }
+                    if (drawPdfSitePhotoCard(
+                            canvas = canvas,
+                            item = row.right,
+                            prepared = preparedById[row.right.photo.id],
+                            cardRect = rightRect,
+                            context = context,
+                            is24HourFormat = model.snapshot.is24HourFormat,
+                            timeZone = timeZone,
+                            isWideCard = false
+                        )
+                    ) {
+                        embeddedCount++
+                    }
                 }
             }
         }
+        return embeddedCount
     }
 
     private fun drawPdfSitePhotoCard(
         canvas: Canvas,
         item: IndexedSitePhoto,
+        prepared: PreparedSitePhoto?,
         cardRect: RectF,
         context: Context?,
         is24HourFormat: Boolean,
         timeZone: TimeZone,
         isWideCard: Boolean
-    ) {
+    ): Boolean {
         drawLightCard(canvas, cardRect, Color.WHITE, COLOR_BORDER, radius = 6f, strokeWidth = 0.8f)
 
         // Top Plate Header Strip
@@ -1594,15 +1742,15 @@ object WeatherPdfReportGenerator {
         )
         canvas.drawRoundRect(imgContainer, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_SURFACE_ALT })
 
-        val decodedBitmap = if (context != null) {
-            WeatherSitePhotoProcessor.decodeOrientedBitmap(
-                context = context,
-                uri = item.photo.uri,
-                maxLongEdgePx = if (isWideCard) 1600 else 1280
-            )
-        } else null
+        val maxEdge = if (isWideCard) 1500 else 1180
+        val decodedBitmap = when {
+            prepared != null -> WeatherSitePhotoProcessor.decodePreparedPhoto(prepared, maxLongEdgePx = maxEdge)
+            context != null -> WeatherSitePhotoProcessor.decodeOrientedBitmap(context, item.photo, maxLongEdgePx = maxEdge)
+            else -> null
+        }
 
-        if (decodedBitmap != null && !decodedBitmap.isRecycled) {
+        var embeddedSuccessfully = false
+        if (decodedBitmap != null && !decodedBitmap.isRecycled && decodedBitmap.width > 0 && decodedBitmap.height > 0) {
             try {
                 val dstRect = WeatherSitePhotoProcessor.computeAspectFitRect(
                     srcWidth = decodedBitmap.width,
@@ -1620,12 +1768,13 @@ object WeatherPdfReportGenerator {
                     bmpPaint
                 )
                 canvas.restoreToCount(save)
+                embeddedSuccessfully = true
             } finally {
                 runCatching { decodedBitmap.recycle() }
             }
         } else {
             canvas.drawText(
-                "Photograph preview unavailable",
+                "Photograph unavailable",
                 imgContainer.centerX(),
                 imgContainer.centerY() + 3f,
                 paint(8.5f, COLOR_INK_MUTED, TF_MEDIUM, Paint.Align.CENTER)
@@ -1693,6 +1842,7 @@ object WeatherPdfReportGenerator {
                 paint(7.2f, COLOR_INK_MUTED, TF_REGULAR)
             )
         }
+        return embeddedSuccessfully
     }
 
     private fun statusColors(status: String): Pair<Int, Int> = when (status) {

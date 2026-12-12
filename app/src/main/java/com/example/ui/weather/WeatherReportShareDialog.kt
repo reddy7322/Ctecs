@@ -1,8 +1,10 @@
 package com.example.ui.weather
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,14 +24,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
@@ -70,33 +77,42 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.TimeZone
 
 private data class RenderedWeatherReportState(
     val model: WeatherReportDataModel,
-    val pages: List<Bitmap>,
+    val pngFiles: List<File>,
+    val previewBitmaps: List<Bitmap>,
+    val embeddedPhotoCount: Int,
     val timeZone: TimeZone
 )
 
 /**
- * Preview & export dialog for the CTECS Comprehensive Weather Report Screenshot.
+ * Preview & export dialog for the CTECS Minimalist Weather Summary Screenshot.
  *
- * - Builds and renders high-resolution 16:9 bitmap page(s) off the main UI thread.
- * - Displays an exact interactive preview (with pinch/toggle zoom and page switcher).
- * - Provides Share (Android native Share Sheet via FileProvider), Save Image (Android SAF), and Close.
+ * - Runs the shared [WeatherSitePhotoProcessor.preparePhotosForExport] pipeline with staged progress.
+ * - Generates and validates the actual high-resolution PNG file(s) before opening preview.
+ * - Displays per-photo recovery actions (Retry, Remove Failed Photo, Edit Photos, Continue Without Photos)
+ *   if any individual photograph fails access or decoding, without discarding healthy photographs.
+ * - Shares and saves the exact validated PNG file(s) via Android Share Sheet and SAF.
  */
 @Composable
 fun WeatherReportShareDialog(
     snapshot: WeatherReportSnapshot,
     onDismiss: () -> Unit,
-    sitePhotos: List<WeatherSitePhoto> = emptyList()
+    sitePhotos: List<WeatherSitePhoto> = emptyList(),
+    onEditPhotos: ((List<WeatherSitePhoto>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var activeSitePhotos by remember(snapshot, sitePhotos) { mutableStateOf(sitePhotos) }
     var retryCounter by remember { mutableIntStateOf(0) }
+    var currentStage by remember { mutableStateOf(WeatherExportStage.GENERATING_REPORT) }
+    var isGenerating by remember { mutableStateOf(true) }
     var reportState by remember { mutableStateOf<RenderedWeatherReportState?>(null) }
+    var failedPhotos by remember { mutableStateOf<List<FailedSitePhoto>>(emptyList()) }
     var renderError by remember { mutableStateOf<String?>(null) }
     var selectedPageIndex by remember { mutableIntStateOf(0) }
     var isExporting by remember { mutableStateOf(false) }
@@ -107,42 +123,103 @@ fun WeatherReportShareDialog(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
 
-    // Clean up temporary camera capture files when exiting dialog
-    DisposableEffect(sitePhotos) {
-        onDispose {
-            WeatherSitePhotoProcessor.cleanupTempFiles(sitePhotos)
-        }
-    }
-
-    // Generate report bitmaps off the main thread from the immutable snapshot
+    // Run shared photo preparation + actual PNG generation & validation off the main thread
     LaunchedEffect(snapshot, activeSitePhotos, retryCounter) {
+        isGenerating = true
         renderError = null
+        failedPhotos = emptyList()
         statusBanner = null
         selectedPageIndex = 0
         zoomScale = 1f
         panX = 0f
         panY = 0f
+        currentStage = if (activeSitePhotos.isNotEmpty()) {
+            WeatherExportStage.PREPARING_PHOTOGRAPHS
+        } else {
+            WeatherExportStage.GENERATING_REPORT
+        }
 
-        val result = runCatching {
-            withContext(Dispatchers.Default) {
-                val model = WeatherReportDataBuilder.build(snapshot)
-                val pages = WeatherReportImageRenderer.renderReportPages(model, context, activeSitePhotos)
-                val tz = snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
-                RenderedWeatherReportState(model = model, pages = pages, timeZone = tz)
+        val updateStageOnMain: (WeatherExportStage) -> Unit = { stage ->
+            scope.launch(Dispatchers.Main.immediate) {
+                currentStage = stage
             }
         }
-        result.onSuccess { rendered ->
+
+        val outcome = withContext(Dispatchers.Default) {
+            var prepResult: SitePhotoPreparationResult? = null
+            try {
+                if (activeSitePhotos.isNotEmpty()) {
+                    val prep = WeatherSitePhotoProcessor.preparePhotosForExport(
+                        context = context,
+                        photos = activeSitePhotos,
+                        maxLongEdgePx = 1500,
+                        onStageChange = updateStageOnMain
+                    )
+                    prepResult = prep
+                    if (prep.failed.isNotEmpty()) {
+                        WeatherSitePhotoProcessor.cleanupPreparedFiles(prep.prepared)
+                        return@withContext Triple<RenderedWeatherReportState?, List<FailedSitePhoto>, String?>(
+                            null,
+                            prep.failed,
+                            null
+                        )
+                    }
+                }
+
+                val model = WeatherReportDataBuilder.build(snapshot)
+                val generated = WeatherReportImageRenderer.generateAndValidateScreenshotFiles(
+                    context = context,
+                    model = model,
+                    preparedPhotos = prepResult?.prepared.orEmpty(),
+                    onStageChange = updateStageOnMain
+                )
+
+                updateStageOnMain(WeatherExportStage.OPENING_PREVIEW)
+                val previews = generated.pngFiles.map { pngFile ->
+                    BitmapFactory.decodeFile(pngFile.absolutePath)
+                        ?: throw IllegalStateException("Validated PNG could not be opened for preview.")
+                }
+
+                Triple(
+                    RenderedWeatherReportState(
+                        model = generated.model,
+                        pngFiles = generated.pngFiles,
+                        previewBitmaps = previews,
+                        embeddedPhotoCount = generated.embeddedPhotoCount,
+                        timeZone = generated.timeZone
+                    ),
+                    emptyList(),
+                    null
+                )
+            } catch (t: Throwable) {
+                Triple(
+                    null,
+                    emptyList(),
+                    t.message?.takeIf { it.isNotBlank() } ?: "Unable to generate weather summary screenshot."
+                )
+            } finally {
+                prepResult?.let { WeatherSitePhotoProcessor.cleanupPreparedFiles(it.prepared) }
+            }
+        }
+
+        isGenerating = false
+        val (rendered, failed, err) = outcome
+        if (failed.isNotEmpty()) {
+            reportState = null
+            failedPhotos = failed
+        } else if (rendered != null) {
             reportState = rendered
-        }.onFailure { err ->
-            renderError = err.message?.takeIf { it.isNotBlank() } ?: "Unable to generate weather report image."
+        } else {
+            reportState = null
+            renderError = err ?: "Unable to generate weather summary screenshot."
         }
     }
 
-    // Recycle generated bitmaps cleanly once dialog exits composition
+    // Recycle preview bitmaps cleanly when state changes or dialog leaves composition
     val latestReportState = reportState
     DisposableEffect(latestReportState) {
         onDispose {
-            latestReportState?.pages?.forEach { bmp ->
+            latestReportState?.previewBitmaps?.forEach { bmp ->
                 if (!bmp.isRecycled) {
                     runCatching { bmp.recycle() }
                 }
@@ -150,41 +227,35 @@ fun WeatherReportShareDialog(
         }
     }
 
-    // Android Storage Access Framework (SAF) launcher — zero storage permissions required
+    // Android Storage Access Framework (SAF) launcher — copies the ACTUAL validated PNG file
     val saveDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
     ) { destinationUri ->
         val state = reportState ?: return@rememberLauncherForActivityResult
         if (destinationUri == null) return@rememberLauncherForActivityResult
-        val pageBmp = state.pages.getOrNull(selectedPageIndex) ?: return@rememberLauncherForActivityResult
+        val pngFile = state.pngFiles.getOrNull(selectedPageIndex) ?: return@rememberLauncherForActivityResult
         isExporting = true
         statusBanner = null
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
-                WeatherReportFileHelper.saveBitmapToUri(context, pageBmp, destinationUri)
+                WeatherReportFileHelper.copyFileToUri(context, pngFile, destinationUri)
             }
             isExporting = false
             statusBanner = if (saved) {
-                val pageNote = if (state.pages.size > 1) " (Page ${selectedPageIndex + 1} of ${state.pages.size})" else ""
-                false to "Saved weather report image$pageNote."
+                val pageNote = if (state.pngFiles.size > 1) {
+                    " (Page ${selectedPageIndex + 1} of ${state.pngFiles.size})"
+                } else ""
+                false to "Saved weather report PNG$pageNote."
             } else {
-                true to "Failed to save image. Please try another folder."
+                true to "Failed to save image. Please check available storage or select another folder."
             }
         }
     }
 
     val activeFileName = remember(reportState, selectedPageIndex) {
         val state = reportState
-        if (state == null) {
-            WeatherReportFileHelper.generateFilename(snapshot.generatedAtMs)
-        } else {
-            WeatherReportFileHelper.generateFilename(
-                generatedAtMs = snapshot.generatedAtMs,
-                pageIndex = selectedPageIndex,
-                totalPages = state.pages.size,
-                timeZone = state.timeZone
-            )
-        }
+        state?.pngFiles?.getOrNull(selectedPageIndex)?.name
+            ?: WeatherReportFileHelper.generateFilename(snapshot.generatedAtMs)
     }
 
     Dialog(
@@ -295,8 +366,8 @@ fun WeatherReportShareDialog(
                     }
                 }
 
-                // Multi-Page Switcher (only displayed when 2+ coordinated images are generated)
-                val pages = reportState?.pages.orEmpty()
+                // Multi-Page Switcher (only displayed when 2+ coordinated PNGs are generated)
+                val pages = reportState?.previewBitmaps.orEmpty()
                 if (pages.size > 1) {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -342,130 +413,142 @@ fun WeatherReportShareDialog(
                     }
                 }
 
-                // High-Resolution Landscape Report Preview Frame
+                // High-Resolution Landscape Report Preview / Processing / Per-Photo Recovery Area
                 val currentBitmap = pages.getOrNull(selectedPageIndex)
                 val previewRatio = if (currentBitmap != null && !currentBitmap.isRecycled && currentBitmap.height > 0) {
                     (currentBitmap.width.toFloat() / currentBitmap.height.toFloat()).coerceIn(1.1f, 2.0f)
                 } else {
                     16f / 9f
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .heightIn(min = 150.dp, max = 420.dp)
-                        .aspectRatio(previewRatio, matchHeightConstraintsFirst = false)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF03060C))
-                        .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(14.dp))
-                        .clipToBounds()
-                        .pointerInput(selectedPageIndex) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (zoomScale * zoom).coerceIn(1f, 3.2f)
-                                zoomScale = nextScale
-                                if (nextScale <= 1.02f) {
-                                    panX = 0f
-                                    panY = 0f
-                                } else {
-                                    val maxX = size.width * (nextScale - 1f) * 0.5f
-                                    val maxY = size.height * (nextScale - 1f) * 0.5f
-                                    panX = (panX + pan.x).coerceIn(-maxX, maxX)
-                                    panY = (panY + pan.y).coerceIn(-maxY, maxY)
-                                }
-                            }
+
+                if (failedPhotos.isNotEmpty()) {
+                    SitePhotoFailureRecoveryPanel(
+                        exportLabel = "Screenshot",
+                        totalSelectedCount = activeSitePhotos.size,
+                        failedPhotos = failedPhotos,
+                        onRetry = { retryCounter++ },
+                        onRemoveFailedPhotos = {
+                            val failedIds = failedPhotos.map { it.photo.id }.toSet()
+                            activeSitePhotos = activeSitePhotos.filterNot { it.id in failedIds }
                         },
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        renderError != null -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(20.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = Color(0xFFEF4444),
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                Text(
-                                    text = renderError ?: "Error generating report",
-                                    color = Color(0xFFFCA5A5),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { retryCounter++ },
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8)),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8))
-                                    ) {
-                                        Text("Retry", fontSize = 12.sp)
+                        onEditPhotos = onEditPhotos?.let { callback -> { callback(activeSitePhotos) } },
+                        onContinueWithoutPhotos = { activeSitePhotos = emptyList() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(min = 160.dp, max = 420.dp)
+                            .aspectRatio(previewRatio, matchHeightConstraintsFirst = false)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF03060C))
+                            .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(14.dp))
+                            .clipToBounds()
+                            .pointerInput(selectedPageIndex) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val nextScale = (zoomScale * zoom).coerceIn(1f, 3.2f)
+                                    zoomScale = nextScale
+                                    if (nextScale <= 1.02f) {
+                                        panX = 0f
+                                        panY = 0f
+                                    } else {
+                                        val maxX = size.width * (nextScale - 1f) * 0.5f
+                                        val maxY = size.height * (nextScale - 1f) * 0.5f
+                                        panX = (panX + pan.x).coerceIn(-maxX, maxX)
+                                        panY = (panY + pan.y).coerceIn(-maxY, maxY)
                                     }
-                                    if (activeSitePhotos.isNotEmpty()) {
-                                        Button(
-                                            onClick = { activeSitePhotos = emptyList() },
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            renderError != null -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(20.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Text(
+                                        text = renderError ?: "Error generating report",
+                                        color = Color(0xFFFCA5A5),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { retryCounter++ },
                                             shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2589FF))
+                                            border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8))
                                         ) {
-                                            Text("Continue Without Photos", fontSize = 12.sp)
+                                            Text("Retry", fontSize = 12.sp)
+                                        }
+                                        if (activeSitePhotos.isNotEmpty()) {
+                                            Button(
+                                                onClick = { activeSitePhotos = emptyList() },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2589FF))
+                                            ) {
+                                                Text("Continue Without Photos", fontSize = 12.sp)
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        currentBitmap == null || currentBitmap.isRecycled -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    color = Color(0xFF38BDF8),
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                Text(
-                                    text = "Rendering 16:9 high-resolution weather report…",
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.5.sp
+                            isGenerating || currentBitmap == null || currentBitmap.isRecycled -> {
+                                ExportProcessingStatusView(
+                                    stage = currentStage,
+                                    selectedPhotoCount = activeSitePhotos.size,
+                                    exportTargetLabel = "Weather Summary PNG"
                                 )
                             }
-                        }
 
-                        else -> {
-                            Image(
-                                bitmap = currentBitmap.asImageBitmap(),
-                                contentDescription = "Weather Report Page ${selectedPageIndex + 1} Preview",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer(
-                                        scaleX = zoomScale,
-                                        scaleY = zoomScale,
-                                        translationX = panX,
-                                        translationY = panY
-                                    )
-                                    .testTag("weather_report_preview_image")
-                            )
-
-                            // Resolution & zoom hint badge
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xB804070D))
-                                    .border(0.75.dp, Color(0xFF263F66), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = "${currentBitmap.width}×${currentBitmap.height} PNG · Pinch or tap zoom",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 10.sp
+                            else -> {
+                                Image(
+                                    bitmap = currentBitmap.asImageBitmap(),
+                                    contentDescription = "Weather Report Page ${selectedPageIndex + 1} Preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer(
+                                            scaleX = zoomScale,
+                                            scaleY = zoomScale,
+                                            translationX = panX,
+                                            translationY = panY
+                                        )
+                                        .testTag("weather_report_preview_image")
                                 )
+
+                                // Resolution & validated photo badge
+                                val photoNote = reportState?.embeddedPhotoCount?.takeIf { it > 0 }?.let {
+                                    " · $it Photo${if (it == 1) "" else "s"}"
+                                }.orEmpty()
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(8.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xB804070D))
+                                        .border(0.75.dp, Color(0xFF263F66), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "${currentBitmap.width}×${currentBitmap.height} PNG$photoNote · Verified",
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 10.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -503,8 +586,9 @@ fun WeatherReportShareDialog(
                     }
                 }
 
-                // Action Bar: Share, Save Image (SAF), Close
-                val canExport = reportState != null && !isExporting && renderError == null
+                // Action Bar: Share, Save Image (SAF), Close — enabled strictly after generation & validation
+                val canExport = reportState != null && !isGenerating && !isExporting &&
+                    renderError == null && failedPhotos.isEmpty()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -513,23 +597,16 @@ fun WeatherReportShareDialog(
                     Button(
                         onClick = {
                             val state = reportState ?: return@Button
+                            if (isExporting) return@Button
                             isExporting = true
                             statusBanner = null
                             scope.launch {
                                 val shareResult = runCatching {
-                                    val files = withContext(Dispatchers.IO) {
-                                        WeatherReportFileHelper.writeBitmapsToShareCache(
-                                            context = context,
-                                            bitmaps = state.pages,
-                                            generatedAtMs = snapshot.generatedAtMs,
-                                            timeZone = state.timeZone
-                                        )
-                                    }
                                     val intent = WeatherReportFileHelper.buildShareIntent(
                                         context = context,
-                                        files = files,
+                                        files = state.pngFiles,
                                         model = state.model
-                                    ) ?: error("Unable to prepare share files.")
+                                    ) ?: error("Validated PNG file(s) unavailable for sharing.")
                                     context.startActivity(intent)
                                 }
                                 isExporting = false
@@ -558,7 +635,7 @@ fun WeatherReportShareDialog(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (pages.size > 1) "Share (${pages.size})" else "Share Image",
+                            text = if (pages.size > 1) "Share (${pages.size})" else "Share",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
@@ -567,11 +644,11 @@ fun WeatherReportShareDialog(
 
                     OutlinedButton(
                         onClick = {
-                            saveDocumentLauncher.launch(activeFileName)
+                            if (!isExporting) saveDocumentLauncher.launch(activeFileName)
                         },
                         enabled = canExport,
                         shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A4A7A)),
+                        border = BorderStroke(1.dp, Color(0xFF2A4A7A)),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = Color(0xFF0E1B30),
                             contentColor = Color(0xFF38BDF8),
@@ -589,7 +666,7 @@ fun WeatherReportShareDialog(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Save Image",
+                            text = "Save",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
@@ -599,7 +676,7 @@ fun WeatherReportShareDialog(
                     OutlinedButton(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF26354F)),
+                        border = BorderStroke(1.dp, Color(0xFF26354F)),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = Color(0xFF0B1220),
                             contentColor = Color(0xFFCBD5E1)
@@ -617,6 +694,277 @@ fun WeatherReportShareDialog(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Shared staged processing indicator used by both Weather Screenshot and Official PDF Report dialogs.
+ */
+@Composable
+internal fun ExportProcessingStatusView(
+    stage: WeatherExportStage,
+    selectedPhotoCount: Int,
+    exportTargetLabel: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = Modifier
+            .padding(20.dp)
+            .testTag("weather_export_processing_indicator")
+    ) {
+        CircularProgressIndicator(
+            color = Color(0xFF38BDF8),
+            strokeWidth = 2.6.dp,
+            modifier = Modifier.size(30.dp)
+        )
+        Text(
+            text = stage.label,
+            color = Color(0xFFF8FAFC),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        val detail = if (selectedPhotoCount > 0) {
+            "$exportTargetLabel  •  $selectedPhotoCount site photo${if (selectedPhotoCount == 1) "" else "s"} selected"
+        } else {
+            exportTargetLabel
+        }
+        Text(
+            text = detail,
+            color = Color(0xFF94A3B8),
+            fontSize = 11.5.sp
+        )
+    }
+}
+
+/**
+ * Shared per-photo error recovery panel used by BOTH Weather Screenshot and Official PDF Report
+ * workflows.
+ *
+ * Identifies each failed photograph individually (photo #, filename/label, thumbnail if available,
+ * and concrete error reason) and gives clear user-controlled choices:
+ * - Retry
+ * - Remove Failed Photo (preserves all remaining healthy photos & captions)
+ * - Edit Photos (returns to photo list with selections & captions intact)
+ * - Continue Without Photos (explicit opt-in only)
+ */
+@Composable
+internal fun SitePhotoFailureRecoveryPanel(
+    exportLabel: String,
+    totalSelectedCount: Int,
+    failedPhotos: List<FailedSitePhoto>,
+    onRetry: () -> Unit,
+    onRemoveFailedPhotos: () -> Unit,
+    onEditPhotos: (() -> Unit)?,
+    onContinueWithoutPhotos: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val healthyCount = (totalSelectedCount - failedPhotos.size).coerceAtLeast(0)
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0A111F))
+            .border(1.dp, Color(0xFF5B232B), RoundedCornerShape(14.dp))
+            .padding(14.dp)
+            .testTag("weather_photo_failure_recovery_panel"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = Color(0xFFF87171),
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${failedPhotos.size} of $totalSelectedCount Site Photo${if (totalSelectedCount == 1) "" else "s"} Could Not Be Loaded",
+                    color = Color(0xFFFEE2E2),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (healthyCount > 0) {
+                        "$healthyCount other photo${if (healthyCount == 1) "" else "s"} are valid and preserved for your $exportLabel."
+                    } else {
+                        "Your selection and captions are preserved. Retry, edit photos, or continue without photos."
+                    },
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(max = 190.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            items(failedPhotos, key = { it.photo.id }) { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF151C2C))
+                        .border(0.75.dp, Color(0xFF3A2430), RoundedCornerShape(10.dp))
+                        .padding(9.dp)
+                        .testTag("weather_failed_photo_item_${item.indexOneBased}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF09101D))
+                            .border(0.75.dp, Color(0xFF47252E), RoundedCornerShape(7.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val thumb = item.thumbnail
+                        if (thumb != null && !thumb.isRecycled) {
+                            Image(
+                                bitmap = thumb.asImageBitmap(),
+                                contentDescription = item.photo.labelForUser,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.BrokenImage,
+                                contentDescription = null,
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Photo #${item.indexOneBased} · ${item.photo.labelForUser}",
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = item.reason.title,
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = item.detailMessage,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Recovery Action Row 1: Retry & Remove Failed Photo (preserving healthy photos!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onRetry,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFF0C1D36),
+                    contentColor = Color(0xFF38BDF8)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("weather_photo_recovery_retry")
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+
+            if (healthyCount > 0) {
+                Button(
+                    onClick = onRemoveFailedPhotos,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2589FF),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .testTag("weather_photo_recovery_remove_failed")
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Remove Failed ($healthyCount Kept)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Recovery Action Row 2: Edit Photos (preserve selection) & Explicit Continue Without Photos
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (onEditPhotos != null) {
+                OutlinedButton(
+                    onClick = onEditPhotos,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF2A4066)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xFF0D1729),
+                        contentColor = Color(0xFFCBD5E1)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("weather_photo_recovery_edit")
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Edit Photos", fontSize = 11.5.sp, maxLines = 1)
+                }
+            }
+
+            OutlinedButton(
+                onClick = onContinueWithoutPhotos,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, Color(0xFF26354F)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = Color(0xFF0A111F),
+                    contentColor = Color(0xFF94A3B8)
+                ),
+                modifier = Modifier
+                    .weight(1.15f)
+                    .testTag("weather_photo_recovery_continue_without")
+            ) {
+                Text(
+                    text = "Continue Without Photos",
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

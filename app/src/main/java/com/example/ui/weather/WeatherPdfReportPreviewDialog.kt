@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -91,22 +90,27 @@ private val PDF_PAGE_LABELS = listOf(
 /**
  * Document preview & export dialog for the Official Multi-Page A4 CTECS PDF Weather Report.
  *
- * - Generates the complete A4 PDF off the main UI thread.
- * - Shows accurate page-by-page A4 preview, page count, filename, and report details.
- * - Provides Share PDF (native Android Share Sheet via FileProvider), Save PDF (SAF), and Close.
+ * - Runs the shared [WeatherSitePhotoProcessor.preparePhotosForExport] pipeline with staged progress.
+ * - Generates and validates the complete A4 PDF with embedded site photographs off the main thread.
+ * - Renders preview pages directly from the actual generated PDF via native Android [PdfRenderer].
+ * - Provides per-photo recovery (Retry, Remove Failed Photo, Edit Photos, Continue Without Photos)
+ *   without discarding healthy photographs or captions.
  */
 @Composable
 fun WeatherPdfReportPreviewDialog(
     snapshot: WeatherReportSnapshot,
     onDismiss: () -> Unit,
-    sitePhotos: List<WeatherSitePhoto> = emptyList()
+    sitePhotos: List<WeatherSitePhoto> = emptyList(),
+    onEditPhotos: ((List<WeatherSitePhoto>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var activeSitePhotos by remember(snapshot, sitePhotos) { mutableStateOf(sitePhotos) }
     var retryCounter by remember { mutableIntStateOf(0) }
+    var currentStage by remember { mutableStateOf(WeatherExportStage.GENERATING_REPORT) }
     var generatedReport by remember { mutableStateOf<GeneratedWeatherPdfReport?>(null) }
+    var failedPhotos by remember { mutableStateOf<List<FailedSitePhoto>>(emptyList()) }
     var activePageIndex by remember { mutableIntStateOf(0) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isGenerating by remember { mutableStateOf(true) }
@@ -118,44 +122,94 @@ fun WeatherPdfReportPreviewDialog(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
 
-    // Clean up temporary camera capture files when exiting dialog
-    DisposableEffect(sitePhotos) {
-        onDispose {
-            WeatherSitePhotoProcessor.cleanupTempFiles(sitePhotos)
-        }
-    }
-
-    // 1. Build model & generate A4 PDF file off the main thread
+    // 1. Run shared photo preparation + official A4 PDF generation & validation + Page 1 preview off main thread
     LaunchedEffect(snapshot, activeSitePhotos, retryCounter) {
         isGenerating = true
         errorMessage = null
+        failedPhotos = emptyList()
         statusBanner = null
         activePageIndex = 0
         zoomScale = 1f
         panX = 0f
         panY = 0f
+        currentStage = if (activeSitePhotos.isNotEmpty()) {
+            WeatherExportStage.PREPARING_PHOTOGRAPHS
+        } else {
+            WeatherExportStage.GENERATING_REPORT
+        }
 
-        val result = runCatching {
-            withContext(Dispatchers.Default) {
-                val model = WeatherReportDataBuilder.build(snapshot)
-                WeatherPdfReportGenerator.generatePdfReport(
-                    context = context,
-                    model = model,
-                    sitePhotos = activeSitePhotos
-                )
+        val updateStageOnMain: (WeatherExportStage) -> Unit = { stage ->
+            scope.launch(Dispatchers.Main.immediate) {
+                currentStage = stage
             }
         }
+
+        val outcome = withContext(Dispatchers.Default) {
+            var prepResult: SitePhotoPreparationResult? = null
+            try {
+                if (activeSitePhotos.isNotEmpty()) {
+                    val prep = WeatherSitePhotoProcessor.preparePhotosForExport(
+                        context = context,
+                        photos = activeSitePhotos,
+                        maxLongEdgePx = 1600,
+                        onStageChange = updateStageOnMain
+                    )
+                    prepResult = prep
+                    if (prep.failed.isNotEmpty()) {
+                        WeatherSitePhotoProcessor.cleanupPreparedFiles(prep.prepared)
+                        return@withContext PdfGenerationOutcome(failed = prep.failed)
+                    }
+                }
+
+                val model = WeatherReportDataBuilder.build(snapshot)
+                val report = WeatherPdfReportGenerator.generatePdfReportFromPrepared(
+                    context = context,
+                    model = model,
+                    preparedPhotos = prepResult?.prepared.orEmpty(),
+                    onStageChange = updateStageOnMain
+                )
+                updateStageOnMain(WeatherExportStage.OPENING_PREVIEW)
+                val initialPageBitmap = renderPdfPageForPreview(
+                    context = context,
+                    pdfFile = report.file,
+                    model = report.model,
+                    sitePhotos = report.sitePhotos,
+                    pageIndex = 0
+                )
+                PdfGenerationOutcome(report = report, initialPreview = initialPageBitmap)
+            } catch (t: Throwable) {
+                PdfGenerationOutcome(
+                    error = t.message?.takeIf { it.isNotBlank() }
+                        ?: "Unable to generate Official PDF Weather Report."
+                )
+            } finally {
+                prepResult?.let { WeatherSitePhotoProcessor.cleanupPreparedFiles(it.prepared) }
+            }
+        }
+
         isGenerating = false
-        result.onSuccess { report ->
-            generatedReport = report
-        }.onFailure { err ->
-            errorMessage = err.message?.takeIf { it.isNotBlank() } ?: "Unable to generate PDF Weather Report."
+        if (outcome.failed.isNotEmpty()) {
+            generatedReport = null
+            failedPhotos = outcome.failed
+        } else if (outcome.report != null) {
+            val oldBmp = previewBitmap
+            generatedReport = outcome.report
+            previewBitmap = outcome.initialPreview
+            if (oldBmp != null && oldBmp != outcome.initialPreview && !oldBmp.isRecycled) {
+                runCatching { oldBmp.recycle() }
+            }
+        } else {
+            generatedReport = null
+            errorMessage = outcome.error ?: "Unable to generate Official PDF Weather Report."
         }
     }
 
-    // 2. Render active page preview bitmap whenever page changes
+    // 2. Render subsequent page preview bitmaps directly from the actual generated PDF file on page switch
     LaunchedEffect(generatedReport, activePageIndex) {
         val report = generatedReport ?: return@LaunchedEffect
+        if (activePageIndex == 0 && previewBitmap != null && previewBitmap?.isRecycled == false) {
+            return@LaunchedEffect
+        }
         zoomScale = 1f
         panX = 0f
         panY = 0f
@@ -195,7 +249,7 @@ fun WeatherPdfReportPreviewDialog(
             statusBanner = if (saved) {
                 false to "Saved official PDF report (${report.pageCount} A4 pages)."
             } else {
-                true to "Failed to save PDF. Please select another location."
+                true to "Failed to save PDF. Please check storage space or select another folder."
             }
         }
     }
@@ -298,7 +352,7 @@ fun WeatherPdfReportPreviewDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (previewBitmap != null) {
+                        if (previewBitmap != null && failedPhotos.isEmpty()) {
                             IconButton(
                                 onClick = {
                                     if (zoomScale > 1.05f) {
@@ -358,8 +412,11 @@ fun WeatherPdfReportPreviewDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val photoNote = if (rep.embeddedPhotoCount > 0) {
+                                "  •  ${rep.embeddedPhotoCount} Photo${if (rep.embeddedPhotoCount == 1) "" else "s"} Embedded"
+                            } else ""
                             Text(
-                                text = "${rep.model.reportId}  •  ${rep.model.projectInfo.reportDateTimeText}",
+                                text = "${rep.model.reportId}  •  ${rep.model.projectInfo.reportDateTimeText}$photoNote",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 10.5.sp,
                                 maxLines = 1,
@@ -427,154 +484,161 @@ fun WeatherPdfReportPreviewDialog(
                     }
                 }
 
-                // A4 Document Preview Frame (responsive height so action bar stays pinned on all viewports)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .heightIn(min = 140.dp, max = 440.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF0E1524))
-                        .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(14.dp))
-                        .clipToBounds()
-                        .pointerInput(activePageIndex) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (zoomScale * zoom).coerceIn(1f, 3.2f)
-                                zoomScale = nextScale
-                                if (nextScale <= 1.02f) {
-                                    panX = 0f
-                                    panY = 0f
-                                } else {
-                                    val maxX = size.width * (nextScale - 1f) * 0.5f
-                                    val maxY = size.height * (nextScale - 1f) * 0.5f
-                                    panX = (panX + pan.x).coerceIn(-maxX, maxX)
-                                    panY = (panY + pan.y).coerceIn(-maxY, maxY)
-                                }
-                            }
+                // A4 Document Preview Frame / Per-Photo Failure Recovery Panel
+                if (failedPhotos.isNotEmpty()) {
+                    SitePhotoFailureRecoveryPanel(
+                        exportLabel = "PDF Report",
+                        totalSelectedCount = activeSitePhotos.size,
+                        failedPhotos = failedPhotos,
+                        onRetry = { retryCounter++ },
+                        onRemoveFailedPhotos = {
+                            val failedIds = failedPhotos.map { it.photo.id }.toSet()
+                            activeSitePhotos = activeSitePhotos.filterNot { it.id in failedIds }
                         },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = previewBitmap
-                    when {
-                        errorMessage != null -> {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(20.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = Color(0xFFEF4444),
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                Text(
-                                    text = errorMessage ?: "Unable to generate PDF report.",
-                                    color = Color(0xFFFCA5A5),
-                                    fontSize = 13.sp
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { retryCounter++ },
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8))
-                                    ) {
-                                        Text("Retry", fontSize = 12.sp)
+                        onEditPhotos = onEditPhotos?.let { callback -> { callback(activeSitePhotos) } },
+                        onContinueWithoutPhotos = { activeSitePhotos = emptyList() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(min = 160.dp, max = 440.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF0E1524))
+                            .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(14.dp))
+                            .clipToBounds()
+                            .pointerInput(activePageIndex) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val nextScale = (zoomScale * zoom).coerceIn(1f, 3.2f)
+                                    zoomScale = nextScale
+                                    if (nextScale <= 1.02f) {
+                                        panX = 0f
+                                        panY = 0f
+                                    } else {
+                                        val maxX = size.width * (nextScale - 1f) * 0.5f
+                                        val maxY = size.height * (nextScale - 1f) * 0.5f
+                                        panX = (panX + pan.x).coerceIn(-maxX, maxX)
+                                        panY = (panY + pan.y).coerceIn(-maxY, maxY)
                                     }
-                                    if (activeSitePhotos.isNotEmpty()) {
-                                        Button(
-                                            onClick = { activeSitePhotos = emptyList() },
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = previewBitmap
+                        when {
+                            errorMessage != null -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(20.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Text(
+                                        text = errorMessage ?: "Unable to generate PDF report.",
+                                        color = Color(0xFFFCA5A5),
+                                        fontSize = 13.sp
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { retryCounter++ },
                                             shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+                                            border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8))
                                         ) {
-                                            Text("Continue Without Photos", fontSize = 12.sp)
+                                            Text("Retry", fontSize = 12.sp)
+                                        }
+                                        if (activeSitePhotos.isNotEmpty()) {
+                                            Button(
+                                                onClick = { activeSitePhotos = emptyList() },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+                                            ) {
+                                                Text("Continue Without Photos", fontSize = 12.sp)
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        isGenerating || bmp == null || bmp.isRecycled -> {
-                            val expectedPages = WeatherPdfReportGenerator.computeTotalPages(activeSitePhotos)
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    color = Color(0xFF38BDF8),
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                Text(
-                                    text = "Generating official $expectedPages-page A4 Weather Report…",
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.5.sp
+                            isGenerating || bmp == null || bmp.isRecycled -> {
+                                val expectedPages = WeatherPdfReportGenerator.computeTotalPages(activeSitePhotos)
+                                ExportProcessingStatusView(
+                                    stage = currentStage,
+                                    selectedPhotoCount = activeSitePhotos.size,
+                                    exportTargetLabel = "Official $expectedPages-page A4 PDF Report"
                                 )
                             }
-                        }
 
-                        else -> {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "PDF Weather Report Page ${activePageIndex + 1}",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(vertical = 8.dp, horizontal = 10.dp)
-                                    .aspectRatio(595f / 842f, matchHeightConstraintsFirst = true)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .graphicsLayer(
-                                        scaleX = zoomScale,
-                                        scaleY = zoomScale,
-                                        translationX = panX,
-                                        translationY = panY
-                                    )
-                                    .testTag("weather_pdf_preview_image")
-                            )
-
-                            // Prev / Next Floating Controls
-                            val total = generatedReport?.pageCount ?: WeatherPdfReportGenerator.TOTAL_PAGES
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 8.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(Color(0xCC040812))
-                                    .border(0.75.dp, Color(0xFF284166), RoundedCornerShape(20.dp))
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { if (activePageIndex > 0) activePageIndex-- },
-                                    enabled = activePageIndex > 0,
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                        contentDescription = "Previous page",
-                                        tint = if (activePageIndex > 0) Color.White else Color(0xFF475569),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "Page ${activePageIndex + 1} / $total",
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                            else -> {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "PDF Weather Report Page ${activePageIndex + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(vertical = 8.dp, horizontal = 10.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .graphicsLayer(
+                                            scaleX = zoomScale,
+                                            scaleY = zoomScale,
+                                            translationX = panX,
+                                            translationY = panY
+                                        )
+                                        .testTag("weather_pdf_preview_image")
                                 )
-                                IconButton(
-                                    onClick = { if (activePageIndex < total - 1) activePageIndex++ },
-                                    enabled = activePageIndex < total - 1,
-                                    modifier = Modifier.size(28.dp)
+
+                                // Prev / Next Floating Controls
+                                val total = generatedReport?.pageCount ?: WeatherPdfReportGenerator.TOTAL_PAGES
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 8.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(Color(0xCC040812))
+                                        .border(0.75.dp, Color(0xFF284166), RoundedCornerShape(20.dp))
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = "Next page",
-                                        tint = if (activePageIndex < total - 1) Color.White else Color(0xFF475569),
-                                        modifier = Modifier.size(18.dp)
+                                    IconButton(
+                                        onClick = { if (activePageIndex > 0) activePageIndex-- },
+                                        enabled = activePageIndex > 0,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                            contentDescription = "Previous page",
+                                            tint = if (activePageIndex > 0) Color.White else Color(0xFF475569),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "Page ${activePageIndex + 1} / $total",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                    IconButton(
+                                        onClick = { if (activePageIndex < total - 1) activePageIndex++ },
+                                        enabled = activePageIndex < total - 1,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = "Next page",
+                                            tint = if (activePageIndex < total - 1) Color.White else Color(0xFF475569),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -613,8 +677,9 @@ fun WeatherPdfReportPreviewDialog(
                     }
                 }
 
-                // Action Bar: Share PDF, Save PDF (SAF), Close
-                val canExport = generatedReport != null && !isGenerating && !isExporting && errorMessage == null
+                // Action Bar: Share PDF, Save PDF (SAF), Close — enabled strictly after generation & validation
+                val canExport = generatedReport != null && !isGenerating && !isExporting &&
+                    errorMessage == null && failedPhotos.isEmpty()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -623,6 +688,7 @@ fun WeatherPdfReportPreviewDialog(
                     Button(
                         onClick = {
                             val rep = generatedReport ?: return@Button
+                            if (isExporting) return@Button
                             isExporting = true
                             statusBanner = null
                             scope.launch {
@@ -668,7 +734,9 @@ fun WeatherPdfReportPreviewDialog(
                     }
 
                     OutlinedButton(
-                        onClick = { savePdfLauncher.launch(fileName) },
+                        onClick = {
+                            if (!isExporting) savePdfLauncher.launch(fileName)
+                        },
                         enabled = canExport,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, Color(0xFF2A4A7A)),
@@ -721,6 +789,13 @@ fun WeatherPdfReportPreviewDialog(
         }
     }
 }
+
+private data class PdfGenerationOutcome(
+    val report: GeneratedWeatherPdfReport? = null,
+    val initialPreview: Bitmap? = null,
+    val failed: List<FailedSitePhoto> = emptyList(),
+    val error: String? = null
+)
 
 /**
  * Renders a crisp page bitmap from the actual generated PDF using Android's native [PdfRenderer],

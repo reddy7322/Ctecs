@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import com.example.model.WeatherConditionType
+import java.io.File
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.PI
@@ -68,13 +69,97 @@ object WeatherReportImageRenderer {
     private val TYPEFACE_BOLD = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
     /**
+     * Validated output of generating high-resolution Weather Summary PNG file(s).
+     */
+    data class GeneratedWeatherScreenshotResult(
+        val model: WeatherReportDataModel,
+        val pngFiles: List<File>,
+        val embeddedPhotoCount: Int,
+        val timeZone: TimeZone
+    )
+
+    /**
      * Renders the single minimal, stylish 16:9 weather summary screenshot (no site photos).
      */
     fun renderReportPages(model: WeatherReportDataModel): List<Bitmap> =
         listOf(renderStylishSummary(model))
 
     /**
-     * Renders the Weather Screenshot with optional attached site photographs:
+     * Renders the Weather Screenshot from already-prepared, validated site photographs produced by
+     * the shared [WeatherSitePhotoProcessor.preparePhotosForExport] pipeline.
+     *
+     * Decodes each prepared photograph on demand, composites it preserving aspect ratio and
+     * orientation, and recycles every source bitmap immediately in `finally`.
+     */
+    fun renderReportPagesFromPrepared(
+        model: WeatherReportDataModel,
+        preparedPhotos: List<PreparedSitePhoto>
+    ): Pair<List<Bitmap>, Int> {
+        if (preparedPhotos.isEmpty()) {
+            return renderReportPages(model) to 0
+        }
+
+        val tz = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
+        val decoded = mutableListOf<DecodedSitePhoto>()
+        try {
+            preparedPhotos.forEach { item ->
+                val bmp = WeatherSitePhotoProcessor.decodePreparedPhoto(
+                    prepared = item,
+                    maxLongEdgePx = 1400
+                )
+                if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                    decoded.add(
+                        DecodedSitePhoto(
+                            indexOneBased = item.indexOneBased,
+                            photo = item.photo,
+                            bitmap = bmp
+                        )
+                    )
+                }
+            }
+            if (decoded.isEmpty()) {
+                throw IllegalStateException("Decoded site photographs could not be composited into the screenshot.")
+            }
+
+            val pages = if (decoded.size <= 2) {
+                listOf(renderStylishSummaryWithInlinePhotos(model, decoded, tz))
+            } else {
+                val photoChunks = decoded.chunked(MAX_PHOTOS_PER_GALLERY_PAGE)
+                val totalPages = 1 + photoChunks.size
+                val out = ArrayList<Bitmap>(totalPages)
+                out.add(
+                    renderStylishSummary(
+                        model = model,
+                        footerPageNote = "${decoded.size} Site Photos Attached  •  Page 1 of $totalPages"
+                    )
+                )
+                photoChunks.forEachIndexed { chunkIdx, chunk ->
+                    out.add(
+                        renderSitePhotoGalleryPage(
+                            model = model,
+                            photos = chunk,
+                            totalPhotos = decoded.size,
+                            pageNumber = chunkIdx + 2,
+                            totalPages = totalPages,
+                            timeZone = tz
+                        )
+                    )
+                }
+                out
+            }
+            return pages to decoded.size
+        } finally {
+            decoded.forEach { item ->
+                if (!item.bitmap.isRecycled) {
+                    runCatching { item.bitmap.recycle() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Renders the Weather Screenshot with optional attached site photographs using the shared
+     * [WeatherSitePhotoProcessor.preparePhotosForExport] pipeline:
      * - 0 photos: exact unchanged 1920x1080 dark AMOLED summary image.
      * - 1–2 photos: single wide landscape image (1920x1480) keeping weather info visually dominant
      *   with a stylish compact Site Photographs gallery section directly below.
@@ -89,57 +174,65 @@ object WeatherReportImageRenderer {
         if (sitePhotos.isEmpty()) {
             return renderReportPages(model)
         }
-
-        val tz = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
-        val decoded = mutableListOf<DecodedSitePhoto>()
+        val prep = WeatherSitePhotoProcessor.preparePhotosForExport(
+            context = context,
+            photos = sitePhotos,
+            maxLongEdgePx = 1400
+        )
         try {
-            sitePhotos.forEachIndexed { idx, photo ->
-                val bmp = WeatherSitePhotoProcessor.decodeOrientedBitmap(
-                    context = context,
-                    uri = photo.uri,
-                    maxLongEdgePx = 1400
-                )
-                if (bmp != null && !bmp.isRecycled) {
-                    decoded.add(DecodedSitePhoto(indexOneBased = idx + 1, photo = photo, bitmap = bmp))
-                }
+            if (prep.prepared.isEmpty()) {
+                val firstErr = prep.failed.firstOrNull()?.detailMessage
+                    ?: "Selected site photographs could not be read for screenshot export."
+                throw IllegalStateException(firstErr)
             }
-            if (decoded.isEmpty()) {
-                throw IllegalStateException("Unable to load selected site photographs for screenshot.")
-            }
-
-            return if (decoded.size <= 2) {
-                listOf(renderStylishSummaryWithInlinePhotos(model, decoded, tz))
-            } else {
-                val photoChunks = decoded.chunked(MAX_PHOTOS_PER_GALLERY_PAGE)
-                val totalPages = 1 + photoChunks.size
-                val pages = ArrayList<Bitmap>(totalPages)
-                pages.add(
-                    renderStylishSummary(
-                        model = model,
-                        footerPageNote = "${decoded.size} Site Photos Attached  •  Page 1 of $totalPages"
-                    )
-                )
-                photoChunks.forEachIndexed { chunkIdx, chunk ->
-                    pages.add(
-                        renderSitePhotoGalleryPage(
-                            model = model,
-                            photos = chunk,
-                            totalPhotos = decoded.size,
-                            pageNumber = chunkIdx + 2,
-                            totalPages = totalPages,
-                            timeZone = tz
-                        )
-                    )
-                }
-                pages
-            }
+            return renderReportPagesFromPrepared(model, prep.prepared).first
         } finally {
-            decoded.forEach { item ->
-                if (!item.bitmap.isRecycled) {
-                    runCatching { item.bitmap.recycle() }
-                }
+            WeatherSitePhotoProcessor.cleanupPreparedFiles(prep.prepared)
+        }
+    }
+
+    /**
+     * Generates, writes to share cache, and validates the actual PNG file(s) from [preparedPhotos],
+     * ensuring the preview displays and shares the exact validated PNG artifacts.
+     */
+    fun generateAndValidateScreenshotFiles(
+        context: Context,
+        model: WeatherReportDataModel,
+        preparedPhotos: List<PreparedSitePhoto> = emptyList(),
+        onStageChange: ((WeatherExportStage) -> Unit)? = null
+    ): GeneratedWeatherScreenshotResult {
+        onStageChange?.invoke(WeatherExportStage.GENERATING_REPORT)
+        val tz = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
+        val (bitmaps, embeddedCount) = renderReportPagesFromPrepared(model, preparedPhotos)
+        val pngFiles = try {
+            WeatherReportFileHelper.writeBitmapsToShareCache(
+                context = context,
+                bitmaps = bitmaps,
+                generatedAtMs = model.snapshot.generatedAtMs,
+                timeZone = tz
+            )
+        } finally {
+            bitmaps.forEach { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
             }
         }
+
+        onStageChange?.invoke(WeatherExportStage.VERIFYING_OUTPUT)
+        if (pngFiles.isEmpty() || pngFiles.any { !WeatherReportFileHelper.validatePngFile(it) }) {
+            throw IllegalStateException("Generated weather PNG file failed integrity verification.")
+        }
+        if (preparedPhotos.isNotEmpty() && embeddedCount < preparedPhotos.size) {
+            throw IllegalStateException(
+                "Only $embeddedCount of ${preparedPhotos.size} selected photographs could be embedded in the screenshot."
+            )
+        }
+
+        return GeneratedWeatherScreenshotResult(
+            model = model,
+            pngFiles = pngFiles,
+            embeddedPhotoCount = embeddedCount,
+            timeZone = tz
+        )
     }
 
     fun renderStylishSummary(

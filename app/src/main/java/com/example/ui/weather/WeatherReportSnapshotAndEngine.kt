@@ -1576,32 +1576,30 @@ object WeatherReportFileHelper {
         }
     }
 
+    fun validatePngFile(file: File): Boolean {
+        if (!file.exists() || file.length() <= 64L) return false
+        return runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        }.getOrDefault(false)
+    }
+
     fun generatePdfFilename(
-        projectName: String,
+        projectName: String = "",
         generatedAtMs: Long,
         timeZone: TimeZone = TimeZone.getDefault()
     ): String {
-        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        val fmt = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).apply {
             this.timeZone = timeZone
         }
-        val datePart = dateFmt.format(Date(generatedAtMs))
-        val sanitizedProject = projectName
-            .trim()
-            .takeIf { it.isNotBlank() && !it.equals("N/A", ignoreCase = true) }
-            ?.replace(Regex("[^A-Za-z0-9]+"), "_")
-            ?.trim('_')
-            ?.take(28)
-            .orEmpty()
-        return if (sanitizedProject.isNotBlank()) {
-            "CTECS_Weather_Report_${sanitizedProject}_${datePart}.pdf"
-        } else {
-            "CTECS_Weather_Report_${datePart}.pdf"
-        }
+        val stamp = fmt.format(Date(generatedAtMs))
+        return "CTECS_Weather_Report_${stamp}.pdf"
     }
 
     fun preparePdfCacheFile(
         context: Context,
-        projectName: String,
+        projectName: String = "",
         generatedAtMs: Long,
         timeZone: TimeZone = TimeZone.getDefault()
     ): File {

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
@@ -192,7 +191,10 @@ fun WeatherDashboardScreen(
     }
 
     var showWeatherSettingsPopup by remember { mutableStateOf(false) }
-    var pendingExportOptions by remember { mutableStateOf<Pair<WeatherExportType, WeatherReportSnapshot>?>(null) }
+    var shareMenuSnapshot by remember { mutableStateOf<WeatherReportSnapshot?>(null) }
+    var pendingExportOptions by remember {
+        mutableStateOf<Triple<WeatherExportType, WeatherReportSnapshot, List<WeatherSitePhoto>>?>(null)
+    }
     var reportShareRequest by remember { mutableStateOf<Pair<WeatherReportSnapshot, List<WeatherSitePhoto>>?>(null) }
     var pdfReportRequest by remember { mutableStateOf<Pair<WeatherReportSnapshot, List<WeatherSitePhoto>>?>(null) }
     var localWeatherSettingsOverride by remember(settings) { mutableStateOf(settings) }
@@ -470,50 +472,18 @@ fun WeatherDashboardScreen(
                         )
                     }
 
-                    // Compact stylish Share Screenshot action
+                    // Single unified Share entry point (opens Screenshot & Official PDF Report menu)
                     IconButton(
-                        onClick = { pendingExportOptions = WeatherExportType.SCREENSHOT to captureWeatherSnapshot() },
+                        onClick = { shareMenuSnapshot = captureWeatherSnapshot() },
                         modifier = Modifier
                             .size(36.dp)
                             .testTag("weather_share_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
-                            contentDescription = "Share Weather Screenshot",
+                            contentDescription = "Share Weather Report",
                             tint = c.textPrimary,
                             modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    // Compact official PDF Report action
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(c.accent.copy(alpha = if (isDark) 0.16f else 0.11f))
-                            .border(
-                                width = 0.75.dp,
-                                color = c.accent.copy(alpha = if (isDark) 0.38f else 0.28f),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .clickable { pendingExportOptions = WeatherExportType.PDF_REPORT to captureWeatherSnapshot() }
-                            .padding(horizontal = 7.dp, vertical = 5.dp)
-                            .semantics(mergeDescendants = true) {}
-                            .testTag("weather_pdf_report_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PictureAsPdf,
-                            contentDescription = "Export PDF Weather Report",
-                            tint = c.accent,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "PDF",
-                            color = c.accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
                         )
                     }
 
@@ -827,11 +797,24 @@ fun WeatherDashboardScreen(
         onDismiss = { showWeatherSettingsPopup = false }
     )
 
+    // Compact Unified Share Menu (Screenshot & Official PDF Report)
+    shareMenuSnapshot?.let { snapshot ->
+        WeatherShareMenuDialog(
+            onSelectOption = { exportType ->
+                shareMenuSnapshot = null
+                pendingExportOptions = Triple(exportType, snapshot, emptyList())
+            },
+            onDismiss = { shareMenuSnapshot = null }
+        )
+    }
+
     // Export Options & Optional Site Photographs Dialog (Include Site Photos is OFF by default)
-    pendingExportOptions?.let { (exportType, snapshot) ->
+    pendingExportOptions?.let { (exportType, snapshot, initialPhotos) ->
         WeatherExportOptionsDialog(
             exportType = exportType,
             snapshot = snapshot,
+            initialIncludeSitePhotos = initialPhotos.isNotEmpty(),
+            initialSitePhotos = initialPhotos,
             onDismiss = { pendingExportOptions = null },
             onProceed = { selectedPhotos ->
                 pendingExportOptions = null
@@ -848,7 +831,14 @@ fun WeatherDashboardScreen(
         WeatherReportShareDialog(
             snapshot = snapshot,
             sitePhotos = photos,
-            onDismiss = { reportShareRequest = null }
+            onEditPhotos = { preservedPhotos ->
+                reportShareRequest = null
+                pendingExportOptions = Triple(WeatherExportType.SCREENSHOT, snapshot, preservedPhotos)
+            },
+            onDismiss = {
+                WeatherSitePhotoProcessor.cleanupTempFiles(photos)
+                reportShareRequest = null
+            }
         )
     }
 
@@ -857,7 +847,14 @@ fun WeatherDashboardScreen(
         WeatherPdfReportPreviewDialog(
             snapshot = snapshot,
             sitePhotos = photos,
-            onDismiss = { pdfReportRequest = null }
+            onEditPhotos = { preservedPhotos ->
+                pdfReportRequest = null
+                pendingExportOptions = Triple(WeatherExportType.PDF_REPORT, snapshot, preservedPhotos)
+            },
+            onDismiss = {
+                WeatherSitePhotoProcessor.cleanupTempFiles(photos)
+                pdfReportRequest = null
+            }
         )
     }
 }
