@@ -609,27 +609,43 @@ fun HomeScreen(
                 0
             }
 
-            TopTelemetryHeaderRow(
-                accuracy = locationState.accuracy,
-                hasFix = locationState.point != null,
-                gpsPulseAlpha = gpsPulseAlpha,
-                satellitesCount = satCount,
-                speedKmh = speedKmh,
-                projectName = activeManagedProject?.projectCode?.ifBlank { activeManagedProject?.name } ?: projectProfile.highwayId,
-                stretchName = activeManagedProject?.location ?: projectProfile.packageSection,
-                onEditProjectStretch = {
-                    if (activeManagedProject != null) {
-                        showProjectQuickSettings = true
-                    } else {
-                        onNavigateToProjects()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HomeTinyThemeSwitcherButton(
+                    isDark = isDark,
+                    cardBgColor = cardBgColor,
+                    isCompact = isCompactHeight,
+                    onToggleTheme = {
+                        viewModel.setThemeMode(if (isDark) "light" else "dark")
                     }
-                },
-                cardBgColor = cardBgColor,
-                mainTextColor = mainTextColor,
-                subTextColor = subTextColor,
-                isDark = isDark,
-                isCompact = isCompactHeight
-            )
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    TopTelemetryHeaderRow(
+                        accuracy = locationState.accuracy,
+                        hasFix = locationState.point != null,
+                        gpsPulseAlpha = gpsPulseAlpha,
+                        satellitesCount = satCount,
+                        speedKmh = speedKmh,
+                        projectName = activeManagedProject?.projectCode?.ifBlank { activeManagedProject?.name } ?: projectProfile.highwayId,
+                        stretchName = activeManagedProject?.location ?: projectProfile.packageSection,
+                        onEditProjectStretch = {
+                            if (activeManagedProject != null) {
+                                showProjectQuickSettings = true
+                            } else {
+                                onNavigateToProjects()
+                            }
+                        },
+                        cardBgColor = cardBgColor,
+                        mainTextColor = mainTextColor,
+                        subTextColor = subTextColor,
+                        isDark = isDark,
+                        isCompact = isCompactHeight
+                    )
+                }
+            }
 
             if (showProjectQuickSettings && activeManagedProject != null) {
                 val activeProj = activeManagedProject!!
@@ -957,6 +973,109 @@ fun HomeScreen(
 }
 
 // -------------------------------------------------------------------
+// -------------------------------------------------------------------
+// TINY ANIMATED TOP-LEFT THEME SWITCHER (MOON <-> SUN MORPH)
+// -------------------------------------------------------------------
+@Composable
+internal fun HomeTinyThemeSwitcherButton(
+    isDark: Boolean,
+    cardBgColor: Color,
+    isCompact: Boolean,
+    onToggleTheme: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // 0f = Dark (Moon), 1f = Light (Sun)
+    val morph by animateFloatAsState(
+        targetValue = if (isDark) 0f else 1f,
+        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+        label = "home_theme_switcher_morph"
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (isDark) Color(0xFF93C5FD) else Color(0xFFF59E0B),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "home_theme_switcher_icon_color"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = cardBgColor,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "home_theme_switcher_bg"
+    )
+
+    val buttonSize = if (isCompact) 34.dp else 38.dp
+    val iconCanvasSize = if (isCompact) 16.dp else 18.dp
+    val actionLabel = if (isDark) "Switch to Light Theme" else "Switch to Dark Theme"
+
+    Box(
+        modifier = modifier
+            .size(buttonSize)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onToggleTheme
+            )
+            .semantics {
+                contentDescription = actionLabel
+            }
+            .testTag("home_theme_switcher_button"),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .size(iconCanvasSize)
+                .testTag("home_theme_switcher_icon")
+        ) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val minDim = size.minDimension
+            val rotationDeg = -22f + (112f * morph)
+
+            rotate(degrees = rotationDeg, pivot = Offset(cx, cy)) {
+                // Core celestial disc contracts smoothly from Moon (0.38) to Sun core (0.25)
+                val coreRadius = minDim * (0.38f - 0.13f * morph)
+                drawCircle(
+                    color = iconColor,
+                    radius = coreRadius,
+                    center = Offset(cx, cy)
+                )
+
+                // Crescent cutout slides smoothly outward & shrinks away as Moon morphs into Sun
+                val cutoutVisibility = (1f - morph * 1.25f).coerceIn(0f, 1f)
+                if (cutoutVisibility > 0.01f) {
+                    val cutoutRadius = minDim * (0.31f * cutoutVisibility)
+                    val offsetDist = minDim * (0.17f + 0.24f * morph)
+                    drawCircle(
+                        color = containerColor,
+                        radius = cutoutRadius,
+                        center = Offset(cx + offsetDist, cy - offsetDist * 0.65f)
+                    )
+                }
+
+                // 8 subtle radial Sun rays emerge smoothly when transforming into Sun
+                val rayProgress = ((morph - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                if (rayProgress > 0.01f) {
+                    val innerR = minDim * 0.35f
+                    val outerR = innerR + (minDim * 0.13f * rayProgress)
+                    val strokeWidth = (minDim * 0.09f).coerceAtLeast(1.4f)
+                    val rayColor = iconColor.copy(alpha = rayProgress)
+                    for (i in 0 until 8) {
+                        val angleRad = Math.toRadians(i * 45.0)
+                        val cosA = kotlin.math.cos(angleRad).toFloat()
+                        val sinA = kotlin.math.sin(angleRad).toFloat()
+                        drawLine(
+                            color = rayColor,
+                            start = Offset(cx + cosA * innerR, cy + sinA * innerR),
+                            end = Offset(cx + cosA * outerR, cy + sinA * outerR),
+                            strokeWidth = strokeWidth,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 // COMPONENT 1: TOP STATUS STRIP (Borderless GPS, Sats, Speed + Compact Project | Stretch)
 // -------------------------------------------------------------------
 @Composable
