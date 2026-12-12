@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T13:28:39Z",
+  "last_updated": "2026-12-12T16:37:01Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.10",
-    "latest_build": "100410",
+    "latest_version": "1.0.40-beta.11",
+    "latest_build": "100411",
     "releases": [
+      {
+        "version": "1.0.40-beta.11",
+        "build": "100411",
+        "previous_version": "1.0.40-beta.10",
+        "previous_build": "100410",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add local usage analytics engine and battery policy support."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.10",
         "build": "100410",
