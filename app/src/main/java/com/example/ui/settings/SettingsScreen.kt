@@ -223,6 +223,8 @@ fun SettingsScreen(
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
 
     // In-App Update & Dynamic Release Notes States
+    val updateUiState by viewModel.updateUiState.collectAsStateWithLifecycle()
+    val selectedUpdateChannel by viewModel.selectedUpdateChannel.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val isDownloadingUpdate by viewModel.isDownloadingUpdate.collectAsStateWithLifecycle()
@@ -231,6 +233,11 @@ fun SettingsScreen(
     val isLoadingReleaseNotes by viewModel.isLoadingReleaseNotes.collectAsStateWithLifecycle()
     val releaseNotesError by viewModel.releaseNotesError.collectAsStateWithLifecycle()
     val changelogSourceStatus by viewModel.changelogSourceStatus.collectAsStateWithLifecycle()
+
+    // Non-blocking refresh when user opens Settings / Update section
+    LaunchedEffect(Unit) {
+        viewModel.onUpdateSectionOpened()
+    }
 
     // Theme State
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -587,7 +594,12 @@ fun SettingsScreen(
                             isLoadingReleaseNotes = isLoadingReleaseNotes,
                             releaseNotesError = releaseNotesError,
                             changelogSourceStatus = changelogSourceStatus,
-                            onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) }
+                            onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) },
+                            updateUiState = updateUiState,
+                            selectedUpdateChannel = selectedUpdateChannel,
+                            onSelectUpdateChannel = { viewModel.setUpdateChannel(it) },
+                            onOpenUpdateDetails = { viewModel.openAvailableUpdateDialog() },
+                            onInstallDownloadedApk = { viewModel.installDownloadedApkIfReady() }
                         )
                     },
                     modifier = Modifier

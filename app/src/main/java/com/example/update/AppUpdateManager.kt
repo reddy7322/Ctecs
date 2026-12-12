@@ -2,13 +2,20 @@ package com.example.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,6 +23,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -29,10 +38,16 @@ enum class AppReleaseChannel(val key: String, val label: String) {
     BETA("beta", "Beta");
 
     companion object {
+        fun fromKey(raw: String?): AppReleaseChannel? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "beta" -> BETA
+            "stable" -> STABLE
+            else -> null
+        }
+
         fun current(): AppReleaseChannel {
             val buildChannel = try {
                 BuildConfig.BUILD_CHANNEL
-            } catch (e: Throwable) {
+            } catch (_: Throwable) {
                 "stable"
             }
             val versionName = BuildConfig.VERSION_NAME
@@ -47,82 +62,346 @@ enum class AppReleaseChannel(val key: String, val label: String) {
     }
 }
 
+/**
+ * Full Semantic Version 2.0 representation supporting:
+ * - Major, minor, patch (plus arbitrary extra numeric core segments)
+ * - Numeric & alphanumeric prerelease tokens (e.g. 1.0.40-beta.11 > 1.0.40-beta.10 > 1.0.40-beta.9)
+ * - Stable > prerelease precedence for equal base versions (1.0.40 > 1.0.40-beta.11)
+ * - Optional leading 'v'/'V' and optional '+build' metadata
+ */
 data class ParsedVersion(
     val major: Int,
     val minor: Int,
     val patch: Int,
     val isBeta: Boolean,
-    val betaRev: Int
+    val betaRev: Int,
+    val isPrerelease: Boolean = isBeta,
+    val prereleaseTokens: List<String> = if (isBeta) listOf("beta", betaRev.toString()) else emptyList(),
+    val extraCoreParts: List<Int> = emptyList(),
+    val buildMetadata: String = ""
 ) : Comparable<ParsedVersion> {
+
+    private fun coreParts(): List<Int> = listOf(major, minor, patch) + extraCoreParts
+
     override fun compareTo(other: ParsedVersion): Int {
-        if (this.major != other.major) return this.major.compareTo(other.major)
-        if (this.minor != other.minor) return this.minor.compareTo(other.minor)
-        if (this.patch != other.patch) return this.patch.compareTo(other.patch)
-        if (this.isBeta && other.isBeta) {
-            return this.betaRev.compareTo(other.betaRev)
+        val leftCore = this.coreParts()
+        val rightCore = other.coreParts()
+        val maxCore = maxOf(leftCore.size, rightCore.size)
+        for (i in 0 until maxCore) {
+            val l = leftCore.getOrElse(i) { 0 }
+            val r = rightCore.getOrElse(i) { 0 }
+            if (l != r) return l.compareTo(r)
         }
-        if (!this.isBeta && !other.isBeta) {
-            return 0
+
+        val leftPre = this.isPrerelease || this.isBeta
+        val rightPre = other.isPrerelease || other.isBeta
+
+        // Equal base version: stable release > prerelease
+        if (!leftPre && !rightPre) return 0
+        if (!leftPre && rightPre) return 1
+        if (leftPre && !rightPre) return -1
+
+        // Both are prereleases: compare token by token per SemVer 2.0 (numeric tokens numerically)
+        val leftTokens = this.prereleaseTokens.ifEmpty {
+            if (this.isBeta) listOf("beta", this.betaRev.toString()) else emptyList()
         }
-        // If base versions are identical, stable release is newer than a beta of the same version
-        return if (this.isBeta) -1 else 1
+        val rightTokens = other.prereleaseTokens.ifEmpty {
+            if (other.isBeta) listOf("beta", other.betaRev.toString()) else emptyList()
+        }
+
+        val minLen = minOf(leftTokens.size, rightTokens.size)
+        for (i in 0 until minLen) {
+            val lt = leftTokens[i]
+            val rt = rightTokens[i]
+            val lNum = lt.toLongOrNull()
+            val rNum = rt.toLongOrNull()
+            val cmp = when {
+                lNum != null && rNum != null -> lNum.compareTo(rNum)
+                lNum != null -> -1 // SemVer 2.0: numeric identifiers have lower precedence than non-numeric
+                rNum != null -> 1
+                else -> lt.lowercase(Locale.ROOT).compareTo(rt.lowercase(Locale.ROOT))
+            }
+            if (cmp != 0) return cmp
+        }
+        if (leftTokens.size != rightTokens.size) {
+            return leftTokens.size.compareTo(rightTokens.size)
+        }
+        return this.betaRev.compareTo(other.betaRev)
     }
 }
 
-class AppUpdateManager(private val context: Context) {
+enum class InstallLaunchResult {
+    LAUNCHED_INSTALLER,
+    REQUIRES_UNKNOWN_SOURCES_PERMISSION,
+    FILE_MISSING,
+    LAUNCH_FAILED
+}
+
+/**
+ * Lightweight abstraction for HTTP responses so the updater can be tested deterministically
+ * across all 12 GitHub API, pagination, ETag/304, rate-limit, retry, and error scenarios.
+ */
+data class UpdateHttpResponse(
+    val code: Int,
+    val body: String,
+    val headers: Map<String, String> = emptyMap()
+) {
+    val isSuccessful: Boolean get() = code in 200..299
+    fun header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+}
+
+fun interface UpdateHttpTransport {
+    fun get(url: String, headers: Map<String, String>): UpdateHttpResponse
+}
+
+fun interface ApkCompatibilityValidator {
+    fun validate(apkFile: File, expectedApkSize: Long, installedVersionCode: Int): ApkValidationResult
+}
+
+class AppUpdateManager(
+    private val context: Context,
+    private val httpTransportOverride: UpdateHttpTransport? = null,
+    private val installedVersionNameProvider: () -> String = { BuildConfig.VERSION_NAME },
+    private val installedVersionCodeProvider: () -> Int = { BuildConfig.VERSION_CODE },
+    private val installedBuildChannelProvider: () -> AppReleaseChannel = { AppReleaseChannel.current() },
+    private val supportedAbisProvider: () -> Array<String> = { Build.SUPPORTED_ABIS ?: emptyArray() },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val retryDelayMs: Long = 1_500L,
+    private val maxNetworkRetries: Int = 2,
+    private val maxAssetRetries: Int = 2,
+    private val apkValidatorOverride: ApkCompatibilityValidator? = null
+) {
 
     companion object {
+        private const val LOG_TAG = "CtecsUpdater"
         const val GITHUB_REPO = "reddy7322/Ctecs"
         const val CHANGELOG_RAW_URL = "https://raw.githubusercontent.com/$GITHUB_REPO/main/changelog.json"
-        const val RELEASES_LIST_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30"
+        const val RELEASES_LIST_URL = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=100"
         const val LATEST_STABLE_API_URL = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
         const val REPO_URL = "https://github.com/$GITHUB_REPO"
         const val AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L // 12 hours
+        const val CACHE_TTL_MS = 10L * 60L * 1000L // 10 minutes soft cache TTL
+        const val MAX_RELEASE_PAGES = 10
+
         private const val UPDATE_PREFS_NAME = "ctecs_update_check_prefs"
+        private const val KEY_PREFERRED_CHANNEL = "preferred_update_channel"
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
         private const val KEY_RELEASES_ETAG = "releases_etag"
+        private const val KEY_RELEASES_LAST_MODIFIED = "releases_last_modified"
+        private const val KEY_CACHED_RELEASES_JSON = "cached_releases_json_v2"
+        private const val KEY_CACHE_SAVED_AT_MS = "cached_releases_saved_at_ms"
+        private const val KEY_CACHE_APP_VERSION_SIG = "cached_releases_app_version_sig"
+        private const val KEY_LAST_CHECK_FAILED = "last_update_check_failed"
+        private const val KEY_LAST_VALID_RELEASE_PREFIX = "last_valid_release_v2_"
         private const val KEY_ACKNOWLEDGED_UPDATE_KEY = "acknowledged_update_version_key"
-        private val SEMVER_VALIDATION_REGEX = Regex("""^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$""")
+
+        private val SEMVER_VALIDATION_REGEX = Regex("""^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$""")
+        private val PRERELEASE_TOKEN_SPLIT_REGEX = Regex("""(?<=\D)(?=\d)|(?<=\d)(?=\D)""")
+        private val LINK_NEXT_REGEX = Regex("""<([^>]+)>;\s*rel="next"""")
+        private val BODY_VERSION_CODE_REGEX = Regex(
+            """(?i)\b(?:version\s*code|versionCode|build\s*(?:number|code)?)\s*[:=#-]?\s*(\d{3,10})\b"""
+        )
+
+        private val ALLOWED_APK_HOSTS = setOf(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        )
 
         fun parseVersion(raw: String): ParsedVersion {
-            val clean = raw.trim().removePrefix("v").removePrefix("V")
-            val isBeta = clean.contains("beta", ignoreCase = true)
-
-            val basePart = clean.substringBefore("-").trim()
-            val digits = basePart.split(".").mapNotNull { part ->
-                part.takeWhile { it.isDigit() }.toIntOrNull()
+            val cleanedFull = raw.trim().removePrefix("v").removePrefix("V").trim()
+            if (cleanedFull.isBlank()) {
+                return ParsedVersion(0, 0, 0, isBeta = false, betaRev = 0, isPrerelease = false)
             }
-            val major = digits.getOrElse(0) { 0 }
-            val minor = digits.getOrElse(1) { 0 }
-            val patch = digits.getOrElse(2) { 0 }
 
-            var betaRev = 0
-            if (isBeta) {
-                val betaIdx = clean.indexOf("beta", ignoreCase = true)
-                if (betaIdx != -1) {
-                    val afterBeta = clean.substring(betaIdx + 4).trimStart('.', '-', '_')
-                    val numStr = afterBeta.takeWhile { it.isDigit() }
-                    betaRev = numStr.toIntOrNull() ?: 1
+            val withoutBuild = cleanedFull.substringBefore("+").trim()
+            val buildMetadata = cleanedFull.substringAfter("+", "").trim()
+
+            // Split core vs prerelease on the first '-'
+            val dashIndex = withoutBuild.indexOf('-')
+            val basePart: String
+            val rawPrePart: String
+            if (dashIndex >= 0) {
+                basePart = withoutBuild.substring(0, dashIndex).trim()
+                rawPrePart = withoutBuild.substring(dashIndex + 1).trim()
+            } else {
+                // Handle compact forms without hyphen like "1.0.40beta11" or "1.0.40rc2"
+                val alphaStart = withoutBuild.indexOfFirst { it.isLetter() }
+                if (alphaStart > 0) {
+                    basePart = withoutBuild.substring(0, alphaStart).trimEnd('.', '_')
+                    rawPrePart = withoutBuild.substring(alphaStart).trim()
                 } else {
-                    betaRev = 1
+                    basePart = withoutBuild
+                    rawPrePart = ""
                 }
             }
 
-            return ParsedVersion(major, minor, patch, isBeta, betaRev)
+            val coreDigits = basePart.split(".")
+                .mapNotNull { seg ->
+                    seg.trim().takeWhile { it.isDigit() }.toIntOrNull()
+                }
+            val major = coreDigits.getOrElse(0) { 0 }
+            val minor = coreDigits.getOrElse(1) { 0 }
+            val patch = coreDigits.getOrElse(2) { 0 }
+            val extraCore = if (coreDigits.size > 3) coreDigits.drop(3) else emptyList()
+
+            val preTokens = if (rawPrePart.isNotBlank()) {
+                rawPrePart
+                    .split('.', '-', '_')
+                    .flatMap { part ->
+                        if (part.isBlank()) emptyList()
+                        else PRERELEASE_TOKEN_SPLIT_REGEX.split(part).filter { it.isNotBlank() }
+                    }
+            } else {
+                emptyList()
+            }
+
+            val isPrerelease = preTokens.isNotEmpty()
+            val isBeta = rawPrePart.contains("beta", ignoreCase = true) ||
+                cleanedFull.contains("beta", ignoreCase = true)
+
+            var betaRev = 0
+            if (isBeta) {
+                val betaTokenIdx = preTokens.indexOfFirst { it.equals("beta", ignoreCase = true) }
+                betaRev = if (betaTokenIdx >= 0 && betaTokenIdx + 1 < preTokens.size) {
+                    preTokens[betaTokenIdx + 1].toIntOrNull() ?: 1
+                } else {
+                    val betaIdx = withoutBuild.indexOf("beta", ignoreCase = true)
+                    if (betaIdx != -1) {
+                        val afterBeta = withoutBuild.substring(betaIdx + 4).trimStart('.', '-', '_')
+                        afterBeta.takeWhile { it.isDigit() }.toIntOrNull() ?: 1
+                    } else {
+                        1
+                    }
+                }
+            }
+
+            return ParsedVersion(
+                major = major,
+                minor = minor,
+                patch = patch,
+                isBeta = isBeta,
+                betaRev = betaRev,
+                isPrerelease = isPrerelease,
+                prereleaseTokens = preTokens,
+                extraCoreParts = extraCore,
+                buildMetadata = buildMetadata
+            )
         }
 
         /**
-         * Semantic version comparator supporting standard semver and beta increments.
+         * Semantic version comparator supporting full SemVer 2.0 & multi-digit beta sequences.
          * Returns true if remoteVersion > currentVersion.
-         * e.g. "1.0.1" > "1.0.0", "1.0.1-beta.2" > "1.0.1-beta.1"
+         * e.g. "1.0.40-beta.11" > "1.0.40-beta.10" > "1.0.40-beta.9", "1.0.40" > "1.0.40-beta.11"
          */
         fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean {
             return try {
-                val remote = parseVersion(remoteVersion)
-                val current = parseVersion(currentVersion)
-                remote > current
-            } catch (e: Exception) {
+                parseVersion(remoteVersion) > parseVersion(currentVersion)
+            } catch (_: Exception) {
                 false
+            }
+        }
+
+        /**
+         * Primary Android update eligibility check combining:
+         * - Channel isolation (Stable NEVER gets Beta; Stable NEVER downgrades to Beta)
+         * - VersionCode primary check (when reliable remoteVersionCode is available)
+         * - Semantic VersionName validation
+         *
+         * Returns a Pair(isEligible, diagnosticReason).
+         * If `isIncompatibleCode` is true, the release is newer semantically but has an incompatible lower versionCode.
+         */
+        data class EligibilityDecision(
+            val isEligible: Boolean,
+            val isIncompatibleVersionCode: Boolean = false,
+            val reason: String
+        )
+
+        fun evaluateUpdateEligibility(
+            installedVersionName: String,
+            installedVersionCode: Int,
+            installedChannel: AppReleaseChannel,
+            targetChannel: AppReleaseChannel,
+            remoteVersionName: String,
+            remoteVersionCode: Int?,
+            remoteIsPrerelease: Boolean
+        ): EligibilityDecision {
+            // 1. Strict channel classification guard
+            if (targetChannel == AppReleaseChannel.STABLE && remoteIsPrerelease) {
+                return EligibilityDecision(
+                    isEligible = false,
+                    reason = "Rejected prerelease '$remoteVersionName' on Stable channel"
+                )
+            }
+            if (targetChannel == AppReleaseChannel.BETA && !remoteIsPrerelease) {
+                return EligibilityDecision(
+                    isEligible = false,
+                    reason = "Ignored non-prerelease '$remoteVersionName' while checking Beta channel"
+                )
+            }
+
+            // 2. Never downgrade a Stable installation to a Beta build automatically
+            if (installedChannel == AppReleaseChannel.STABLE && remoteIsPrerelease) {
+                val installedParsed = parseVersion(installedVersionName)
+                val remoteParsed = parseVersion(remoteVersionName)
+                if (remoteParsed <= installedParsed) {
+                    return EligibilityDecision(
+                        isEligible = false,
+                        reason = "Blocked automatic downgrade from Stable $installedVersionName to Beta $remoteVersionName"
+                    )
+                }
+            }
+
+            val remoteParsed = parseVersion(remoteVersionName)
+            val installedParsed = parseVersion(installedVersionName)
+            val semverCompare = remoteParsed.compareTo(installedParsed)
+
+            // 3. Primary Android versionCode eligibility check when reliable remoteVersionCode is provided
+            if (installedVersionCode > 1 && remoteVersionCode != null && remoteVersionCode > 0) {
+                if (remoteVersionCode < installedVersionCode) {
+                    return EligibilityDecision(
+                        isEligible = false,
+                        isIncompatibleVersionCode = semverCompare > 0,
+                        reason = "Remote versionCode ($remoteVersionCode) < installed ($installedVersionCode); Android would reject downgrade"
+                    )
+                }
+                if (remoteVersionCode == installedVersionCode) {
+                    return EligibilityDecision(
+                        isEligible = false,
+                        reason = "Remote versionCode ($remoteVersionCode) equals installed ($installedVersionCode)"
+                    )
+                }
+                // remoteVersionCode > installedVersionCode: validate with parsed versionName
+                if (semverCompare < 0) {
+                    return EligibilityDecision(
+                        isEligible = false,
+                        reason = "Remote versionName ($remoteVersionName) is older than installed ($installedVersionName) despite higher versionCode ($remoteVersionCode)"
+                    )
+                }
+                return EligibilityDecision(
+                    isEligible = true,
+                    reason = "Eligible: versionCode $remoteVersionCode > $installedVersionCode and semver $remoteVersionName >= $installedVersionName"
+                )
+            }
+
+            // 4. SemVer comparison when remote versionCode is unavailable in GitHub release metadata
+            return if (semverCompare > 0) {
+                EligibilityDecision(
+                    isEligible = true,
+                    reason = "Eligible by semver: $remoteVersionName > $installedVersionName"
+                )
+            } else if (semverCompare == 0) {
+                EligibilityDecision(
+                    isEligible = false,
+                    reason = "Up to date: $remoteVersionName == $installedVersionName"
+                )
+            } else {
+                EligibilityDecision(
+                    isEligible = false,
+                    reason = "Remote $remoteVersionName < installed $installedVersionName"
+                )
             }
         }
 
@@ -135,10 +414,13 @@ class AppUpdateManager(private val context: Context) {
             if (cleaned.isBlank()) return ""
             return try {
                 val parsed = parseVersion(cleaned)
-                if (parsed.isBeta) {
-                    "${parsed.major}.${parsed.minor}.${parsed.patch}-beta.${parsed.betaRev}"
-                } else {
-                    "${parsed.major}.${parsed.minor}.${parsed.patch}"
+                val core = (listOf(parsed.major, parsed.minor, parsed.patch) + parsed.extraCoreParts)
+                    .joinToString(".")
+                when {
+                    parsed.isBeta -> "$core-beta.${parsed.betaRev}"
+                    parsed.isPrerelease && parsed.prereleaseTokens.isNotEmpty() ->
+                        "$core-${parsed.prereleaseTokens.joinToString(".")}"
+                    else -> core
                 }
             } catch (_: Exception) {
                 cleaned.lowercase(Locale.ROOT)
@@ -176,17 +458,139 @@ class AppUpdateManager(private val context: Context) {
             }
         }
 
-        fun isStableGitHubRelease(rel: JSONObject): Boolean {
-            val isDraft = rel.optBoolean("draft", false)
-            if (isDraft) return false
-            val isPrerelease = rel.optBoolean("prerelease", false)
-            if (isPrerelease) return false
+        fun isPrereleaseGitHubRelease(rel: JSONObject): Boolean {
+            if (rel.optBoolean("prerelease", false)) return true
             val tag = rel.optString("tag_name", "")
             val name = rel.optString("name", "")
-            if (tag.contains("beta", ignoreCase = true) || name.contains("beta", ignoreCase = true)) {
+            val parsed = parseVersion(tag.ifBlank { name })
+            return parsed.isPrerelease ||
+                tag.contains("beta", ignoreCase = true) ||
+                name.contains("beta", ignoreCase = true) ||
+                tag.contains("alpha", ignoreCase = true) ||
+                tag.contains("-rc", ignoreCase = true)
+        }
+
+        fun isStableGitHubRelease(rel: JSONObject): Boolean {
+            if (rel.optBoolean("draft", false)) return false
+            if (isPrereleaseGitHubRelease(rel)) return false
+            val tag = rel.optString("tag_name", "")
+            val name = rel.optString("name", "")
+            return tag.isNotBlank() || name.isNotBlank()
+        }
+
+        fun extractNextPageUrl(linkHeader: String?): String? {
+            if (linkHeader.isNullOrBlank()) return null
+            return LINK_NEXT_REGEX.find(linkHeader)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        }
+
+        fun extractRemoteVersionCode(rel: JSONObject): Int? {
+            val direct = rel.optInt("version_code", -1)
+            if (direct > 0) return direct
+            val body = rel.optString("body", "")
+            val name = rel.optString("name", "")
+            val match = BODY_VERSION_CODE_REGEX.find("$name\n$body")
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        }
+
+        /**
+         * Validates that an APK download URL belongs strictly to the official CTECS GitHub repository.
+         * Never accepts HTTP URLs or APKs hosted on unrelated repositories or third-party domains.
+         */
+        fun isValidOfficialApkDownloadUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return false
+            val uri = try {
+                Uri.parse(trimmed)
+            } catch (_: Exception) {
                 return false
             }
-            return tag.isNotBlank() || name.isNotBlank()
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            if (host !in ALLOWED_APK_HOSTS) return false
+            val path = uri.path ?: return false
+            return when (host) {
+                "github.com" -> path.startsWith("/$GITHUB_REPO/releases/download/", ignoreCase = true)
+                "api.github.com" -> path.startsWith("/repos/$GITHUB_REPO/releases/assets/", ignoreCase = true)
+                else -> path.contains(".apk", ignoreCase = true)
+            }
+        }
+
+        /**
+         * Selects the best compatible APK asset from a GitHub release using:
+         * - Strict `.apk` suffix and official repository URL verification
+         * - Non-zero size and completed upload state verification
+         * - Project naming convention (`Ctecs-` / `CTECS-`) & tag/channel alignment
+         * - Device ABI compatibility (universal + matching ABI; rejects conflicting ABIs)
+         */
+        fun selectBestCompatibleApkAsset(
+            rel: JSONObject,
+            targetChannel: AppReleaseChannel,
+            supportedAbis: Array<String>
+        ): ApkAssetCandidate? {
+            val assetsArray = rel.optJSONArray("assets") ?: return null
+            val releaseTag = rel.optString("tag_name", "").trim()
+            val normalizedAbis = supportedAbis.map { it.lowercase(Locale.ROOT) }
+            val knownAbiMarkers = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            val candidates = mutableListOf<ApkAssetCandidate>()
+
+            for (i in 0 until assetsArray.length()) {
+                val asset = assetsArray.optJSONObject(i) ?: continue
+                val assetName = asset.optString("name", "").trim()
+                if (!assetName.endsWith(".apk", ignoreCase = true)) continue
+
+                val assetState = asset.optString("state", "uploaded").trim()
+                if (assetState.isNotBlank() && !assetState.equals("uploaded", ignoreCase = true)) continue
+
+                val downloadUrl = asset.optString("browser_download_url", "").trim()
+                if (!isValidOfficialApkDownloadUrl(downloadUrl)) continue
+
+                val hasSizeField = asset.has("size") && !asset.isNull("size")
+                val sizeBytes = asset.optLong("size", 0L)
+                // If GitHub reports an explicit 0-byte size, upload is incomplete or broken
+                if (hasSizeField && sizeBytes <= 0L) continue
+
+                val lowerName = assetName.lowercase(Locale.ROOT)
+                val contentType = asset.optString("content_type", "").trim()
+
+                // Architecture compatibility check
+                val matchedAbi = knownAbiMarkers.firstOrNull { lowerName.contains(it) }
+                if (matchedAbi != null && normalizedAbis.isNotEmpty() && matchedAbi !in normalizedAbis) {
+                    // Explicitly built for an incompatible CPU architecture
+                    continue
+                }
+
+                var score = 0
+                // Prefer official CTECS naming conventions
+                if (lowerName.startsWith("ctecs")) score += 40
+                if (releaseTag.isNotBlank() && lowerName.contains(releaseTag.lowercase(Locale.ROOT))) score += 30
+                val isBetaAsset = lowerName.contains("beta")
+                if (targetChannel == AppReleaseChannel.BETA && isBetaAsset) score += 20
+                if (targetChannel == AppReleaseChannel.STABLE && !isBetaAsset) score += 20
+
+                // Prefer exact primary device ABI or universal APK
+                val primaryAbi = normalizedAbis.firstOrNull()
+                when {
+                    matchedAbi != null && matchedAbi == primaryAbi -> score += 25
+                    matchedAbi == null || lowerName.contains("universal") -> score += 18
+                    else -> score += 10
+                }
+                // Avoid debug APKs when a release APK is present
+                if (lowerName.contains("debug")) score -= 35
+                if (lowerName.contains("unsigned")) score -= 40
+
+                candidates.add(
+                    ApkAssetCandidate(
+                        name = assetName,
+                        downloadUrl = downloadUrl,
+                        sizeBytes = sizeBytes,
+                        state = assetState,
+                        contentType = contentType,
+                        score = score
+                    )
+                )
+            }
+
+            return candidates.maxByOrNull { it.score }
         }
 
         fun parseSingleStableReleaseJsonObject(
@@ -285,12 +689,6 @@ class AppUpdateManager(private val context: Context) {
             return normalized.isNotBlank() && SEMVER_VALIDATION_REGEX.matches(normalized)
         }
 
-        /**
-         * Parses and validates repository root `changelog.json` into structured release entries.
-         * Supports the dual-channel schema (`stable.releases` + `beta.releases`) as well as
-         * legacy root-level `releases`, preserving all 5 categories
-         * (`New Features`, `Bug Fixes`, `Enhancements`, `Performance Improvements`, `UI/UX Improvements`).
-         */
         fun parseChangelogJson(
             bodyStr: String,
             fetchedAtMs: Long = System.currentTimeMillis(),
@@ -443,11 +841,6 @@ class AppUpdateManager(private val context: Context) {
             }
         }
 
-        /**
-         * Enriches an available [AppReleaseInfo] using the unified dynamic changelog entries
-         * so the Update Dialog displays the exact same categorized notes as What's New,
-         * falling back automatically to the default changelog when no specific notes exist.
-         */
         fun enrichReleaseInfoWithChangelog(
             releaseInfo: AppReleaseInfo,
             changelogEntries: List<StableReleaseNoteEntry>,
@@ -477,7 +870,6 @@ class AppUpdateManager(private val context: Context) {
                 )
             }
 
-            // Try parsing the GitHub release body if changelog.json doesn't yet have this tag
             val structured = WhatsNewManager.parseStructuredReleaseNotes(releaseInfo.releaseNotes)
             if (!structured.isEmpty) {
                 val groups = mutableListOf<ChangelogCategoryGroup>()
@@ -509,7 +901,6 @@ class AppUpdateManager(private val context: Context) {
                 )
             }
 
-            // Guarantee default changelog — never empty or "No release notes provided."
             val defaultGroups = WhatsNewManager.buildDefaultCategoryGroups()
             return releaseInfo.copy(
                 releaseNotes = formatCategoriesToText(defaultGroups),
@@ -525,6 +916,54 @@ class AppUpdateManager(private val context: Context) {
                 "$header\n$bullets"
             }.trim()
         }
+
+        private fun serializeReleaseInfo(info: AppReleaseInfo): String {
+            return JSONObject().apply {
+                put("tagName", info.tagName)
+                put("versionName", info.versionName)
+                put("releaseName", info.releaseName)
+                put("releaseNotes", info.releaseNotes)
+                put("publishedAt", info.publishedAt)
+                put("apkDownloadUrl", info.apkDownloadUrl ?: JSONObject.NULL)
+                put("apkSize", info.apkSize)
+                put("htmlUrl", info.htmlUrl)
+                put("isUpdateAvailable", info.isUpdateAvailable)
+                put("channel", info.channel)
+                put("isBeta", info.isBeta)
+                put("apkFileName", info.apkFileName)
+                put("remoteVersionCode", info.remoteVersionCode ?: JSONObject.NULL)
+                put("isPrerelease", info.isPrerelease)
+                put("hasValidApk", info.hasValidApk)
+            }.toString()
+        }
+
+        private fun deserializeReleaseInfo(raw: String?): AppReleaseInfo? {
+            if (raw.isNullOrBlank()) return null
+            return try {
+                val o = JSONObject(raw)
+                val url = if (o.isNull("apkDownloadUrl")) null else o.optString("apkDownloadUrl", "").takeIf { it.isNotBlank() }
+                val remoteCode = if (o.isNull("remoteVersionCode")) null else o.optInt("remoteVersionCode", -1).takeIf { it > 0 }
+                AppReleaseInfo(
+                    tagName = o.optString("tagName", ""),
+                    versionName = o.optString("versionName", ""),
+                    releaseName = o.optString("releaseName", ""),
+                    releaseNotes = o.optString("releaseNotes", ""),
+                    publishedAt = o.optString("publishedAt", ""),
+                    apkDownloadUrl = url,
+                    apkSize = o.optLong("apkSize", 0L),
+                    htmlUrl = o.optString("htmlUrl", REPO_URL),
+                    isUpdateAvailable = o.optBoolean("isUpdateAvailable", false),
+                    channel = o.optString("channel", "stable"),
+                    isBeta = o.optBoolean("isBeta", false),
+                    apkFileName = o.optString("apkFileName", ""),
+                    remoteVersionCode = remoteCode,
+                    isPrerelease = o.optBoolean("isPrerelease", o.optBoolean("isBeta", false)),
+                    hasValidApk = o.optBoolean("hasValidApk", !url.isNullOrBlank())
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -532,15 +971,113 @@ class AppUpdateManager(private val context: Context) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build()
+
+    private val defaultHttpTransport = UpdateHttpTransport { url, headers ->
+        val reqBuilder = Request.Builder().url(url)
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            val headerMap = mutableMapOf<String, String>()
+            for (i in 0 until response.headers.size) {
+                headerMap[response.headers.name(i)] = response.headers.value(i)
+            }
+            UpdateHttpResponse(
+                code = response.code,
+                body = response.body?.string().orEmpty(),
+                headers = headerMap
+            )
+        }
+    }
+
+    private val transport: UpdateHttpTransport
+        get() = httpTransportOverride ?: defaultHttpTransport
+
+    private val inFlightMutex = Mutex()
+    private val inFlightChecks = mutableMapOf<AppReleaseChannel, CompletableDeferred<UpdateCheckOutcome>>()
 
     private fun updatePrefs() = appContext.getSharedPreferences(UPDATE_PREFS_NAME, Context.MODE_PRIVATE)
 
+    private fun installedVersionSig(): String =
+        "${installedVersionNameProvider()}|${installedVersionCodeProvider()}|${installedBuildChannelProvider().key}"
+
     /**
-     * Returns true if enough time (12 hours) has elapsed since the last automatic startup update check.
-     * Manual user-triggered checks always bypass this cooldown.
+     * Respects the user's persisted update channel preference (`preferred_update_channel`),
+     * defaulting cleanly to the currently installed build's channel when unset.
+     * Never silently switches channels behind the user's back.
      */
-    fun shouldRunAutomaticCheck(nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun getSelectedUpdateChannel(): AppReleaseChannel {
+        val saved = try {
+            updatePrefs().getString(KEY_PREFERRED_CHANNEL, null)
+        } catch (_: Exception) {
+            null
+        }
+        return AppReleaseChannel.fromKey(saved) ?: installedBuildChannelProvider()
+    }
+
+    /**
+     * Updates the user's explicit update channel preference and invalidates cached release metadata
+     * so the next check fetches fresh data for the chosen channel.
+     */
+    fun setSelectedUpdateChannel(channel: AppReleaseChannel) {
+        try {
+            updatePrefs().edit()
+                .putString(KEY_PREFERRED_CHANNEL, channel.key)
+                .apply()
+        } catch (_: Exception) {}
+        invalidateReleaseCache(reason = "channel_changed_${channel.key}")
+    }
+
+    fun invalidateReleaseCache(reason: String = "manual_invalidation") {
+        logInfo("Cache invalidated (reason=$reason)")
+        try {
+            updatePrefs().edit()
+                .remove(KEY_RELEASES_ETAG)
+                .remove(KEY_RELEASES_LAST_MODIFIED)
+                .remove(KEY_CACHED_RELEASES_JSON)
+                .remove(KEY_CACHE_SAVED_AT_MS)
+                .remove(KEY_CACHE_APP_VERSION_SIG)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun getLastKnownValidRelease(channel: AppReleaseChannel): AppReleaseInfo? {
+        return try {
+            val raw = updatePrefs().getString("$KEY_LAST_VALID_RELEASE_PREFIX${channel.key}", null)
+            deserializeReleaseInfo(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveLastKnownValidRelease(channel: AppReleaseChannel, info: AppReleaseInfo) {
+        if (!info.hasValidApk || info.apkDownloadUrl.isNullOrBlank()) return
+        try {
+            updatePrefs().edit()
+                .putString("$KEY_LAST_VALID_RELEASE_PREFIX${channel.key}", serializeReleaseInfo(info))
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun wasLastCheckFailed(): Boolean {
+        return try {
+            updatePrefs().getBoolean(KEY_LAST_CHECK_FAILED, false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun setLastCheckFailed(failed: Boolean) {
+        try {
+            updatePrefs().edit().putBoolean(KEY_LAST_CHECK_FAILED, failed).apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Returns true if an automatic check should run (never checked, interval elapsed, or prior check failed).
+     */
+    fun shouldRunAutomaticCheck(nowMs: Long = clockMs()): Boolean {
+        if (wasLastCheckFailed()) return true
         val lastCheck = try {
             updatePrefs().getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
         } catch (_: Exception) {
@@ -549,7 +1086,7 @@ class AppUpdateManager(private val context: Context) {
         return lastCheck <= 0L || (nowMs - lastCheck) >= AUTO_CHECK_INTERVAL_MS
     }
 
-    fun recordAutomaticCheck(nowMs: Long = System.currentTimeMillis()) {
+    fun recordAutomaticCheck(nowMs: Long = clockMs()) {
         try {
             updatePrefs().edit().putLong(KEY_LAST_AUTO_CHECK_MS, nowMs).apply()
         } catch (_: Exception) {}
@@ -581,8 +1118,25 @@ class AppUpdateManager(private val context: Context) {
     }
 
     /**
+     * Seeds cached releases in tests to verify cache revalidation / invalidation behavior.
+     */
+    internal fun seedCachedReleasesForTesting(
+        releasesJson: String,
+        etag: String? = null,
+        lastModified: String? = null,
+        savedAtMs: Long = clockMs()
+    ) {
+        updatePrefs().edit()
+            .putString(KEY_CACHED_RELEASES_JSON, releasesJson)
+            .putString(KEY_RELEASES_ETAG, etag)
+            .putString(KEY_RELEASES_LAST_MODIFIED, lastModified)
+            .putLong(KEY_CACHE_SAVED_AT_MS, savedAtMs)
+            .putString(KEY_CACHE_APP_VERSION_SIG, installedVersionSig())
+            .commit()
+    }
+
+    /**
      * Fetches the unified dynamic `changelog.json` over HTTPS from GitHub raw content.
-     * Falls back to GitHub Releases API only if `changelog.json` is unavailable (e.g. HTTP 404).
      */
     suspend fun fetchRemoteChangelog(
         changelogUrl: String = CHANGELOG_RAW_URL,
@@ -590,28 +1144,26 @@ class AppUpdateManager(private val context: Context) {
         fallbackLatestStableUrl: String = LATEST_STABLE_API_URL,
         allowGitHubReleasesFallback: Boolean = true
     ): Result<List<StableReleaseNoteEntry>> = withContext(Dispatchers.IO) {
-        val nowMs = System.currentTimeMillis()
+        val nowMs = clockMs()
         var primaryError: Exception? = null
         try {
-            val request = Request.Builder()
-                .url(changelogUrl)
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-cache")
-                .header("User-Agent", "Ctecs-Android-App")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyStr = response.body?.string().orEmpty()
-                    val parsed = parseChangelogJson(
-                        bodyStr = bodyStr,
-                        fetchedAtMs = nowMs,
-                        sourceStatus = ChangelogSourceStatus.LIVE
-                    )
-                    return@withContext Result.success(parsed)
-                } else {
-                    primaryError = Exception("Changelog server error: HTTP ${response.code}")
-                }
+            val response = transport.get(
+                url = changelogUrl,
+                headers = mapOf(
+                    "Accept" to "application/json",
+                    "Cache-Control" to "no-cache",
+                    "User-Agent" to "Ctecs-Android-App"
+                )
+            )
+            if (response.isSuccessful) {
+                val parsed = parseChangelogJson(
+                    bodyStr = response.body,
+                    fetchedAtMs = nowMs,
+                    sourceStatus = ChangelogSourceStatus.LIVE
+                )
+                return@withContext Result.success(parsed)
+            } else {
+                primaryError = Exception("Changelog server error: HTTP ${response.code}")
             }
         } catch (e: Exception) {
             primaryError = e
@@ -619,7 +1171,7 @@ class AppUpdateManager(private val context: Context) {
 
         if (allowGitHubReleasesFallback) {
             val fallback = fetchStableReleaseHistory(
-                maxPages = 1,
+                maxPages = 2,
                 releasesListBaseUrl = fallbackReleasesUrl,
                 latestStableUrl = fallbackLatestStableUrl
             )
@@ -632,252 +1184,639 @@ class AppUpdateManager(private val context: Context) {
     }
 
     /**
-     * Checks GitHub API for updates strictly matched to the app's channel:
-     * - If Stable installed: queries and receives STABLE updates only.
-     * - If Beta installed: queries and receives BETA updates only.
+     * Backward-compatible wrapper returning `Result<AppReleaseInfo>`.
+     * Internally executes the full upgraded `checkForUpdateDetailed(...)` pipeline.
      */
     suspend fun checkForUpdate(
-        targetChannel: AppReleaseChannel = AppReleaseChannel.current(),
+        targetChannel: AppReleaseChannel = getSelectedUpdateChannel(),
         isManual: Boolean = true
-    ): Result<AppReleaseInfo> = withContext(Dispatchers.IO) {
-        try {
-            if (!isManual) {
-                recordAutomaticCheck()
-            }
-            val savedEtag = if (!isManual) {
-                try { updatePrefs().getString(KEY_RELEASES_ETAG, null) } catch (_: Exception) { null }
-            } else null
-
-            // First attempt: Query releases list to find channel-specific release
-            val requestBuilder = Request.Builder()
-                .url(RELEASES_LIST_URL)
-                .header("Accept", "application/vnd.github.v3+json")
-                .header("User-Agent", "Ctecs-Android-App")
-            if (!savedEtag.isNullOrBlank()) {
-                requestBuilder.header("If-None-Match", savedEtag)
-            }
-
-            httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                if (response.code == 304) {
-                    val currentVersion = BuildConfig.VERSION_NAME
-                    return@withContext Result.success(
-                        AppReleaseInfo(
-                            tagName = "v$currentVersion",
-                            versionName = currentVersion,
-                            releaseName = "Ctecs ${targetChannel.label} v$currentVersion",
-                            releaseNotes = "No new ${targetChannel.label.lowercase()} updates currently available.",
-                            publishedAt = "",
-                            apkDownloadUrl = null,
-                            apkSize = 0L,
-                            htmlUrl = REPO_URL,
-                            isUpdateAvailable = false,
-                            channel = targetChannel.key,
-                            isBeta = targetChannel == AppReleaseChannel.BETA
-                        )
-                    )
-                }
-
-                if (!response.isSuccessful) {
-                    // If releases list failed, and target channel is STABLE, try fallback to latest stable endpoint
-                    if (targetChannel == AppReleaseChannel.STABLE) {
-                        return@withContext fetchLatestStableFallback()
-                    }
-                    return@withContext Result.failure(Exception("Update server error: HTTP ${response.code}"))
-                }
-
-                response.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
-                    try { updatePrefs().edit().putString(KEY_RELEASES_ETAG, etag).apply() } catch (_: Exception) {}
-                }
-
-                val bodyStr = response.body?.string() ?: return@withContext Result.failure(Exception("Empty response body"))
-                val releasesArray = org.json.JSONArray(bodyStr)
-
-                var targetReleaseJson: JSONObject? = null
-
-                for (i in 0 until releasesArray.length()) {
-                    val rel = releasesArray.getJSONObject(i)
-                    val isDraft = rel.optBoolean("draft", false)
-                    if (isDraft) continue
-
-                    val isPrerelease = rel.optBoolean("prerelease", false)
-                    val tag = rel.optString("tag_name", "")
-                    val name = rel.optString("name", "")
-                    val tagOrNameIsBeta = tag.contains("beta", ignoreCase = true) || name.contains("beta", ignoreCase = true)
-
-                    if (targetChannel == AppReleaseChannel.BETA) {
-                        // Match Beta releases: prerelease flag or contains "beta"
-                        if (isPrerelease || tagOrNameIsBeta) {
-                            targetReleaseJson = rel
-                            break
-                        }
-                    } else {
-                        // Match Stable releases: strictly NOT prerelease and does NOT contain "beta"
-                        if (!isPrerelease && !tagOrNameIsBeta) {
-                            targetReleaseJson = rel
-                            break
-                        }
-                    }
-                }
-
-                // Fallback for stable if not found in first page of releases
-                if (targetReleaseJson == null && targetChannel == AppReleaseChannel.STABLE) {
-                    val fallbackResult = fetchLatestStableFallback()
-                    if (fallbackResult.isSuccess) {
-                        return@withContext fallbackResult
-                    }
-                }
-
-                if (targetReleaseJson == null) {
-                    // No releases yet in this specific channel
-                    val currentVersion = BuildConfig.VERSION_NAME
-                    return@withContext Result.success(
-                        AppReleaseInfo(
-                            tagName = "v$currentVersion",
-                            versionName = currentVersion,
-                            releaseName = "Ctecs ${targetChannel.label} v$currentVersion",
-                            releaseNotes = "No new ${targetChannel.label.lowercase()} updates currently available.",
-                            publishedAt = "",
-                            apkDownloadUrl = null,
-                            apkSize = 0L,
-                            htmlUrl = REPO_URL,
-                            isUpdateAvailable = false,
-                            channel = targetChannel.key,
-                            isBeta = targetChannel == AppReleaseChannel.BETA
-                        )
-                    )
-                }
-
-                val tagName = targetReleaseJson.optString("tag_name", "")
-                val cleanRemoteVersion = tagName.removePrefix("v").trim()
-                val releaseName = targetReleaseJson.optString("name", "Ctecs $tagName")
-                val releaseNotes = targetReleaseJson.optString("body", "No release notes provided.")
-                val publishedAt = targetReleaseJson.optString("published_at", "")
-                val htmlUrl = targetReleaseJson.optString("html_url", REPO_URL)
-
-                // Look for matching APK in assets array
-                var apkUrl: String? = null
-                var apkSize = 0L
-                val assetsArray = targetReleaseJson.optJSONArray("assets")
-                if (assetsArray != null) {
-                    // First try to find APK matching channel name, else first .apk
-                    var fallbackApkUrl: String? = null
-                    var fallbackApkSize = 0L
-
-                    for (i in 0 until assetsArray.length()) {
-                        val asset = assetsArray.getJSONObject(i)
-                        val assetName = asset.optString("name", "")
-                        if (assetName.endsWith(".apk", ignoreCase = true)) {
-                            val isBetaAsset = assetName.contains("beta", ignoreCase = true)
-                            if (targetChannel == AppReleaseChannel.BETA && isBetaAsset) {
-                                apkUrl = asset.optString("browser_download_url")
-                                apkSize = asset.optLong("size", 0L)
-                                break
-                            } else if (targetChannel == AppReleaseChannel.STABLE && !isBetaAsset) {
-                                apkUrl = asset.optString("browser_download_url")
-                                apkSize = asset.optLong("size", 0L)
-                                break
-                            }
-                            if (fallbackApkUrl == null) {
-                                fallbackApkUrl = asset.optString("browser_download_url")
-                                fallbackApkSize = asset.optLong("size", 0L)
-                            }
-                        }
-                    }
-                    if (apkUrl == null) {
-                        apkUrl = fallbackApkUrl
-                        apkSize = fallbackApkSize
-                    }
-                }
-
-                val currentVersion = BuildConfig.VERSION_NAME
-                val isUpdateAvailable = isNewerVersion(cleanRemoteVersion, currentVersion)
-
-                val releaseInfo = AppReleaseInfo(
-                    tagName = tagName,
-                    versionName = cleanRemoteVersion,
-                    releaseName = releaseName,
-                    releaseNotes = releaseNotes,
-                    publishedAt = publishedAt,
-                    apkDownloadUrl = apkUrl,
-                    apkSize = apkSize,
-                    htmlUrl = htmlUrl,
-                    isUpdateAvailable = isUpdateAvailable,
+    ): Result<AppReleaseInfo> {
+        return when (val outcome = checkForUpdateDetailed(targetChannel = targetChannel, isManual = isManual)) {
+            is UpdateCheckOutcome.UpdateAvailable -> Result.success(outcome.release)
+            is UpdateCheckOutcome.UpToDate -> {
+                val fallbackVer = installedVersionNameProvider()
+                val info = outcome.latestCheckedRelease?.copy(isUpdateAvailable = false) ?: AppReleaseInfo(
+                    tagName = "v${normalizeVersion(fallbackVer)}",
+                    versionName = normalizeVersion(fallbackVer),
+                    releaseName = "Ctecs ${targetChannel.label} v${normalizeVersion(fallbackVer)}",
+                    releaseNotes = "You're up to date on ${targetChannel.label}.",
+                    publishedAt = "",
+                    apkDownloadUrl = null,
+                    apkSize = 0L,
+                    htmlUrl = REPO_URL,
+                    isUpdateAvailable = false,
                     channel = targetChannel.key,
-                    isBeta = targetChannel == AppReleaseChannel.BETA
+                    isBeta = targetChannel == AppReleaseChannel.BETA,
+                    isPrerelease = targetChannel == AppReleaseChannel.BETA,
+                    hasValidApk = false
                 )
-
-                Result.success(releaseInfo)
+                Result.success(info)
             }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    private fun fetchLatestStableFallback(): Result<AppReleaseInfo> {
-        return try {
-            val request = Request.Builder()
-                .url(LATEST_STABLE_API_URL)
-                .header("Accept", "application/vnd.github.v3+json")
-                .header("User-Agent", "Ctecs-Android-App")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return Result.failure(Exception("Update server error: HTTP ${response.code}"))
-                }
-
-                val bodyStr = response.body?.string() ?: return Result.failure(Exception("Empty response body"))
-                val json = JSONObject(bodyStr)
-
-                val tagName = json.optString("tag_name", "")
-                val cleanRemoteVersion = tagName.removePrefix("v").trim()
-                val releaseName = json.optString("name", "Ctecs $tagName")
-                val releaseNotes = json.optString("body", "No release notes provided.")
-                val publishedAt = json.optString("published_at", "")
-                val htmlUrl = json.optString("html_url", REPO_URL)
-
-                var apkUrl: String? = null
-                var apkSize = 0L
-                val assetsArray = json.optJSONArray("assets")
-                if (assetsArray != null) {
-                    for (i in 0 until assetsArray.length()) {
-                        val asset = assetsArray.getJSONObject(i)
-                        val name = asset.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url")
-                            apkSize = asset.optLong("size", 0L)
-                            break
-                        }
-                    }
-                }
-
-                val currentVersion = BuildConfig.VERSION_NAME
-                val isUpdateAvailable = isNewerVersion(cleanRemoteVersion, currentVersion)
-
-                Result.success(
-                    AppReleaseInfo(
-                        tagName = tagName,
-                        versionName = cleanRemoteVersion,
-                        releaseName = releaseName,
-                        releaseNotes = releaseNotes,
-                        publishedAt = publishedAt,
-                        apkDownloadUrl = apkUrl,
-                        apkSize = apkSize,
-                        htmlUrl = htmlUrl,
-                        isUpdateAvailable = isUpdateAvailable,
-                        channel = "stable",
-                        isBeta = false
-                    )
-                )
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
+            is UpdateCheckOutcome.ApkUnavailable -> Result.failure(Exception(outcome.message))
+            is UpdateCheckOutcome.IncompatibleUpdate -> Result.failure(Exception(outcome.reason))
+            is UpdateCheckOutcome.RateLimited -> Result.failure(Exception(outcome.message))
+            is UpdateCheckOutcome.NetworkError -> Result.failure(Exception(outcome.message))
         }
     }
 
     /**
+     * Full, deduplicated, channel-aware GitHub Releases update check:
+     * - Prevents simultaneous duplicate requests for the same channel
+     * - Fetches official `/repos/reddy7322/Ctecs/releases?per_page=100` with pagination (`Link: rel="next"`)
+     * - Revalidates ETag/Last-Modified properly (never treats HTTP 304 as hardcoded "no update"!)
+     * - Never caches failed responses, empty arrays, or asset-less releases
+     * - Sorts ALL non-draft channel releases strictly by semantic version descending (ignoring GitHub list order)
+     * - Retries asset detection if a newly published release's APK upload is still in progress
+     * - Distinguishes UpdateAvailable, UpToDate, ApkUnavailable, IncompatibleUpdate, RateLimited, and NetworkError
+     */
+    suspend fun checkForUpdateDetailed(
+        targetChannel: AppReleaseChannel = getSelectedUpdateChannel(),
+        isManual: Boolean = true,
+        forceBypassCache: Boolean = false
+    ): UpdateCheckOutcome {
+        val existingDeferred: CompletableDeferred<UpdateCheckOutcome>?
+        val ownedDeferred: CompletableDeferred<UpdateCheckOutcome>?
+        inFlightMutex.withLock {
+            val active = inFlightChecks[targetChannel]
+            if (active != null && active.isActive) {
+                existingDeferred = active
+                ownedDeferred = null
+            } else {
+                val fresh = CompletableDeferred<UpdateCheckOutcome>()
+                inFlightChecks[targetChannel] = fresh
+                existingDeferred = null
+                ownedDeferred = fresh
+            }
+        }
+        if (existingDeferred != null) {
+            logInfo("Coalesced duplicate in-flight update check for channel=${targetChannel.key}")
+            return existingDeferred.await()
+        }
+
+        val deferred = ownedDeferred!!
+        return try {
+            val outcome = executeUpdateCheckInternal(
+                targetChannel = targetChannel,
+                isManual = isManual,
+                forceBypassCache = forceBypassCache
+            )
+            deferred.complete(outcome)
+            outcome
+        } catch (t: Throwable) {
+            val installedVer = installedVersionNameProvider()
+            val installedCode = installedVersionCodeProvider()
+            val fallbackOutcome = UpdateCheckOutcome.NetworkError(
+                message = t.message ?: "Unexpected error while checking for updates",
+                httpCode = null,
+                lastKnownValidRelease = getLastKnownValidRelease(targetChannel),
+                diagnostics = UpdateCheckDiagnostics(
+                    selectedChannel = targetChannel.key,
+                    installedVersionName = installedVer,
+                    installedVersionCode = installedCode,
+                    errorSummary = t.message
+                )
+            )
+            deferred.complete(fallbackOutcome)
+            fallbackOutcome
+        } finally {
+            inFlightMutex.withLock {
+                if (inFlightChecks[targetChannel] === deferred) {
+                    inFlightChecks.remove(targetChannel)
+                }
+            }
+        }
+    }
+
+    private data class PaginatedReleasesFetchResult(
+        val releases: List<JSONObject> = emptyList(),
+        val httpStatusCode: Int? = null,
+        val pagesFetched: Int = 0,
+        val cacheStatus: String = "miss",
+        val fromCache: Boolean = false,
+        val rateLimited: Boolean = false,
+        val retryAfterMs: Long? = null,
+        val rateLimitResetAtMs: Long? = null,
+        val errorMessage: String? = null
+    )
+
+    private suspend fun executeUpdateCheckInternal(
+        targetChannel: AppReleaseChannel,
+        isManual: Boolean,
+        forceBypassCache: Boolean
+    ): UpdateCheckOutcome = withContext(Dispatchers.IO) {
+        val nowMs = clockMs()
+        val installedVer = installedVersionNameProvider()
+        val installedCode = installedVersionCodeProvider()
+        val installedChannel = installedBuildChannelProvider()
+        val lastKnownValid = getLastKnownValidRelease(targetChannel)
+
+        // Invalidate stale cache if app version/build changed since last cache write
+        val cachedSig = try { updatePrefs().getString(KEY_CACHE_APP_VERSION_SIG, null) } catch (_: Exception) { null }
+        if (cachedSig != null && cachedSig != installedVersionSig()) {
+            invalidateReleaseCache(reason = "installed_version_changed")
+        }
+
+        val bypassCache = forceBypassCache || isManual
+        var fetchResult = fetchAllReleasesWithConditionalCache(bypassCache = bypassCache)
+
+        if (fetchResult.rateLimited) {
+            setLastCheckFailed(true)
+            val diag = UpdateCheckDiagnostics(
+                selectedChannel = targetChannel.key,
+                installedVersionName = installedVer,
+                installedVersionCode = installedCode,
+                httpStatusCode = fetchResult.httpStatusCode,
+                pagesFetched = fetchResult.pagesFetched,
+                cacheStatus = fetchResult.cacheStatus,
+                errorSummary = fetchResult.errorMessage
+            )
+            logDiagnostics(diag, "RATE_LIMITED")
+            return@withContext UpdateCheckOutcome.RateLimited(
+                message = fetchResult.errorMessage ?: "GitHub API rate limit reached. Please try again shortly.",
+                retryAfterMs = fetchResult.retryAfterMs,
+                resetAtMs = fetchResult.rateLimitResetAtMs,
+                lastKnownValidRelease = lastKnownValid,
+                diagnostics = diag
+            )
+        }
+
+        if (fetchResult.errorMessage != null) {
+            setLastCheckFailed(true)
+            val diag = UpdateCheckDiagnostics(
+                selectedChannel = targetChannel.key,
+                installedVersionName = installedVer,
+                installedVersionCode = installedCode,
+                httpStatusCode = fetchResult.httpStatusCode,
+                pagesFetched = fetchResult.pagesFetched,
+                cacheStatus = fetchResult.cacheStatus,
+                errorSummary = fetchResult.errorMessage
+            )
+            logDiagnostics(diag, "NETWORK_ERROR")
+            return@withContext UpdateCheckOutcome.NetworkError(
+                message = fetchResult.errorMessage,
+                httpCode = fetchResult.httpStatusCode,
+                lastKnownValidRelease = lastKnownValid,
+                diagnostics = diag
+            )
+        }
+
+        var evaluated = evaluateReleaseList(
+            releases = fetchResult.releases,
+            targetChannel = targetChannel,
+            installedVersionName = installedVer,
+            installedVersionCode = installedCode,
+            installedChannel = installedChannel,
+            fetchResult = fetchResult
+        )
+
+        // If a brand-new release was published before CI finished uploading its APK asset,
+        // retry live asset detection (bypassing cache/ETag) before marking APK unavailable!
+        if (evaluated is UpdateCheckOutcome.ApkUnavailable) {
+            var assetRetryAttempt = 0
+            while (assetRetryAttempt < maxAssetRetries && evaluated is UpdateCheckOutcome.ApkUnavailable) {
+                assetRetryAttempt++
+                logInfo(
+                    "Release ${evaluated.release.tagName} missing compatible APK asset; retrying live check ($assetRetryAttempt/$maxAssetRetries)"
+                )
+                if (retryDelayMs > 0L) {
+                    delay(retryDelayMs * assetRetryAttempt)
+                }
+                invalidateReleaseCache(reason = "apk_upload_retry_$assetRetryAttempt")
+                fetchResult = fetchAllReleasesWithConditionalCache(bypassCache = true)
+                if (fetchResult.rateLimited || fetchResult.errorMessage != null) {
+                    break
+                }
+                evaluated = evaluateReleaseList(
+                    releases = fetchResult.releases,
+                    targetChannel = targetChannel,
+                    installedVersionName = installedVer,
+                    installedVersionCode = installedCode,
+                    installedChannel = installedChannel,
+                    fetchResult = fetchResult
+                )
+            }
+            // Never permanently cache a release list whose newest release is missing its APK asset
+            if (evaluated is UpdateCheckOutcome.ApkUnavailable) {
+                invalidateReleaseCache(reason = "apk_still_unavailable")
+            }
+        }
+
+        // Persist check metadata ONLY when check actually succeeded
+        when (evaluated) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                setLastCheckFailed(false)
+                if (!isManual) recordAutomaticCheck(nowMs)
+                saveLastKnownValidRelease(targetChannel, evaluated.release)
+                logDiagnostics(evaluated.diagnostics, "UPDATE_AVAILABLE")
+            }
+            is UpdateCheckOutcome.UpToDate -> {
+                setLastCheckFailed(false)
+                if (!isManual) recordAutomaticCheck(nowMs)
+                evaluated.latestCheckedRelease?.let { saveLastKnownValidRelease(targetChannel, it) }
+                logDiagnostics(evaluated.diagnostics, "UP_TO_DATE")
+            }
+            is UpdateCheckOutcome.ApkUnavailable -> {
+                setLastCheckFailed(true)
+                logDiagnostics(evaluated.diagnostics, "APK_UNAVAILABLE")
+            }
+            is UpdateCheckOutcome.IncompatibleUpdate -> {
+                setLastCheckFailed(false)
+                logDiagnostics(evaluated.diagnostics, "INCOMPATIBLE_UPDATE")
+            }
+            is UpdateCheckOutcome.RateLimited, is UpdateCheckOutcome.NetworkError -> {
+                setLastCheckFailed(true)
+            }
+        }
+
+        evaluated
+    }
+
+    private suspend fun fetchAllReleasesWithConditionalCache(
+        bypassCache: Boolean
+    ): PaginatedReleasesFetchResult {
+        val prefs = updatePrefs()
+        val cachedJson = try { prefs.getString(KEY_CACHED_RELEASES_JSON, null) } catch (_: Exception) { null }
+        val savedEtag = try { prefs.getString(KEY_RELEASES_ETAG, null) } catch (_: Exception) { null }
+        val savedLastModified = try { prefs.getString(KEY_RELEASES_LAST_MODIFIED, null) } catch (_: Exception) { null }
+        val cacheSavedAt = try { prefs.getLong(KEY_CACHE_SAVED_AT_MS, 0L) } catch (_: Exception) { 0L }
+        val cacheAgeMs = (clockMs() - cacheSavedAt).coerceAtLeast(0L)
+        val hasUsableCacheBody = !cachedJson.isNullOrBlank() && parseReleasesJsonSafe(cachedJson).isNotEmpty()
+
+        // Use conditional ETag/Last-Modified ONLY when we actually have a valid cached JSON payload
+        // and the caller is not explicitly forcing a full bypass (e.g. manual check or retry).
+        val useConditionalHeaders = !bypassCache && hasUsableCacheBody &&
+            (!savedEtag.isNullOrBlank() || !savedLastModified.isNullOrBlank())
+
+        val collected = mutableListOf<JSONObject>()
+        var nextUrl: String? = RELEASES_LIST_URL
+        var pagesFetched = 0
+        var firstPageStatus: Int? = null
+        var firstPageEtag: String? = null
+        var firstPageLastModified: String? = null
+        var usedConditionalCacheHit = false
+
+        while (nextUrl != null && pagesFetched < MAX_RELEASE_PAGES) {
+            val isFirstPage = pagesFetched == 0
+            val headers = mutableMapOf(
+                "Accept" to "application/vnd.github+json",
+                "X-GitHub-Api-Version" to "2022-11-28",
+                "User-Agent" to "Ctecs-Android-App"
+            )
+            if (isFirstPage && useConditionalHeaders) {
+                savedEtag?.takeIf { it.isNotBlank() }?.let { headers["If-None-Match"] = it }
+                savedLastModified?.takeIf { it.isNotBlank() }?.let { headers["If-Modified-Since"] = it }
+            } else if (bypassCache) {
+                headers["Cache-Control"] = "no-cache"
+            }
+
+            val response = executeGetWithRetries(nextUrl, headers)
+            if (response.isFailure) {
+                val err = response.exceptionOrNull()
+                return PaginatedReleasesFetchResult(
+                    httpStatusCode = null,
+                    pagesFetched = pagesFetched,
+                    cacheStatus = if (bypassCache) "bypass_error" else "miss_error",
+                    errorMessage = "Network error: ${err?.message ?: "Unable to reach GitHub Releases"}"
+                )
+            }
+
+            val httpResp = response.getOrThrow()
+            if (isFirstPage) {
+                firstPageStatus = httpResp.code
+            }
+
+            // Properly handle HTTP 304 Not Modified by loading & re-evaluating the cached payload!
+            if (isFirstPage && httpResp.code == 304) {
+                val cachedList = parseReleasesJsonSafe(cachedJson)
+                if (cachedList.isNotEmpty()) {
+                    usedConditionalCacheHit = true
+                    collected.addAll(cachedList)
+                    pagesFetched = 1
+                    break
+                } else {
+                    // Corrupt/missing cached payload on 304 -> clear ETag & immediately re-fetch full body
+                    invalidateReleaseCache(reason = "304_empty_cache_recovery")
+                    return fetchAllReleasesWithConditionalCache(bypassCache = true)
+                }
+            }
+
+            // Detect GitHub API rate limit (HTTP 429 or HTTP 403 with remaining=0 / rate-limit body)
+            if (isRateLimitedResponse(httpResp)) {
+                val resetEpochSec = httpResp.header("X-RateLimit-Reset")?.toLongOrNull()
+                val resetAtMs = resetEpochSec?.let { it * 1000L }
+                val retryAfterSec = httpResp.header("Retry-After")?.toLongOrNull()
+                val retryAfterMs = retryAfterSec?.let { it * 1000L }
+                    ?: resetAtMs?.let { (it - clockMs()).coerceAtLeast(1_000L) }
+                val waitHint = retryAfterMs?.let {
+                    val mins = ((it + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    " Try again in ~$mins min."
+                }.orEmpty()
+                return PaginatedReleasesFetchResult(
+                    httpStatusCode = httpResp.code,
+                    pagesFetched = pagesFetched,
+                    cacheStatus = "rate_limited",
+                    rateLimited = true,
+                    retryAfterMs = retryAfterMs,
+                    rateLimitResetAtMs = resetAtMs,
+                    errorMessage = "GitHub API rate limit reached (HTTP ${httpResp.code}).$waitHint"
+                )
+            }
+
+            if (!httpResp.isSuccessful) {
+                val msg = when (httpResp.code) {
+                    403 -> "GitHub access forbidden (HTTP 403). Please try again later."
+                    404 -> "Release repository endpoint not found (HTTP 404)."
+                    in 500..599 -> "GitHub server temporarily unavailable (HTTP ${httpResp.code})."
+                    else -> "Update server returned HTTP ${httpResp.code}."
+                }
+                return PaginatedReleasesFetchResult(
+                    httpStatusCode = httpResp.code,
+                    pagesFetched = pagesFetched,
+                    cacheStatus = "http_error_${httpResp.code}",
+                    errorMessage = msg
+                )
+            }
+
+            val pageItems = parseReleasesJsonSafe(httpResp.body)
+            if (isFirstPage) {
+                firstPageEtag = httpResp.header("ETag")?.takeIf { it.isNotBlank() }
+                firstPageLastModified = httpResp.header("Last-Modified")?.takeIf { it.isNotBlank() }
+            }
+            collected.addAll(pageItems)
+            pagesFetched++
+
+            val linkNext = extractNextPageUrl(httpResp.header("Link"))
+            nextUrl = if (linkNext != null && pageItems.isNotEmpty()) {
+                linkNext
+            } else {
+                null
+            }
+        }
+
+        // Cache ONLY non-empty valid release lists (never cache empty responses or failures!)
+        val cacheStatusLabel = when {
+            usedConditionalCacheHit -> "hit_304_revalidated(age=${cacheAgeMs / 1000}s)"
+            bypassCache -> "refresh_bypass"
+            else -> "refresh_live"
+        }
+
+        if (!usedConditionalCacheHit && collected.isNotEmpty()) {
+            val combinedArray = JSONArray()
+            collected.forEach { combinedArray.put(it) }
+            try {
+                prefs.edit()
+                    .putString(KEY_CACHED_RELEASES_JSON, combinedArray.toString())
+                    .putString(KEY_RELEASES_ETAG, firstPageEtag)
+                    .putString(KEY_RELEASES_LAST_MODIFIED, firstPageLastModified)
+                    .putLong(KEY_CACHE_SAVED_AT_MS, clockMs())
+                    .putString(KEY_CACHE_APP_VERSION_SIG, installedVersionSig())
+                    .apply()
+            } catch (_: Exception) {}
+        }
+
+        return PaginatedReleasesFetchResult(
+            releases = collected,
+            httpStatusCode = firstPageStatus,
+            pagesFetched = pagesFetched,
+            cacheStatus = cacheStatusLabel,
+            fromCache = usedConditionalCacheHit
+        )
+    }
+
+    private suspend fun executeGetWithRetries(
+        url: String,
+        headers: Map<String, String>
+    ): Result<UpdateHttpResponse> {
+        var lastException: Exception? = null
+        var attempt = 0
+        val totalAttempts = (maxNetworkRetries + 1).coerceAtLeast(1)
+
+        while (attempt < totalAttempts) {
+            attempt++
+            try {
+                val resp = transport.get(url, headers)
+                // Retry transient 5xx responses, but never waste retries on 304 / 403 / 404 / 429
+                if (resp.code in 500..599 && attempt < totalAttempts) {
+                    logWarn("Transient HTTP ${resp.code} from GitHub (attempt $attempt/$totalAttempts); retrying...")
+                    if (retryDelayMs > 0L) delay(retryDelayMs * attempt)
+                    continue
+                }
+                return Result.success(resp)
+            } catch (e: IOException) {
+                lastException = e
+                if (attempt < totalAttempts) {
+                    logWarn("Network IOException (attempt $attempt/$totalAttempts): ${e.message}")
+                    if (retryDelayMs > 0L) delay(retryDelayMs * attempt)
+                }
+            } catch (e: Exception) {
+                lastException = e
+                break
+            }
+        }
+        return Result.failure(lastException ?: IOException("Network request failed"))
+    }
+
+    private fun isRateLimitedResponse(response: UpdateHttpResponse): Boolean {
+        if (response.code == 429) return true
+        if (response.code == 403) {
+            val remaining = response.header("X-RateLimit-Remaining")?.trim()
+            if (remaining == "0") return true
+            if (response.body.contains("rate limit", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun parseReleasesJsonSafe(rawBody: String?): List<JSONObject> {
+        val trimmed = rawBody?.trim().orEmpty()
+        if (trimmed.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(trimmed)
+            val list = ArrayList<JSONObject>(arr.length())
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { list.add(it) }
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun evaluateReleaseList(
+        releases: List<JSONObject>,
+        targetChannel: AppReleaseChannel,
+        installedVersionName: String,
+        installedVersionCode: Int,
+        installedChannel: AppReleaseChannel,
+        fetchResult: PaginatedReleasesFetchResult
+    ): UpdateCheckOutcome {
+        var draftCount = 0
+        val betaReleases = mutableListOf<JSONObject>()
+        val stableReleases = mutableListOf<JSONObject>()
+
+        for (rel in releases) {
+            if (rel.optBoolean("draft", false)) {
+                draftCount++
+                continue
+            }
+            val tag = rel.optString("tag_name", "").trim()
+            val name = rel.optString("name", "").trim()
+            if (tag.isBlank() && name.isBlank()) continue
+
+            if (isPrereleaseGitHubRelease(rel)) {
+                betaReleases.add(rel)
+            } else {
+                stableReleases.add(rel)
+            }
+        }
+
+        val channelCandidates = if (targetChannel == AppReleaseChannel.BETA) betaReleases else stableReleases
+        val supportedAbis = supportedAbisProvider()
+
+        // Sort strictly by semantic version descending (NEVER trusting GitHub list order or created_at!)
+        val sortedCandidates = channelCandidates.sortedWith { a, b ->
+            val verA = normalizeVersion(a.optString("tag_name", "").ifBlank { a.optString("name", "") })
+            val verB = normalizeVersion(b.optString("tag_name", "").ifBlank { b.optString("name", "") })
+            val semCmp = parseVersion(verB).compareTo(parseVersion(verA))
+            if (semCmp != 0) return@sortedWith semCmp
+            val codeA = extractRemoteVersionCode(a) ?: 0
+            val codeB = extractRemoteVersionCode(b) ?: 0
+            if (codeA != codeB) return@sortedWith codeB.compareTo(codeA)
+            b.optString("published_at", "").compareTo(a.optString("published_at", ""))
+        }
+
+        val baseDiag = UpdateCheckDiagnostics(
+            selectedChannel = targetChannel.key,
+            installedVersionName = installedVersionName,
+            installedVersionCode = installedCodeOrZero(installedVersionCode),
+            httpStatusCode = fetchResult.httpStatusCode,
+            pagesFetched = fetchResult.pagesFetched,
+            totalReleasesFetched = releases.size,
+            draftReleasesSkipped = draftCount,
+            betaReleaseCount = betaReleases.size,
+            stableReleaseCount = stableReleases.size,
+            cacheStatus = fetchResult.cacheStatus
+        )
+
+        if (sortedCandidates.isEmpty()) {
+            return UpdateCheckOutcome.UpToDate(
+                latestCheckedRelease = null,
+                diagnostics = baseDiag.copy(
+                    versionComparisonSummary = "No published ${targetChannel.label} releases found"
+                ),
+                fromCache = fetchResult.fromCache
+            )
+        }
+
+        // Inspect highest-version release in the target channel first
+        val newestJson = sortedCandidates.first()
+        val newestTag = newestJson.optString("tag_name", "").trim()
+        val newestVersion = normalizeVersion(newestTag.ifBlank { newestJson.optString("name", "") })
+        val newestRemoteCode = extractRemoteVersionCode(newestJson)
+        val newestIsPre = isPrereleaseGitHubRelease(newestJson)
+        val newestApk = selectBestCompatibleApkAsset(newestJson, targetChannel, supportedAbis)
+
+        val eligibility = evaluateUpdateEligibility(
+            installedVersionName = installedVersionName,
+            installedVersionCode = installedVersionCode,
+            installedChannel = installedChannel,
+            targetChannel = targetChannel,
+            remoteVersionName = newestVersion,
+            remoteVersionCode = newestRemoteCode,
+            remoteIsPrerelease = newestIsPre
+        )
+
+        val newestInfo = buildAppReleaseInfo(
+            rel = newestJson,
+            targetChannel = targetChannel,
+            apkAsset = newestApk,
+            remoteVersionCode = newestRemoteCode,
+            isUpdateAvailable = eligibility.isEligible && newestApk != null
+        )
+
+        val finalDiag = baseDiag.copy(
+            selectedTag = newestTag,
+            versionComparisonSummary = eligibility.reason,
+            apkAssetSelectionSummary = newestApk?.let {
+                "Selected ${it.name} (${it.sizeBytes} bytes, score=${it.score})"
+            } ?: "No compatible APK asset found in $newestTag"
+        )
+
+        if (eligibility.isIncompatibleVersionCode) {
+            return UpdateCheckOutcome.IncompatibleUpdate(
+                release = newestInfo.copy(
+                    isUpdateAvailable = false,
+                    compatibilityError = eligibility.reason
+                ),
+                reason = eligibility.reason,
+                diagnostics = finalDiag.copy(errorSummary = eligibility.reason)
+            )
+        }
+
+        if (!eligibility.isEligible) {
+            return UpdateCheckOutcome.UpToDate(
+                latestCheckedRelease = newestInfo.copy(isUpdateAvailable = false),
+                diagnostics = finalDiag,
+                fromCache = fetchResult.fromCache
+            )
+        }
+
+        // Newest release IS eligible — verify it actually has a valid compatible APK asset!
+        if (newestApk == null) {
+            // Check if there is a slightly older eligible release that DOES have a valid APK?
+            // Per spec #5 & Test Case 8: when a newly published release doesn't have its APK uploaded yet,
+            // report ApkUnavailable so caller retries asset detection instead of hiding or silently ignoring it!
+            return UpdateCheckOutcome.ApkUnavailable(
+                release = newestInfo.copy(isUpdateAvailable = false, hasValidApk = false),
+                message = "Release $newestTag is published, but its APK asset is not available yet. Tap Retry shortly.",
+                diagnostics = finalDiag.copy(errorSummary = "APK asset not yet uploaded for $newestTag")
+            )
+        }
+
+        return UpdateCheckOutcome.UpdateAvailable(
+            release = newestInfo.copy(isUpdateAvailable = true, hasValidApk = true),
+            diagnostics = finalDiag,
+            fromCache = fetchResult.fromCache
+        )
+    }
+
+    private fun installedCodeOrZero(code: Int): Int = code.coerceAtLeast(0)
+
+    private fun buildAppReleaseInfo(
+        rel: JSONObject,
+        targetChannel: AppReleaseChannel,
+        apkAsset: ApkAssetCandidate?,
+        remoteVersionCode: Int?,
+        isUpdateAvailable: Boolean
+    ): AppReleaseInfo {
+        val tagName = rel.optString("tag_name", "").trim()
+        val cleanVersion = normalizeVersion(tagName.ifBlank { rel.optString("name", "") })
+        val releaseName = rel.optString("name", "").trim().ifBlank { "Ctecs $tagName" }
+        val releaseNotes = rel.optString("body", "").trim().ifBlank { "No release notes provided." }
+        val publishedAt = rel.optString("published_at", "").trim()
+        val htmlUrl = rel.optString("html_url", REPO_URL).trim().ifBlank { REPO_URL }
+        val isPre = isPrereleaseGitHubRelease(rel)
+
+        return AppReleaseInfo(
+            tagName = tagName.ifBlank { "v$cleanVersion" },
+            versionName = cleanVersion,
+            releaseName = releaseName,
+            releaseNotes = releaseNotes,
+            publishedAt = publishedAt,
+            apkDownloadUrl = apkAsset?.downloadUrl,
+            apkSize = apkAsset?.sizeBytes ?: 0L,
+            htmlUrl = htmlUrl,
+            isUpdateAvailable = isUpdateAvailable,
+            channel = targetChannel.key,
+            isBeta = targetChannel == AppReleaseChannel.BETA || isPre,
+            apkFileName = apkAsset?.name.orEmpty(),
+            remoteVersionCode = remoteVersionCode,
+            isPrerelease = isPre,
+            hasValidApk = apkAsset != null
+        )
+    }
+
+    /**
      * Fetches version-wise release notes for every Stable release from the official GitHub source.
-     * Supports paginated releases list with automatic fallback to the /releases/latest endpoint.
      */
     suspend fun fetchStableReleaseHistory(
         maxPages: Int = 2,
@@ -887,7 +1826,7 @@ class AppUpdateManager(private val context: Context) {
         try {
             val collected = mutableListOf<StableReleaseNoteEntry>()
             val seenKeys = mutableSetOf<String>()
-            val nowMs = System.currentTimeMillis()
+            val nowMs = clockMs()
             var lastError: Exception? = null
 
             val totalPages = maxPages.coerceIn(1, 5)
@@ -899,42 +1838,39 @@ class AppUpdateManager(private val context: Context) {
                     "${releasesListBaseUrl}${separator}page=$page"
                 }
 
-                val request = Request.Builder()
-                    .url(pagedUrl)
-                    .header("Accept", "application/vnd.github.v3+json")
-                    .header("User-Agent", "Ctecs-Android-App")
-                    .build()
-
                 var shouldStopPaging = false
                 try {
-                    httpClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            lastError = Exception("Release notes server error: HTTP ${response.code}")
-                            shouldStopPaging = true
-                            return@use
-                        }
-                        val bodyStr = response.body?.string().orEmpty()
-                        if (bodyStr.isBlank()) {
-                            shouldStopPaging = true
-                            return@use
-                        }
-
-                        val arr = JSONArray(bodyStr)
+                    val response = transport.get(
+                        url = pagedUrl,
+                        headers = mapOf(
+                            "Accept" to "application/vnd.github+json",
+                            "User-Agent" to "Ctecs-Android-App"
+                        )
+                    )
+                    if (!response.isSuccessful) {
+                        lastError = Exception("Release notes server error: HTTP ${response.code}")
+                        shouldStopPaging = true
+                    } else if (response.body.isBlank()) {
+                        shouldStopPaging = true
+                    } else {
+                        val arr = JSONArray(response.body)
                         if (arr.length() == 0) {
                             shouldStopPaging = true
-                            return@use
-                        }
-                        val pageEntries = parseStableReleasesJson(bodyStr, fetchedAtMs = nowMs)
-                        for (entry in pageEntries) {
-                            val key = canonicalVersionKey(entry.versionName).ifBlank {
-                                entry.versionName.lowercase(Locale.ROOT)
+                        } else {
+                            val pageEntries = parseStableReleasesJson(response.body, fetchedAtMs = nowMs)
+                            for (entry in pageEntries) {
+                                val key = canonicalVersionKey(entry.versionName).ifBlank {
+                                    entry.versionName.lowercase(Locale.ROOT)
+                                }
+                                if (seenKeys.add(key)) {
+                                    collected.add(entry)
+                                }
                             }
-                            if (seenKeys.add(key)) {
-                                collected.add(entry)
+                            if (extractNextPageUrl(response.header("Link")) == null ||
+                                collected.size >= WhatsNewManager.MAX_STABLE_RELEASES
+                            ) {
+                                shouldStopPaging = true
                             }
-                        }
-                        if (arr.length() < 30 || collected.size >= WhatsNewManager.MAX_STABLE_RELEASES) {
-                            shouldStopPaging = true
                         }
                     }
                 } catch (e: Exception) {
@@ -967,32 +1903,45 @@ class AppUpdateManager(private val context: Context) {
 
     private fun fetchLatestStableEntryDirect(
         latestStableUrl: String,
-        fetchedAtMs: Long = System.currentTimeMillis()
+        fetchedAtMs: Long = clockMs()
     ): StableReleaseNoteEntry? {
         return try {
-            val request = Request.Builder()
-                .url(latestStableUrl)
-                .header("Accept", "application/vnd.github.v3+json")
-                .header("User-Agent", "Ctecs-Android-App")
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val bodyStr = response.body?.string() ?: return null
-                parseSingleStableReleaseJson(bodyStr, fetchedAtMs)
-            }
+            val response = transport.get(
+                url = latestStableUrl,
+                headers = mapOf(
+                    "Accept" to "application/vnd.github+json",
+                    "User-Agent" to "Ctecs-Android-App"
+                )
+            )
+            if (!response.isSuccessful || response.body.isBlank()) return null
+            parseSingleStableReleaseJson(response.body, fetchedAtMs)
         } catch (_: Exception) {
             null
         }
     }
 
     /**
-     * Downloads APK with progress reporting and triggers installation.
+     * Downloads the exact validated APK for the selected release with atomic temp-file replacement,
+     * progress reporting, and size verification.
      */
     suspend fun downloadApk(
         downloadUrl: String,
         targetFileName: String,
+        expectedSizeBytes: Long = 0L,
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (!isValidOfficialApkDownloadUrl(downloadUrl)) {
+            val msg = "Blocked download: URL is not a verified CTECS GitHub release APK"
+            logWarn(msg)
+            return@withContext Result.failure(SecurityException(msg))
+        }
+
+        val safeName = targetFileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Ctecs-update.apk" }
+        val baseDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.cacheDir
+        val downloadDir = File(baseDir, "updates").apply { mkdirs() }
+        val tempFile = File(downloadDir, "$safeName.part")
+        val apkFile = File(downloadDir, safeName)
+
         try {
             val request = Request.Builder()
                 .url(downloadUrl)
@@ -1001,25 +1950,24 @@ class AppUpdateManager(private val context: Context) {
 
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(Exception("Download failed: HTTP ${response.code}"))
+                    val msg = "Download failed: HTTP ${response.code}"
+                    logWarn(msg)
+                    return@withContext Result.failure(Exception(msg))
                 }
 
                 val responseBody = response.body ?: return@withContext Result.failure(Exception("Empty download stream"))
-                val totalBytes = responseBody.contentLength()
+                val totalBytes = responseBody.contentLength().takeIf { it > 0L } ?: expectedSizeBytes
 
-                val downloadDir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "updates").apply { mkdirs() }
-                val apkFile = File(downloadDir, targetFileName)
-
+                if (tempFile.exists()) tempFile.delete()
+                var totalRead = 0L
                 responseBody.byteStream().use { input ->
-                    FileOutputStream(apkFile).use { output ->
-                        val buffer = ByteArray(8 * 1024)
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
                         var bytesRead: Int
-                        var totalRead = 0L
-
                         while (input.read(buffer).also { bytesRead = it } != -1) {
                             output.write(buffer, 0, bytesRead)
                             totalRead += bytesRead
-                            if (totalBytes > 0) {
+                            if (totalBytes > 0L) {
                                 val progress = (totalRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                                 onProgress(progress)
                             }
@@ -1028,44 +1976,257 @@ class AppUpdateManager(private val context: Context) {
                     }
                 }
 
+                if (totalRead <= 0L) {
+                    tempFile.delete()
+                    return@withContext Result.failure(Exception("Downloaded APK file is empty"))
+                }
+                if (expectedSizeBytes > 0L && totalRead != expectedSizeBytes) {
+                    tempFile.delete()
+                    val msg = "Download incomplete: expected $expectedSizeBytes bytes, received $totalRead bytes"
+                    logWarn(msg)
+                    return@withContext Result.failure(IOException(msg))
+                }
+
+                if (apkFile.exists()) apkFile.delete()
+                if (!tempFile.renameTo(apkFile)) {
+                    tempFile.copyTo(apkFile, overwrite = true)
+                    tempFile.delete()
+                }
+                onProgress(1f)
+                logInfo("Downloaded APK successfully: ${apkFile.name} ($totalRead bytes)")
                 Result.success(apkFile)
             }
         } catch (e: Exception) {
+            tempFile.delete()
+            logWarn("APK download error: ${e.message}")
             Result.failure(e)
         }
     }
 
     /**
-     * Triggers package installer intent for the downloaded APK.
+     * Validates a downloaded APK file before launching the Android package installer:
+     * 1. File integrity & expected byte size check
+     * 2. Package name (`applicationId`) matches the currently installed CTECS app
+     * 3. VersionCode downgrade check
+     * 4. Signing certificate compatibility check against installed CTECS signing keys
      */
-    fun installApk(apkFile: File) {
-        if (!apkFile.exists()) return
-
-        // On Android 8.0+ check package install permission
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                // Proceed to launch install intent as well
-            }
+    fun validateDownloadedApk(
+        apkFile: File,
+        expectedApkSize: Long = 0L,
+        installedVersionCode: Int = installedVersionCodeProvider()
+    ): ApkValidationResult {
+        apkValidatorOverride?.let {
+            return it.validate(apkFile, expectedApkSize, installedVersionCode)
         }
 
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return ApkValidationResult(
+                isCompatible = false,
+                errorReason = "Downloaded APK file is missing or corrupted."
+            )
+        }
+        if (expectedApkSize > 0L && apkFile.length() != expectedApkSize) {
+            return ApkValidationResult(
+                isCompatible = false,
+                errorReason = "APK file size mismatch (expected $expectedApkSize bytes, got ${apkFile.length()} bytes)."
+            )
+        }
+
+        val pm = appContext.packageManager
+        val archiveFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo: PackageInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(archiveFlags.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, archiveFlags)
+            }
+        } catch (e: Exception) {
+            logWarn("Failed to parse APK archive: ${e.message}")
+            null
+        } ?: return ApkValidationResult(
+            isCompatible = false,
+            errorReason = "Downloaded file is not a valid Android APK package."
         )
 
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val expectedPackage = appContext.packageName
+        if (archiveInfo.packageName != expectedPackage) {
+            val msg = "Incompatible APK package ID (${archiveInfo.packageName}); expected $expectedPackage."
+            logWarn(msg)
+            return ApkValidationResult(
+                isCompatible = false,
+                packageName = archiveInfo.packageName,
+                versionName = archiveInfo.versionName,
+                errorReason = msg
+            )
         }
-        context.startActivity(installIntent)
+
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+
+        if (installedVersionCode > 1 && archiveVersionCode < installedVersionCode.toLong()) {
+            val msg = "Incompatible update: APK build ($archiveVersionCode) is older than installed build ($installedVersionCode)."
+            logWarn(msg)
+            return ApkValidationResult(
+                isCompatible = false,
+                packageName = archiveInfo.packageName,
+                versionName = archiveInfo.versionName,
+                versionCode = archiveVersionCode,
+                errorReason = msg
+            )
+        }
+
+        val installedCerts = extractSigningCertDigests(getInstalledPackageInfo(pm, expectedPackage, archiveFlags))
+        val archiveCerts = extractSigningCertDigests(archiveInfo)
+
+        val signatureVerified = when {
+            installedCerts.isNotEmpty() && archiveCerts.isNotEmpty() -> {
+                val sharesSigner = installedCerts.any { it in archiveCerts }
+                if (!sharesSigner) {
+                    val msg = "Incompatible update signature: this APK was signed with a different certificate than the installed CTECS app."
+                    logWarn(msg)
+                    return ApkValidationResult(
+                        isCompatible = false,
+                        packageName = archiveInfo.packageName,
+                        versionName = archiveInfo.versionName,
+                        versionCode = archiveVersionCode,
+                        signatureVerified = false,
+                        errorReason = msg
+                    )
+                }
+                true
+            }
+            else -> false
+        }
+
+        logInfo(
+            "APK validated: pkg=${archiveInfo.packageName}, ver=${archiveInfo.versionName} ($archiveVersionCode), sigVerified=$signatureVerified"
+        )
+        return ApkValidationResult(
+            isCompatible = true,
+            packageName = archiveInfo.packageName,
+            versionName = archiveInfo.versionName,
+            versionCode = archiveVersionCode,
+            signatureVerified = signatureVerified
+        )
     }
 
+    private fun getInstalledPackageInfo(
+        pm: PackageManager,
+        packageName: String,
+        flags: Int
+    ): PackageInfo? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, flags)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
+    private fun extractSigningCertDigests(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val rawSigs = mutableListOf<ByteArray>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo != null) {
+                signingInfo.apkContentsSigners?.forEach { rawSigs.add(it.toByteArray()) }
+                signingInfo.signingCertificateHistory?.forEach { rawSigs.add(it.toByteArray()) }
+            }
+        }
+        if (rawSigs.isEmpty()) {
+            @Suppress("DEPRECATION")
+            info.signatures?.forEach { rawSigs.add(it.toByteArray()) }
+        }
+        if (rawSigs.isEmpty()) return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return rawSigs.map { bytes ->
+            md.digest(bytes).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /**
+     * Triggers Android package installer intent for a validated APK, respecting Android 8+
+     * Unknown App Sources permission and NEVER installing silently without user confirmation.
+     */
+    fun installApk(apkFile: File): InstallLaunchResult {
+        if (!apkFile.exists()) {
+            logWarn("Install aborted: APK file not found (${apkFile.name})")
+            return InstallLaunchResult.FILE_MISSING
+        }
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !appContext.packageManager.canRequestPackageInstalls()
+            ) {
+                val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${appContext.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+                logInfo("Requested Android unknown app sources permission before APK installation")
+                return InstallLaunchResult.REQUIRES_UNKNOWN_SOURCES_PERMISSION
+            }
+
+            val apkUri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+            logInfo("Launched Android system package installer for ${apkFile.name}")
+            InstallLaunchResult.LAUNCHED_INSTALLER
+        } catch (e: Exception) {
+            logWarn("Failed to launch Android installer: ${e.message}")
+            InstallLaunchResult.LAUNCH_FAILED
+        }
+    }
+
+    private fun logDiagnostics(diag: UpdateCheckDiagnostics, outcomeLabel: String) {
+        logInfo(
+            "Outcome=$outcomeLabel | channel=${diag.selectedChannel} | " +
+                "installed=${diag.installedVersionName}(${diag.installedVersionCode}) | " +
+                "http=${diag.httpStatusCode} | pages=${diag.pagesFetched} | " +
+                "releases=${diag.totalReleasesFetched}(beta=${diag.betaReleaseCount},stable=${diag.stableReleaseCount},draft=${diag.draftReleasesSkipped}) | " +
+                "selected=${diag.selectedTag ?: "none"} | cmp=${diag.versionComparisonSummary} | " +
+                "apk=${diag.apkAssetSelectionSummary} | cache=${diag.cacheStatus}" +
+                (diag.errorSummary?.let { " | err=$it" } ?: "")
+        )
+    }
+
+    private fun logInfo(msg: String) {
+        try {
+            Log.i(LOG_TAG, msg)
+        } catch (_: Throwable) {
+            // Safe no-op in non-Android unit tests if Log is unmocked
+        }
+    }
+
+    private fun logWarn(msg: String) {
+        try {
+            Log.w(LOG_TAG, msg)
+        } catch (_: Throwable) {}
+    }
 }

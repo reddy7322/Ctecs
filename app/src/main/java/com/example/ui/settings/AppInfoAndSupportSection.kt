@@ -95,7 +95,10 @@ import com.example.ui.theme.rememberDialogColors
 import com.example.ui.update.ReleaseHistoryDialog
 import com.example.update.AppReleaseChannel
 import com.example.update.AppReleaseInfo
+import com.example.update.AppUpdateManager
 import com.example.update.StableReleaseNoteEntry
+import com.example.update.UpdateStateKind
+import com.example.update.UpdateUiState
 
 /**
  * Sleek, compact, borderless Dark / Light theme selector placed directly at the top
@@ -251,11 +254,28 @@ fun AlwaysVisibleAppInfoSection(
     releaseNotesError: String? = null,
     changelogSourceStatus: com.example.update.ChangelogSourceStatus = com.example.update.ChangelogSourceStatus.LIVE,
     onRefreshReleaseNotes: () -> Unit = {},
+    updateUiState: UpdateUiState = UpdateUiState(
+        status = when {
+            isDownloadingUpdate -> UpdateStateKind.DOWNLOADING
+            isCheckingUpdate -> UpdateStateKind.CHECKING
+            availableUpdate != null -> UpdateStateKind.UPDATE_AVAILABLE
+            else -> UpdateStateKind.IDLE
+        },
+        selectedChannel = AppReleaseChannel.current(),
+        installedVersionName = BuildConfig.VERSION_NAME,
+        installedVersionCode = BuildConfig.VERSION_CODE,
+        availableRelease = availableUpdate,
+        downloadProgress = updateDownloadProgress
+    ),
+    selectedUpdateChannel: AppReleaseChannel = updateUiState.selectedChannel,
+    onSelectUpdateChannel: ((AppReleaseChannel) -> Unit)? = null,
+    onOpenUpdateDetails: (() -> Unit)? = null,
+    onInstallDownloadedApk: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
     val context = LocalContext.current
-    val currentChannel = remember { AppReleaseChannel.current() }
+    val currentChannel = selectedUpdateChannel
     val isBetaApp = currentChannel == AppReleaseChannel.BETA
     val channelColor = if (isBetaApp) {
         if (c.isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
@@ -378,97 +398,380 @@ fun AlwaysVisibleAppInfoSection(
                         }
                     )
                 }
-                Text(
-                    text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                    color = c.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("app_info_version")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                        color = c.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("app_info_version")
+                    )
+                    if (onSelectUpdateChannel != null) {
+                        Row(
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(softActionSurface)
+                                .padding(2.dp)
+                                .testTag("app_info_channel_selector"),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(AppReleaseChannel.STABLE, AppReleaseChannel.BETA).forEach { ch ->
+                                val isSel = ch == currentChannel
+                                val pillColor = if (ch == AppReleaseChannel.BETA) {
+                                    if (c.isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+                                } else {
+                                    c.accent
+                                }
+                                Text(
+                                    text = ch.label,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) Color.White else c.textSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isSel) pillColor else Color.Transparent)
+                                        .clickable(enabled = !isCheckingUpdate && !isDownloadingUpdate) {
+                                            onSelectUpdateChannel(ch)
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .testTag("app_info_channel_${ch.key}")
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Available Update Status (preserved exactly from existing implementation, compacted)
-        availableUpdate?.let { updateInfo ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.secondarySurface)
-                    .padding(9.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = channelColor,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Update Available: ${updateInfo.tagName}",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp,
-                            color = c.textPrimary
-                        )
-                    }
-                    if (updateInfo.apkSize > 0) {
-                        Text(
-                            text = "%.1f MB".format(updateInfo.apkSize / (1024.0 * 1024.0)),
-                            fontSize = 10.5.sp,
-                            color = c.textSecondary
-                        )
-                    }
-                }
+        // Dynamic Update Status Card (shows all states accurately; NEVER claims "You're up to date" on failure/checking)
+        val effectiveRelease = availableUpdate
+            ?: updateUiState.availableRelease
+            ?: updateUiState.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
+        val effectiveStatus = when {
+            isDownloadingUpdate -> UpdateStateKind.DOWNLOADING
+            isCheckingUpdate -> UpdateStateKind.CHECKING
+            updateUiState.status != UpdateStateKind.IDLE -> updateUiState.status
+            availableUpdate != null -> UpdateStateKind.UPDATE_AVAILABLE
+            else -> UpdateStateKind.IDLE
+        }
 
-                if (isDownloadingUpdate) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Downloading update...", fontSize = 10.5.sp, color = channelColor)
-                        Text(
-                            "${(updateDownloadProgress * 100).toInt()}%",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textPrimary
-                        )
+        when (effectiveStatus) {
+            UpdateStateKind.UPDATE_AVAILABLE,
+            UpdateStateKind.DOWNLOADING,
+            UpdateStateKind.DOWNLOAD_COMPLETED,
+            UpdateStateKind.INSTALLATION_PENDING -> {
+                effectiveRelease?.let { updateInfo ->
+                    val releaseDate = remember(updateInfo.publishedAt) {
+                        AppUpdateManager.formatReleaseDate(updateInfo.publishedAt)
                     }
-                    LinearProgressIndicator(
-                        progress = { updateDownloadProgress },
-                        color = channelColor,
-                        trackColor = c.elevatedSurface,
+                    val releaseChannelLabel = if (updateInfo.isBeta) "BETA" else "STABLE"
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape)
-                    )
-                } else {
-                    Button(
-                        onClick = onDownloadAndInstallUpdate,
-                        colors = ButtonDefaults.buttonColors(containerColor = channelColor, contentColor = Color.White),
-                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
-                        shape = RoundedCornerShape(9.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.secondarySurface)
+                            .padding(9.dp)
+                            .testTag(
+                                when (effectiveStatus) {
+                                    UpdateStateKind.DOWNLOADING -> "app_info_update_status_downloading"
+                                    UpdateStateKind.DOWNLOAD_COMPLETED -> "app_info_update_status_download_completed"
+                                    UpdateStateKind.INSTALLATION_PENDING -> "app_info_update_status_install_pending"
+                                    else -> "app_info_update_status_available"
+                                }
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Download & Install Update", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = channelColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Update Available: ${updateInfo.tagName}",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = c.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = releaseChannelLabel,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = channelColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(channelColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                            if (updateInfo.apkSize > 0) {
+                                Text(
+                                    text = "%.1f MB".format(updateInfo.apkSize / (1024.0 * 1024.0)),
+                                    fontSize = 10.5.sp,
+                                    color = c.textSecondary
+                                )
+                            }
+                        }
+
+                        val metaLine = buildString {
+                            append("v${BuildConfig.VERSION_NAME} → ${updateInfo.tagName}")
+                            if (releaseDate.isNotBlank()) {
+                                append(" • $releaseDate")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = metaLine,
+                                fontSize = 10.5.sp,
+                                color = c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (onOpenUpdateDetails != null && effectiveStatus == UpdateStateKind.UPDATE_AVAILABLE) {
+                                Text(
+                                    text = "Release Notes",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = channelColor,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onOpenUpdateDetails)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        .testTag("app_info_update_notes_btn")
+                                )
+                            }
+                        }
+
+                        when (effectiveStatus) {
+                            UpdateStateKind.DOWNLOADING -> {
+                                val pct = (if (isDownloadingUpdate) updateDownloadProgress else updateUiState.downloadProgress)
+                                    .coerceIn(0f, 1f)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Downloading update...", fontSize = 10.5.sp, color = channelColor)
+                                    Text(
+                                        "${(pct * 100).toInt()}%",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.textPrimary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { pct },
+                                    color = channelColor,
+                                    trackColor = c.elevatedSurface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
+                            UpdateStateKind.DOWNLOAD_COMPLETED -> {
+                                Text(
+                                    text = updateUiState.detailMessage.ifBlank { "Download completed. Verifying APK..." },
+                                    fontSize = 10.5.sp,
+                                    color = c.success
+                                )
+                            }
+                            UpdateStateKind.INSTALLATION_PENDING -> {
+                                Text(
+                                    text = updateUiState.detailMessage.ifBlank { "Installation pending — confirm in Android installer" },
+                                    fontSize = 10.5.sp,
+                                    color = channelColor
+                                )
+                                Button(
+                                    onClick = { onInstallDownloadedApk?.invoke() ?: onDownloadAndInstallUpdate() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = channelColor, contentColor = Color.White),
+                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 34.dp)
+                                        .testTag("app_info_install_pending_btn")
+                                ) {
+                                    Text("Install Downloaded APK", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            else -> {
+                                Button(
+                                    onClick = onDownloadAndInstallUpdate,
+                                    enabled = !updateInfo.apkDownloadUrl.isNullOrBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = channelColor, contentColor = Color.White),
+                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("app_info_download_install_btn")
+                                ) {
+                                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Download & Install Update", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
             }
+
+            UpdateStateKind.UP_TO_DATE -> {
+                if (updateUiState.lastCheckSucceeded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.success.copy(alpha = 0.10f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("app_info_update_status_up_to_date"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "You're up to date (${currentChannel.label} v${BuildConfig.VERSION_NAME})",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.success,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            UpdateStateKind.NETWORK_ERROR,
+            UpdateStateKind.RATE_LIMITED,
+            UpdateStateKind.APK_UNAVAILABLE,
+            UpdateStateKind.INCOMPATIBLE_UPDATE -> {
+                val statusTint = when (effectiveStatus) {
+                    UpdateStateKind.RATE_LIMITED, UpdateStateKind.APK_UNAVAILABLE -> c.warning
+                    else -> c.error
+                }
+                val statusTag = when (effectiveStatus) {
+                    UpdateStateKind.RATE_LIMITED -> "app_info_update_status_rate_limited"
+                    UpdateStateKind.APK_UNAVAILABLE -> "app_info_update_status_apk_unavailable"
+                    UpdateStateKind.INCOMPATIBLE_UPDATE -> "app_info_update_status_incompatible"
+                    else -> "app_info_update_status_network_error"
+                }
+                val headline = updateUiState.statusMessage.ifBlank {
+                    when (effectiveStatus) {
+                        UpdateStateKind.RATE_LIMITED -> "GitHub rate limit reached"
+                        UpdateStateKind.APK_UNAVAILABLE -> "Release found — APK unavailable"
+                        UpdateStateKind.INCOMPATIBLE_UPDATE -> "Incompatible update"
+                        else -> "Update check failed"
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(statusTint.copy(alpha = 0.11f))
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag(statusTag),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = headline,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (updateUiState.canRetry) {
+                            Text(
+                                text = "Retry",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = channelColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onCheckForUpdate)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("app_info_update_retry_btn")
+                            )
+                        }
+                    }
+                    if (updateUiState.detailMessage.isNotBlank()) {
+                        Text(
+                            text = updateUiState.detailMessage,
+                            fontSize = 10.sp,
+                            color = c.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    // Retain last known valid release info when latest API check failed
+                    val retained = updateUiState.lastKnownValidRelease?.takeIf {
+                        it.isUpdateAvailable && !it.apkDownloadUrl.isNullOrBlank()
+                    }
+                    if (retained != null &&
+                        (effectiveStatus == UpdateStateKind.NETWORK_ERROR || effectiveStatus == UpdateStateKind.RATE_LIMITED)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp)
+                                .testTag("app_info_retained_release_row"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Last known update: ${retained.tagName}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.textPrimary
+                            )
+                            Text(
+                                text = "Download",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = channelColor,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .clickable(onClick = onDownloadAndInstallUpdate)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            UpdateStateKind.IDLE, UpdateStateKind.CHECKING -> Unit
         }
 
         // Compact Action Row: Beta/Check Updates + Reset Defaults (distinct destructive style)
@@ -476,14 +779,15 @@ fun AlwaysVisibleAppInfoSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            if (isCheckingUpdate) {
+            if (isCheckingUpdate || effectiveStatus == UpdateStateKind.CHECKING) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 34.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(softActionSurface)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("app_info_update_status_checking"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {

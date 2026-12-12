@@ -298,6 +298,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
 
     // App Update & What's New State
+    private val _selectedUpdateChannel = MutableStateFlow(appUpdateManager.getSelectedUpdateChannel())
+    val selectedUpdateChannel: StateFlow<com.example.update.AppReleaseChannel> = _selectedUpdateChannel.asStateFlow()
+
+    private val _updateUiState = MutableStateFlow(
+        com.example.update.UpdateUiState(
+            status = com.example.update.UpdateStateKind.IDLE,
+            selectedChannel = appUpdateManager.getSelectedUpdateChannel(),
+            installedVersionName = com.example.BuildConfig.VERSION_NAME,
+            installedVersionCode = com.example.BuildConfig.VERSION_CODE,
+            lastKnownValidRelease = appUpdateManager.getLastKnownValidRelease(appUpdateManager.getSelectedUpdateChannel())
+        )
+    )
+    val updateUiState: StateFlow<com.example.update.UpdateUiState> = _updateUiState.asStateFlow()
+
     private val _isCheckingUpdate = MutableStateFlow(false)
     val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
 
@@ -309,6 +323,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _updateDownloadProgress = MutableStateFlow(0f)
     val updateDownloadProgress: StateFlow<Float> = _updateDownloadProgress.asStateFlow()
+
+    private var updateCheckJob: kotlinx.coroutines.Job? = null
+    private var updateNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var lastUpdateSectionAutoCheckMs: Long = 0L
 
     private val _showWhatsNewDialog = MutableStateFlow(false)
     val showWhatsNewDialog: StateFlow<Boolean> = _showWhatsNewDialog.asStateFlow()
@@ -2855,9 +2873,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Silent background check for updates (deferred after startup & throttled to once every 12 hours)
+        // Silent non-blocking startup check for updates (respects selected channel & retries if prior check failed)
         viewModelScope.launch {
-            kotlinx.coroutines.delay(4_000L)
+            kotlinx.coroutines.delay(2_500L)
             if (appUpdateManager.shouldRunAutomaticCheck()) {
                 checkForAppUpdate(isManual = false)
             }
@@ -2943,18 +2961,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun checkForAppUpdate(isManual: Boolean = false) {
-        viewModelScope.launch {
-            _isCheckingUpdate.value = true
-            val currentChannel = com.example.update.AppReleaseChannel.current()
-            val result = appUpdateManager.checkForUpdate(currentChannel, isManual = isManual)
-            _isCheckingUpdate.value = false
+    fun setUpdateChannel(channel: com.example.update.AppReleaseChannel) {
+        if (_selectedUpdateChannel.value == channel && _updateUiState.value.status != com.example.update.UpdateStateKind.IDLE) {
+            return
+        }
+        appUpdateManager.setSelectedUpdateChannel(channel)
+        appUpdateManager.clearAcknowledgedUpdateVersion()
+        _selectedUpdateChannel.value = channel
+        _availableUpdate.value = null
+        _updateUiState.value = com.example.update.UpdateUiState(
+            status = com.example.update.UpdateStateKind.IDLE,
+            selectedChannel = channel,
+            installedVersionName = com.example.BuildConfig.VERSION_NAME,
+            installedVersionCode = com.example.BuildConfig.VERSION_CODE,
+            lastKnownValidRelease = appUpdateManager.getLastKnownValidRelease(channel)
+        )
+        refreshReleaseNotes(forceRefresh = true)
+        checkForAppUpdate(isManual = true, forceBypassCache = true)
+    }
 
-            if (result.isSuccess) {
-                val rawInfo = result.getOrNull()
-                if (rawInfo != null && rawInfo.isUpdateAvailable) {
-                    // Sync unified dynamic changelog so the Update Dialog shows the exact same
-                    // categorized release notes (or automatic default fallback) as What's New.
+    fun onUpdateSectionOpened() {
+        if (_isCheckingUpdate.value || _isDownloadingUpdate.value) return
+        val currentState = _updateUiState.value
+        val now = System.currentTimeMillis()
+        val needsFreshCheck = currentState.status == com.example.update.UpdateStateKind.IDLE ||
+            currentState.status == com.example.update.UpdateStateKind.NETWORK_ERROR ||
+            currentState.status == com.example.update.UpdateStateKind.APK_UNAVAILABLE ||
+            currentState.status == com.example.update.UpdateStateKind.RATE_LIMITED ||
+            !currentState.lastCheckSucceeded ||
+            (now - lastUpdateSectionAutoCheckMs) >= 120_000L
+        if (needsFreshCheck) {
+            lastUpdateSectionAutoCheckMs = now
+            checkForAppUpdate(isManual = false, forceBypassCache = !currentState.lastCheckSucceeded)
+        }
+    }
+
+    fun openAvailableUpdateDialog() {
+        val candidate = _updateUiState.value.availableRelease
+            ?: _updateUiState.value.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
+            ?: return
+        _availableUpdate.value = candidate
+    }
+
+    fun checkForAppUpdate(isManual: Boolean = false, forceBypassCache: Boolean = false) {
+        if (updateCheckJob?.isActive == true && !forceBypassCache) {
+            return
+        }
+        val currentChannel = _selectedUpdateChannel.value
+        updateCheckJob = viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            _updateUiState.update { prev ->
+                prev.copy(
+                    status = com.example.update.UpdateStateKind.CHECKING,
+                    selectedChannel = currentChannel,
+                    installedVersionName = com.example.BuildConfig.VERSION_NAME,
+                    installedVersionCode = com.example.BuildConfig.VERSION_CODE,
+                    statusMessage = "Checking ${currentChannel.label} updates...",
+                    detailMessage = "",
+                    canRetry = false
+                )
+            }
+
+            val outcome = appUpdateManager.checkForUpdateDetailed(
+                targetChannel = currentChannel,
+                isManual = isManual,
+                forceBypassCache = forceBypassCache || isManual
+            )
+            _isCheckingUpdate.value = false
+            val checkedAtMs = System.currentTimeMillis()
+
+            when (outcome) {
+                is com.example.update.UpdateCheckOutcome.UpdateAvailable -> {
+                    unregisterUpdateNetworkRecoveryCallback()
                     val changelogSync = whatsNewManager.syncDynamicChangelog(
                         forceRefresh = true,
                         channel = currentChannel,
@@ -2966,35 +3044,190 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _changelogSourceStatus.value = changelogSync.sourceStatus
 
                     val enrichedInfo = com.example.update.AppUpdateManager.enrichReleaseInfoWithChangelog(
-                        releaseInfo = rawInfo,
+                        releaseInfo = outcome.release,
                         changelogEntries = changelogSync.allReleases,
                         sourceStatus = changelogSync.sourceStatus
                     )
 
-                    // Avoid repeatedly notifying user for the exact same dismissed update during auto checks
+                    _updateUiState.update { prev ->
+                        prev.copy(
+                            status = com.example.update.UpdateStateKind.UPDATE_AVAILABLE,
+                            selectedChannel = currentChannel,
+                            availableRelease = enrichedInfo,
+                            lastKnownValidRelease = enrichedInfo,
+                            statusMessage = "${currentChannel.label} Update Available",
+                            detailMessage = "${enrichedInfo.tagName} is ready to download",
+                            lastCheckedAtMs = checkedAtMs,
+                            lastCheckSucceeded = true,
+                            rateLimitResetAtMs = null,
+                            canRetry = false,
+                            isFromCache = outcome.fromCache,
+                            diagnostics = outcome.diagnostics
+                        )
+                    }
+
+                    if (isManual) {
+                        appUpdateManager.clearAcknowledgedUpdateVersion()
+                    }
                     if (isManual || !appUpdateManager.isUpdateVersionAcknowledged(enrichedInfo.tagName)) {
                         _availableUpdate.value = enrichedInfo
                     }
-                } else {
-                    if (rawInfo != null &&
-                        !rawInfo.isBeta &&
-                        rawInfo.tagName.isNotBlank() &&
-                        (rawInfo.publishedAt.isNotBlank() || rawInfo.apkDownloadUrl != null)
+                }
+
+                is com.example.update.UpdateCheckOutcome.UpToDate -> {
+                    unregisterUpdateNetworkRecoveryCallback()
+                    val latest = outcome.latestCheckedRelease
+                    if (latest != null &&
+                        !latest.isBeta &&
+                        latest.tagName.isNotBlank() &&
+                        (latest.publishedAt.isNotBlank() || latest.apkDownloadUrl != null)
                     ) {
-                        whatsNewManager.recordStableReleaseInfo(rawInfo)
+                        whatsNewManager.recordStableReleaseInfo(latest)
+                    }
+                    _availableUpdate.value = null
+                    _updateUiState.update { prev ->
+                        prev.copy(
+                            status = com.example.update.UpdateStateKind.UP_TO_DATE,
+                            selectedChannel = currentChannel,
+                            availableRelease = null,
+                            lastKnownValidRelease = latest ?: prev.lastKnownValidRelease,
+                            statusMessage = "You're up to date",
+                            detailMessage = "${currentChannel.label} v${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})",
+                            lastCheckedAtMs = checkedAtMs,
+                            lastCheckSucceeded = true,
+                            rateLimitResetAtMs = null,
+                            canRetry = false,
+                            isFromCache = outcome.fromCache,
+                            diagnostics = outcome.diagnostics
+                        )
                     }
                     if (isManual) {
-                        val msg = "You are using the latest ${currentChannel.label} version of Ctecs (v${com.example.BuildConfig.VERSION_NAME})"
+                        val msg = "You're up to date (${currentChannel.label} v${com.example.BuildConfig.VERSION_NAME})"
                         _uiMessages.emit(UiMessage.Info(msg))
                         showToast(msg, ToastType.SUCCESS)
                     }
                 }
-            } else if (isManual) {
-                val err = result.exceptionOrNull()?.message ?: "Check failed"
-                _uiMessages.emit(UiMessage.Error("Update check: $err"))
-                showToast("Update check: $err", ToastType.ERROR)
+
+                is com.example.update.UpdateCheckOutcome.ApkUnavailable -> {
+                    _availableUpdate.value = null
+                    _updateUiState.update { prev ->
+                        prev.copy(
+                            status = com.example.update.UpdateStateKind.APK_UNAVAILABLE,
+                            selectedChannel = currentChannel,
+                            availableRelease = outcome.release,
+                            statusMessage = "Release found — APK unavailable",
+                            detailMessage = outcome.message,
+                            lastCheckedAtMs = checkedAtMs,
+                            lastCheckSucceeded = false,
+                            canRetry = true,
+                            isFromCache = false,
+                            diagnostics = outcome.diagnostics
+                        )
+                    }
+                    if (isManual) {
+                        _uiMessages.emit(UiMessage.Info(outcome.message))
+                        showToast(outcome.message, ToastType.WARNING)
+                    }
+                }
+
+                is com.example.update.UpdateCheckOutcome.IncompatibleUpdate -> {
+                    _availableUpdate.value = null
+                    _updateUiState.update { prev ->
+                        prev.copy(
+                            status = com.example.update.UpdateStateKind.INCOMPATIBLE_UPDATE,
+                            selectedChannel = currentChannel,
+                            availableRelease = outcome.release,
+                            statusMessage = "Incompatible update",
+                            detailMessage = outcome.reason,
+                            lastCheckedAtMs = checkedAtMs,
+                            lastCheckSucceeded = false,
+                            canRetry = false,
+                            isFromCache = false,
+                            diagnostics = outcome.diagnostics
+                        )
+                    }
+                    if (isManual) {
+                        _uiMessages.emit(UiMessage.Error(outcome.reason))
+                        showToast(outcome.reason, ToastType.ERROR)
+                    }
+                }
+
+                is com.example.update.UpdateCheckOutcome.RateLimited -> {
+                    _updateUiState.update { prev ->
+                        prev.copy(
+                            status = com.example.update.UpdateStateKind.RATE_LIMITED,
+                            selectedChannel = currentChannel,
+                            lastKnownValidRelease = outcome.lastKnownValidRelease ?: prev.lastKnownValidRelease,
+                            statusMessage = "GitHub rate limit reached",
+                            detailMessage = outcome.message,
+                            lastCheckedAtMs = checkedAtMs,
+                            lastCheckSucceeded = false,
+                            rateLimitResetAtMs = outcome.resetAtMs,
+                            canRetry = true,
+                            isFromCache = false,
+                            diagnostics = outcome.diagnostics
+                        )
+                    }
+                    if (isManual) {
+                        _uiMessages.emit(UiMessage.Error(outcome.message))
+                        showToast(outcome.message, ToastType.WARNING)
+                    }
+                }
+
+                is com.example.update.UpdateCheckOutcome.NetworkError -> {
+                    registerUpdateNetworkRecoveryCallback()
+                    _updateUiState.update { prev ->
+                        prev.copy(
+                            status = com.example.update.UpdateStateKind.NETWORK_ERROR,
+                            selectedChannel = currentChannel,
+                            lastKnownValidRelease = outcome.lastKnownValidRelease ?: prev.lastKnownValidRelease,
+                            statusMessage = "Update check failed",
+                            detailMessage = outcome.message,
+                            lastCheckedAtMs = checkedAtMs,
+                            lastCheckSucceeded = false,
+                            canRetry = true,
+                            isFromCache = false,
+                            diagnostics = outcome.diagnostics
+                        )
+                    }
+                    if (isManual) {
+                        _uiMessages.emit(UiMessage.Error("Update check failed: ${outcome.message}"))
+                        showToast("Update check failed: ${outcome.message}", ToastType.ERROR)
+                    }
+                }
             }
         }
+    }
+
+    private fun registerUpdateNetworkRecoveryCallback() {
+        if (updateNetworkCallback != null) return
+        try {
+            val cm = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    val st = _updateUiState.value.status
+                    if (st == com.example.update.UpdateStateKind.NETWORK_ERROR && !_isCheckingUpdate.value) {
+                        unregisterUpdateNetworkRecoveryCallback()
+                        checkForAppUpdate(isManual = false, forceBypassCache = true)
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            updateNetworkCallback = callback
+        } catch (_: Throwable) {
+            // Safe no-op on restricted/test environments without ConnectivityManager callbacks
+        }
+    }
+
+    private fun unregisterUpdateNetworkRecoveryCallback() {
+        val cb = updateNetworkCallback ?: return
+        updateNetworkCallback = null
+        try {
+            val cm = getApplication<Application>().getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {}
     }
 
     fun refreshReleaseNotes(forceRefresh: Boolean = true) {
@@ -3004,7 +3237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _releaseNotesError.value = null
             val syncResult = whatsNewManager.syncDynamicChangelog(
                 forceRefresh = forceRefresh,
-                channel = com.example.update.AppReleaseChannel.current(),
+                channel = _selectedUpdateChannel.value,
                 installedVersion = com.example.BuildConfig.VERSION_NAME
             )
             _isLoadingReleaseNotes.value = false
@@ -3017,33 +3250,177 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadAndInstallUpdate() {
-        val info = _availableUpdate.value ?: return
-        val url = info.apkDownloadUrl ?: return
+        if (_isDownloadingUpdate.value) return
+        val info = _availableUpdate.value
+            ?: _updateUiState.value.availableRelease
+            ?: _updateUiState.value.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
+            ?: return
+        val url = info.apkDownloadUrl
+        if (url.isNullOrBlank()) {
+            _updateUiState.update {
+                it.copy(
+                    status = com.example.update.UpdateStateKind.APK_UNAVAILABLE,
+                    statusMessage = "APK unavailable",
+                    detailMessage = "No compatible APK asset is available for ${info.tagName}. Tap Retry.",
+                    canRetry = true
+                )
+            }
+            return
+        }
 
         viewModelScope.launch {
             _isDownloadingUpdate.value = true
             _updateDownloadProgress.value = 0f
+            _updateUiState.update {
+                it.copy(
+                    status = com.example.update.UpdateStateKind.DOWNLOADING,
+                    availableRelease = info,
+                    statusMessage = "Downloading ${info.tagName}...",
+                    detailMessage = "",
+                    downloadProgress = 0f,
+                    canRetry = false
+                )
+            }
 
-            val fileName = "Ctecs-${info.tagName}.apk"
-            val result = appUpdateManager.downloadApk(url, fileName) { progress ->
+            val fileName = info.apkFileName.ifBlank { "Ctecs-${info.tagName}.apk" }
+            val result = appUpdateManager.downloadApk(
+                downloadUrl = url,
+                targetFileName = fileName,
+                expectedSizeBytes = info.apkSize
+            ) { progress ->
                 _updateDownloadProgress.value = progress
+                _updateUiState.update { it.copy(downloadProgress = progress) }
             }
             _isDownloadingUpdate.value = false
 
             if (result.isSuccess) {
                 val apkFile = result.getOrNull()
                 if (apkFile != null) {
+                    _updateUiState.update {
+                        it.copy(
+                            status = com.example.update.UpdateStateKind.DOWNLOAD_COMPLETED,
+                            downloadProgress = 1f,
+                            downloadedApkPath = apkFile.absolutePath,
+                            statusMessage = "Download completed",
+                            detailMessage = "Verifying package identity & signature..."
+                        )
+                    }
+
+                    val validation = withContext(Dispatchers.IO) {
+                        appUpdateManager.validateDownloadedApk(apkFile, expectedApkSize = info.apkSize)
+                    }
+                    if (!validation.isCompatible) {
+                        runCatching { apkFile.delete() }
+                        val reason = validation.errorReason ?: "Downloaded APK is incompatible with installed CTECS app."
+                        _availableUpdate.value = null
+                        _updateUiState.update {
+                            it.copy(
+                                status = com.example.update.UpdateStateKind.INCOMPATIBLE_UPDATE,
+                                downloadedApkPath = null,
+                                statusMessage = "Incompatible update blocked",
+                                detailMessage = reason,
+                                canRetry = false
+                            )
+                        }
+                        _uiMessages.emit(UiMessage.Error(reason))
+                        showToast(reason, ToastType.ERROR)
+                        return@launch
+                    }
+
                     if (!info.isBeta) {
                         whatsNewManager.recordStableReleaseInfo(info)
                     }
                     appUpdateManager.clearAcknowledgedUpdateVersion()
-                    _availableUpdate.value = null
-                    appUpdateManager.installApk(apkFile)
-                    _uiMessages.emit(UiMessage.Success("Update downloaded. Starting installer..."))
+                    launchValidatedApkInstaller(apkFile, info)
                 }
             } else {
-                val err = result.exceptionOrNull()?.message ?: "Download failed"
+                val err = result.exceptionOrNull()?.message ?: "Download interrupted"
+                _updateUiState.update {
+                    it.copy(
+                        status = com.example.update.UpdateStateKind.NETWORK_ERROR,
+                        availableRelease = info,
+                        statusMessage = "Download failed",
+                        detailMessage = err,
+                        canRetry = true
+                    )
+                }
                 _uiMessages.emit(UiMessage.Error("Failed to download update: $err"))
+                showToast("Download failed: $err", ToastType.ERROR)
+            }
+        }
+    }
+
+    fun installDownloadedApkIfReady() {
+        val path = _updateUiState.value.downloadedApkPath ?: return
+        val apkFile = java.io.File(path)
+        val info = _updateUiState.value.availableRelease ?: _availableUpdate.value
+        if (!apkFile.exists()) {
+            downloadAndInstallUpdate()
+            return
+        }
+        viewModelScope.launch {
+            val validation = withContext(Dispatchers.IO) {
+                appUpdateManager.validateDownloadedApk(apkFile, expectedApkSize = info?.apkSize ?: 0L)
+            }
+            if (!validation.isCompatible) {
+                runCatching { apkFile.delete() }
+                val reason = validation.errorReason ?: "Downloaded APK is incompatible."
+                _updateUiState.update {
+                    it.copy(
+                        status = com.example.update.UpdateStateKind.INCOMPATIBLE_UPDATE,
+                        downloadedApkPath = null,
+                        statusMessage = "Incompatible update blocked",
+                        detailMessage = reason
+                    )
+                }
+                _uiMessages.emit(UiMessage.Error(reason))
+                return@launch
+            }
+            launchValidatedApkInstaller(apkFile, info)
+        }
+    }
+
+    private suspend fun launchValidatedApkInstaller(
+        apkFile: java.io.File,
+        info: com.example.update.AppReleaseInfo?
+    ) {
+        when (appUpdateManager.installApk(apkFile)) {
+            com.example.update.InstallLaunchResult.LAUNCHED_INSTALLER -> {
+                _availableUpdate.value = null
+                _updateUiState.update {
+                    it.copy(
+                        status = com.example.update.UpdateStateKind.INSTALLATION_PENDING,
+                        availableRelease = info ?: it.availableRelease,
+                        downloadedApkPath = apkFile.absolutePath,
+                        statusMessage = "Installation pending",
+                        detailMessage = "Confirm update in Android package installer"
+                    )
+                }
+                _uiMessages.emit(UiMessage.Success("Update verified. Confirm installation to proceed."))
+            }
+            com.example.update.InstallLaunchResult.REQUIRES_UNKNOWN_SOURCES_PERMISSION -> {
+                _updateUiState.update {
+                    it.copy(
+                        status = com.example.update.UpdateStateKind.INSTALLATION_PENDING,
+                        availableRelease = info ?: it.availableRelease,
+                        downloadedApkPath = apkFile.absolutePath,
+                        statusMessage = "Installation permission required",
+                        detailMessage = "Allow CTECS to install updates, then tap Install APK"
+                    )
+                }
+                _uiMessages.emit(UiMessage.Info("Enable 'Install unknown apps' for CTECS, then tap Install APK."))
+            }
+            com.example.update.InstallLaunchResult.FILE_MISSING,
+            com.example.update.InstallLaunchResult.LAUNCH_FAILED -> {
+                _updateUiState.update {
+                    it.copy(
+                        status = com.example.update.UpdateStateKind.NETWORK_ERROR,
+                        statusMessage = "Installer could not start",
+                        detailMessage = "Tap Retry to download and install again.",
+                        canRetry = true
+                    )
+                }
+                _uiMessages.emit(UiMessage.Error("Could not launch Android installer. Please retry."))
             }
         }
     }
@@ -7484,6 +7861,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        unregisterUpdateNetworkRecoveryCallback()
+        updateCheckJob?.cancel()
         adminDashboardController.logout()
         stopLocationIfIdle()
         calibrationMatchingScope.cancel()
