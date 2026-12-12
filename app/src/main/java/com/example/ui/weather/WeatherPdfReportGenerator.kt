@@ -172,6 +172,12 @@ object WeatherPdfReportGenerator {
             )
         }
 
+        runCatching {
+            val analytics = com.example.analytics.LocalUsageAnalyticsStore.getInstance(context)
+            analytics.recordWeatherReportGenerated()
+            analytics.recordScreenshotOrPdfExport()
+        }
+
         return GeneratedWeatherPdfReport(
             file = outputFile,
             pageCount = totalPages,

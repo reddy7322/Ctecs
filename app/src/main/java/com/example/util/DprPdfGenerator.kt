@@ -1119,6 +1119,11 @@ object DprPdfGenerator {
             pdfDocument.writeTo(out)
         }
         pdfDocument.close()
+        runCatching {
+            val analytics = com.example.analytics.LocalUsageAnalyticsStore.getInstance(context)
+            analytics.onFeatureEntered(com.example.analytics.CtecsFeatureModule.DPR)
+            analytics.recordScreenshotOrPdfExport()
+        }
 
         return pdfFile
     }

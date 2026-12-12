@@ -123,16 +123,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -168,18 +173,31 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit = {},
     onOpenAdminDashboard: () -> Unit = {},
     onOpenBeginnerGuide: () -> Unit = {},
+    onOpenUsageStatistics: (() -> Unit)? = null,
     onOpenHelp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedDestination by remember { mutableStateOf<SettingsDestination?>(null) }
     var expandedCategories by remember { mutableStateOf(emptySet<SettingsCategory>()) }
+    var showUsageStatisticsInline by remember { mutableStateOf(false) }
 
     BackHandler {
-        if (selectedDestination != null) {
+        if (showUsageStatisticsInline) {
+            showUsageStatisticsInline = false
+        } else if (selectedDestination != null) {
             selectedDestination = null
         } else {
             onNavigateBack()
         }
+    }
+
+    if (showUsageStatisticsInline) {
+        com.example.ui.analytics.UsageStatisticsScreen(
+            analyticsStore = viewModel.localUsageAnalytics,
+            onNavigateBack = { showUsageStatisticsInline = false },
+            modifier = modifier
+        )
+        return
     }
 
     val context = LocalContext.current
@@ -547,6 +565,15 @@ fun SettingsScreen(
                     guideCompletedSteps = guideUiState.completedStepCount,
                     guideTotalSteps = guideUiState.totalStepCount,
                     onOpenBeginnerGuide = onOpenBeginnerGuide,
+                    onOpenUsageStatistics = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        if (onOpenUsageStatistics != null) {
+                            onOpenUsageStatistics()
+                        } else {
+                            showUsageStatisticsInline = true
+                        }
+                    },
                     appInfoContent = {
                         AlwaysVisibleAppInfoSection(
                             isCheckingUpdate = isCheckingUpdate,
@@ -3511,6 +3538,7 @@ private fun SettingsCategoryIndex(
     guideCompletedSteps: Int,
     guideTotalSteps: Int,
     onOpenBeginnerGuide: () -> Unit,
+    onOpenUsageStatistics: () -> Unit,
     appInfoContent: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -3543,6 +3571,12 @@ private fun SettingsCategoryIndex(
     val matchesBottomStripSetting = remember(trimmedQuery) {
         trimmedQuery.isNotEmpty() && matchesSearch(
             "beginner guide tutorial approximate location analytics whatsapp community invitation daily group",
+            trimmedQuery
+        )
+    }
+    val matchesUsageStatistics = remember(trimmedQuery) {
+        trimmedQuery.isNotEmpty() && matchesSearch(
+            "usage statistics app activity performance analytics sessions battery aod screen time gps duration charts history",
             trimmedQuery
         )
     }
@@ -3648,7 +3682,7 @@ private fun SettingsCategoryIndex(
             }
 
             if (trimmedQuery.isNotEmpty()) {
-                if (filteredDestinations.isEmpty() && !matchesLegalSetting && !matchesBottomStripSetting) {
+                if (filteredDestinations.isEmpty() && !matchesLegalSetting && !matchesBottomStripSetting && !matchesUsageStatistics) {
                     item(key = "search_empty") {
                         Text(
                             text = "No matching settings",
@@ -3658,6 +3692,16 @@ private fun SettingsCategoryIndex(
                         )
                     }
                 } else {
+                    if (matchesUsageStatistics) {
+                        item(key = "settings_usage_statistics_search") {
+                            UsageStatisticsSettingsButton(
+                                onClick = onOpenUsageStatistics,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     items(filteredDestinations, key = { it.name }) { destination ->
                         Box(
                             modifier = Modifier
@@ -3801,6 +3845,16 @@ private fun SettingsCategoryIndex(
                         onToggleExpanded = { legalExpanded = !legalExpanded },
                         termsAcceptanceState = termsAcceptanceState,
                         analyticsLocationConsent = analyticsLocationConsent
+                    )
+                }
+
+                // Independent Compact Usage Statistics Entry (App Activity & Performance)
+                item(key = "settings_usage_statistics_entry") {
+                    UsageStatisticsSettingsButton(
+                        onClick = onOpenUsageStatistics,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
                     )
                 }
 
@@ -4533,7 +4587,98 @@ private fun SmartTimestampPreviewDialog(
     )
 }
 
+@Composable
+private fun UsageStatisticsSettingsButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.98f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "usage_stats_btn_scale"
+    )
+    val bgBrush = remember(c.isDark, c.accent) {
+        if (c.isDark) {
+            Brush.horizontalGradient(
+                0.0f to c.accent.copy(alpha = 0.14f),
+                0.55f to Color(0xFF101522).copy(alpha = 0.72f),
+                1.0f to Color(0xFF0C1018).copy(alpha = 0.54f)
+            )
+        } else {
+            Brush.horizontalGradient(
+                0.0f to c.accent.copy(alpha = 0.10f),
+                0.6f to Color(0xFFF1F6FC).copy(alpha = 0.88f),
+                1.0f to Color(0xFFEAF2FA).copy(alpha = 0.78f)
+            )
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgBrush)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(color = c.accent.copy(alpha = 0.2f)),
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Usage Statistics, App activity and performance"
+            }
+            .testTag("settings_usage_statistics_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(c.accent.copy(alpha = if (c.isDark) 0.22f else 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = androidx.compose.material.icons.Icons.Rounded.BarChart,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Usage Statistics",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "App activity & performance",
+                fontSize = 11.sp,
+                color = c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open Usage Statistics",
+            tint = c.accent,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
 private fun matchesSearch(text: String, query: String): Boolean {
     if (query.isBlank()) return true
     return text.contains(query.trim(), ignoreCase = true)
 }
+

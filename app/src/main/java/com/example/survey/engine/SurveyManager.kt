@@ -138,11 +138,19 @@ class SurveyManager(
         _checkpointPrompt.value = null
         _endingChainageReachedPrompt.value = false
         _livePreciseChainageMillimetres.value = null
+        val completedAt = System.currentTimeMillis()
         val finalized = current.copy(
             status = SurveyStatus.COMPLETED,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = completedAt
         )
         repository.updateSession(finalized)
+        runCatching {
+            val elapsedMs = (completedAt - current.createdAt).coerceAtLeast(0L)
+            if (elapsedMs > 0L) {
+                com.example.analytics.LocalUsageAnalyticsStore.getInstance(context)
+                    .recordSurveyDuration(elapsedMs)
+            }
+        }
         finalized
     }
 

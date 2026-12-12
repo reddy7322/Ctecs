@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -2799,11 +2800,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Periodic Location & Chainage Stream Health Watchdog (recovers stalled GPS callbacks without app restart)
+        // Event-driven Location & Chainage Stream Health Watchdog:
+        // Zero background timer wakeups when GPS tracking is idle; adapts check interval to active polling rate.
         viewModelScope.launch(Dispatchers.Default) {
-            while (true) {
-                kotlinx.coroutines.delay(5_000L)
-                locationTracker.checkAndRecoverIfStale(8_000L)
+            locationTracker.isTrackingFlow.collectLatest { trackingActive ->
+                if (!trackingActive) return@collectLatest
+                while (true) {
+                    val adaptiveDelayMs = maxOf(8_000L, locationTracker.getCurrentPollingIntervalMs() * 2L + 4_000L)
+                    kotlinx.coroutines.delay(adaptiveDelayMs)
+                    locationTracker.checkAndRecoverIfStale(8_000L)
+                }
             }
         }
 
@@ -3061,9 +3067,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun shouldRunCompassForCurrentTab(tab: AppTab = _currentTab.value): Boolean {
+        return tab == AppTab.HOME ||
+            tab == AppTab.CAMERA ||
+            tab == AppTab.ROUTES ||
+            tab == AppTab.SURVEY ||
+            tab == AppTab.WEATHER
+    }
+
     fun setTab(tab: AppTab) {
         _currentTab.value = tab
         locationTracker.setHighFrequencyMode(tab == AppTab.CAMERA || tab == AppTab.SURVEY)
+        if (isAppForegrounded && !_isScreensaverScreenOff.value && !_isScreensaverAodActive.value) {
+            if (shouldRunCompassForCurrentTab(tab)) {
+                compassTracker.startTracking()
+            } else {
+                // Conserve accelerometer/magnetometer battery on non-sensor screens (Settings, Gallery, Notes, Tools)
+                compassTracker.stopTracking()
+            }
+        }
     }
 
     fun toggleFlash() {
@@ -4915,6 +4937,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             videoRecordingActiveElapsedMs += (nowMs - videoSegmentStartWallMs).coerceAtLeast(0L)
             recordVideoTimelineSample(nowMs)
         }
+        val recordedMs = videoRecordingActiveElapsedMs.coerceAtLeast(0L)
+        if (recordedMs > 0L) {
+            localUsageAnalytics.recordVideoRecording(recordedMs)
+        }
         _isRecording.value = false
         _isRecordingPaused.value = false
         _recordingDurationSeconds.value = 0
@@ -5674,6 +5700,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     notifyPhotoAddedToGallery(record?.id)
                     // Reset 10-minute manual direction inactivity timer ONLY on successful photograph capture
                     CtecsNavigationTelemetryHub.sharedDirectionManager.onPhotoCaptured()
+                    localUsageAnalytics.recordCameraCapture()
                     _uiMessages.emit(UiMessage.Success("Photo saved: ${record?.fileName}"))
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Save error"
@@ -5897,8 +5924,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startLocation() {
         isAppForegrounded = true
         locationTracker.startTracking()
-        if (!_isScreensaverScreenOff.value && !_isScreensaverAodActive.value) {
+        if (!_isScreensaverScreenOff.value && !_isScreensaverAodActive.value && shouldRunCompassForCurrentTab()) {
             compassTracker.startTracking()
+        } else {
+            compassTracker.stopTracking()
         }
         syncBackgroundNavigationService()
     }
@@ -7373,7 +7402,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val localUsageAnalytics: com.example.analytics.LocalUsageAnalyticsStore by lazy {
+        com.example.analytics.LocalUsageAnalyticsStore.getInstance(getApplication())
+    }
+
+    fun onAppForegroundedForAnalytics() {
+        localUsageAnalytics.onAppForegrounded(mapTabToUsageModule(_currentTab.value))
+    }
+
+    fun onAppBackgroundedForAnalytics() {
+        localUsageAnalytics.onAppBackgrounded()
+    }
+
+    fun recordUsageFeatureVisited(module: com.example.analytics.CtecsFeatureModule) {
+        localUsageAnalytics.onFeatureEntered(module)
+    }
+
+    fun recordUsageWeatherReportGenerated() {
+        localUsageAnalytics.recordWeatherReportGenerated()
+    }
+
+    fun recordUsageExportOrScreenshot() {
+        localUsageAnalytics.recordScreenshotOrPdfExport()
+    }
+
+    fun recordUsageSurveyDuration(durationMs: Long) {
+        localUsageAnalytics.recordSurveyDuration(durationMs)
+    }
+
+    private fun mapTabToUsageModule(tab: AppTab): com.example.analytics.CtecsFeatureModule = when (tab) {
+        AppTab.HOME -> com.example.analytics.CtecsFeatureModule.HOME
+        AppTab.CAMERA -> com.example.analytics.CtecsFeatureModule.CAMERA
+        AppTab.PHOTOS -> com.example.analytics.CtecsFeatureModule.GALLERY
+        AppTab.PROJECTS -> com.example.analytics.CtecsFeatureModule.GPS_MINI_MAP
+        AppTab.ROUTES -> com.example.analytics.CtecsFeatureModule.CHAINAGE_CALIBRATION
+        AppTab.SURVEY -> com.example.analytics.CtecsFeatureModule.SURVEY
+        AppTab.HIGHWAY_TOOLS -> com.example.analytics.CtecsFeatureModule.TOOLS
+        AppTab.SMART_NOTES -> com.example.analytics.CtecsFeatureModule.NOTES
+        AppTab.WEATHER -> com.example.analytics.CtecsFeatureModule.WEATHER
+        AppTab.SETTINGS -> com.example.analytics.CtecsFeatureModule.SETTINGS
+    }
+
     fun trackSafeTabNavigation(tab: AppTab) {
+        localUsageAnalytics.onFeatureEntered(mapTabToUsageModule(tab))
         val eventName = when (tab) {
             AppTab.HOME -> "tab_home"
             AppTab.CAMERA -> "tab_camera"

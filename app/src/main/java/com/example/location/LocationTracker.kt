@@ -73,6 +73,14 @@ class LocationTracker(private val context: Context) {
     @Volatile
     private var isTracking = false
 
+    private val trackerLock = Any()
+
+    private val _isTrackingFlow = MutableStateFlow(false)
+    val isTrackingFlow: StateFlow<Boolean> = _isTrackingFlow.asStateFlow()
+
+    private val _activeListenerCount = MutableStateFlow(0)
+    val activeListenerCount: StateFlow<Int> = _activeListenerCount.asStateFlow()
+
     @Volatile
     private var highFrequencyMode = false
 
@@ -208,16 +216,18 @@ class LocationTracker(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun startTracking() {
-        if (isTracking) {
-            checkAndRecoverIfStale()
-            return
-        }
-        resetStationaryState()
-        if (_locationState.value.point == null) {
-            _locationState.value = _locationState.value.copy(status = LocationStatus.ACQUIRING)
-        }
+        synchronized(trackerLock) {
+            if (isTracking) {
+                checkAndRecoverIfStale()
+                return
+            }
+            resetStationaryState()
+            if (_locationState.value.point == null) {
+                _locationState.value = _locationState.value.copy(status = LocationStatus.ACQUIRING)
+            }
 
-        registerLocationCallbacks()
+            registerLocationCallbacks()
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -228,10 +238,13 @@ class LocationTracker(private val context: Context) {
         try {
             locationManager?.removeUpdates(legacyListener)
         } catch (_: Exception) {}
+        _activeListenerCount.value = 0
     }
 
     @SuppressLint("MissingPermission")
     private fun registerLocationCallbacks() {
+        // Ensure zero duplicate GPS listeners before binding the single shared listener
+        removeAllLocationListeners()
         val intervalMs = if (isStationaryMode && !highFrequencyMode) STATIONARY_INTERVAL_MS else ACTIVE_INTERVAL_MS
         val minIntervalMs = if (isStationaryMode && !highFrequencyMode) STATIONARY_MIN_INTERVAL_MS else ACTIVE_MIN_INTERVAL_MS
         currentIntervalMs = intervalMs
@@ -247,7 +260,12 @@ class LocationTracker(private val context: Context) {
 
             fusedClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
                 .addOnFailureListener {
-                    startLegacyFallback(intervalMs)
+                    synchronized(trackerLock) {
+                        if (isTracking) {
+                            removeAllLocationListeners()
+                            startLegacyFallback(intervalMs)
+                        }
+                    }
                 }
 
             fusedClient.lastLocation.addOnSuccessListener { loc ->
@@ -261,10 +279,19 @@ class LocationTracker(private val context: Context) {
             }
 
             isTracking = true
+            _activeListenerCount.value = 1
+            _isTrackingFlow.value = true
+            try {
+                com.example.analytics.LocalUsageAnalyticsStore.getInstance(appContext)
+                    .onGpsTrackingStateChanged(true)
+            } catch (_: Throwable) {}
             if (lastCallbackMillis.get() == 0L) {
                 lastCallbackMillis.set(System.currentTimeMillis())
             }
         } catch (e: SecurityException) {
+            isTracking = false
+            _activeListenerCount.value = 0
+            _isTrackingFlow.value = false
             _locationState.value = _locationState.value.copy(status = LocationStatus.PERMISSION_DENIED)
         } catch (e: Exception) {
             startLegacyFallback(intervalMs)
@@ -287,10 +314,19 @@ class LocationTracker(private val context: Context) {
                 Looper.getMainLooper()
             )
             isTracking = true
+            _activeListenerCount.value = 1
+            _isTrackingFlow.value = true
+            try {
+                com.example.analytics.LocalUsageAnalyticsStore.getInstance(appContext)
+                    .onGpsTrackingStateChanged(true)
+            } catch (_: Throwable) {}
             if (lastCallbackMillis.get() == 0L) {
                 lastCallbackMillis.set(System.currentTimeMillis())
             }
         } catch (e: Exception) {
+            isTracking = false
+            _activeListenerCount.value = 0
+            _isTrackingFlow.value = false
             _locationState.value = _locationState.value.copy(status = LocationStatus.DISABLED)
         }
     }
@@ -388,11 +424,18 @@ class LocationTracker(private val context: Context) {
     }
 
     fun stopTracking() {
-        if (!isTracking) return
-        removeAllLocationListeners()
-        isTracking = false
-        resetStationaryState()
-        _locationState.value = _locationState.value.copy(status = LocationStatus.IDLE)
+        synchronized(trackerLock) {
+            if (!isTracking) return
+            removeAllLocationListeners()
+            isTracking = false
+            _isTrackingFlow.value = false
+            resetStationaryState()
+            _locationState.value = _locationState.value.copy(status = LocationStatus.IDLE)
+            try {
+                com.example.analytics.LocalUsageAnalyticsStore.getInstance(appContext)
+                    .onGpsTrackingStateChanged(false)
+            } catch (_: Throwable) {}
+        }
     }
 
     internal fun handleNewLocation(
@@ -432,6 +475,11 @@ class LocationTracker(private val context: Context) {
         val validSpeed = if (loc.hasSpeed() && !loc.speed.isNaN() && loc.speed >= 0f) loc.speed else null
 
         evaluateAdaptivePolling(loc.latitude, loc.longitude, validSpeed, nowMs)
+
+        try {
+            com.example.analytics.LocalUsageAnalyticsStore.getInstance(appContext)
+                .onValidGpsFix(point, accuracy, effectiveFixTime)
+        } catch (_: Throwable) {}
 
         _locationState.value = LocationState(
             point = point,

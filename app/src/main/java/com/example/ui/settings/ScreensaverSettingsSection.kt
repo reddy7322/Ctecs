@@ -59,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -679,12 +680,92 @@ fun ScreensaverSettingsSectionContent(
                 Text("Preview Full-Screen AMOLED AOD", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            Text(
-                text = "Runs as an in-app AMOLED low-power display while CTECS Screensaver is active. Android hardware lock-screen AOD remains controlled by system settings.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            val aodSettingsContext = LocalContext.current
+            val systemAodSnapshot = remember(aodSettingsContext) {
+                com.example.system.SystemAodInspector.inspect(aodSettingsContext)
+            }
+            var showSystemAodConfirmDialog by remember { mutableStateOf(false) }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CtecsTheme.colors.surface)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("screensaver_system_aod_status_card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Android Device AOD: ${systemAodSnapshot.status.label}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CtecsTheme.colors.textPrimary
+                    )
+                    Text(
+                        text = "Independent of CTECS Screensaver & normal screen timeout. CTECS never changes device AOD automatically.",
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        color = CtecsTheme.colors.textSecondary
+                    )
+                }
+                TextButton(
+                    onClick = { showSystemAodConfirmDialog = true },
+                    modifier = Modifier.testTag("screensaver_open_system_aod_btn")
+                ) {
+                    Text(
+                        text = "System AOD",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = secondaryColor
+                    )
+                }
+            }
+
+            if (showSystemAodConfirmDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showSystemAodConfirmDialog = false },
+                    containerColor = CtecsTheme.colors.surface,
+                    title = {
+                        Text(
+                            text = "Open Android Display Settings?",
+                            fontWeight = FontWeight.Bold,
+                            color = CtecsTheme.colors.textPrimary
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Device Always-On Display (AOD) is controlled only by Android (${systemAodSnapshot.manufacturer}). CTECS never turns AOD ON or OFF automatically. If you want lock-screen AOD enabled, you can adjust it manually in Android settings; if left OFF, CTECS continues normal screen behaviour.",
+                            fontSize = 12.5.sp,
+                            color = CtecsTheme.colors.textSecondary
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showSystemAodConfirmDialog = false
+                                try {
+                                    aodSettingsContext.startActivity(
+                                        com.example.system.SystemAodInspector.buildUserApprovedAodSettingsIntent(
+                                            aodSettingsContext
+                                        )
+                                    )
+                                } catch (_: Throwable) {}
+                            },
+                            modifier = Modifier.testTag("screensaver_confirm_open_system_aod_btn")
+                        ) {
+                            Text("Open Settings", fontWeight = FontWeight.Bold, color = secondaryColor)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSystemAodConfirmDialog = false }) {
+                            Text("Keep Current", color = CtecsTheme.colors.textSecondary)
+                        }
+                    }
+                )
+            }
         }
 
         // ============================================================

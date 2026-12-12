@@ -219,28 +219,34 @@ fun MainScreen(
         viewModel.beginnerGuideController.consumePendingNavigation()
     }
 
-    // True lifecycle-aware GPS & sensor management: starts on ON_START (when location permission granted)
-    // and cleanly stops hardware sensors + idle GPS on ON_STOP when app enters background or screen locks.
+    // True lifecycle-aware GPS, sensor & local usage session management:
+    // starts on ON_START and cleanly pauses hardware sensors, idle GPS & analytics session on ON_STOP.
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    viewModel.onAppForegroundedForAnalytics()
                     if (hasAnyLocationPermission()) {
                         viewModel.startLocation()
                     }
                 }
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.stopLocationIfIdle()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    viewModel.onAppBackgroundedForAnalytics()
+                    viewModel.stopLocationIfIdle()
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
-            hasAnyLocationPermission()
-        ) {
-            viewModel.startLocation()
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            viewModel.onAppForegroundedForAnalytics()
+            if (hasAnyLocationPermission()) {
+                viewModel.startLocation()
+            }
         }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onAppBackgroundedForAnalytics()
             viewModel.stopLocationIfIdle()
         }
     }
@@ -259,9 +265,10 @@ fun MainScreen(
     var previousTabBeforeTools by remember { mutableStateOf<AppTab?>(null) }
     var showDocumentScanner by remember { mutableStateOf(false) }
     var showAdminPortal by remember { mutableStateOf(false) }
+    var showUsageStatistics by remember { mutableStateOf(false) }
 
     // BackHandler to return to Home or previous tab if on another tab
-    if (currentTab != AppTab.HOME && !showDocumentScanner && !showAdminPortal) {
+    if (currentTab != AppTab.HOME && !showDocumentScanner && !showAdminPortal && !showUsageStatistics) {
         BackHandler {
             when {
                 currentTab == AppTab.HIGHWAY_TOOLS && previousTabBeforeTools != null ->
@@ -279,7 +286,7 @@ fun MainScreen(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (!showDocumentScanner && currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
+            if (!showDocumentScanner && !showUsageStatistics && currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
                 val c = com.example.ui.theme.CtecsTheme.colors
                 val selectedPillBg = c.accent.copy(alpha = if (c.isDark) 0.16f else 0.12f)
                 val selectedIconColor = c.accent
@@ -551,7 +558,11 @@ fun MainScreen(
                     viewModel = viewModel,
                     onNavigateBack = { viewModel.setTab(AppTab.HOME) },
                     onOpenAdminDashboard = { showAdminPortal = true },
-                    onOpenBeginnerGuide = { viewModel.beginnerGuideController.openGuideHub() },
+                    onOpenBeginnerGuide = {
+                        viewModel.recordUsageFeatureVisited(com.example.analytics.CtecsFeatureModule.BEGINNER_GUIDE)
+                        viewModel.beginnerGuideController.openGuideHub()
+                    },
+                    onOpenUsageStatistics = { showUsageStatistics = true },
                     onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.SETTINGS) }
                 )
             }
@@ -823,6 +834,18 @@ fun MainScreen(
                 showLocationPermissionRationale = false
                 locationRationaleDismissedThisSession = true
             }
+        )
+    }
+
+    // Dedicated Dynamic App Usage Statistics Page (accessible independently from Settings)
+    if (showUsageStatistics) {
+        BackHandler {
+            showUsageStatistics = false
+        }
+        com.example.ui.analytics.UsageStatisticsScreen(
+            analyticsStore = viewModel.localUsageAnalytics,
+            onNavigateBack = { showUsageStatistics = false },
+            modifier = Modifier.fillMaxSize()
         )
     }
 
