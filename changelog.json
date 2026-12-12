@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T16:37:01Z",
+  "last_updated": "2026-12-12T17:43:16Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.11",
-    "latest_build": "100411",
+    "latest_version": "1.0.40-beta.12",
+    "latest_build": "100412",
     "releases": [
+      {
+        "version": "1.0.40-beta.12",
+        "build": "100412",
+        "previous_version": "1.0.40-beta.11",
+        "previous_build": "100411",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add comprehensive in-app update UI state management."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.11",
         "build": "100411",
