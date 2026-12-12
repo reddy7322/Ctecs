@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T11:42:29Z",
+  "last_updated": "2026-12-12T13:28:39Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.9",
-    "latest_build": "100409",
+    "latest_version": "1.0.40-beta.10",
+    "latest_build": "100410",
     "releases": [
+      {
+        "version": "1.0.40-beta.10",
+        "build": "100410",
+        "previous_version": "1.0.40-beta.9",
+        "previous_build": "100409",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Update project quick settings to compact layout."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.9",
         "build": "100409",
