@@ -1,5 +1,6 @@
 package com.example.ui.weather
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,11 +9,13 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import com.example.model.WeatherConditionType
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -32,6 +35,14 @@ object WeatherReportImageRenderer {
 
     const val REPORT_WIDTH = 1920
     const val REPORT_HEIGHT = 1080
+    const val REPORT_HEIGHT_WITH_INLINE_PHOTOS = 1480
+    const val MAX_PHOTOS_PER_GALLERY_PAGE = 4
+
+    private data class DecodedSitePhoto(
+        val indexOneBased: Int,
+        val photo: WeatherSitePhoto,
+        val bitmap: Bitmap
+    )
 
     private val COLOR_BG = Color.parseColor("#03060C")
     private val COLOR_CARD = Color.parseColor("#0A1220")
@@ -57,24 +68,531 @@ object WeatherReportImageRenderer {
     private val TYPEFACE_BOLD = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
     /**
-     * Renders the single minimal, stylish 16:9 weather summary screenshot.
+     * Renders the single minimal, stylish 16:9 weather summary screenshot (no site photos).
      */
     fun renderReportPages(model: WeatherReportDataModel): List<Bitmap> =
         listOf(renderStylishSummary(model))
 
-    fun renderStylishSummary(model: WeatherReportDataModel): Bitmap {
+    /**
+     * Renders the Weather Screenshot with optional attached site photographs:
+     * - 0 photos: exact unchanged 1920x1080 dark AMOLED summary image.
+     * - 1–2 photos: single wide landscape image (1920x1480) keeping weather info visually dominant
+     *   with a stylish compact Site Photographs gallery section directly below.
+     * - 3+ photos: coordinated multi-image 16:9 (1920x1080) report — Page 1 is the dominant Weather
+     *   Summary and Page 2+ are matching dark AMOLED Site Photographs gallery pages (up to 4 per page).
+     */
+    fun renderReportPages(
+        model: WeatherReportDataModel,
+        context: Context,
+        sitePhotos: List<WeatherSitePhoto>
+    ): List<Bitmap> {
+        if (sitePhotos.isEmpty()) {
+            return renderReportPages(model)
+        }
+
+        val tz = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
+        val decoded = mutableListOf<DecodedSitePhoto>()
+        try {
+            sitePhotos.forEachIndexed { idx, photo ->
+                val bmp = WeatherSitePhotoProcessor.decodeOrientedBitmap(
+                    context = context,
+                    uri = photo.uri,
+                    maxLongEdgePx = 1400
+                )
+                if (bmp != null && !bmp.isRecycled) {
+                    decoded.add(DecodedSitePhoto(indexOneBased = idx + 1, photo = photo, bitmap = bmp))
+                }
+            }
+            if (decoded.isEmpty()) {
+                throw IllegalStateException("Unable to load selected site photographs for screenshot.")
+            }
+
+            return if (decoded.size <= 2) {
+                listOf(renderStylishSummaryWithInlinePhotos(model, decoded, tz))
+            } else {
+                val photoChunks = decoded.chunked(MAX_PHOTOS_PER_GALLERY_PAGE)
+                val totalPages = 1 + photoChunks.size
+                val pages = ArrayList<Bitmap>(totalPages)
+                pages.add(
+                    renderStylishSummary(
+                        model = model,
+                        footerPageNote = "${decoded.size} Site Photos Attached  •  Page 1 of $totalPages"
+                    )
+                )
+                photoChunks.forEachIndexed { chunkIdx, chunk ->
+                    pages.add(
+                        renderSitePhotoGalleryPage(
+                            model = model,
+                            photos = chunk,
+                            totalPhotos = decoded.size,
+                            pageNumber = chunkIdx + 2,
+                            totalPages = totalPages,
+                            timeZone = tz
+                        )
+                    )
+                }
+                pages
+            }
+        } finally {
+            decoded.forEach { item ->
+                if (!item.bitmap.isRecycled) {
+                    runCatching { item.bitmap.recycle() }
+                }
+            }
+        }
+    }
+
+    fun renderStylishSummary(
+        model: WeatherReportDataModel,
+        footerPageNote: String? = null
+    ): Bitmap {
         val bitmap = Bitmap.createBitmap(REPORT_WIDTH, REPORT_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        drawDynamicWeatherAtmosphere(canvas, model.currentDetails)
+        drawDynamicWeatherAtmosphere(canvas, model.currentDetails, REPORT_HEIGHT)
         drawTopHeader(canvas, model)
         drawHeroSection(canvas, model)
         drawRefinedMetricCards(canvas, model)
         drawNextHoursStrip(canvas, model)
         drawHighwayAdvisoryBanner(canvas, model)
-        drawMinimalFooter(canvas, model)
+        drawMinimalFooter(canvas, model, footerY = 1018f, rightOverride = footerPageNote)
 
         return bitmap
+    }
+
+    private fun renderStylishSummaryWithInlinePhotos(
+        model: WeatherReportDataModel,
+        photos: List<DecodedSitePhoto>,
+        timeZone: TimeZone
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(REPORT_WIDTH, REPORT_HEIGHT_WITH_INLINE_PHOTOS, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        drawDynamicWeatherAtmosphere(canvas, model.currentDetails, REPORT_HEIGHT_WITH_INLINE_PHOTOS)
+        drawTopHeader(canvas, model)
+        drawHeroSection(canvas, model)
+        drawRefinedMetricCards(canvas, model)
+        drawNextHoursStrip(canvas, model)
+        drawHighwayAdvisoryBanner(canvas, model)
+        drawInlineSitePhotosSection(canvas, model, photos, timeZone)
+        drawMinimalFooter(canvas, model, footerY = 1432f)
+
+        return bitmap
+    }
+
+    private fun drawInlineSitePhotosSection(
+        canvas: Canvas,
+        model: WeatherReportDataModel,
+        photos: List<DecodedSitePhoto>,
+        timeZone: TimeZone
+    ) {
+        val container = RectF(64f, 990f, REPORT_WIDTH - 64f, 1392f)
+        drawGlassCard(canvas, container)
+
+        canvas.drawText(
+            "SITE PHOTOGRAPHS",
+            container.left + 28f,
+            container.top + 38f,
+            textPaint(15f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD)
+        )
+        val countLabel = if (photos.size == 1) "1 SITE PHOTO ATTACHED" else "${photos.size} SITE PHOTOS ATTACHED"
+        drawPillBadge(
+            canvas = canvas,
+            text = countLabel,
+            rightX = container.right - 24f,
+            centerY = container.top + 32f,
+            bgColor = COLOR_BLUE_BG,
+            textColor = COLOR_CTECS_CYAN,
+            borderColor = COLOR_CTECS_BLUE,
+            fontSize = 12f
+        )
+
+        val innerTop = container.top + 56f
+        val innerBottom = container.bottom - 20f
+        val innerLeft = container.left + 24f
+        val innerRight = container.right - 24f
+
+        if (photos.size == 1) {
+            val item = photos.first()
+            // Horizontal feature card: crisp aspect-fitted photo on left, rich metadata & caption on right
+            val cardRect = RectF(innerLeft, innerTop, innerRight, innerBottom)
+            drawSubPanel(canvas, cardRect, Color.parseColor("#060D1A"), Color.parseColor("#1D3354"), 16f)
+
+            val photoFrame = RectF(cardRect.left + 16f, cardRect.top + 14f, cardRect.left + 720f, cardRect.bottom - 14f)
+            drawFramedSitePhoto(canvas, item, photoFrame)
+
+            val metaX = photoFrame.right + 28f
+            val metaMaxW = cardRect.right - metaX - 24f
+            canvas.drawText(
+                "PHOTO 01  •  ${if (item.photo.source == WeatherSitePhotoSource.CAMERA) "CAPTURED AT SITE" else "SITE ARCHIVE"}",
+                metaX,
+                cardRect.top + 48f,
+                textPaint(14f, COLOR_CTECS_CYAN, TYPEFACE_BOLD)
+            )
+            val caption = item.photo.caption.trim().ifBlank { "Highway site & surface condition photograph" }
+            drawWrappedText(
+                canvas = canvas,
+                text = caption,
+                x = metaX,
+                startY = cardRect.top + 88f,
+                maxWidth = metaMaxW,
+                lineHeight = 32f,
+                maxLines = 3,
+                paint = textPaint(24f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD)
+            )
+
+            val metaParts = WeatherSitePhotoProcessor.buildMetadataParts(
+                photo = item.photo,
+                is24HourFormat = model.snapshot.is24HourFormat,
+                timeZone = timeZone,
+                includeProject = true
+            )
+            if (metaParts.isNotEmpty()) {
+                drawWrappedText(
+                    canvas = canvas,
+                    text = metaParts.joinToString("   •   "),
+                    x = metaX,
+                    startY = cardRect.bottom - 56f,
+                    maxWidth = metaMaxW,
+                    lineHeight = 24f,
+                    maxLines = 2,
+                    paint = textPaint(16.5f, COLOR_TEXT_SECONDARY, TYPEFACE_MEDIUM)
+                )
+            }
+        } else {
+            val gap = 22f
+            val cardW = (innerRight - innerLeft - gap) / 2f
+            photos.take(2).forEachIndexed { idx, item ->
+                val left = innerLeft + idx * (cardW + gap)
+                val cardRect = RectF(left, innerTop, left + cardW, innerBottom)
+                drawSubPanel(canvas, cardRect, Color.parseColor("#060D1A"), Color.parseColor("#1D3354"), 16f)
+
+                val photoFrame = RectF(cardRect.left + 14f, cardRect.top + 14f, cardRect.left + 388f, cardRect.bottom - 14f)
+                drawFramedSitePhoto(canvas, item, photoFrame)
+
+                val metaX = photoFrame.right + 20f
+                val metaMaxW = cardRect.right - metaX - 18f
+                canvas.drawText(
+                    "PHOTO ${String.format(Locale.US, "%02d", item.indexOneBased)}",
+                    metaX,
+                    cardRect.top + 42f,
+                    textPaint(13.5f, COLOR_CTECS_CYAN, TYPEFACE_BOLD)
+                )
+                val caption = item.photo.caption.trim().ifBlank { "Site condition photograph" }
+                drawWrappedText(
+                    canvas = canvas,
+                    text = caption,
+                    x = metaX,
+                    startY = cardRect.top + 76f,
+                    maxWidth = metaMaxW,
+                    lineHeight = 27f,
+                    maxLines = 3,
+                    paint = textPaint(20f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD)
+                )
+
+                val metaParts = WeatherSitePhotoProcessor.buildMetadataParts(
+                    photo = item.photo,
+                    is24HourFormat = model.snapshot.is24HourFormat,
+                    timeZone = timeZone,
+                    includeProject = false
+                )
+                if (metaParts.isNotEmpty()) {
+                    drawWrappedText(
+                        canvas = canvas,
+                        text = metaParts.joinToString("  •  "),
+                        x = metaX,
+                        startY = cardRect.bottom - 62f,
+                        maxWidth = metaMaxW,
+                        lineHeight = 22f,
+                        maxLines = 3,
+                        paint = textPaint(15f, COLOR_TEXT_MUTED, TYPEFACE_MEDIUM)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun renderSitePhotoGalleryPage(
+        model: WeatherReportDataModel,
+        photos: List<DecodedSitePhoto>,
+        totalPhotos: Int,
+        pageNumber: Int,
+        totalPages: Int,
+        timeZone: TimeZone
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(REPORT_WIDTH, REPORT_HEIGHT, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        drawDynamicWeatherAtmosphere(canvas, model.currentDetails, REPORT_HEIGHT)
+        drawSitePhotoPageHeader(canvas, model, totalPhotos, pageNumber, totalPages)
+
+        val gridLeft = 64f
+        val gridRight = REPORT_WIDTH - 64f
+        val gridTop = 156f
+        val gridBottom = 978f
+        val gap = 24f
+
+        when (photos.size) {
+            1 -> {
+                drawGalleryPhotoCard(
+                    canvas = canvas,
+                    item = photos[0],
+                    cardRect = RectF(gridLeft + 180f, gridTop + 10f, gridRight - 180f, gridBottom - 10f),
+                    model = model,
+                    timeZone = timeZone,
+                    isLarge = true
+                )
+            }
+            2 -> {
+                val cardW = (gridRight - gridLeft - gap) / 2f
+                photos.forEachIndexed { idx, item ->
+                    val left = gridLeft + idx * (cardW + gap)
+                    drawGalleryPhotoCard(
+                        canvas = canvas,
+                        item = item,
+                        cardRect = RectF(left, gridTop + 16f, left + cardW, gridBottom - 16f),
+                        model = model,
+                        timeZone = timeZone,
+                        isLarge = true
+                    )
+                }
+            }
+            else -> {
+                val cols = 2
+                val rows = 2
+                val cardW = (gridRight - gridLeft - gap) / cols
+                val cardH = (gridBottom - gridTop - gap) / rows
+                photos.take(MAX_PHOTOS_PER_GALLERY_PAGE).forEachIndexed { idx, item ->
+                    val r = idx / cols
+                    val c = idx % cols
+                    val left = gridLeft + c * (cardW + gap)
+                    val top = gridTop + r * (cardH + gap)
+                    drawGalleryPhotoCard(
+                        canvas = canvas,
+                        item = item,
+                        cardRect = RectF(left, top, left + cardW, top + cardH),
+                        model = model,
+                        timeZone = timeZone,
+                        isLarge = false
+                    )
+                }
+            }
+        }
+
+        drawMinimalFooter(
+            canvas = canvas,
+            model = model,
+            footerY = 1026f,
+            rightOverride = "Site Photographic Evidence  •  Page $pageNumber of $totalPages"
+        )
+        return bitmap
+    }
+
+    private fun drawSitePhotoPageHeader(
+        canvas: Canvas,
+        model: WeatherReportDataModel,
+        totalPhotos: Int,
+        pageNumber: Int,
+        totalPages: Int
+    ) {
+        val info = model.projectInfo
+        val cur = model.currentDetails
+        val left = 64f
+        val right = REPORT_WIDTH - 64f
+        val top = 50f
+
+        val brandRect = RectF(left, top, left + 124f, top + 46f)
+        val brandGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                brandRect.left, brandRect.top, brandRect.right, brandRect.bottom,
+                COLOR_CTECS_BLUE, Color.parseColor("#1D4ED8"), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(brandRect, 12f, 12f, brandGrad)
+        canvas.drawText("CTECS", brandRect.centerX(), brandRect.centerY() + 7.5f, textPaint(22f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD, Paint.Align.CENTER))
+
+        val titleX = brandRect.right + 24f
+        drawTextEllipsized(
+            canvas,
+            "SITE PHOTOGRAPHS  •  ${if (info.locationName != "N/A") info.locationName else "Highway Weather Report"}",
+            titleX,
+            top + 28f,
+            1060f,
+            textPaint(28f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD)
+        )
+
+        val subParts = buildList {
+            if (info.projectName != "N/A") add(info.projectName)
+            if (info.chainageText != "N/A") {
+                val side = if (info.sideText != "N/A") " (${info.sideText})" else ""
+                add("CH ${info.chainageText}$side")
+            }
+            if (cur.hasObservation) add("${cur.temperatureText} ${cur.conditionLabel}")
+        }
+        drawTextEllipsized(
+            canvas,
+            subParts.joinToString("  •  ").ifBlank { info.reportDateTimeText },
+            titleX,
+            top + 56f,
+            1060f,
+            textPaint(16f, COLOR_TEXT_MUTED, TYPEFACE_MEDIUM)
+        )
+
+        drawPillBadge(
+            canvas = canvas,
+            text = "PAGE $pageNumber OF $totalPages  •  $totalPhotos PHOTOS",
+            rightX = right,
+            centerY = top + 20f,
+            bgColor = COLOR_BLUE_BG,
+            textColor = COLOR_CTECS_CYAN,
+            borderColor = COLOR_CTECS_BLUE,
+            fontSize = 13.5f
+        )
+        drawTextEllipsizedRight(
+            canvas,
+            "Report: ${info.reportDateTimeText}",
+            right,
+            top + 56f,
+            520f,
+            textPaint(15f, COLOR_TEXT_MUTED, TYPEFACE_REGULAR, Paint.Align.RIGHT)
+        )
+
+        val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                left, 0f, right, 0f,
+                intArrayOf(Color.argb(120, 37, 137, 255), Color.argb(60, 148, 163, 184), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            strokeWidth = 1.25f
+        }
+        canvas.drawLine(left, 130f, right, 130f, divPaint)
+    }
+
+    private fun drawGalleryPhotoCard(
+        canvas: Canvas,
+        item: DecodedSitePhoto,
+        cardRect: RectF,
+        model: WeatherReportDataModel,
+        timeZone: TimeZone,
+        isLarge: Boolean
+    ) {
+        drawGlassCard(canvas, cardRect)
+
+        val captionBandH = if (isLarge) 128f else 98f
+        val photoFrame = RectF(
+            cardRect.left + 16f,
+            cardRect.top + 16f,
+            cardRect.right - 16f,
+            cardRect.bottom - captionBandH
+        )
+        drawFramedSitePhoto(canvas, item, photoFrame)
+
+        val textX = cardRect.left + 22f
+        val maxW = cardRect.width() - 44f
+        val captionY = photoFrame.bottom + (if (isLarge) 38f else 32f)
+        val caption = item.photo.caption.trim().ifBlank { "Site & road surface condition photograph" }
+        drawTextEllipsized(
+            canvas,
+            caption,
+            textX,
+            captionY,
+            maxW,
+            textPaint(if (isLarge) 22f else 18.5f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD)
+        )
+
+        val metaParts = WeatherSitePhotoProcessor.buildMetadataParts(
+            photo = item.photo,
+            is24HourFormat = model.snapshot.is24HourFormat,
+            timeZone = timeZone,
+            includeProject = false
+        )
+        val metaText = if (metaParts.isNotEmpty()) metaParts.joinToString("  •  ") else "Original capture metadata unavailable"
+        drawWrappedText(
+            canvas = canvas,
+            text = metaText,
+            x = textX,
+            startY = captionY + (if (isLarge) 30f else 25f),
+            maxWidth = maxW,
+            lineHeight = if (isLarge) 24f else 21f,
+            maxLines = 2,
+            paint = textPaint(if (isLarge) 16f else 14.5f, COLOR_TEXT_MUTED, TYPEFACE_MEDIUM)
+        )
+    }
+
+    private fun drawFramedSitePhoto(
+        canvas: Canvas,
+        item: DecodedSitePhoto,
+        frameRect: RectF
+    ) {
+        // Dark matte backdrop preserves true aspect ratio without stretching or cropping
+        canvas.drawRoundRect(frameRect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#040812")
+        })
+
+        val saveCount = canvas.save()
+        val clipPath = Path().apply { addRoundRect(frameRect, 14f, 14f, Path.Direction.CW) }
+        canvas.clipPath(clipPath)
+
+        val dstRect = WeatherSitePhotoProcessor.computeAspectFitRect(
+            srcWidth = item.bitmap.width,
+            srcHeight = item.bitmap.height,
+            container = frameRect
+        )
+        val srcRect = Rect(0, 0, item.bitmap.width, item.bitmap.height)
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        canvas.drawBitmap(item.bitmap, srcRect, dstRect, bmpPaint)
+        canvas.restoreToCount(saveCount)
+
+        // Subtle crisp frame border
+        canvas.drawRoundRect(frameRect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.25f
+            color = Color.parseColor("#243A5E")
+        })
+
+        // Top-left photo index pill
+        val badgeText = "PHOTO ${String.format(Locale.US, "%02d", item.indexOneBased)}"
+        val badgeP = textPaint(13f, COLOR_TEXT_PRIMARY, TYPEFACE_BOLD, Paint.Align.CENTER)
+        val badgeW = badgeP.measureText(badgeText) + 22f
+        val badgeRect = RectF(frameRect.left + 12f, frameRect.top + 12f, frameRect.left + 12f + badgeW, frameRect.top + 38f)
+        canvas.drawRoundRect(badgeRect, 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(215, 29, 78, 216)
+        })
+        canvas.drawText(badgeText, badgeRect.centerX(), badgeRect.centerY() + 4.5f, badgeP)
+    }
+
+    private fun drawWrappedText(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        startY: Float,
+        maxWidth: Float,
+        lineHeight: Float,
+        maxLines: Int,
+        paint: Paint
+    ) {
+        if (text.isBlank() || maxLines <= 0) return
+        val words = text.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = candidate
+            } else {
+                if (current.isNotEmpty()) lines.add(current)
+                current = word
+                if (lines.size >= maxLines - 1) break
+            }
+        }
+        if (current.isNotEmpty() && lines.size < maxLines) {
+            lines.add(current)
+        }
+        lines.forEachIndexed { idx, line ->
+            val out = if (idx == maxLines - 1) ellipsize(line, maxWidth, paint) else line
+            canvas.drawText(out, x, startY + idx * lineHeight, paint)
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -82,7 +600,8 @@ object WeatherReportImageRenderer {
     // -------------------------------------------------------------------------
     private fun drawDynamicWeatherAtmosphere(
         canvas: Canvas,
-        cur: WeatherReportCurrentDetails
+        cur: WeatherReportCurrentDetails,
+        canvasHeight: Int = REPORT_HEIGHT
     ) {
         canvas.drawColor(COLOR_BG)
 
@@ -131,13 +650,13 @@ object WeatherReportImageRenderer {
 
         val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                0f, 0f, REPORT_WIDTH.toFloat(), REPORT_HEIGHT.toFloat(),
+                0f, 0f, REPORT_WIDTH.toFloat(), canvasHeight.toFloat(),
                 intArrayOf(topGlowColor, COLOR_BG, Color.parseColor("#050B16")),
                 floatArrayOf(0f, 0.56f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(0f, 0f, REPORT_WIDTH.toFloat(), REPORT_HEIGHT.toFloat(), gradPaint)
+        canvas.drawRect(0f, 0f, REPORT_WIDTH.toFloat(), canvasHeight.toFloat(), gradPaint)
 
         // Left hero atmospheric aura
         val heroAura = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -221,7 +740,7 @@ object WeatherReportImageRenderer {
             strokeWidth = 1.5f
             color = Color.argb(110, 37, 137, 255)
         }
-        canvas.drawRoundRect(RectF(22f, 20f, REPORT_WIDTH - 22f, REPORT_HEIGHT - 20f), 28f, 28f, framePaint)
+        canvas.drawRoundRect(RectF(22f, 20f, REPORT_WIDTH - 22f, canvasHeight - 20f), 28f, 28f, framePaint)
     }
 
     // -------------------------------------------------------------------------
@@ -564,11 +1083,16 @@ object WeatherReportImageRenderer {
     // -------------------------------------------------------------------------
     // MINIMAL FOOTER
     // -------------------------------------------------------------------------
-    private fun drawMinimalFooter(canvas: Canvas, model: WeatherReportDataModel) {
+    private fun drawMinimalFooter(
+        canvas: Canvas,
+        model: WeatherReportDataModel,
+        footerY: Float = 1018f,
+        rightOverride: String? = null
+    ) {
         val info = model.projectInfo
         val left = 64f
         val right = REPORT_WIDTH - 64f
-        val y = 1018f
+        val y = footerY
 
         val brandP = textPaint(15f, COLOR_CTECS_CYAN, TYPEFACE_BOLD)
         canvas.drawText("CTECS", left, y, brandP)
@@ -582,8 +1106,8 @@ object WeatherReportImageRenderer {
             subP
         )
 
-        val rightText = "Obs Time: ${info.observationTimeText}"
-        drawTextEllipsizedRight(canvas, rightText, right, y, 520f, textPaint(14.5f, COLOR_TEXT_MUTED, TYPEFACE_MEDIUM, Paint.Align.RIGHT))
+        val rightText = rightOverride ?: "Obs Time: ${info.observationTimeText}"
+        drawTextEllipsizedRight(canvas, rightText, right, y, 560f, textPaint(14.5f, COLOR_TEXT_MUTED, TYPEFACE_MEDIUM, Paint.Align.RIGHT))
     }
 
     // -------------------------------------------------------------------------

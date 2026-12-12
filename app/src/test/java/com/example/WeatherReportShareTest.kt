@@ -3,12 +3,18 @@ package com.example
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.ActualSiteMeasurements
@@ -33,14 +39,20 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.weather.LiveHighwayLocationSnapshot
 import com.example.ui.weather.ReportAdvisoryStatus
 import com.example.ui.weather.WeatherDashboardScreen
+import com.example.ui.weather.WeatherExportOptionsDialog
+import com.example.ui.weather.WeatherExportType
 import com.example.ui.weather.WeatherPdfReportGenerator
 import com.example.ui.weather.WeatherReportDataBuilder
 import com.example.ui.weather.WeatherReportFileHelper
 import com.example.ui.weather.WeatherReportImageRenderer
 import com.example.ui.weather.WeatherReportSnapshot
+import com.example.ui.weather.WeatherSitePhoto
+import com.example.ui.weather.WeatherSitePhotoProcessor
+import com.example.ui.weather.WeatherSitePhotoSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -49,6 +61,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -497,8 +511,12 @@ class WeatherReportShareTest {
         composeRule.onNodeWithTag("weather_dashboard_refresh_button").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_settings_button").assertIsDisplayed()
 
-        // 1. Tap Share -> opens minimal stylish 16:9 Screenshot Preview
+        // 1. Tap Share -> opens Export Options (Include Site Photos OFF by default) -> Screenshot Preview
         composeRule.onNodeWithTag("weather_share_button").performClick()
+        composeRule.onNodeWithTag("weather_export_options_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_include_site_photos_switch").assertIsOff()
+        composeRule.onNodeWithTag("weather_export_options_generate").performClick()
+
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             runCatching {
                 composeRule.onNodeWithTag("weather_report_preview_image").assertIsDisplayed()
@@ -512,8 +530,12 @@ class WeatherReportShareTest {
         composeRule.onNodeWithTag("weather_report_close_action").performClick()
         composeRule.onNodeWithTag("weather_report_preview_dialog").assertDoesNotExist()
 
-        // 2. Tap PDF Report -> opens official 6-page A4 PDF Preview
+        // 2. Tap PDF Report -> opens Export Options (Include Site Photos OFF by default) -> 6-page A4 PDF Preview
         composeRule.onNodeWithTag("weather_pdf_report_button").performClick()
+        composeRule.onNodeWithTag("weather_export_options_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_include_site_photos_switch").assertIsOff()
+        composeRule.onNodeWithTag("weather_export_options_generate").performClick()
+
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             runCatching {
                 composeRule.onNodeWithTag("weather_pdf_preview_image").assertIsDisplayed()
@@ -532,5 +554,253 @@ class WeatherReportShareTest {
         composeRule.onNodeWithTag("weather_pdf_close_action").performClick()
         composeRule.onNodeWithTag("weather_pdf_preview_dialog").assertDoesNotExist()
         composeRule.onNodeWithTag("weather_dashboard_screen").assertIsDisplayed()
+    }
+
+    private fun createTempSitePhotoFile(
+        context: Context,
+        name: String,
+        width: Int,
+        height: Int,
+        fillColor: Int
+    ): Pair<File, Uri> {
+        val dir = File(context.cacheDir, "test_site_photos").apply { mkdirs() }
+        val file = File(dir, name)
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawColor(fillColor)
+        FileOutputStream(file).use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            out.flush()
+        }
+        bmp.recycle()
+        return file to Uri.fromFile(file)
+    }
+
+    @Test
+    fun sitePhotoMetadataExtractionPopulatesCameraContextAndNeverInventsGalleryFields() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snapshot = buildRichSnapshot()
+        val (camFile, camUri) = createTempSitePhotoFile(context, "cam_surface.jpg", 800, 600, Color.DKGRAY)
+        val (galFile, galUri) = createTempSitePhotoFile(context, "gal_plain.jpg", 640, 480, Color.GRAY)
+
+        val camPhoto = WeatherSitePhotoProcessor.extractPhotoMetadata(
+            context = context,
+            uri = camUri,
+            source = WeatherSitePhotoSource.CAMERA,
+            snapshot = snapshot,
+            localTempFilePath = camFile.absolutePath,
+            existingCaption = "DBM laying surface check"
+        )
+        assertNotNull(camPhoto.capturedAtMs)
+        assertEquals("NH-44 6-Laning Pkg-II", camPhoto.projectName)
+        assertEquals("12+450", camPhoto.chainageText)
+        assertEquals("LHS", camPhoto.sideText)
+        assertEquals("28.61390, 77.20900", camPhoto.gpsLocationText)
+        assertEquals(800, camPhoto.widthPx)
+        assertEquals(600, camPhoto.heightPx)
+
+        // Gallery image with no EXIF date/GPS must NOT invent timestamp, GPS, chainage, or side
+        val galPhoto = WeatherSitePhotoProcessor.extractPhotoMetadata(
+            context = context,
+            uri = galUri,
+            source = WeatherSitePhotoSource.GALLERY,
+            snapshot = snapshot
+        )
+        assertNull(galPhoto.capturedAtMs)
+        assertNull(galPhoto.gpsLocationText)
+        assertNull(galPhoto.chainageText)
+        assertNull(galPhoto.sideText)
+        assertEquals("NH-44 6-Laning Pkg-II", galPhoto.projectName)
+
+        camFile.delete()
+        galFile.delete()
+    }
+
+    @Test
+    fun screenshotRendererSupportsInlinePhotosAndMultiImageCoordinatedReport() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ts = makeTimeMs(2026, Calendar.APRIL, 15, 14, 5)
+        val snapshot = buildRichSnapshot(nowMs = ts)
+        val model = WeatherReportDataBuilder.build(snapshot)
+
+        val tempFiles = mutableListOf<File>()
+        val photos = (1..5).map { idx ->
+            val (f, uri) = createTempSitePhotoFile(context, "shot_$idx.jpg", 640, 480, Color.rgb(40 * idx, 80, 120))
+            tempFiles.add(f)
+            WeatherSitePhoto(
+                uri = uri,
+                source = WeatherSitePhotoSource.CAMERA,
+                caption = "Site check #$idx - Tack coat & dry base",
+                capturedAtMs = ts,
+                gpsLocationText = "28.45950, 77.02660",
+                projectName = "NH-44 6-Laning Pkg-II",
+                chainageText = "142+450",
+                sideText = "LHS",
+                widthPx = 640,
+                heightPx = 480
+            )
+        }
+
+        // 2 photos -> single wide landscape report (1920x1480) with inline Site Photographs section
+        val inlinePages = WeatherReportImageRenderer.renderReportPages(model, context, photos.take(2))
+        assertEquals(1, inlinePages.size)
+        assertEquals(WeatherReportImageRenderer.REPORT_WIDTH, inlinePages.first().width)
+        assertEquals(WeatherReportImageRenderer.REPORT_HEIGHT_WITH_INLINE_PHOTOS, inlinePages.first().height)
+        inlinePages.forEach { it.recycle() }
+
+        // 5 photos -> coordinated multi-image 16:9 report (Page 1 summary + 2 gallery pages = 3 pages)
+        val multiPages = WeatherReportImageRenderer.renderReportPages(model, context, photos)
+        assertEquals(3, multiPages.size)
+        multiPages.forEach { page ->
+            assertEquals(WeatherReportImageRenderer.REPORT_WIDTH, page.width)
+            assertEquals(WeatherReportImageRenderer.REPORT_HEIGHT, page.height)
+        }
+
+        // Multi-image share intent uses ACTION_SEND_MULTIPLE with all 3 FileProvider content URIs
+        val cachedFiles = WeatherReportFileHelper.writeBitmapsToShareCache(context, multiPages, ts, istTz)
+        assertEquals(3, cachedFiles.size)
+        val shareChooser = WeatherReportFileHelper.buildShareIntent(context, cachedFiles, model)
+        assertNotNull(shareChooser)
+        @Suppress("DEPRECATION")
+        val target = shareChooser!!.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull(target)
+        assertEquals(Intent.ACTION_SEND_MULTIPLE, target!!.action)
+        @Suppress("DEPRECATION")
+        val uris = target.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        assertEquals(3, uris?.size)
+
+        multiPages.forEach { it.recycle() }
+        cachedFiles.forEach { it.delete() }
+        tempFiles.forEach { it.delete() }
+    }
+
+    @Test
+    fun officialPdfReportAppendsSection9SitePhotoDocumentationWithSmartPagination() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ts = makeTimeMs(2026, Calendar.APRIL, 15, 14, 5)
+        val snapshot = buildRichSnapshot(nowMs = ts)
+        val model = WeatherReportDataBuilder.build(snapshot)
+
+        val tempFiles = mutableListOf<File>()
+        // 1 panoramic photo (16:9 -> 1 per row) + 4 standard 4:3 photos (2 pairs -> 2 rows) = 3 rows -> 2 photo pages (6 + 2 = 8 pages)
+        val (wideFile, wideUri) = createTempSitePhotoFile(context, "wide_pano.jpg", 960, 500, Color.rgb(30, 90, 160))
+        tempFiles.add(wideFile)
+        val sitePhotos = mutableListOf(
+            WeatherSitePhoto(
+                uri = wideUri,
+                source = WeatherSitePhotoSource.CAMERA,
+                caption = "Wide carriageway overview before BC laying",
+                capturedAtMs = ts,
+                gpsLocationText = "28.45950, 77.02660",
+                projectName = "NH-44 6-Laning Pkg-II",
+                chainageText = "142+450",
+                sideText = "LHS",
+                widthPx = 960,
+                heightPx = 500
+            )
+        )
+        for (i in 1..4) {
+            val (f, uri) = createTempSitePhotoFile(context, "std_$i.jpg", 640, 480, Color.rgb(60, 40 * i, 90))
+            tempFiles.add(f)
+            sitePhotos.add(
+                WeatherSitePhoto(
+                    uri = uri,
+                    source = WeatherSitePhotoSource.GALLERY,
+                    caption = "Surface condition check #$i",
+                    capturedAtMs = ts,
+                    projectName = "NH-44 6-Laning Pkg-II",
+                    widthPx = 640,
+                    heightPx = 480
+                )
+            )
+        }
+
+        assertEquals(8, WeatherPdfReportGenerator.computeTotalPages(sitePhotos))
+        val report = WeatherPdfReportGenerator.generatePdfReport(
+            context = context,
+            model = model,
+            timeZone = istTz,
+            sitePhotos = sitePhotos
+        )
+        assertEquals(8, report.pageCount)
+        assertEquals(5, report.sitePhotos.size)
+        assertTrue(report.file.exists())
+        assertTrue(report.fileSizeBytes > 0L)
+        val bytes = report.file.readBytes()
+        assertEquals("%PDF-", String(bytes.copyOfRange(0, 5), Charsets.US_ASCII))
+        assertTrue(String(bytes.copyOfRange(maxOf(0, bytes.size - 16), bytes.size), Charsets.US_ASCII).contains("%%EOF"))
+
+        // Render Section 9 photo pages directly for preview verification
+        for (photoPageIdx in 6 until report.pageCount) {
+            val bmp = WeatherPdfReportGenerator.renderPreviewPageBitmap(
+                model = model,
+                pageIndex = photoPageIdx,
+                targetWidthPx = 595,
+                context = context,
+                sitePhotos = sitePhotos,
+                timeZone = istTz
+            )
+            assertEquals(595, bmp.width)
+            assertEquals(842, bmp.height)
+            bmp.recycle()
+        }
+
+        report.file.delete()
+        tempFiles.forEach { it.delete() }
+    }
+
+    @Test
+    fun weatherExportOptionsManagesToggleCaptionsReorderAndRemoval() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snapshot = buildRichSnapshot()
+        val (f1, u1) = createTempSitePhotoFile(context, "ui_1.jpg", 400, 300, Color.BLUE)
+        val (f2, u2) = createTempSitePhotoFile(context, "ui_2.jpg", 400, 300, Color.GREEN)
+        val initial = listOf(
+            WeatherSitePhoto(id = "p1", uri = u1, source = WeatherSitePhotoSource.CAMERA, caption = "First", widthPx = 400, heightPx = 300),
+            WeatherSitePhoto(id = "p2", uri = u2, source = WeatherSitePhotoSource.GALLERY, caption = "Second", widthPx = 400, heightPx = 300)
+        )
+        var proceededWith: List<WeatherSitePhoto>? = null
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                WeatherExportOptionsDialog(
+                    exportType = WeatherExportType.PDF_REPORT,
+                    snapshot = snapshot,
+                    onDismiss = {},
+                    onProceed = { proceededWith = it },
+                    initialIncludeSitePhotos = false,
+                    initialSitePhotos = initial
+                )
+            }
+        }
+
+        // OFF by default
+        composeRule.onNodeWithTag("weather_include_site_photos_switch").assertIsOff()
+
+        // Turn ON -> reveals Take Photo, Choose from Gallery, count badge, and selected photos list
+        composeRule.onNodeWithTag("weather_include_site_photos_switch").performClick()
+        composeRule.onNodeWithTag("weather_include_site_photos_switch").assertIsOn()
+        composeRule.onNodeWithTag("weather_take_site_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_pick_gallery_photos_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_site_photos_count_badge", useUnmergedTree = true).assertTextContains("2 Selected", substring = true)
+
+        // Scroll to second photo, move it up (swap order), then remove the second item -> 1 Selected remaining
+        composeRule.onNodeWithTag("weather_site_photos_list").performScrollToIndex(1)
+        composeRule.onNodeWithTag("weather_photo_up_1").performClick()
+        composeRule.onNodeWithTag("weather_site_photos_list").performScrollToIndex(1)
+        composeRule.onNodeWithTag("weather_photo_remove_1").performClick()
+        composeRule.onNodeWithTag("weather_site_photos_count_badge", useUnmergedTree = true).assertTextContains("1 Selected", substring = true)
+
+        // Edit caption on remaining photo and proceed
+        composeRule.onNodeWithTag("weather_site_photos_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("weather_photo_caption_input_0").performTextInput(" Checked")
+        composeRule.onNodeWithTag("weather_export_options_generate").performClick()
+
+        assertNotNull(proceededWith)
+        assertEquals(1, proceededWith!!.size)
+        assertEquals("p2", proceededWith!!.first().id)
+        assertTrue(proceededWith!!.first().caption.contains("Checked"))
+
+        f1.delete()
+        f2.delete()
     }
 }

@@ -192,8 +192,9 @@ fun WeatherDashboardScreen(
     }
 
     var showWeatherSettingsPopup by remember { mutableStateOf(false) }
-    var reportSnapshotToShare by remember { mutableStateOf<WeatherReportSnapshot?>(null) }
-    var pdfReportSnapshot by remember { mutableStateOf<WeatherReportSnapshot?>(null) }
+    var pendingExportOptions by remember { mutableStateOf<Pair<WeatherExportType, WeatherReportSnapshot>?>(null) }
+    var reportShareRequest by remember { mutableStateOf<Pair<WeatherReportSnapshot, List<WeatherSitePhoto>>?>(null) }
+    var pdfReportRequest by remember { mutableStateOf<Pair<WeatherReportSnapshot, List<WeatherSitePhoto>>?>(null) }
     var localWeatherSettingsOverride by remember(settings) { mutableStateOf(settings) }
     val activeSettings = if (onUpdateWeatherSettings != null) settings else localWeatherSettingsOverride
     val handleUpdateWeatherSettings: ((WeatherIntelligenceSettings) -> WeatherIntelligenceSettings) -> Unit = { transform ->
@@ -471,7 +472,7 @@ fun WeatherDashboardScreen(
 
                     // Compact stylish Share Screenshot action
                     IconButton(
-                        onClick = { reportSnapshotToShare = captureWeatherSnapshot() },
+                        onClick = { pendingExportOptions = WeatherExportType.SCREENSHOT to captureWeatherSnapshot() },
                         modifier = Modifier
                             .size(36.dp)
                             .testTag("weather_share_button")
@@ -496,7 +497,7 @@ fun WeatherDashboardScreen(
                                 color = c.accent.copy(alpha = if (isDark) 0.38f else 0.28f),
                                 shape = RoundedCornerShape(14.dp)
                             )
-                            .clickable { pdfReportSnapshot = captureWeatherSnapshot() }
+                            .clickable { pendingExportOptions = WeatherExportType.PDF_REPORT to captureWeatherSnapshot() }
                             .padding(horizontal = 7.dp, vertical = 5.dp)
                             .semantics(mergeDescendants = true) {}
                             .testTag("weather_pdf_report_button")
@@ -826,19 +827,37 @@ fun WeatherDashboardScreen(
         onDismiss = { showWeatherSettingsPopup = false }
     )
 
-    // Stylish Minimal 16:9 Weather Summary Screenshot Preview & Share Dialog
-    reportSnapshotToShare?.let { snapshot ->
+    // Export Options & Optional Site Photographs Dialog (Include Site Photos is OFF by default)
+    pendingExportOptions?.let { (exportType, snapshot) ->
+        WeatherExportOptionsDialog(
+            exportType = exportType,
+            snapshot = snapshot,
+            onDismiss = { pendingExportOptions = null },
+            onProceed = { selectedPhotos ->
+                pendingExportOptions = null
+                when (exportType) {
+                    WeatherExportType.SCREENSHOT -> reportShareRequest = snapshot to selectedPhotos
+                    WeatherExportType.PDF_REPORT -> pdfReportRequest = snapshot to selectedPhotos
+                }
+            }
+        )
+    }
+
+    // Stylish Minimal Landscape Weather Summary Screenshot Preview & Share Dialog
+    reportShareRequest?.let { (snapshot, photos) ->
         WeatherReportShareDialog(
             snapshot = snapshot,
-            onDismiss = { reportSnapshotToShare = null }
+            sitePhotos = photos,
+            onDismiss = { reportShareRequest = null }
         )
     }
 
     // Official Multi-Page A4 PDF Weather Monitoring Report Preview & Export Dialog
-    pdfReportSnapshot?.let { snapshot ->
+    pdfReportRequest?.let { (snapshot, photos) ->
         WeatherPdfReportPreviewDialog(
             snapshot = snapshot,
-            onDismiss = { pdfReportSnapshot = null }
+            sitePhotos = photos,
+            onDismiss = { pdfReportRequest = null }
         )
     }
 }

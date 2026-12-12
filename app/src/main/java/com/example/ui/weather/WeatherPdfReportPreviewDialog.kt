@@ -98,11 +98,14 @@ private val PDF_PAGE_LABELS = listOf(
 @Composable
 fun WeatherPdfReportPreviewDialog(
     snapshot: WeatherReportSnapshot,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sitePhotos: List<WeatherSitePhoto> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var activeSitePhotos by remember(snapshot, sitePhotos) { mutableStateOf(sitePhotos) }
+    var retryCounter by remember { mutableIntStateOf(0) }
     var generatedReport by remember { mutableStateOf<GeneratedWeatherPdfReport?>(null) }
     var activePageIndex by remember { mutableIntStateOf(0) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -115,8 +118,15 @@ fun WeatherPdfReportPreviewDialog(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
 
+    // Clean up temporary camera capture files when exiting dialog
+    DisposableEffect(sitePhotos) {
+        onDispose {
+            WeatherSitePhotoProcessor.cleanupTempFiles(sitePhotos)
+        }
+    }
+
     // 1. Build model & generate A4 PDF file off the main thread
-    LaunchedEffect(snapshot) {
+    LaunchedEffect(snapshot, activeSitePhotos, retryCounter) {
         isGenerating = true
         errorMessage = null
         statusBanner = null
@@ -128,7 +138,11 @@ fun WeatherPdfReportPreviewDialog(
         val result = runCatching {
             withContext(Dispatchers.Default) {
                 val model = WeatherReportDataBuilder.build(snapshot)
-                WeatherPdfReportGenerator.generatePdfReport(context, model)
+                WeatherPdfReportGenerator.generatePdfReport(
+                    context = context,
+                    model = model,
+                    sitePhotos = activeSitePhotos
+                )
             }
         }
         isGenerating = false
@@ -146,7 +160,7 @@ fun WeatherPdfReportPreviewDialog(
         panX = 0f
         panY = 0f
         val rendered = withContext(Dispatchers.Default) {
-            renderPdfPageForPreview(report.file, report.model, activePageIndex)
+            renderPdfPageForPreview(context, report.file, report.model, report.sitePhotos, activePageIndex)
         }
         val oldBmp = previewBitmap
         previewBitmap = rendered
@@ -394,8 +408,16 @@ fun WeatherPdfReportPreviewDialog(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("weather_pdf_page_tab_$idx")
                             ) {
+                                val pageLabel = PDF_PAGE_LABELS.getOrElse(idx) {
+                                    val photoPageNum = idx - WeatherPdfReportGenerator.TOTAL_PAGES + 1
+                                    if (photoPageNum == 1) {
+                                        "${idx + 1}. Site Photos"
+                                    } else {
+                                        "${idx + 1}. Site Photos ($photoPageNum)"
+                                    }
+                                }
                                 Text(
-                                    text = PDF_PAGE_LABELS.getOrElse(idx) { "Page ${idx + 1}" },
+                                    text = pageLabel,
                                     color = if (selected) Color.White else Color(0xFF94A3B8),
                                     fontSize = 11.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
@@ -451,10 +473,30 @@ fun WeatherPdfReportPreviewDialog(
                                     color = Color(0xFFFCA5A5),
                                     fontSize = 13.sp
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { retryCounter++ },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8))
+                                    ) {
+                                        Text("Retry", fontSize = 12.sp)
+                                    }
+                                    if (activeSitePhotos.isNotEmpty()) {
+                                        Button(
+                                            onClick = { activeSitePhotos = emptyList() },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+                                        ) {
+                                            Text("Continue Without Photos", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
 
                         isGenerating || bmp == null || bmp.isRecycled -> {
+                            val expectedPages = WeatherPdfReportGenerator.computeTotalPages(activeSitePhotos)
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -465,7 +507,7 @@ fun WeatherPdfReportPreviewDialog(
                                     modifier = Modifier.size(30.dp)
                                 )
                                 Text(
-                                    text = "Generating official 6-page A4 Weather Report…",
+                                    text = "Generating official $expectedPages-page A4 Weather Report…",
                                     color = Color(0xFFCBD5E1),
                                     fontSize = 12.5.sp
                                 )
@@ -685,8 +727,10 @@ fun WeatherPdfReportPreviewDialog(
  * falling back cleanly to direct vector rendering if native PdfRenderer is unavailable (e.g. Robolectric).
  */
 private fun renderPdfPageForPreview(
+    context: android.content.Context,
     pdfFile: File,
     model: WeatherReportDataModel,
+    sitePhotos: List<WeatherSitePhoto>,
     pageIndex: Int
 ): Bitmap {
     val nativeResult = runCatching {
@@ -706,5 +750,10 @@ private fun renderPdfPageForPreview(
         }
     }.getOrNull()
 
-    return nativeResult ?: WeatherPdfReportGenerator.renderPreviewPageBitmap(model, pageIndex)
+    return nativeResult ?: WeatherPdfReportGenerator.renderPreviewPageBitmap(
+        model = model,
+        pageIndex = pageIndex,
+        context = context,
+        sitePhotos = sitePhotos
+    )
 }

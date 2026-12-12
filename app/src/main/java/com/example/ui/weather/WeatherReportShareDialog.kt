@@ -17,14 +17,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -88,24 +88,34 @@ private data class RenderedWeatherReportState(
 @Composable
 fun WeatherReportShareDialog(
     snapshot: WeatherReportSnapshot,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sitePhotos: List<WeatherSitePhoto> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var activeSitePhotos by remember(snapshot, sitePhotos) { mutableStateOf(sitePhotos) }
+    var retryCounter by remember { mutableIntStateOf(0) }
     var reportState by remember { mutableStateOf<RenderedWeatherReportState?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
     var selectedPageIndex by remember { mutableIntStateOf(0) }
     var isExporting by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // isError to message
 
-    // Interactive zoom state for inspecting dense forecast/advisory details
+    // Interactive zoom state for inspecting forecast & site photograph details
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
 
+    // Clean up temporary camera capture files when exiting dialog
+    DisposableEffect(sitePhotos) {
+        onDispose {
+            WeatherSitePhotoProcessor.cleanupTempFiles(sitePhotos)
+        }
+    }
+
     // Generate report bitmaps off the main thread from the immutable snapshot
-    LaunchedEffect(snapshot) {
+    LaunchedEffect(snapshot, activeSitePhotos, retryCounter) {
         renderError = null
         statusBanner = null
         selectedPageIndex = 0
@@ -116,7 +126,7 @@ fun WeatherReportShareDialog(
         val result = runCatching {
             withContext(Dispatchers.Default) {
                 val model = WeatherReportDataBuilder.build(snapshot)
-                val pages = WeatherReportImageRenderer.renderReportPages(model)
+                val pages = WeatherReportImageRenderer.renderReportPages(model, context, activeSitePhotos)
                 val tz = snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
                 RenderedWeatherReportState(model = model, pages = pages, timeZone = tz)
             }
@@ -195,10 +205,9 @@ fun WeatherReportShareDialog(
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0xFF070D18))
                     .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(20.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
+                    .padding(14.dp)
                     .testTag("weather_report_preview_dialog"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Top Header Bar
                 Row(
@@ -286,20 +295,23 @@ fun WeatherReportShareDialog(
                     }
                 }
 
-                // Multi-Page Switcher (only displayed when 2+ pages are generated)
+                // Multi-Page Switcher (only displayed when 2+ coordinated images are generated)
                 val pages = reportState?.pages.orEmpty()
                 if (pages.size > 1) {
-                    Row(
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val pageTitles = listOf("Page 1: Overview & Hourly", "Page 2: Extended & Advisory")
-                        pages.indices.forEach { idx ->
+                        items(pages.indices.toList()) { idx ->
                             val selected = idx == selectedPageIndex
+                            val tabLabel = when {
+                                idx == 0 -> "Page 1: Weather Summary"
+                                pages.size == 2 -> "Page 2: Site Photos"
+                                else -> "Page ${idx + 1}: Site Photos"
+                            }
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (selected) Color(0xFF14315C) else Color(0xFF0E1728))
                                     .border(
@@ -313,14 +325,14 @@ fun WeatherReportShareDialog(
                                         panX = 0f
                                         panY = 0f
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
                                     .testTag("weather_report_page_tab_$idx"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = pageTitles.getOrElse(idx) { "Page ${idx + 1}" },
+                                    text = tabLabel,
                                     color = if (selected) Color(0xFF38BDF8) else Color(0xFF94A3B8),
-                                    fontSize = 12.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -330,11 +342,19 @@ fun WeatherReportShareDialog(
                     }
                 }
 
-                // 16:9 High-Resolution Report Preview Frame
+                // High-Resolution Landscape Report Preview Frame
+                val currentBitmap = pages.getOrNull(selectedPageIndex)
+                val previewRatio = if (currentBitmap != null && !currentBitmap.isRecycled && currentBitmap.height > 0) {
+                    (currentBitmap.width.toFloat() / currentBitmap.height.toFloat()).coerceIn(1.1f, 2.0f)
+                } else {
+                    16f / 9f
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 150.dp, max = 420.dp)
+                        .aspectRatio(previewRatio, matchHeightConstraintsFirst = false)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF03060C))
                         .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(14.dp))
@@ -356,7 +376,6 @@ fun WeatherReportShareDialog(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    val currentBitmap = pages.getOrNull(selectedPageIndex)
                     when {
                         renderError != null -> {
                             Column(
@@ -368,14 +387,33 @@ fun WeatherReportShareDialog(
                                     imageVector = Icons.Rounded.ErrorOutline,
                                     contentDescription = null,
                                     tint = Color(0xFFEF4444),
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(30.dp)
                                 )
                                 Text(
                                     text = renderError ?: "Error generating report",
                                     color = Color(0xFFFCA5A5),
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { retryCounter++ },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8))
+                                    ) {
+                                        Text("Retry", fontSize = 12.sp)
+                                    }
+                                    if (activeSitePhotos.isNotEmpty()) {
+                                        Button(
+                                            onClick = { activeSitePhotos = emptyList() },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2589FF))
+                                        ) {
+                                            Text("Continue Without Photos", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
 

@@ -8,6 +8,7 @@ import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -32,7 +33,8 @@ data class GeneratedWeatherPdfReport(
     val pageCount: Int,
     val fileSizeBytes: Long,
     val model: WeatherReportDataModel,
-    val timeZone: TimeZone
+    val timeZone: TimeZone,
+    val sitePhotos: List<WeatherSitePhoto> = emptyList()
 )
 
 /**
@@ -86,14 +88,54 @@ object WeatherPdfReportGenerator {
     private val TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val TF_BOLD = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
+    private data class IndexedSitePhoto(
+        val numberOneBased: Int,
+        val photo: WeatherSitePhoto
+    )
+
+    private sealed class PdfPhotoRow {
+        data class SingleWide(val item: IndexedSitePhoto) : PdfPhotoRow()
+        data class PairRow(val left: IndexedSitePhoto, val right: IndexedSitePhoto) : PdfPhotoRow()
+    }
+
     /**
-     * Generates the complete 6-page A4 PDF report and writes it into the app share cache.
-     * Safe to run on Dispatchers.Default / Dispatchers.IO.
+     * Computes the total A4 page count: 6 base pages + automatic Site Photographic Documentation pages.
+     */
+    fun computeTotalPages(sitePhotos: List<WeatherSitePhoto>): Int =
+        TOTAL_PAGES + planPhotoPages(sitePhotos).size
+
+    /**
+     * Plans adaptive 1-per-row (for wide/panoramic or standalone photos) and 2-per-row (for standard
+     * 4:3/3:2/portrait photos) rows, grouped cleanly at 2 rows per A4 page.
+     */
+    private fun planPhotoPages(sitePhotos: List<WeatherSitePhoto>): List<List<PdfPhotoRow>> {
+        if (sitePhotos.isEmpty()) return emptyList()
+        val indexed = sitePhotos.mapIndexed { idx, p -> IndexedSitePhoto(idx + 1, p) }
+        val rows = mutableListOf<PdfPhotoRow>()
+        var i = 0
+        while (i < indexed.size) {
+            val current = indexed[i]
+            val next = indexed.getOrNull(i + 1)
+            if (current.photo.isWidePanoramic || next == null || next.photo.isWidePanoramic) {
+                rows.add(PdfPhotoRow.SingleWide(current))
+                i += 1
+            } else {
+                rows.add(PdfPhotoRow.PairRow(current, next))
+                i += 2
+            }
+        }
+        return rows.chunked(2)
+    }
+
+    /**
+     * Generates the complete A4 PDF report (6 base pages + optional Site Photographic Documentation
+     * pages) and writes it into the app share cache. Safe to run on Dispatchers.Default / IO.
      */
     fun generatePdfReport(
         context: Context,
         model: WeatherReportDataModel,
-        timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
+        timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault(),
+        sitePhotos: List<WeatherSitePhoto> = emptyList()
     ): GeneratedWeatherPdfReport {
         val outputFile = WeatherReportFileHelper.preparePdfCacheFile(
             context = context,
@@ -101,33 +143,72 @@ object WeatherPdfReportGenerator {
             generatedAtMs = model.snapshot.generatedAtMs,
             timeZone = timeZone
         )
-        writePdfToFile(model, outputFile)
+        val totalPages = computeTotalPages(sitePhotos)
+        writePdfToFile(
+            model = model,
+            outputFile = outputFile,
+            context = context,
+            sitePhotos = sitePhotos,
+            timeZone = timeZone
+        )
         return GeneratedWeatherPdfReport(
             file = outputFile,
-            pageCount = TOTAL_PAGES,
+            pageCount = totalPages,
             fileSizeBytes = outputFile.length(),
             model = model,
-            timeZone = timeZone
+            timeZone = timeZone,
+            sitePhotos = sitePhotos
         )
     }
 
     /**
-     * Writes the 6-page A4 vector PDF directly into [outputFile].
+     * Writes the multi-page A4 vector PDF directly into [outputFile].
      *
      * Uses Android's native vector [PdfDocument] as the primary engine on device. If native
      * [PdfDocument] is unavailable in the host runtime (for example, JVM Robolectric tests where
      * native Skia PDF handles return 0), falls back to a standards-compliant PDF 1.4 writer
-     * embedding high-resolution renderings of the exact same 6 A4 pages.
+     * embedding high-resolution renderings of the exact same A4 pages.
      */
-    fun writePdfToFile(model: WeatherReportDataModel, outputFile: File) {
+    fun writePdfToFile(
+        model: WeatherReportDataModel,
+        outputFile: File,
+        context: Context? = null,
+        sitePhotos: List<WeatherSitePhoto> = emptyList(),
+        timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
+    ) {
         outputFile.parentFile?.mkdirs()
+        val photoPages = planPhotoPages(sitePhotos)
+        val totalPages = TOTAL_PAGES + photoPages.size
+
+        // Validate at least one attached site photograph is decodable before committing if photos were requested
+        if (sitePhotos.isNotEmpty() && context != null) {
+            val probeOk = sitePhotos.any { photo ->
+                val bmp = WeatherSitePhotoProcessor.decodeOrientedBitmap(context, photo.uri, maxLongEdgePx = 256)
+                val ok = bmp != null && !bmp.isRecycled
+                if (bmp != null && !bmp.isRecycled) runCatching { bmp.recycle() }
+                ok
+            }
+            if (!probeOk) {
+                throw IllegalStateException("Unable to read selected site photographs for PDF report.")
+            }
+        }
+
         val nativeWritten = runCatching {
             val document = PdfDocument()
             try {
-                for (pageIdx in 0 until TOTAL_PAGES) {
+                for (pageIdx in 0 until totalPages) {
                     val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageIdx + 1).create()
                     val page = document.startPage(pageInfo)
-                    renderPage(pageIdx, page.canvas, model)
+                    renderPage(
+                        pageIndex = pageIdx,
+                        canvas = page.canvas,
+                        model = model,
+                        context = context,
+                        sitePhotos = sitePhotos,
+                        photoPages = photoPages,
+                        totalPages = totalPages,
+                        timeZone = timeZone
+                    )
                     document.finishPage(page)
                 }
                 FileOutputStream(outputFile).use { out ->
@@ -141,16 +222,32 @@ object WeatherPdfReportGenerator {
         }.getOrDefault(false)
 
         if (!nativeWritten) {
-            writeFallbackPdf14ToFile(model, outputFile)
+            writeFallbackPdf14ToFile(
+                model = model,
+                outputFile = outputFile,
+                context = context,
+                sitePhotos = sitePhotos,
+                photoPages = photoPages,
+                totalPages = totalPages,
+                timeZone = timeZone
+            )
         }
     }
 
     /**
-     * Standards-compliant ISO 32000 / PDF 1.4 writer fallback that renders each of the 6 A4 pages
+     * Standards-compliant ISO 32000 / PDF 1.4 writer fallback that renders each A4 page
      * using the identical [renderPage] pipeline and packages them as embedded JPEG XObjects.
      */
-    private fun writeFallbackPdf14ToFile(model: WeatherReportDataModel, outputFile: File) {
-        val totalObjects = 2 + TOTAL_PAGES * 3
+    private fun writeFallbackPdf14ToFile(
+        model: WeatherReportDataModel,
+        outputFile: File,
+        context: Context?,
+        sitePhotos: List<WeatherSitePhoto>,
+        photoPages: List<List<PdfPhotoRow>>,
+        totalPages: Int,
+        timeZone: TimeZone
+    ) {
+        val totalObjects = 2 + totalPages * 3
         val offsets = LongArray(totalObjects + 1)
 
         FileOutputStream(outputFile).use { fos ->
@@ -174,21 +271,30 @@ object WeatherPdfReportGenerator {
             writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 
             // 2 0 obj: Pages tree
-            val kidsRef = (0 until TOTAL_PAGES).joinToString(" ") { idx -> "${3 + idx * 3} 0 R" }
+            val kidsRef = (0 until totalPages).joinToString(" ") { idx -> "${3 + idx * 3} 0 R" }
             offsets[2] = cursor
-            writeAscii("2 0 obj\n<< /Type /Pages /Kids [ $kidsRef ] /Count $TOTAL_PAGES >>\nendobj\n")
+            writeAscii("2 0 obj\n<< /Type /Pages /Kids [ $kidsRef ] /Count $totalPages >>\nendobj\n")
 
             // Page, Content Stream, and Image XObject triplets for each page
-            for (pageIdx in 0 until TOTAL_PAGES) {
+            for (pageIdx in 0 until totalPages) {
                 val pageObjId = 3 + pageIdx * 3
                 val contentObjId = 4 + pageIdx * 3
                 val imageObjId = 5 + pageIdx * 3
 
-                val bitmap = renderPreviewPageBitmap(model, pageIdx, targetWidthPx = 1190)
+                val bitmap = renderPreviewPageBitmapInternal(
+                    model = model,
+                    pageIndex = pageIdx,
+                    targetWidthPx = 1190,
+                    context = context,
+                    sitePhotos = sitePhotos,
+                    photoPages = photoPages,
+                    totalPages = totalPages,
+                    timeZone = timeZone
+                )
                 val imgW = bitmap.width
                 val imgH = bitmap.height
                 val jpegBytes = ByteArrayOutputStream().use { baos ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 88, baos)
                     baos.toByteArray()
                 }
                 bitmap.recycle()
@@ -244,21 +350,66 @@ object WeatherPdfReportGenerator {
     fun renderPreviewPageBitmap(
         model: WeatherReportDataModel,
         pageIndex: Int,
-        targetWidthPx: Int = 1080
+        targetWidthPx: Int = 1080,
+        context: Context? = null,
+        sitePhotos: List<WeatherSitePhoto> = emptyList(),
+        timeZone: TimeZone = model.snapshot.forecastBundle?.resolvedTimeZone() ?: TimeZone.getDefault()
+    ): Bitmap {
+        val photoPages = planPhotoPages(sitePhotos)
+        val totalPages = TOTAL_PAGES + photoPages.size
+        return renderPreviewPageBitmapInternal(
+            model = model,
+            pageIndex = pageIndex,
+            targetWidthPx = targetWidthPx,
+            context = context,
+            sitePhotos = sitePhotos,
+            photoPages = photoPages,
+            totalPages = totalPages,
+            timeZone = timeZone
+        )
+    }
+
+    private fun renderPreviewPageBitmapInternal(
+        model: WeatherReportDataModel,
+        pageIndex: Int,
+        targetWidthPx: Int,
+        context: Context?,
+        sitePhotos: List<WeatherSitePhoto>,
+        photoPages: List<List<PdfPhotoRow>>,
+        totalPages: Int,
+        timeZone: TimeZone
     ): Bitmap {
         val scale = targetWidthPx.toFloat() / A4_WIDTH_PT.toFloat()
         val targetHeightPx = (A4_HEIGHT_PT * scale).roundToInt()
         val bmp = Bitmap.createBitmap(targetWidthPx, targetHeightPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.scale(scale, scale)
-        renderPage(pageIndex.coerceIn(0, TOTAL_PAGES - 1), canvas, model)
+        renderPage(
+            pageIndex = pageIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0)),
+            canvas = canvas,
+            model = model,
+            context = context,
+            sitePhotos = sitePhotos,
+            photoPages = photoPages,
+            totalPages = totalPages,
+            timeZone = timeZone
+        )
         return bmp
     }
 
-    private fun renderPage(pageIndex: Int, canvas: Canvas, model: WeatherReportDataModel) {
+    private fun renderPage(
+        pageIndex: Int,
+        canvas: Canvas,
+        model: WeatherReportDataModel,
+        context: Context?,
+        sitePhotos: List<WeatherSitePhoto>,
+        photoPages: List<List<PdfPhotoRow>>,
+        totalPages: Int,
+        timeZone: TimeZone
+    ) {
         canvas.drawColor(COLOR_PAGE_BG)
         when (pageIndex) {
-            0 -> drawCoverPage(canvas, model)
+            0 -> drawCoverPage(canvas, model, sitePhotoCount = sitePhotos.size, totalPages = totalPages)
             1 -> {
                 drawRunningHeader(canvas, model)
                 drawPageTwoCurrentAndHourly(canvas, model)
@@ -275,12 +426,26 @@ object WeatherPdfReportGenerator {
                 drawRunningHeader(canvas, model)
                 drawPageFiveWeatherCharts(canvas, model)
             }
-            else -> {
+            5 -> {
                 drawRunningHeader(canvas, model)
                 drawPageSixProjectAndSummary(canvas, model)
             }
+            else -> {
+                drawRunningHeader(canvas, model)
+                val photoPageIdx = pageIndex - TOTAL_PAGES
+                val rows = photoPages.getOrNull(photoPageIdx).orEmpty()
+                drawPhotoDocumentationPage(
+                    canvas = canvas,
+                    model = model,
+                    context = context,
+                    rows = rows,
+                    isContinuation = photoPageIdx > 0,
+                    totalPhotoCount = sitePhotos.size,
+                    timeZone = timeZone
+                )
+            }
         }
-        drawRunningFooter(canvas, pageNumber = pageIndex + 1, totalPages = TOTAL_PAGES, reportId = model.reportId)
+        drawRunningFooter(canvas, pageNumber = pageIndex + 1, totalPages = totalPages, reportId = model.reportId)
     }
 
     // -------------------------------------------------------------------------
@@ -327,7 +492,12 @@ object WeatherPdfReportGenerator {
     // -------------------------------------------------------------------------
     // PAGE 1: OFFICIAL REPORT COVER PAGE
     // -------------------------------------------------------------------------
-    private fun drawCoverPage(canvas: Canvas, model: WeatherReportDataModel) {
+    private fun drawCoverPage(
+        canvas: Canvas,
+        model: WeatherReportDataModel,
+        sitePhotoCount: Int = 0,
+        totalPages: Int = TOTAL_PAGES
+    ) {
         val info = model.projectInfo
         val cur = model.currentDetails
 
@@ -449,18 +619,24 @@ object WeatherPdfReportGenerator {
         canvas.drawText("REPORT CONTENTS", tocRect.left + 16f, tocRect.top + 20f, paint(9f, COLOR_CTECS_BLUE, TF_BOLD))
         canvas.drawLine(tocRect.left + 16f, tocRect.top + 27f, tocRect.right - 16f, tocRect.top + 27f, Paint().apply { color = COLOR_BORDER_LIGHT; strokeWidth = 0.8f })
 
-        val sections = listOf(
-            "Section 1" to ("Current Weather Conditions (Observed Telemetry)" to "Page 2"),
-            "Section 2" to ("Hourly Weather Forecast (Next 12 Hours)" to "Page 2"),
-            "Section 3" to ("Daily & Extended Weather Forecast (7–10 Days)" to "Page 3"),
-            "Section 4" to ("Rainfall Monitoring & Precipitation Outlook" to "Page 3"),
-            "Section 5" to ("Highway Construction Weather Advisory" to "Page 4"),
-            "Section 6" to ("Weather Trends & Comparison Charts" to "Page 5"),
-            "Section 7" to ("Project, GPS, Chainage & Telemetry Source Details" to "Page 6"),
-            "Section 8" to ("Executive Summary & Site Team Precautions" to "Page 6")
-        )
+        val sections = buildList {
+            add("Section 1" to ("Current Weather Conditions (Observed Telemetry)" to "Page 2"))
+            add("Section 2" to ("Hourly Weather Forecast (Next 12 Hours)" to "Page 2"))
+            add("Section 3" to ("Daily & Extended Weather Forecast (7–10 Days)" to "Page 3"))
+            add("Section 4" to ("Rainfall Monitoring & Precipitation Outlook" to "Page 3"))
+            add("Section 5" to ("Highway Construction Weather Advisory" to "Page 4"))
+            add("Section 6" to ("Weather Trends & Comparison Charts" to "Page 5"))
+            add("Section 7" to ("Project, GPS, Chainage & Telemetry Source Details" to "Page 6"))
+            add("Section 8" to ("Executive Summary & Site Team Precautions" to "Page 6"))
+            if (sitePhotoCount > 0) {
+                val pageSpan = if (totalPages > TOTAL_PAGES + 1) "Pages 7–$totalPages" else "Page 7"
+                val noun = if (sitePhotoCount == 1) "Photo" else "Photos"
+                add("Section 9" to ("Site Photographic Documentation ($sitePhotoCount $noun)" to pageSpan))
+            }
+        }
+        val rowStep = if (sections.size > 8) 17.2f else 19f
         sections.forEachIndexed { idx, (secNum, pair) ->
-            val y = tocRect.top + 44f + idx * 19f
+            val y = tocRect.top + 42f + idx * rowStep
             canvas.drawText(secNum, tocRect.left + 16f, y, paint(8.5f, COLOR_CTECS_BLUE, TF_BOLD))
             canvas.drawText(pair.first, tocRect.left + 76f, y, paint(8.5f, COLOR_INK_PRIMARY, TF_REGULAR))
             canvas.drawText(pair.second, tocRect.right - 16f, y, paint(8.5f, COLOR_INK_MUTED, TF_BOLD, Paint.Align.RIGHT))
@@ -1298,6 +1474,225 @@ object WeatherPdfReportGenerator {
         canvas.drawRoundRect(r, h / 2f, h / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor })
         canvas.drawText(text, r.centerX(), r.centerY() + fontSize * 0.34f, p)
         return w
+    }
+
+    // -------------------------------------------------------------------------
+    // PAGE 7+: SECTION 9 — SITE PHOTOGRAPHIC DOCUMENTATION
+    // -------------------------------------------------------------------------
+    private fun drawPhotoDocumentationPage(
+        canvas: Canvas,
+        model: WeatherReportDataModel,
+        context: Context?,
+        rows: List<PdfPhotoRow>,
+        isContinuation: Boolean,
+        totalPhotoCount: Int,
+        timeZone: TimeZone
+    ) {
+        val headerTitle = if (isContinuation) {
+            "Site Photographic Documentation (Cont.)"
+        } else {
+            "Site Photographic Documentation"
+        }
+        val tag = "$totalPhotoCount PHOTO${if (totalPhotoCount == 1) "" else "S"}"
+        drawSectionHeading(canvas, "SECTION 9", headerTitle, tag, CONTENT_TOP)
+        val startY = CONTENT_TOP + 18f
+
+        val rowHeight = 342f
+        val rowGap = 14f
+        val colGap = 13f
+        val halfW = (CONTENT_W - colGap) / 2f
+
+        rows.forEachIndexed { rowIdx, row ->
+            val top = startY + rowIdx * (rowHeight + rowGap)
+            val bottom = min(top + rowHeight, CONTENT_BOTTOM)
+            when (row) {
+                is PdfPhotoRow.SingleWide -> {
+                    val cardRect = RectF(MARGIN_L, top, MARGIN_R, bottom)
+                    drawPdfSitePhotoCard(
+                        canvas = canvas,
+                        item = row.item,
+                        cardRect = cardRect,
+                        context = context,
+                        is24HourFormat = model.snapshot.is24HourFormat,
+                        timeZone = timeZone,
+                        isWideCard = true
+                    )
+                }
+                is PdfPhotoRow.PairRow -> {
+                    val leftRect = RectF(MARGIN_L, top, MARGIN_L + halfW, bottom)
+                    val rightRect = RectF(MARGIN_L + halfW + colGap, top, MARGIN_R, bottom)
+                    drawPdfSitePhotoCard(
+                        canvas = canvas,
+                        item = row.left,
+                        cardRect = leftRect,
+                        context = context,
+                        is24HourFormat = model.snapshot.is24HourFormat,
+                        timeZone = timeZone,
+                        isWideCard = false
+                    )
+                    drawPdfSitePhotoCard(
+                        canvas = canvas,
+                        item = row.right,
+                        cardRect = rightRect,
+                        context = context,
+                        is24HourFormat = model.snapshot.is24HourFormat,
+                        timeZone = timeZone,
+                        isWideCard = false
+                    )
+                }
+            }
+        }
+    }
+
+    private fun drawPdfSitePhotoCard(
+        canvas: Canvas,
+        item: IndexedSitePhoto,
+        cardRect: RectF,
+        context: Context?,
+        is24HourFormat: Boolean,
+        timeZone: TimeZone,
+        isWideCard: Boolean
+    ) {
+        drawLightCard(canvas, cardRect, Color.WHITE, COLOR_BORDER, radius = 6f, strokeWidth = 0.8f)
+
+        // Top Plate Header Strip
+        val headerH = 22f
+        val headerRect = RectF(cardRect.left + 0.5f, cardRect.top + 0.5f, cardRect.right - 0.5f, cardRect.top + headerH)
+        canvas.drawRoundRect(headerRect, 5.5f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_CTECS_BLUE_SOFT })
+        canvas.drawRect(headerRect.left, headerRect.bottom - 5f, headerRect.right, headerRect.bottom, Paint().apply { color = COLOR_CTECS_BLUE_SOFT })
+        canvas.drawLine(cardRect.left, headerRect.bottom, cardRect.right, headerRect.bottom, Paint().apply { color = COLOR_BORDER_LIGHT; strokeWidth = 0.7f })
+
+        // Photo Number Pill
+        val numLabel = "PHOTO ${String.format(Locale.US, "%02d", item.numberOneBased)}"
+        val badgeRect = RectF(cardRect.left + 8f, cardRect.top + 4f, cardRect.left + 58f, cardRect.top + 18f)
+        canvas.drawRoundRect(badgeRect, 3.5f, 3.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_CTECS_BLUE })
+        canvas.drawText(numLabel, badgeRect.centerX(), badgeRect.centerY() + 2.8f, paint(7.2f, Color.WHITE, TF_BOLD, Paint.Align.CENTER))
+
+        val sourceLabel = if (item.photo.source == WeatherSitePhotoSource.CAMERA) "Site Capture" else "Gallery Image"
+        canvas.drawText(sourceLabel, badgeRect.right + 7f, cardRect.top + 14f, paint(7.3f, COLOR_INK_MUTED, TF_MEDIUM))
+
+        // Capture Date/Time (strictly only when available)
+        val tsText = WeatherSitePhotoProcessor.formatPhotoTimestamp(item.photo.capturedAtMs, is24HourFormat, timeZone)
+        if (!tsText.isNullOrBlank()) {
+            drawEllipsizedRight(
+                canvas,
+                tsText,
+                cardRect.right - 8f,
+                cardRect.top + 14f,
+                cardRect.width() - 125f,
+                paint(7.4f, COLOR_INK_SECONDARY, TF_MEDIUM, Paint.Align.RIGHT)
+            )
+        }
+
+        // Photo Container Frame (high-res aspect-ratio-preserved print rendering)
+        val metaBlockH = 82f
+        val imgContainer = RectF(
+            cardRect.left + 8f,
+            headerRect.bottom + 7f,
+            cardRect.right - 8f,
+            cardRect.bottom - metaBlockH
+        )
+        canvas.drawRoundRect(imgContainer, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_SURFACE_ALT })
+
+        val decodedBitmap = if (context != null) {
+            WeatherSitePhotoProcessor.decodeOrientedBitmap(
+                context = context,
+                uri = item.photo.uri,
+                maxLongEdgePx = if (isWideCard) 1600 else 1280
+            )
+        } else null
+
+        if (decodedBitmap != null && !decodedBitmap.isRecycled) {
+            try {
+                val dstRect = WeatherSitePhotoProcessor.computeAspectFitRect(
+                    srcWidth = decodedBitmap.width,
+                    srcHeight = decodedBitmap.height,
+                    container = imgContainer
+                )
+                val save = canvas.save()
+                val clip = Path().apply { addRoundRect(imgContainer, 4f, 4f, Path.Direction.CW) }
+                canvas.clipPath(clip)
+                val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+                canvas.drawBitmap(
+                    decodedBitmap,
+                    Rect(0, 0, decodedBitmap.width, decodedBitmap.height),
+                    dstRect,
+                    bmpPaint
+                )
+                canvas.restoreToCount(save)
+            } finally {
+                runCatching { decodedBitmap.recycle() }
+            }
+        } else {
+            canvas.drawText(
+                "Photograph preview unavailable",
+                imgContainer.centerX(),
+                imgContainer.centerY() + 3f,
+                paint(8.5f, COLOR_INK_MUTED, TF_MEDIUM, Paint.Align.CENTER)
+            )
+        }
+
+        canvas.drawRoundRect(imgContainer, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.65f
+            color = COLOR_BORDER
+        })
+
+        // Structured Metadata & Caption Footer Block
+        val textX = cardRect.left + 10f
+        val maxTextW = cardRect.width() - 20f
+        var curY = imgContainer.bottom + 14f
+
+        val caption = item.photo.caption.trim().ifBlank { "Site & surface condition photograph" }
+        val linesUsed = drawWrappedText(
+            canvas = canvas,
+            text = caption,
+            x = textX,
+            startY = curY,
+            maxWidth = maxTextW,
+            lineHeight = 10.8f,
+            maxLines = 2,
+            paint = paint(8.8f, COLOR_INK_PRIMARY, TF_BOLD)
+        )
+        curY += linesUsed * 11f + 3f
+
+        // Project / Location / Chainage & LHS-RHS line (strictly available fields only)
+        val siteLineParts = buildList {
+            if (!item.photo.projectName.isNullOrBlank()) add(item.photo.projectName)
+            if (!item.photo.chainageText.isNullOrBlank()) {
+                val side = if (!item.photo.sideText.isNullOrBlank()) " (${item.photo.sideText})" else ""
+                add("CH ${item.photo.chainageText}$side")
+            }
+            if (!item.photo.locationName.isNullOrBlank()) add(item.photo.locationName)
+        }
+        if (siteLineParts.isNotEmpty() && curY <= cardRect.bottom - 18f) {
+            drawEllipsized(
+                canvas,
+                siteLineParts.joinToString("  •  "),
+                textX,
+                curY,
+                maxTextW,
+                paint(7.6f, COLOR_INK_SECONDARY, TF_MEDIUM)
+            )
+            curY += 11f
+        }
+
+        // GPS & Timestamp confirmation line
+        val gpsParts = buildList {
+            if (!item.photo.gpsLocationText.isNullOrBlank()) add("GPS: ${item.photo.gpsLocationText}")
+            if (!tsText.isNullOrBlank()) add("Captured: $tsText")
+        }
+        val gpsLine = if (gpsParts.isNotEmpty()) gpsParts.joinToString("   |   ") else "EXIF Date/GPS: N/A"
+        if (curY <= cardRect.bottom - 6f) {
+            drawEllipsized(
+                canvas,
+                gpsLine,
+                textX,
+                curY,
+                maxTextW,
+                paint(7.2f, COLOR_INK_MUTED, TF_REGULAR)
+            )
+        }
     }
 
     private fun statusColors(status: String): Pair<Int, Int> = when (status) {
