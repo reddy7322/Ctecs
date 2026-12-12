@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T06:42:53Z",
+  "last_updated": "2026-12-12T10:04:52Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.7",
-    "latest_build": "100407",
+    "latest_version": "1.0.40-beta.8",
+    "latest_build": "100408",
     "releases": [
+      {
+        "version": "1.0.40-beta.8",
+        "build": "100408",
+        "previous_version": "1.0.40-beta.7",
+        "previous_build": "100407",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Update themes and add borderless settings watermark test."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.7",
         "build": "100407",
