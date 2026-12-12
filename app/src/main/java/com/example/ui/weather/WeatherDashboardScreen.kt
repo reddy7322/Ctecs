@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
@@ -192,6 +193,7 @@ fun WeatherDashboardScreen(
 
     var showWeatherSettingsPopup by remember { mutableStateOf(false) }
     var reportSnapshotToShare by remember { mutableStateOf<WeatherReportSnapshot?>(null) }
+    var pdfReportSnapshot by remember { mutableStateOf<WeatherReportSnapshot?>(null) }
     var localWeatherSettingsOverride by remember(settings) { mutableStateOf(settings) }
     val activeSettings = if (onUpdateWeatherSettings != null) settings else localWeatherSettingsOverride
     val handleUpdateWeatherSettings: ((WeatherIntelligenceSettings) -> WeatherIntelligenceSettings) -> Unit = { transform ->
@@ -445,37 +447,72 @@ fun WeatherDashboardScreen(
                         )
                     }
 
+                    val captureWeatherSnapshot: () -> WeatherReportSnapshot = {
+                        WeatherReportSnapshot(
+                            generatedAtMs = System.currentTimeMillis(),
+                            observation = activeObservation,
+                            weatherUiState = weatherUiState,
+                            forecastBundle = forecastBundle,
+                            is24HourFormat = is24HourFormat,
+                            settings = activeSettings,
+                            liveHighwayLocation = liveHighwayLocation,
+                            resolvedLocationName = displayLocation,
+                            activeProjectName = activeProjectName,
+                            activeProjectId = activeProjectId,
+                            siteMeasurements = siteMeasurements,
+                            rainAdvisory = rainAdvisory,
+                            activityWorkCautions = activityWorkCautions,
+                            assessments = assessments,
+                            delayRiskSummary = delayRiskSummary,
+                            actionableAlerts = uniqueAlerts,
+                            projectMorthProfile = effectiveMorthProfile
+                        )
+                    }
+
+                    // Compact stylish Share Screenshot action
                     IconButton(
-                        onClick = {
-                            reportSnapshotToShare = WeatherReportSnapshot(
-                                generatedAtMs = System.currentTimeMillis(),
-                                observation = activeObservation,
-                                weatherUiState = weatherUiState,
-                                forecastBundle = forecastBundle,
-                                is24HourFormat = is24HourFormat,
-                                settings = activeSettings,
-                                liveHighwayLocation = liveHighwayLocation,
-                                resolvedLocationName = displayLocation,
-                                activeProjectName = activeProjectName,
-                                activeProjectId = activeProjectId,
-                                siteMeasurements = siteMeasurements,
-                                rainAdvisory = rainAdvisory,
-                                activityWorkCautions = activityWorkCautions,
-                                assessments = assessments,
-                                delayRiskSummary = delayRiskSummary,
-                                actionableAlerts = uniqueAlerts,
-                                projectMorthProfile = effectiveMorthProfile
-                            )
-                        },
+                        onClick = { reportSnapshotToShare = captureWeatherSnapshot() },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .testTag("weather_share_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
-                            contentDescription = "Share Weather Report",
+                            contentDescription = "Share Weather Screenshot",
                             tint = c.textPrimary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // Compact official PDF Report action
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(c.accent.copy(alpha = if (isDark) 0.16f else 0.11f))
+                            .border(
+                                width = 0.75.dp,
+                                color = c.accent.copy(alpha = if (isDark) 0.38f else 0.28f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable { pdfReportSnapshot = captureWeatherSnapshot() }
+                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("weather_pdf_report_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureAsPdf,
+                            contentDescription = "Export PDF Weather Report",
+                            tint = c.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "PDF",
+                            color = c.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
 
@@ -489,7 +526,7 @@ fun WeatherDashboardScreen(
                     IconButton(
                         onClick = { showWeatherSettingsPopup = true },
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .testTag("weather_settings_button")
                     ) {
                         Icon(
@@ -789,11 +826,19 @@ fun WeatherDashboardScreen(
         onDismiss = { showWeatherSettingsPopup = false }
     )
 
-    // Comprehensive 16:9 Weather Report Screenshot Preview & Share Dialog
+    // Stylish Minimal 16:9 Weather Summary Screenshot Preview & Share Dialog
     reportSnapshotToShare?.let { snapshot ->
         WeatherReportShareDialog(
             snapshot = snapshot,
             onDismiss = { reportSnapshotToShare = null }
+        )
+    }
+
+    // Official Multi-Page A4 PDF Weather Monitoring Report Preview & Export Dialog
+    pdfReportSnapshot?.let { snapshot ->
+        WeatherPdfReportPreviewDialog(
+            snapshot = snapshot,
+            onDismiss = { pdfReportSnapshot = null }
         )
     }
 }

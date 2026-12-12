@@ -187,6 +187,14 @@ data class WeatherReportDailyRow(
     val confidenceLabel: String
 )
 
+data class WeatherReportSummarySection(
+    val overallWeatherCondition: String,
+    val expectedWeatherChanges: String,
+    val rainAndTemperatureRisks: String,
+    val highwayActivityImpact: String,
+    val recommendedPrecautions: List<String>
+)
+
 data class WeatherReportDataModel(
     val snapshot: WeatherReportSnapshot,
     val projectInfo: WeatherReportProjectInfo,
@@ -197,6 +205,10 @@ data class WeatherReportDataModel(
     val chartHours: List<WeatherReportHourlyRow>,
     val dailyRows: List<WeatherReportDailyRow>,
     val highwayAdvisories: List<WeatherReportHighwayAdvisoryItem>,
+    val pdfHighwayAdvisories: List<WeatherReportHighwayAdvisoryItem>,
+    val screenshotHighwayAdvisory: WeatherReportHighwayAdvisoryItem,
+    val summarySection: WeatherReportSummarySection,
+    val reportId: String,
     val engineeringDisclaimer: String,
     val pageCount: Int
 )
@@ -307,9 +319,36 @@ object WeatherReportDataBuilder {
             rainSummary = rainSummary
         )
 
-        // Automatically use 2 wide 16:9 pages whenever forecast/advisory detail is populated
-        // so text and charts stay razor-sharp without ever shrinking to unreadable sizes.
-        val pageCount = if (obs == null && hourlyRows.isEmpty() && dailyRows.isEmpty()) 1 else 2
+        val pdfAdvisories = buildPdfSectionFiveAdvisories(
+            advisories = advisories,
+            obs = obs,
+            upcoming24h = upcoming24h,
+            site = snapshot.siteMeasurements,
+            windUnit = windUnit
+        )
+
+        val screenshotAdvisory = buildScreenshotHighwayAdvisory(
+            obs = obs,
+            rainSummary = rainSummary,
+            advisories = advisories
+        )
+
+        val summarySection = buildSummarySection(
+            obs = obs,
+            currentDetails = currentDetails,
+            rainSummary = rainSummary,
+            upcoming24h = upcoming24h,
+            dailyRows = dailyRows,
+            pdfAdvisories = pdfAdvisories,
+            tempUnit = tempUnit,
+            timeFmt = timeFmt
+        )
+
+        val reportIdFmt = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).apply { timeZone = tz }
+        val reportId = "CTECS-WMR-${reportIdFmt.format(Date(snapshot.generatedAtMs))}"
+
+        // Share Screenshot is always a single minimal, high-clarity 16:9 landscape visual summary.
+        val pageCount = 1
 
         return WeatherReportDataModel(
             snapshot = snapshot,
@@ -321,6 +360,10 @@ object WeatherReportDataBuilder {
             chartHours = chartHours,
             dailyRows = dailyRows,
             highwayAdvisories = advisories,
+            pdfHighwayAdvisories = pdfAdvisories,
+            screenshotHighwayAdvisory = screenshotAdvisory,
+            summarySection = summarySection,
+            reportId = reportId,
             engineeringDisclaimer = ENGINEERING_DISCLAIMER,
             pageCount = pageCount
         )
@@ -1185,6 +1228,235 @@ object WeatherReportDataBuilder {
             )
         }
     }
+
+    private fun buildPdfSectionFiveAdvisories(
+        advisories: List<WeatherReportHighwayAdvisoryItem>,
+        obs: WeatherObservation?,
+        upcoming24h: List<HourlyWeatherPoint>,
+        site: ActualSiteMeasurements,
+        windUnit: WindSpeedUnit
+    ): List<WeatherReportHighwayAdvisoryItem> {
+        val byKey = advisories.associateBy { it.key }
+        val next6h = upcoming24h.take(6)
+
+        val nightShiftItem = if (obs == null) {
+            WeatherReportHighwayAdvisoryItem(
+                key = "night_shift",
+                title = "Night-Shift Operations",
+                status = ReportAdvisoryStatus.UNAVAILABLE,
+                reason = "Telemetry unavailable; verify lighting towers, dew condensation, and pavement temp before night work."
+            )
+        } else {
+            val nightHours = next6h.filter { !it.isDay }
+            val minNightTemp = nightHours.minOfOrNull { it.temperatureC } ?: obs.temperatureC
+            val maxNightHumidity = nightHours.maxOfOrNull { it.humidityPercent } ?: obs.humidityPercent
+            val nightRain = nightHours.any { it.rainProbabilityPercent >= 40 || it.precipitationMm >= 0.2 }
+            val nightFog = nightHours.any { it.condition == WeatherConditionType.FOGGY || (it.visibilityKm != null && it.visibilityKm < 1.5) }
+            when {
+                nightFog || nightRain || minNightTemp < 10.0 -> WeatherReportHighwayAdvisoryItem(
+                    key = "night_shift",
+                    title = "Night-Shift Operations",
+                    status = ReportAdvisoryStatus.NOT_RECOMMENDED,
+                    reason = "Night rain, fog, or low air temp (<10°C) compromises visibility, mix cooling, and work-zone safety."
+                )
+                !obs.isDay || maxNightHumidity >= 82 || minNightTemp < 15.0 || site.pavementSurfaceTempC == null -> WeatherReportHighwayAdvisoryItem(
+                    key = "night_shift",
+                    title = "Night-Shift Operations",
+                    status = ReportAdvisoryStatus.CAUTION,
+                    reason = "Deploy tower lights, retro-reflective cones, dew checks (RH $maxNightHumidity%), and IR pavement temp logging."
+                )
+                else -> WeatherReportHighwayAdvisoryItem(
+                    key = "night_shift",
+                    title = "Night-Shift Operations",
+                    status = ReportAdvisoryStatus.SUITABLE,
+                    reason = "Stable dry visibility and mild temperature expected; maintain standard illuminated traffic management."
+                )
+            }
+        }
+
+        val fogColdWindVisItem = if (obs == null) {
+            WeatherReportHighwayAdvisoryItem(
+                key = "fog_cold_wind_vis",
+                title = "Fog, Cold Weather, Wind & Visibility",
+                status = ReportAdvisoryStatus.UNAVAILABLE,
+                reason = "Telemetry unavailable; inspect sight distance, ambient temperature, and site gusts manually."
+            )
+        } else {
+            val windItem = byKey["wind_visibility"]
+            val fogColdItem = byKey["fog_cold_night"]
+            val statuses = listOfNotNull(windItem?.status, fogColdItem?.status)
+            val worst = when {
+                ReportAdvisoryStatus.NOT_RECOMMENDED in statuses -> ReportAdvisoryStatus.NOT_RECOMMENDED
+                ReportAdvisoryStatus.CAUTION in statuses -> ReportAdvisoryStatus.CAUTION
+                statuses.isEmpty() -> ReportAdvisoryStatus.UNAVAILABLE
+                else -> ReportAdvisoryStatus.SUITABLE
+            }
+            val windTxt = "${windUnit.format(obs.windSpeedKmh)} ${obs.windDirectionCompass}"
+            val visTxt = obs.visibilityKm?.let { String.format(Locale.US, "%.1f km", it) } ?: "N/A"
+            val summaryReason = when (worst) {
+                ReportAdvisoryStatus.NOT_RECOMMENDED ->
+                    "Hazardous wind ($windTxt), low visibility ($visTxt), or fog/cold limit detected; restrict exposed paving & spraying."
+                ReportAdvisoryStatus.CAUTION ->
+                    "Monitor wind ($windTxt), visibility ($visTxt), and surface cooling rate; protect tack spray against drift."
+                else ->
+                    "Clear visibility ($visTxt), calm wind ($windTxt), and no immediate fog or cold-weather hazard."
+            }
+            WeatherReportHighwayAdvisoryItem(
+                key = "fog_cold_wind_vis",
+                title = "Fog, Cold Weather, Wind & Visibility",
+                status = worst,
+                reason = summaryReason
+            )
+        }
+
+        return listOf(
+            byKey["dbm_laying"] ?: WeatherReportHighwayAdvisoryItem("dbm_laying", "DBM Laying", ReportAdvisoryStatus.UNAVAILABLE, "N/A"),
+            byKey["bc_laying"] ?: WeatherReportHighwayAdvisoryItem("bc_laying", "BC Laying", ReportAdvisoryStatus.UNAVAILABLE, "N/A"),
+            byKey["rap_laying"] ?: WeatherReportHighwayAdvisoryItem("rap_laying", "RAP Material Laying", ReportAdvisoryStatus.UNAVAILABLE, "N/A"),
+            byKey["milling"] ?: WeatherReportHighwayAdvisoryItem("milling", "Milling Operations", ReportAdvisoryStatus.UNAVAILABLE, "N/A"),
+            byKey["tack_coat"] ?: WeatherReportHighwayAdvisoryItem("tack_coat", "Tack Coat Application", ReportAdvisoryStatus.UNAVAILABLE, "N/A"),
+            byKey["glass_grid"] ?: WeatherReportHighwayAdvisoryItem("glass_grid", "Glass Grid Application", ReportAdvisoryStatus.UNAVAILABLE, "N/A"),
+            nightShiftItem,
+            fogColdWindVisItem,
+            byKey["rain_wet_risk"] ?: WeatherReportHighwayAdvisoryItem("rain_wet_risk", "Rain & Wet-Surface Risks", ReportAdvisoryStatus.UNAVAILABLE, "N/A")
+        )
+    }
+
+    private fun buildScreenshotHighwayAdvisory(
+        obs: WeatherObservation?,
+        rainSummary: WeatherReportRainSummary,
+        advisories: List<WeatherReportHighwayAdvisoryItem>
+    ): WeatherReportHighwayAdvisoryItem {
+        if (obs == null) {
+            return WeatherReportHighwayAdvisoryItem(
+                key = "site_summary",
+                title = "Site Weather Advisory",
+                status = ReportAdvisoryStatus.UNAVAILABLE,
+                reason = "Live weather unavailable — inspect pavement dryness, temperature, and sky conditions on site."
+            )
+        }
+        val byKey = advisories.associateBy { it.key }
+        val pavingKeys = listOf("dbm_laying", "bc_laying", "tack_coat", "glass_grid")
+        val pavingStatuses = pavingKeys.mapNotNull { byKey[it]?.status }
+        val worst = when {
+            rainSummary.isSevereOrActive || ReportAdvisoryStatus.NOT_RECOMMENDED in pavingStatuses -> ReportAdvisoryStatus.NOT_RECOMMENDED
+            ReportAdvisoryStatus.CAUTION in pavingStatuses -> ReportAdvisoryStatus.CAUTION
+            else -> ReportAdvisoryStatus.SUITABLE
+        }
+        val shortNote = when (worst) {
+            ReportAdvisoryStatus.NOT_RECOMMENDED -> when {
+                rainSummary.isSevereOrActive ->
+                    "Rain / wet-surface risk active — hold DBM, BC, tack coat & glass grid; keep milled box drainage clear."
+                obs.windSpeedKmh > 40.0 ->
+                    "High wind (${obs.windSpeedKmh.roundToInt()} km/h) — pause tack spray, glass grid & rapid-cooling bituminous paving."
+                else ->
+                    "Unfavorable site weather — verify surface temperature & moisture before starting bituminous works."
+            }
+            ReportAdvisoryStatus.CAUTION ->
+                "Proceed with caution — verify dry base & IR pavement temp before DBM/BC, tack coat, or RAP laying."
+            ReportAdvisoryStatus.SUITABLE ->
+                "Favorable dry conditions for ongoing highway works — confirm dry surface & mix temperature per project spec."
+            ReportAdvisoryStatus.UNAVAILABLE ->
+                "Weather telemetry unavailable — verify site conditions manually."
+        }
+        return WeatherReportHighwayAdvisoryItem(
+            key = "site_summary",
+            title = "Highway Site Advisory",
+            status = worst,
+            reason = shortNote
+        )
+    }
+
+    private fun buildSummarySection(
+        obs: WeatherObservation?,
+        currentDetails: WeatherReportCurrentDetails,
+        rainSummary: WeatherReportRainSummary,
+        upcoming24h: List<HourlyWeatherPoint>,
+        dailyRows: List<WeatherReportDailyRow>,
+        pdfAdvisories: List<WeatherReportHighwayAdvisoryItem>,
+        tempUnit: com.example.model.TemperatureUnit,
+        timeFmt: SimpleDateFormat
+    ): WeatherReportSummarySection {
+        if (obs == null) {
+            return WeatherReportSummarySection(
+                overallWeatherCondition = "Live weather observations are currently unavailable (${currentDetails.statusHeadline}). No telemetry values were fabricated.",
+                expectedWeatherChanges = if (upcoming24h.isEmpty()) "Forecast data unavailable while offline or awaiting GPS lock." else "Forecast projections loaded from last cached schedule; refresh when online.",
+                rainAndTemperatureRisks = "Unable to evaluate automated rain or thermal risks without active telemetry.",
+                highwayActivityImpact = "All weather-sensitive bituminous, tack coat, glass grid, and RAP activities require direct on-site inspection prior to dispatch.",
+                recommendedPrecautions = listOf(
+                    "Refresh weather telemetry once network connectivity and GPS fix are restored.",
+                    "Measure actual pavement surface temperature with calibrated IR thermometer before hot-mix dispatch.",
+                    "Visually verify zero standing water or dampness across milled and tack-coated stretches."
+                )
+            )
+        }
+
+        val overall = "Observed conditions show ${currentDetails.conditionLabel.lowercase(Locale.US)} skies at ${currentDetails.temperatureText} (feels like ${currentDetails.feelsLikeText}), relative humidity ${currentDetails.humidityText}, wind ${currentDetails.windSpeedDirText}, and visibility ${currentDetails.visibilityText}."
+
+        val next12h = upcoming24h.take(12)
+        val expectedChanges = if (next12h.isNotEmpty()) {
+            val minNext = next12h.minOf { it.temperatureC }
+            val maxNext = next12h.maxOf { it.temperatureC }
+            val peakRainPt = next12h.maxByOrNull { it.rainProbabilityPercent }
+            val rainWindowNote = if (peakRainPt != null && peakRainPt.rainProbabilityPercent >= 35) {
+                " Peak rain chance of ${peakRainPt.rainProbabilityPercent}% is projected around ${timeFmt.format(Date(peakRainPt.epochMs))}."
+            } else {
+                " No major precipitation surge is projected over the immediate 12-hour forecast horizon."
+            }
+            "Over the next 12 hours, air temperature is forecast between ${tempUnit.format(minNext)} and ${tempUnit.format(maxNext)}.$rainWindowNote"
+        } else {
+            "Short-range hourly forecast projections are currently unavailable."
+        }
+
+        val wetDays = dailyRows.count { it.rainProbPercent >= 40 || it.rainfallMm >= 1.0 }
+        val rainTempRisks = buildString {
+            append("Rain risk: ${rainSummary.statusBadge} (${rainSummary.rainProbabilityText}; expected ${rainSummary.expectedRainfallText}). ")
+            if (dailyRows.isNotEmpty()) {
+                append("$wetDays of the next ${dailyRows.size} forecast days indicate measurable rain risk. ")
+            }
+            when {
+                obs.temperatureC < 12.0 -> append("Low ambient temperature (${currentDetails.temperatureText}) presents rapid hot-mix cooling risk.")
+                obs.temperatureC >= 40.0 -> append("High ambient temperature (${currentDetails.temperatureText}) poses heat-stress and bleeding/curing risks.")
+                else -> append("Ambient thermal range (${currentDetails.todayMinMaxText}) remains within standard operational band; verify actual surface temperature on site.")
+            }
+        }
+
+        val blocked = pdfAdvisories.filter { it.status == ReportAdvisoryStatus.NOT_RECOMMENDED }.map { it.title }
+        val cautioned = pdfAdvisories.filter { it.status == ReportAdvisoryStatus.CAUTION }.map { it.title }
+        val impact = when {
+            blocked.isNotEmpty() ->
+                "High operational impact: ${blocked.joinToString(", ")} are currently Not Recommended due to active weather or site constraints. Schedule non-weather-sensitive maintenance or standby drainage crews."
+            cautioned.isNotEmpty() ->
+                "Moderate impact: ${cautioned.take(4).joinToString(", ")} carry Caution flags. Maintain tight rolling windows, continuous moisture checks, and batching plant coordination."
+            else ->
+                "Low weather disruption risk: Ongoing paving, milling, tack coat, and glass grid operations show favorable advisory conditions subject to routine on-site QC checks."
+        }
+
+        val precautions = buildList {
+            if (rainSummary.isSevereOrActive) {
+                add("Keep tarpaulins, transverse joint closure tools, and longitudinal box-cut drainage pumps mobilized.")
+            }
+            add("Record calibrated IR pavement surface temperature and base dryness before dispatching DBM, BC, or RAP loads.")
+            if (obs.windSpeedKmh >= 28.0) {
+                add("Shield bitumen emulsion tack coat spray bars against wind drift and monitor mat cooling rate behind the paver.")
+            }
+            if ((obs.uvIndex ?: 0.0) >= 8.0 || obs.temperatureC >= 38.0) {
+                add("Enforce crew hydration breaks, shade rotation, and prompt curing of cementitious repairs under high UV/heat.")
+            }
+            if (!obs.isDay || (obs.visibilityKm ?: 10.0) < 3.0) {
+                add("Deploy full night/low-visibility traffic management: lighting towers, high-vis PPE, and illuminated flagmen.")
+            }
+            add("Verify updated radar/forecast before committing long haulage cycles; obtain Engineer-in-Charge sign-off for marginal windows.")
+        }.take(5)
+
+        return WeatherReportSummarySection(
+            overallWeatherCondition = overall,
+            expectedWeatherChanges = expectedChanges,
+            rainAndTemperatureRisks = rainTempRisks,
+            highwayActivityImpact = impact,
+            recommendedPrecautions = precautions
+        )
+    }
 }
 
 /**
@@ -1301,6 +1573,95 @@ object WeatherReportFileHelper {
             if (context !is android.app.Activity) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+        }
+    }
+
+    fun generatePdfFilename(
+        projectName: String,
+        generatedAtMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            this.timeZone = timeZone
+        }
+        val datePart = dateFmt.format(Date(generatedAtMs))
+        val sanitizedProject = projectName
+            .trim()
+            .takeIf { it.isNotBlank() && !it.equals("N/A", ignoreCase = true) }
+            ?.replace(Regex("[^A-Za-z0-9]+"), "_")
+            ?.trim('_')
+            ?.take(28)
+            .orEmpty()
+        return if (sanitizedProject.isNotBlank()) {
+            "CTECS_Weather_Report_${sanitizedProject}_${datePart}.pdf"
+        } else {
+            "CTECS_Weather_Report_${datePart}.pdf"
+        }
+    }
+
+    fun preparePdfCacheFile(
+        context: Context,
+        projectName: String,
+        generatedAtMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): File {
+        val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+        pruneOldCachedReports(dir)
+        val fileName = generatePdfFilename(projectName, generatedAtMs, timeZone)
+        return File(dir, fileName)
+    }
+
+    fun buildPdfShareIntent(
+        context: Context,
+        pdfFile: File,
+        model: WeatherReportDataModel
+    ): Intent? {
+        if (!pdfFile.exists() || pdfFile.length() <= 0L) return null
+        val authority = "${context.packageName}.fileprovider"
+        val uri = FileProvider.getUriForFile(context, authority, pdfFile)
+
+        val summaryText = buildString {
+            append("CTECS Official Weather Monitoring Report (PDF)")
+            if (model.projectInfo.projectName != "N/A") {
+                append(" | ").append(model.projectInfo.projectName)
+            }
+            if (model.projectInfo.chainageText != "N/A") {
+                append(" (CH ").append(model.projectInfo.chainageText).append(")")
+            }
+            append("\nLocation: ").append(model.projectInfo.locationName)
+            append("\nReport ID: ").append(model.reportId)
+            append("\nGenerated: ").append(model.projectInfo.reportDateTimeText)
+        }
+
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "CTECS Weather Monitoring Report - ${model.projectInfo.reportDateTimeText}")
+            putExtra(Intent.EXTRA_TEXT, summaryText)
+            clipData = ClipData.newUri(context.contentResolver, pdfFile.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        return Intent.createChooser(shareIntent, "Share CTECS Weather PDF Report").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+    }
+
+    fun copyFileToUri(context: Context, sourceFile: File, destinationUri: Uri): Boolean {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return false
+        return try {
+            context.contentResolver.openOutputStream(destinationUri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+                out.flush()
+                true
+            } ?: false
+        } catch (_: Exception) {
+            false
         }
     }
 

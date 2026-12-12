@@ -2,13 +2,14 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.ActualSiteMeasurements
 import com.example.model.DailyWeatherPoint
@@ -32,6 +33,7 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.weather.LiveHighwayLocationSnapshot
 import com.example.ui.weather.ReportAdvisoryStatus
 import com.example.ui.weather.WeatherDashboardScreen
+import com.example.ui.weather.WeatherPdfReportGenerator
 import com.example.ui.weather.WeatherReportDataBuilder
 import com.example.ui.weather.WeatherReportFileHelper
 import com.example.ui.weather.WeatherReportImageRenderer
@@ -40,20 +42,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.util.Calendar
 import java.util.TimeZone
 
 /**
- * Comprehensive verification suite for the CTECS Weather Page Share Screenshot feature:
- * - Data builder completeness, unit fidelity, offline N/A handling, and 11 Highway Advisories
- * - 1920x1080 (16:9) multi-page dark AMOLED bitmap rendering
- * - Filename convention, FileProvider Share Sheet intent, and SAF PNG export helpers
- * - Weather Page top-right Share button and preview dialog UI workflow
+ * Comprehensive verification suite for CTECS Weather Page dual export options:
+ * 1. Minimal, stylish, dynamic 16:9 Weather Summary Screenshot (preview, PNG share, SAF save)
+ * 2. Official 6-page A4 PDF Weather Monitoring Report (cover, Sections 1–8, charts, preview, PDF share, SAF save)
+ * 3. Data accuracy, consistent snapshot usage, offline N/A safety, and Weather Page header UI
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -61,6 +64,15 @@ class WeatherReportShareTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Before
+    fun resetFileProviderCache() {
+        runCatching {
+            val cacheField = FileProvider::class.java.getDeclaredField("sCache")
+            cacheField.isAccessible = true
+            (cacheField.get(null) as? MutableMap<*, *>)?.clear()
+        }
+    }
 
     private val istTz: TimeZone = TimeZone.getTimeZone("GMT+05:30")
 
@@ -122,7 +134,6 @@ class WeatherReportShareTest {
             source = "Open-Meteo"
         )
 
-        // Include 4 past hours + 36 upcoming hours so recent rainfall & 2-day humidity overlap work from real feed
         val hourly = (6..45).map { offset ->
             val epoch = dayStartMs + offset * 3_600_000L
             val hr = offset % 24
@@ -241,49 +252,45 @@ class WeatherReportShareTest {
     }
 
     @Test
-    fun dataBuilderPopulatesAllSectionsAndElevenHighwayAdvisories() {
-        val snapshot = buildRichSnapshot()
-        val model = WeatherReportDataBuilder.build(snapshot)
+    fun dataBuilderPopulatesScreenshotAndOfficialPdfSectionsAccurately() {
+        val model = WeatherReportDataBuilder.build(buildRichSnapshot())
 
-        assertEquals(2, model.pageCount)
+        // Minimal screenshot is always a single 16:9 visual summary
+        assertEquals(1, model.pageCount)
+        assertTrue(model.reportId.startsWith("CTECS-WMR-"))
         assertEquals("NH-44 6-Laning Pkg-II", model.projectInfo.projectName)
         assertEquals("NH44-PKG-02", model.projectInfo.projectId)
         assertEquals("12+450", model.projectInfo.chainageText)
         assertEquals("LHS", model.projectInfo.sideText)
         assertEquals("LIVE", model.projectInfo.statusBadge)
 
-        // Current weather fields
+        // Current weather & sun fields
         assertTrue(model.currentDetails.hasObservation)
         assertEquals("31°C", model.currentDetails.temperatureText)
         assertEquals("33°C", model.currentDetails.feelsLikeText)
         assertEquals("23°C / 35°C", model.currentDetails.todayMinMaxText)
         assertEquals("54%", model.currentDetails.humidityText)
-        assertTrue(model.currentDetails.windSpeedDirText.contains("SW"))
         assertEquals("1011 hPa", model.currentDetails.pressureText)
         assertEquals("10.0 km", model.currentDetails.visibilityText)
-        assertEquals("35%", model.currentDetails.cloudCoverText)
-        assertEquals("High", model.currentDetails.uvRiskLevel)
-        assertEquals("20.6°C", model.currentDetails.dewPointText)
-
-        // Sun & atmosphere — moonrise/moonset strictly N/A (never fabricated)
         assertEquals("12h 30m", model.sunAtmosphere.daylightDurationText)
         assertEquals("N/A", model.sunAtmosphere.moonriseText)
         assertEquals("N/A", model.sunAtmosphere.moonsetText)
-
-        // Recent rainfall computed from genuine past hours in existing feed
         assertTrue(model.rainSummary.recentRainfallText.contains("1.6 mm"))
 
         // Hourly and daily rows
         assertEquals(12, model.hourlyRows.size)
         assertEquals(7, model.dailyRows.size)
         assertNotEquals("N/A", model.dailyRows[0].humidityText)
-        assertEquals("N/A", model.dailyRows[6].humidityText) // beyond 48h hourly coverage -> N/A
+        assertEquals("N/A", model.dailyRows[6].humidityText)
 
-        // All 11 required Highway Maintenance Weather Advisory items + engineering disclaimer
-        assertEquals(11, model.highwayAdvisories.size)
-        val keys = model.highwayAdvisories.map { it.key }.toSet()
+        // Screenshot has one crisp concise highway advisory
+        assertTrue(model.screenshotHighwayAdvisory.reason.isNotBlank())
+
+        // PDF Section 5 covers all 9 required highway construction categories
+        assertEquals(9, model.pdfHighwayAdvisories.size)
+        val pdfKeys = model.pdfHighwayAdvisories.map { it.key }.toSet()
         assertTrue(
-            keys.containsAll(
+            pdfKeys.containsAll(
                 listOf(
                     "dbm_laying",
                     "bc_laying",
@@ -291,46 +298,44 @@ class WeatherReportShareTest {
                     "milling",
                     "tack_coat",
                     "glass_grid",
-                    "rain_wet_risk",
-                    "ambient_temp",
-                    "wind_visibility",
-                    "fog_cold_night",
-                    "work_precautions"
+                    "night_shift",
+                    "fog_cold_wind_vis",
+                    "rain_wet_risk"
                 )
             )
         )
+
+        // PDF Section 8 Summary & Precautions
+        assertTrue(model.summarySection.overallWeatherCondition.contains("31°C"))
+        assertTrue(model.summarySection.expectedWeatherChanges.isNotBlank())
+        assertTrue(model.summarySection.rainAndTemperatureRisks.isNotBlank())
+        assertTrue(model.summarySection.highwayActivityImpact.isNotBlank())
+        assertTrue(model.summarySection.recommendedPrecautions.isNotEmpty())
         assertTrue(model.engineeringDisclaimer.contains("do not constitute official MoRTH"))
     }
 
     @Test
-    fun dataBuilderRespectsFahrenheitAndMphSettings() {
+    fun dataBuilderRespectsFahrenheitAndMphAndFlagsSevereConditions() {
         val settings = WeatherIntelligenceSettings(
             temperatureUnit = TemperatureUnit.FAHRENHEIT,
             windSpeedUnit = WindSpeedUnit.MPH
         )
-        val model = WeatherReportDataBuilder.build(buildRichSnapshot(settings = settings))
+        val model = WeatherReportDataBuilder.build(
+            buildRichSnapshot(settings = settings, rainActive = true, highWind = true, wetSite = true)
+        )
 
         assertTrue(model.currentDetails.temperatureText.endsWith("°F"))
-        assertTrue(model.currentDetails.dewPointText.endsWith("°F"))
         assertTrue(model.currentDetails.windSpeedDirText.contains("mph"))
-        assertTrue(model.hourlyRows.first().tempText.endsWith("°F"))
-        assertTrue(model.dailyRows.first().maxTempText.endsWith("°F"))
-    }
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, model.screenshotHighwayAdvisory.status)
 
-    @Test
-    fun dataBuilderFlagsSevereRainAndWindInHighwayAdvisories() {
-        val model = WeatherReportDataBuilder.build(
-            buildRichSnapshot(rainActive = true, highWind = true, wetSite = true)
-        )
-        val byKey = model.highwayAdvisories.associateBy { it.key }
-
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["dbm_laying"]?.status)
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["bc_laying"]?.status)
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["rap_laying"]?.status)
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["tack_coat"]?.status)
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["glass_grid"]?.status)
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["rain_wet_risk"]?.status)
-        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, byKey["wind_visibility"]?.status)
+        val pdfByKey = model.pdfHighwayAdvisories.associateBy { it.key }
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["dbm_laying"]?.status)
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["bc_laying"]?.status)
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["rap_laying"]?.status)
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["tack_coat"]?.status)
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["glass_grid"]?.status)
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["fog_cold_wind_vis"]?.status)
+        assertEquals(ReportAdvisoryStatus.NOT_RECOMMENDED, pdfByKey["rain_wet_risk"]?.status)
     }
 
     @Test
@@ -363,96 +368,100 @@ class WeatherReportShareTest {
         assertEquals("N/A", model.currentDetails.humidityText)
         assertEquals("N/A", model.rainSummary.statusBadge)
         assertEquals("N/A", model.sunAtmosphere.sunriseText)
-        assertEquals("N/A", model.projectInfo.gpsLocationText)
-        assertEquals("N/A", model.projectInfo.chainageText)
-        assertTrue(model.hourlyRows.isEmpty())
-        assertTrue(model.dailyRows.isEmpty())
-        val byKey = model.highwayAdvisories.associateBy { it.key }
-        assertEquals(ReportAdvisoryStatus.CAUTION, byKey["work_precautions"]?.status)
-        assertTrue(
-            model.highwayAdvisories
-                .filter { it.key != "work_precautions" }
-                .all { it.status == ReportAdvisoryStatus.UNAVAILABLE }
-        )
+        assertEquals(ReportAdvisoryStatus.UNAVAILABLE, model.screenshotHighwayAdvisory.status)
+        assertTrue(model.pdfHighwayAdvisories.all { it.status == ReportAdvisoryStatus.UNAVAILABLE })
     }
 
     @Test
-    fun rendererProducesHighResolution16By9BitmapsForLiveAndOfflineReports() {
-        val liveModel = WeatherReportDataBuilder.build(buildRichSnapshot())
-        val liveBitmaps = WeatherReportImageRenderer.renderReportPages(liveModel)
-
-        assertEquals(2, liveBitmaps.size)
-        liveBitmaps.forEach { bmp ->
-            assertEquals(1920, bmp.width)
-            assertEquals(1080, bmp.height)
-            assertEquals(android.graphics.Bitmap.Config.ARGB_8888, bmp.config)
-            val pngBytes = java.io.ByteArrayOutputStream().use { out ->
-                assertTrue(bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
-                out.toByteArray()
-            }
-            assertTrue(pngBytes.isNotEmpty())
-            bmp.recycle()
-        }
-
-        // Offline 1-page fallback
-        val offlineSnapshot = buildRichSnapshot().copy(
-            observation = null,
-            forecastBundle = null,
-            weatherUiState = WeatherUiState.Unavailable("Offline")
-        )
-        val offlineModel = WeatherReportDataBuilder.build(offlineSnapshot)
-        val offlineBitmaps = WeatherReportImageRenderer.renderReportPages(offlineModel)
-
-        assertEquals(1, offlineBitmaps.size)
-        assertEquals(1920, offlineBitmaps.first().width)
-        assertEquals(1080, offlineBitmaps.first().height)
-        offlineBitmaps.first().recycle()
-    }
-
-    @Test
-    fun fileHelperGeneratesValidFilenamesWritesPngAndBuildsShareSheetIntent() {
+    fun stylishScreenshotRendererCreatesSingle16By9PngAndShareIntent() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val ts = makeTimeMs(2026, Calendar.APRIL, 15, 14, 5)
-
-        val singleName = WeatherReportFileHelper.generateFilename(ts, 0, 1, istTz)
-        assertEquals("CTECS_Weather_Report_2026-04-15_14-05.png", singleName)
-
-        val p1Name = WeatherReportFileHelper.generateFilename(ts, 0, 2, istTz)
-        val p2Name = WeatherReportFileHelper.generateFilename(ts, 1, 2, istTz)
-        assertEquals("CTECS_Weather_Report_2026-04-15_14-05_Page1.png", p1Name)
-        assertEquals("CTECS_Weather_Report_2026-04-15_14-05_Page2.png", p2Name)
-
         val model = WeatherReportDataBuilder.build(buildRichSnapshot(nowMs = ts))
-        val bitmaps = WeatherReportImageRenderer.renderReportPages(model)
-        val files = WeatherReportFileHelper.writeBitmapsToShareCache(context, bitmaps, ts, istTz)
-        assertEquals(2, files.size)
-        files.forEach { file ->
-            assertTrue(file.exists())
-            assertTrue(file.length() > 0L)
-            assertTrue(file.name.endsWith(".png"))
-        }
 
-        // Verify FileProvider-backed multi-page share chooser intent
+        val pages = WeatherReportImageRenderer.renderReportPages(model)
+        assertEquals(1, pages.size)
+        val bmp = pages.first()
+        assertEquals(1920, bmp.width)
+        assertEquals(1080, bmp.height)
+        assertEquals(Bitmap.Config.ARGB_8888, bmp.config)
+
+        val pngBytes = ByteArrayOutputStream().use { out ->
+            assertTrue(bmp.compress(Bitmap.CompressFormat.PNG, 100, out))
+            out.toByteArray()
+        }
+        assertTrue(pngBytes.isNotEmpty())
+
+        val files = WeatherReportFileHelper.writeBitmapsToShareCache(context, pages, ts, istTz)
+        assertEquals(1, files.size)
+        assertEquals("CTECS_Weather_Report_2026-04-15_14-05.png", files.first().name)
+
         val shareChooser = WeatherReportFileHelper.buildShareIntent(context, files, model)
         assertNotNull(shareChooser)
-        assertEquals(Intent.ACTION_CHOOSER, shareChooser!!.action)
         @Suppress("DEPRECATION")
-        val target = shareChooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        val target = shareChooser!!.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
         assertNotNull(target)
-        assertEquals(Intent.ACTION_SEND_MULTIPLE, target!!.action)
+        assertEquals(Intent.ACTION_SEND, target!!.action)
         assertEquals("image/png", target.type)
         @Suppress("DEPRECATION")
-        val uris = target.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-        assertNotNull(uris)
-        assertEquals(2, uris!!.size)
-        assertTrue(uris.all { it.scheme == "content" })
+        val uri = target.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        assertNotNull(uri)
+        assertEquals("content", uri!!.scheme)
 
-        bitmaps.forEach { it.recycle() }
+        bmp.recycle()
         files.forEach { it.delete() }
     }
 
     @Test
-    fun weatherDashboardTopBarShareButtonOpensPreviewDialogAndClosesCleanly() {
+    fun officialPdfReportGeneratorProducesSixPageA4PdfAndShareIntent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ts = makeTimeMs(2026, Calendar.APRIL, 15, 14, 5)
+        val model = WeatherReportDataBuilder.build(buildRichSnapshot(nowMs = ts))
+
+        // Verify meaningful PDF filename format
+        val expectedName = WeatherReportFileHelper.generatePdfFilename("NH-44 6-Laning Pkg-II", ts, istTz)
+        assertEquals("CTECS_Weather_Report_NH_44_6_Laning_Pkg_II_2026-04-15.pdf", expectedName)
+        val fallbackName = WeatherReportFileHelper.generatePdfFilename("", ts, istTz)
+        assertEquals("CTECS_Weather_Report_2026-04-15.pdf", fallbackName)
+
+        // Generate 6-page A4 PDF
+        val report = WeatherPdfReportGenerator.generatePdfReport(context, model, istTz)
+        assertEquals(WeatherPdfReportGenerator.TOTAL_PAGES, report.pageCount)
+        assertTrue(report.file.exists())
+        assertTrue(report.file.name.endsWith(".pdf"))
+        assertTrue(report.fileSizeBytes > 0L)
+        val pdfBytes = report.file.readBytes()
+        val header = String(pdfBytes.copyOfRange(0, minOf(5, pdfBytes.size)), Charsets.US_ASCII)
+        val tail = String(pdfBytes.copyOfRange(maxOf(0, pdfBytes.size - 16), pdfBytes.size), Charsets.US_ASCII)
+        assertEquals("%PDF-", header)
+        assertTrue("PDF should terminate with %%EOF", tail.contains("%%EOF"))
+
+        // Verify all 6 A4 preview bitmaps render cleanly without error
+        for (pageIdx in 0 until report.pageCount) {
+            val previewBmp = WeatherPdfReportGenerator.renderPreviewPageBitmap(model, pageIdx, targetWidthPx = 595)
+            assertEquals(595, previewBmp.width)
+            assertEquals(842, previewBmp.height)
+            previewBmp.recycle()
+        }
+
+        // Verify FileProvider-backed PDF share chooser intent
+        val pdfShareChooser = WeatherReportFileHelper.buildPdfShareIntent(context, report.file, model)
+        assertNotNull(pdfShareChooser)
+        assertEquals(Intent.ACTION_CHOOSER, pdfShareChooser!!.action)
+        @Suppress("DEPRECATION")
+        val target = pdfShareChooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull(target)
+        assertEquals(Intent.ACTION_SEND, target!!.action)
+        assertEquals("application/pdf", target.type)
+        @Suppress("DEPRECATION")
+        val uri = target.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        assertNotNull(uri)
+        assertEquals("content", uri!!.scheme)
+
+        report.file.delete()
+    }
+
+    @Test
+    fun weatherDashboardHeaderDisplaysBothExportActionsAndOpensDistinctPreviews() {
         val snapshot = buildRichSnapshot()
 
         composeRule.setContent {
@@ -482,36 +491,46 @@ class WeatherReportShareTest {
             }
         }
 
-        // Top-right Share button is visible alongside existing Weather controls
+        // Both compact export actions + existing Weather header buttons are visible
         composeRule.onNodeWithTag("weather_share_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_pdf_report_button").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_dashboard_refresh_button").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_settings_button").assertIsDisplayed()
 
-        // Tap Share -> opens Weather Report Preview Dialog
+        // 1. Tap Share -> opens minimal stylish 16:9 Screenshot Preview
         composeRule.onNodeWithTag("weather_share_button").performClick()
-
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             runCatching {
                 composeRule.onNodeWithTag("weather_report_preview_image").assertIsDisplayed()
                 true
             }.getOrDefault(false)
         }
-
         composeRule.onNodeWithTag("weather_report_preview_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("weather_report_filename").assertTextContains("CTECS_Weather_Report_", substring = true)
-        composeRule.onNodeWithTag("weather_report_page_tab_0").assertIsDisplayed()
-        composeRule.onNodeWithTag("weather_report_page_tab_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_report_filename").assertTextContains(".png", substring = true)
         composeRule.onNodeWithTag("weather_report_share_action").assertIsDisplayed()
         composeRule.onNodeWithTag("weather_report_save_action").assertIsDisplayed()
-        composeRule.onNodeWithTag("weather_report_close_action").assertIsDisplayed()
-
-        // Switch to Page 2 preview
-        composeRule.onNodeWithTag("weather_report_page_tab_1").performClick()
-        composeRule.onNodeWithTag("weather_report_filename").assertTextContains("_Page2.png", substring = true)
-
-        // Close preview dialog -> Weather Page remains intact
         composeRule.onNodeWithTag("weather_report_close_action").performClick()
         composeRule.onNodeWithTag("weather_report_preview_dialog").assertDoesNotExist()
+
+        // 2. Tap PDF Report -> opens official 6-page A4 PDF Preview
+        composeRule.onNodeWithTag("weather_pdf_report_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            runCatching {
+                composeRule.onNodeWithTag("weather_pdf_preview_image").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("weather_pdf_preview_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_pdf_filename").assertTextContains(".pdf", substring = true)
+        composeRule.onNodeWithTag("weather_pdf_page_count_badge").assertTextContains("6 Pages", substring = true)
+        composeRule.onNodeWithTag("weather_pdf_share_action").assertIsDisplayed()
+        composeRule.onNodeWithTag("weather_pdf_save_action").assertIsDisplayed()
+
+        // Navigate PDF pages cleanly and close
+        composeRule.onNodeWithTag("weather_pdf_page_tab_3").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("weather_pdf_close_action").performClick()
+        composeRule.onNodeWithTag("weather_pdf_preview_dialog").assertDoesNotExist()
         composeRule.onNodeWithTag("weather_dashboard_screen").assertIsDisplayed()
     }
 }

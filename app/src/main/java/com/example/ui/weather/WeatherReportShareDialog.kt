@@ -225,7 +225,7 @@ fun WeatherReportShareDialog(
                                 )
                             }
                             Text(
-                                text = "Weather Report Preview",
+                                text = "Weather Summary Preview",
                                 color = Color(0xFFF8FAFC),
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
@@ -520,7 +520,7 @@ fun WeatherReportShareDialog(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (pages.size > 1) "Share (${pages.size})" else "Share",
+                            text = if (pages.size > 1) "Share (${pages.size})" else "Share Image",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
