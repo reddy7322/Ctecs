@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T03:52:03Z",
+  "last_updated": "2026-12-12T04:42:31Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.4",
-    "latest_build": "100404",
+    "latest_version": "1.0.40-beta.5",
+    "latest_build": "100405",
     "releases": [
+      {
+        "version": "1.0.40-beta.5",
+        "build": "100405",
+        "previous_version": "1.0.40-beta.4",
+        "previous_build": "100404",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add weather export options dialog and site photo support to reports."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.4",
         "build": "100404",
