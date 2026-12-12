@@ -1131,42 +1131,47 @@ class CentralizedProjectManagementTest {
             }
         }
 
-        // Home -> Tap Active Project -> Opens Unified Project Quick Settings dialog
+        // Home -> Tap Active Project -> Opens Ultra-Minimal Compact Project Configuration dialog
         composeRule.onNodeWithTag("home_card_project").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("project_quick_settings_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("unified_project_quick_settings_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_settings_project_name").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_settings_status_badge").assertIsDisplayed()
-        composeRule.onNodeWithText("MH | MM | 168+100 RHS MCW BC").assertIsDisplayed()
 
-        // Toggle Stretch Name visible and verify live preview + ViewModel auto-save immediately
-        composeRule.onNodeWithTag("quick_settings_switch_stretch_name").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS MCW BC").assertIsDisplayed()
-        assertTrue(vm.overlayConfig.value.showTimestampStretchName)
-
-        // Expand More Settings inside the same panel and edit Lane Override + Custom Tag
+        // More Settings section is removed from the compact popup
+        composeRule.onNodeWithTag("quick_settings_more_settings_toggle").assertDoesNotExist()
         composeRule.onNodeWithTag("quick_settings_more_settings_content").assertDoesNotExist()
-        composeRule.onNodeWithTag("quick_settings_more_settings_toggle").performScrollTo().performClick()
+
+        // Edit Stretch Name, Road Side, Lane, Activity, and Sub-Activity directly
+        composeRule.onNodeWithTag("quick_settings_input_stretch_name").performTextReplacement("Pune-Satara Pkg-2")
+        composeRule.onNodeWithTag("quick_settings_side_lhs").performClick()
+        composeRule.onNodeWithTag("quick_settings_input_lane").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("quick_settings_more_settings_content").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("quick_settings_switch_show_project_info").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("quick_settings_switch_show_chainage").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("quick_settings_input_lane").performScrollTo().performTextReplacement("SR")
-        composeRule.onNodeWithTag("quick_settings_input_custom_tag").performScrollTo().performTextReplacement("NIGHT SHIFT")
+        composeRule.onNodeWithText("Shoulder").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("MH | MM | Pune-Satara | 168+100 RHS SR BC").assertIsDisplayed()
-        composeRule.onNodeWithTag("quick_settings_preview_custom_tag").assertIsDisplayed()
-        assertEquals("SR", vm.projectProfile.value.lane)
-        assertEquals("NIGHT SHIFT", vm.projectProfile.value.customDescription)
+        composeRule.onNodeWithTag("quick_settings_input_activity").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_settings_activity_search").performTextReplacement("Mill")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Milling").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_settings_input_sub_activity").performTextReplacement("Layer 1")
+        composeRule.waitForIdle()
+
+        assertEquals("Pune-Satara Pkg-2", vm.projectProfile.value.packageSection)
+        assertEquals(com.example.model.RoadSide.LHS, vm.projectProfile.value.roadSide)
+        assertEquals("Shoulder", vm.projectProfile.value.lane)
+        assertEquals("Milling", vm.projectProfile.value.activity)
+        assertEquals("Layer 1", vm.projectProfile.value.subActivity)
 
         // Use Defaults restores global camera defaults while keeping project metadata intact
         composeRule.onNodeWithTag("quick_settings_use_defaults_button").performClick()
         composeRule.waitForIdle()
+        assertEquals(com.example.model.RoadSide.RHS, vm.projectProfile.value.roadSide)
         assertEquals("I/L", vm.projectProfile.value.lane)
         assertEquals("DBM", vm.projectProfile.value.activity)
-        assertEquals("Pune-Satara", vm.projectProfile.value.packageSection)
+        assertEquals("Pune-Satara Pkg-2", vm.projectProfile.value.packageSection)
         assertEquals("PMC", vm.projectProfile.value.natureOfWork)
 
         // Done saves and closes the Quick Settings dialog

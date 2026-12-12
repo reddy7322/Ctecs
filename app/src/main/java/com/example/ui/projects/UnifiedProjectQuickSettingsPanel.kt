@@ -1,6 +1,7 @@
 package com.example.ui.projects
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -13,11 +14,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -25,19 +29,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -56,9 +69,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -764,8 +782,18 @@ fun UnifiedProjectQuickSettingsPanel(
 }
 
 /**
- * Responsive modal dialog hosting [UnifiedProjectQuickSettingsPanel] from the Home Screen
- * (Home -> Tap Active Project -> Unified Quick Settings -> Edit -> Done).
+ * Ultra-minimal, compact Project Configuration Popup opened from the Home Page.
+ *
+ * Keeps ONLY the 8 essential fields in a clean two-column borderless AMOLED layout:
+ * - Row 1: Project ID (required dropdown + custom) | Work Type (required dropdown + custom)
+ * - Row 2: Stretch Name (optional input)           | Nature of Work (required dropdown + custom)
+ * - Row 3: Road Side segmented selector            (RHS | LHS | BHS | MEDIAN | NONE)
+ * - Row 4: Lane (optional dropdown + custom)       | Activity (optional searchable dropdown + custom)
+ * - Row 5: Sub-Activity (optional compact input)
+ * - Bottom: Use Defaults | Done
+ *
+ * Preserves all underlying stored configuration, validation, auto-save, defaults, and custom entries
+ * without exposing a separate "More Settings" section.
  */
 @Composable
 fun ProjectQuickSettingsDialog(
@@ -779,30 +807,1132 @@ fun ProjectQuickSettingsDialog(
     onDismiss: () -> Unit
 ) {
     val c = CtecsTheme.colors
+    val popupBg = if (c.isDark) Color(0xFF090C13) else c.surface
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = c.surface,
-            border = BorderStroke(1.dp, c.subtleSeparator),
+            color = popupBg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .widthIn(max = 520.dp)
-                .heightIn(max = 720.dp)
+                .widthIn(max = 460.dp)
+                .heightIn(max = 640.dp)
                 .testTag("project_quick_settings_dialog")
         ) {
-            UnifiedProjectQuickSettingsPanel(
+            CompactProjectConfigurationPopupContent(
                 project = project,
-                liveChainageFormatted = liveChainageFormatted,
                 isProjectIdAvailable = isProjectIdAvailable,
                 onAutoSave = onAutoSave,
                 onUseDefaults = onUseDefaults,
                 onDone = onDone,
                 onOpenAllProjects = onOpenAllProjects,
-                modifier = Modifier.padding(14.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun CompactProjectConfigurationPopupContent(
+    project: ManagedProject,
+    isProjectIdAvailable: (String) -> Boolean,
+    onAutoSave: (ManagedProject, Boolean) -> Unit,
+    onUseDefaults: (ManagedProject) -> Unit,
+    onDone: (ManagedProject) -> Unit,
+    onOpenAllProjects: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    val cfg = project.cameraConfig
+
+    var projectCodeDraft by remember(project.id) { mutableStateOf(project.projectCode.ifBlank { project.id }) }
+    var workTypeDraft by remember(project.id) { mutableStateOf(project.workType.ifBlank { cfg.defaultWorkType }) }
+    var stretchDraft by remember(project.id) { mutableStateOf(project.location) }
+    var natureDraft by remember(project.id) { mutableStateOf(project.natureOfWork) }
+    var defaultRoadSide by remember(project.id) { mutableStateOf(cfg.defaultRoadSide.ifBlank { "RHS" }) }
+    var defaultLane by remember(project.id) { mutableStateOf(cfg.defaultLane) }
+    var defaultActivity by remember(project.id) { mutableStateOf(cfg.defaultActivity) }
+    var defaultSubActivity by remember(project.id) { mutableStateOf(cfg.defaultSubActivity) }
+
+    var projectIdCustomMode by remember(project.id) { mutableStateOf(false) }
+    var workTypeCustomMode by remember(project.id) { mutableStateOf(false) }
+    var natureCustomMode by remember(project.id) { mutableStateOf(false) }
+    var laneCustomMode by remember(project.id) { mutableStateOf(false) }
+    var activityCustomMode by remember(project.id) { mutableStateOf(false) }
+    var showActivityPicker by remember(project.id) { mutableStateOf(false) }
+    var validationBanner by remember(project.id) { mutableStateOf<String?>(null) }
+    var lastEmittedProject by remember(project.id) { mutableStateOf<ManagedProject?>(null) }
+
+    // Keep local draft synced only on genuine external changes
+    LaunchedEffect(project) {
+        val last = lastEmittedProject ?: return@LaunchedEffect
+        val incomingCode = project.projectCode.ifBlank { project.id }
+        val lastCode = last.projectCode.ifBlank { last.id }
+        if (incomingCode != lastCode) projectCodeDraft = incomingCode
+        val incomingWork = project.workType.ifBlank { project.cameraConfig.defaultWorkType }
+        val lastWork = last.workType.ifBlank { last.cameraConfig.defaultWorkType }
+        if (incomingWork != lastWork) workTypeDraft = incomingWork
+        if (project.location.trim() != last.location.trim()) stretchDraft = project.location
+        if (project.natureOfWork.trim() != last.natureOfWork.trim()) natureDraft = project.natureOfWork
+        if (project.cameraConfig.defaultRoadSide != last.cameraConfig.defaultRoadSide) {
+            defaultRoadSide = project.cameraConfig.defaultRoadSide.ifBlank { "RHS" }
+        }
+        if (project.cameraConfig.defaultLane.trim() != last.cameraConfig.defaultLane.trim()) {
+            defaultLane = project.cameraConfig.defaultLane
+        }
+        if (project.cameraConfig.defaultActivity.trim() != last.cameraConfig.defaultActivity.trim()) {
+            defaultActivity = project.cameraConfig.defaultActivity
+        }
+        if (project.cameraConfig.defaultSubActivity.trim() != last.cameraConfig.defaultSubActivity.trim()) {
+            defaultSubActivity = project.cameraConfig.defaultSubActivity
+        }
+    }
+
+    val projectIdOptions = remember(project.id, project.projectCode, project.highwayName) {
+        buildList {
+            val existingCode = project.projectCode.trim()
+            if (existingCode.isNotEmpty()) add(existingCode)
+            val internalId = project.id.trim()
+            if (internalId.isNotEmpty() && none { it.equals(internalId, ignoreCase = true) }) {
+                add(internalId)
+            }
+            val highwayCode = project.highwayName.trim()
+            if (highwayCode.isNotEmpty() && highwayCode.length <= 20 &&
+                none { it.equals(highwayCode, ignoreCase = true) }
+            ) {
+                add(highwayCode)
+            }
+            add(ManagedProject.CUSTOM_OPTION_LABEL)
+        }
+    }
+
+    val laneOptions = remember {
+        ProjectProfile.LANE_PRESETS + ManagedProject.CUSTOM_OPTION_LABEL
+    }
+
+    val idValidationError = remember(projectCodeDraft, project.id) {
+        val trimmed = projectCodeDraft.trim()
+        when {
+            trimmed.isEmpty() -> "Project ID is required"
+            !isProjectIdAvailable(trimmed) -> "Project ID '$trimmed' is already in use"
+            else -> null
+        }
+    }
+
+    val workTypeValidationError = remember(workTypeDraft) {
+        if (workTypeDraft.trim().isEmpty()) "Work Type is required" else null
+    }
+
+    val natureValidationError = remember(natureDraft) {
+        if (natureDraft.trim().isEmpty()) "Nature of Work is required" else null
+    }
+
+    fun normalizeOptionalField(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.equals("None", ignoreCase = true)) "" else trimmed
+    }
+
+    // Preserves ALL existing underlying cameraConfig settings (visibility switches, separator, custom tag) untouched
+    fun buildUpdatedProject(): ManagedProject {
+        val cleanCode = projectCodeDraft.trim().takeIf {
+            it.isNotEmpty() && isProjectIdAvailable(it)
+        } ?: project.projectCode.ifBlank { project.id }
+        val cleanWorkType = workTypeDraft.trim().ifBlank { project.workType }
+        val shortWorkType = if (cleanWorkType.isNotEmpty()) {
+            ManagedProject.shortWorkTypeTag(cleanWorkType)
+        } else {
+            ""
+        }
+        return project.copy(
+            projectCode = cleanCode,
+            location = stretchDraft.trim(),
+            workType = cleanWorkType,
+            natureOfWork = natureDraft.trim().ifBlank { project.natureOfWork },
+            cameraConfig = project.cameraConfig.copy(
+                defaultRoadSide = defaultRoadSide,
+                defaultLane = normalizeOptionalField(defaultLane),
+                defaultWorkType = shortWorkType,
+                defaultActivity = normalizeOptionalField(defaultActivity),
+                defaultSubActivity = normalizeOptionalField(defaultSubActivity)
+            )
+        )
+    }
+
+    fun emitAutoSave(roadSideChanged: Boolean = false) {
+        validationBanner = null
+        val built = buildUpdatedProject()
+        lastEmittedProject = built
+        onAutoSave(built, roadSideChanged)
+    }
+
+    val fieldSurfaceColor = if (c.isDark) Color(0xFF131823) else Color(0xFFF1F5F9)
+    val segmentedTrackColor = if (c.isDark) Color(0xFF111621) else Color(0xFFEEF2F7)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("unified_project_quick_settings_panel"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Compact 1-line Header: Project Name + Active Badge + Projects Shortcut
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("quick_settings_header"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = project.name,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .testTag("quick_settings_project_name")
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (project.isActive) c.success.copy(alpha = 0.16f) else fieldSurfaceColor)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("quick_settings_status_badge")
+                ) {
+                    Text(
+                        text = if (project.isActive) "ACTIVE" else "INACTIVE",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (project.isActive) c.success else c.textSecondary
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(fieldSurfaceColor)
+                    .clickable {
+                        onAutoSave(buildUpdatedProject(), false)
+                        onOpenAllProjects()
+                    }
+                    .padding(horizontal = 8.dp)
+                    .testTag("quick_settings_all_projects_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = "All Projects",
+                    tint = c.accent,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Projects",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary
+                )
+            }
+        }
+
+        // Essential Fields Body (Responsive 2-column side-by-side layout; stacks only when too narrow)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+        ) {
+            val useTwoColumns = maxWidth >= 260.dp
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Row 1: Project ID * (Required dropdown) + Work Type * (Required dropdown)
+                AdaptiveTwoColumnRow(useTwoColumns = useTwoColumns) { colModifier ->
+                    CompactSmartDropdownField(
+                        label = "Project ID",
+                        required = true,
+                        value = projectCodeDraft,
+                        placeholder = "Select ID",
+                        options = projectIdOptions,
+                        customMode = projectIdCustomMode,
+                        onCustomModeChange = { projectIdCustomMode = it },
+                        onValueChange = {
+                            projectCodeDraft = it
+                            emitAutoSave(false)
+                        },
+                        fieldBg = fieldSurfaceColor,
+                        hasError = idValidationError != null,
+                        fieldTag = "quick_settings_input_project_id",
+                        customInputTag = "quick_settings_custom_project_id",
+                        modifier = colModifier
+                    )
+                    CompactSmartDropdownField(
+                        label = "Work Type",
+                        required = true,
+                        value = workTypeDraft,
+                        placeholder = "Select type",
+                        options = ManagedProject.WORK_TYPE_OPTIONS,
+                        customMode = workTypeCustomMode,
+                        onCustomModeChange = { workTypeCustomMode = it },
+                        displayTransform = { raw ->
+                            val short = ManagedProject.shortWorkTypeTag(raw)
+                            ManagedProject.WORK_TYPE_OPTIONS.firstOrNull {
+                                it.equals(raw, ignoreCase = true) ||
+                                    ManagedProject.shortWorkTypeTag(it).equals(short, ignoreCase = true)
+                            } ?: raw
+                        },
+                        onValueChange = {
+                            workTypeDraft = it
+                            emitAutoSave(false)
+                        },
+                        fieldBg = fieldSurfaceColor,
+                        hasError = workTypeValidationError != null,
+                        fieldTag = "quick_settings_input_work_type",
+                        customInputTag = "quick_settings_custom_work_type",
+                        modifier = colModifier
+                    )
+                }
+
+                // Row 2: Stretch Name (Optional input) + Nature of Work * (Required dropdown)
+                AdaptiveTwoColumnRow(useTwoColumns = useTwoColumns) { colModifier ->
+                    CompactBorderlessInputField(
+                        label = "Stretch Name",
+                        value = stretchDraft,
+                        placeholder = "Optional",
+                        onValueChange = {
+                            stretchDraft = it
+                            emitAutoSave(false)
+                        },
+                        fieldBg = fieldSurfaceColor,
+                        inputTag = "quick_settings_input_stretch_name",
+                        modifier = colModifier
+                    )
+                    CompactSmartDropdownField(
+                        label = "Nature of Work",
+                        required = true,
+                        value = natureDraft,
+                        placeholder = "Select nature",
+                        options = ManagedProject.NATURE_OF_WORK_OPTIONS,
+                        customMode = natureCustomMode,
+                        onCustomModeChange = { natureCustomMode = it },
+                        displayTransform = { raw ->
+                            val short = ManagedProject.shortNatureOfWorkTag(raw)
+                            ManagedProject.NATURE_OF_WORK_OPTIONS.firstOrNull {
+                                it.equals(raw, ignoreCase = true) ||
+                                    ManagedProject.shortNatureOfWorkTag(it).equals(short, ignoreCase = true)
+                            } ?: raw
+                        },
+                        onValueChange = {
+                            natureDraft = it
+                            emitAutoSave(false)
+                        },
+                        fieldBg = fieldSurfaceColor,
+                        hasError = natureValidationError != null,
+                        fieldTag = "quick_settings_input_nature_of_work",
+                        customInputTag = "quick_settings_custom_nature_of_work",
+                        modifier = colModifier
+                    )
+                }
+
+                // Row 3: Road Side Compact Horizontal Segmented Selector ("RHS | LHS | BHS | MEDIAN | NONE")
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Road Side",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(start = 2.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(segmentedTrackColor)
+                            .padding(3.dp)
+                            .testTag("quick_settings_road_side_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        QUICK_SETTINGS_ROAD_SIDES.forEach { side ->
+                            val selected = defaultRoadSide.equals(side, ignoreCase = true)
+                            val segmentBg by animateColorAsState(
+                                targetValue = if (selected) c.accent else Color.Transparent,
+                                animationSpec = tween(160),
+                                label = "road_side_bg_$side"
+                            )
+                            val segmentText by animateColorAsState(
+                                targetValue = if (selected) c.onAccent else c.textSecondary,
+                                animationSpec = tween(160),
+                                label = "road_side_fg_$side"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(if (side == "MEDIAN") 1.18f else 1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(segmentBg)
+                                    .clickable(role = Role.RadioButton) {
+                                        defaultRoadSide = side
+                                        emitAutoSave(true)
+                                    }
+                                    .testTag("quick_settings_side_${side.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = side,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = segmentText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Row 4: Lane (Optional dropdown) + Activity (Optional searchable dropdown)
+                AdaptiveTwoColumnRow(useTwoColumns = useTwoColumns) { colModifier ->
+                    CompactSmartDropdownField(
+                        label = "Lane",
+                        required = false,
+                        value = defaultLane,
+                        placeholder = "None",
+                        options = laneOptions,
+                        customMode = laneCustomMode,
+                        onCustomModeChange = { laneCustomMode = it },
+                        onValueChange = { selected ->
+                            defaultLane = normalizeOptionalField(selected)
+                            emitAutoSave(false)
+                        },
+                        fieldBg = fieldSurfaceColor,
+                        hasError = false,
+                        fieldTag = "quick_settings_input_lane",
+                        customInputTag = "quick_settings_custom_lane",
+                        modifier = colModifier
+                    )
+                    CompactSearchableTriggerField(
+                        label = "Activity",
+                        value = defaultActivity,
+                        placeholder = "None",
+                        customMode = activityCustomMode,
+                        onOpenPicker = { showActivityPicker = true },
+                        onCustomValueChange = {
+                            defaultActivity = it
+                            emitAutoSave(false)
+                        },
+                        onCloseCustomMode = { activityCustomMode = false },
+                        fieldBg = fieldSurfaceColor,
+                        fieldTag = "quick_settings_input_activity",
+                        customInputTag = "quick_settings_custom_activity",
+                        modifier = colModifier
+                    )
+                }
+
+                // Row 5: Sub-Activity (Optional compact single-row input)
+                CompactBorderlessInputField(
+                    label = "Sub-Activity",
+                    value = defaultSubActivity,
+                    placeholder = "Optional",
+                    onValueChange = {
+                        defaultSubActivity = it
+                        emitAutoSave(false)
+                    },
+                    fieldBg = fieldSurfaceColor,
+                    inputTag = "quick_settings_input_sub_activity",
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val activeError = validationBanner ?: idValidationError ?: workTypeValidationError ?: natureValidationError
+                if (activeError != null) {
+                    Text(
+                        text = activeError,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.error,
+                        modifier = Modifier
+                            .padding(start = 2.dp)
+                            .testTag("quick_settings_validation_error")
+                    )
+                }
+            }
+        }
+
+        // Compact Side-by-Side Bottom Actions: Use Defaults | Done
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(0.95f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(fieldSurfaceColor)
+                    .clickable(role = Role.Button) {
+                        val currentWork = workTypeDraft.trim().ifBlank { project.workType }
+                        val defaults = ProjectCameraConfig(
+                            defaultWorkType = if (currentWork.isNotBlank()) {
+                                ManagedProject.shortWorkTypeTag(currentWork)
+                            } else {
+                                ""
+                            }
+                        )
+                        defaultRoadSide = defaults.defaultRoadSide
+                        defaultLane = defaults.defaultLane
+                        defaultActivity = defaults.defaultActivity
+                        defaultSubActivity = defaults.defaultSubActivity
+                        laneCustomMode = false
+                        activityCustomMode = false
+                        validationBanner = null
+                        val resetProject = buildUpdatedProject().copy(cameraConfig = defaults)
+                        lastEmittedProject = resetProject
+                        onUseDefaults(resetProject)
+                    }
+                    .testTag("quick_settings_use_defaults_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Use Defaults",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary,
+                    maxLines = 1
+                )
+            }
+
+            Button(
+                onClick = {
+                    val err = idValidationError ?: workTypeValidationError ?: natureValidationError
+                    if (err != null) {
+                        validationBanner = err
+                    } else {
+                        val finalProject = buildUpdatedProject()
+                        lastEmittedProject = finalProject
+                        onDone(finalProject)
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = c.accent,
+                    contentColor = c.onAccent
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1.05f)
+                    .height(38.dp)
+                    .testTag("quick_settings_done_button")
+            ) {
+                Text(
+                    text = "Done",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+    // Searchable Activity Picker (long list of 27 existing highway activities + Custom / Manual Input)
+    if (showActivityPicker) {
+        CompactSearchableListDialog(
+            title = "Select Activity",
+            options = ProjectProfile.ACTIVITY_PRESETS + ManagedProject.CUSTOM_OPTION_LABEL,
+            selectedValue = defaultActivity.ifBlank { "None" },
+            onSelect = { chosen ->
+                showActivityPicker = false
+                if (chosen == ManagedProject.CUSTOM_OPTION_LABEL) {
+                    activityCustomMode = true
+                } else {
+                    activityCustomMode = false
+                    defaultActivity = normalizeOptionalField(chosen)
+                    emitAutoSave(false)
+                }
+            },
+            onDismiss = { showActivityPicker = false }
+        )
+    }
+}
+
+@Composable
+private fun AdaptiveTwoColumnRow(
+    useTwoColumns: Boolean,
+    content: @Composable (Modifier) -> Unit
+) {
+    if (useTwoColumns) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            content(Modifier.weight(1f))
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            content(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun CompactBorderlessInputField(
+    label: String,
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    fieldBg: Color,
+    inputTag: String,
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 2.dp)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(fieldBg)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        fontSize = 12.sp,
+                        color = c.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = c.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(inputTag)
+                )
+            }
+            if (value.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Default.Clear,
+                    contentDescription = "Clear $label",
+                    tint = c.textMuted,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clickable { onValueChange("") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSmartDropdownField(
+    label: String,
+    required: Boolean,
+    value: String,
+    placeholder: String,
+    options: List<String>,
+    customMode: Boolean,
+    onCustomModeChange: (Boolean) -> Unit,
+    onValueChange: (String) -> Unit,
+    fieldBg: Color,
+    hasError: Boolean,
+    fieldTag: String,
+    customInputTag: String,
+    displayTransform: (String) -> String = { it },
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        label = "dropdown_arrow_$label"
+    )
+    val displayText = if (value.isBlank()) "" else displayTransform(value)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(start = 2.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (hasError) c.error else c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (required) {
+                Text(
+                    text = "*",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (hasError) c.error else c.accent
+                )
+            }
+        }
+
+        if (customMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(fieldBg)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = "Enter $label",
+                            fontSize = 12.sp,
+                            color = c.textMuted,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = c.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(customInputTag)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Choose preset for $label",
+                    tint = c.accent,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable {
+                            onCustomModeChange(false)
+                            expanded = true
+                        }
+                )
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (hasError) c.error.copy(alpha = 0.10f) else fieldBg)
+                        .clickable(role = Role.DropdownList) { expanded = true }
+                        .padding(horizontal = 10.dp)
+                        .testTag(fieldTag),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = displayText.ifBlank { placeholder },
+                        fontSize = 12.sp,
+                        fontWeight = if (displayText.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                        color = if (displayText.isNotBlank()) c.textPrimary else c.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 4.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Select $label",
+                        tint = if (expanded) c.accent else c.textMuted,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .rotate(arrowRotation)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier
+                        .background(if (c.isDark) Color(0xFF121722) else c.surface)
+                        .widthIn(min = 160.dp, max = 260.dp)
+                ) {
+                    options.forEach { option ->
+                        val isCustomOption = option == ManagedProject.CUSTOM_OPTION_LABEL
+                        val isSelected = !isCustomOption && (
+                            displayText.equals(option, ignoreCase = true) ||
+                                value.equals(option, ignoreCase = true) ||
+                                (value.isBlank() && option.equals("None", ignoreCase = true))
+                            )
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (isCustomOption) "Custom…" else option,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = when {
+                                            isCustomOption -> c.accent
+                                            isSelected -> c.accent
+                                            else -> c.textPrimary
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                if (isCustomOption) {
+                                    onCustomModeChange(true)
+                                } else {
+                                    onCustomModeChange(false)
+                                    onValueChange(option)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSearchableTriggerField(
+    label: String,
+    value: String,
+    placeholder: String,
+    customMode: Boolean,
+    onOpenPicker: () -> Unit,
+    onCustomValueChange: (String) -> Unit,
+    onCloseCustomMode: () -> Unit,
+    fieldBg: Color,
+    fieldTag: String,
+    customInputTag: String,
+    modifier: Modifier = Modifier
+) {
+    val c = CtecsTheme.colors
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 2.dp)
+        )
+        if (customMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(fieldBg)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = "Enter $label",
+                            fontSize = 12.sp,
+                            color = c.textMuted,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onCustomValueChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = c.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(customInputTag)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Choose preset for $label",
+                    tint = c.accent,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable {
+                            onCloseCustomMode()
+                            onOpenPicker()
+                        }
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(fieldBg)
+                    .clickable(role = Role.DropdownList, onClick = onOpenPicker)
+                    .padding(horizontal = 10.dp)
+                    .testTag(fieldTag),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = value.ifBlank { placeholder },
+                    fontSize = 12.sp,
+                    fontWeight = if (value.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                    color = if (value.isNotBlank()) c.textPrimary else c.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 4.dp)
+                )
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Select $label",
+                    tint = c.textMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSearchableListDialog(
+    title: String,
+    options: List<String>,
+    selectedValue: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, options) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            options
+        } else {
+            options.filter {
+                it == ManagedProject.CUSTOM_OPTION_LABEL || it.contains(q, ignoreCase = true)
+            }
+        }
+    }
+    val sheetBg = if (c.isDark) Color(0xFF0C1018) else c.surface
+    val searchBg = if (c.isDark) Color(0xFF151B28) else Color(0xFFF1F5F9)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = sheetBg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .widthIn(max = 360.dp)
+                .heightIn(max = 420.dp)
+                .testTag("quick_settings_activity_picker")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = c.textPrimary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(searchBg)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (query.isEmpty()) {
+                            Text("Search activity…", fontSize = 12.sp, color = c.textMuted)
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = c.textPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(c.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_settings_activity_search")
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = "Clear search",
+                                tint = c.textMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(filtered, key = { it }) { option ->
+                        val isCustom = option == ManagedProject.CUSTOM_OPTION_LABEL
+                        val isSelected = !isCustom && selectedValue.equals(option, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSelected) c.accent.copy(alpha = 0.14f) else Color.Transparent
+                                )
+                                .clickable { onSelect(option) }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (isCustom) "Custom / Manual Input…" else option,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = when {
+                                    isCustom -> c.accent
+                                    isSelected -> c.accent
+                                    else -> c.textPrimary
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
