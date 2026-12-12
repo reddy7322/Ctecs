@@ -397,7 +397,7 @@ private fun RefreshingActionIcon(
 }
 
 private fun formatShortSync(iso: String?): String {
-  if (iso.isNullOrBlank()) return "Live Supabase"
+  if (iso.isNullOrBlank()) return "Live Sync"
   val trimmed = iso.substringAfter('T', iso).take(8)
   return "Synced $trimmed UTC"
 }

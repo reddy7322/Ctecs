@@ -147,11 +147,12 @@ fun UpdateAvailableDialog(
     isDownloading: Boolean,
     downloadProgress: Float,
     onDownloadAndInstall: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isBetaBuild: Boolean = AppReleaseChannel.current() == AppReleaseChannel.BETA
 ) {
     val dialogColors = rememberDialogColors()
     val c = CtecsTheme.colors
-    val isBetaUpdate = releaseInfo.isBeta || releaseInfo.channel.equals("beta", ignoreCase = true)
+    val isBetaUpdate = isBetaBuild && (releaseInfo.isBeta || releaseInfo.channel.equals("beta", ignoreCase = true))
     val accentColor = if (isBetaUpdate) c.warning else c.accent
     val formattedDate = remember(releaseInfo.publishedAt) {
         AppUpdateManager.formatReleaseDate(releaseInfo.publishedAt)
@@ -634,17 +635,26 @@ fun ReleaseHistoryDialog(
     errorMessage: String?,
     sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE,
     onRefresh: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isBetaBuild: Boolean = AppReleaseChannel.current() == AppReleaseChannel.BETA
 ) {
     val c = CtecsTheme.colors
     val dialogColors = rememberDialogColors()
-    val visibleHistory = remember(history) {
+    val visibleHistory = remember(history, isBetaBuild) {
         if (history.isEmpty()) {
             emptyList()
+        } else if (!isBetaBuild) {
+            // Strict Stable isolation: NEVER allow any Beta entry to leak into Stable release history
+            val stableOnly = history.filter { !it.isBeta }
+            WhatsNewManager.filterReleasesForChannelPolicy(
+                entries = stableOnly,
+                channel = AppReleaseChannel.STABLE,
+                installedVersion = BuildConfig.VERSION_NAME
+            )
         } else {
             val filtered = WhatsNewManager.filterReleasesForChannelPolicy(
                 entries = history,
-                channel = AppReleaseChannel.current(),
+                channel = AppReleaseChannel.BETA,
                 installedVersion = BuildConfig.VERSION_NAME
             )
             filtered.ifEmpty { history.take(WhatsNewManager.MAX_STABLE_RELEASES) }
@@ -728,7 +738,7 @@ fun ReleaseHistoryDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = if (visibleHistory.any { it.isBeta }) "Latest Releases" else "Latest Stable Releases",
+                                    text = if (isBetaBuild && visibleHistory.any { it.isBeta }) "Latest Releases" else "Latest Stable Releases",
                                     fontSize = 11.sp,
                                     color = dialogColors.textSecondaryColor
                                 )
@@ -818,6 +828,7 @@ fun ReleaseHistoryDialog(
                             VersionReleaseHistoryCard(
                                 entry = entry,
                                 isExpanded = isExpanded,
+                                allowBetaBadge = isBetaBuild,
                                 onToggleExpand = {
                                     expandedVersions = if (isExpanded) {
                                         expandedVersions - entry.versionName
@@ -937,6 +948,7 @@ private fun DefaultChangelogFallbackBlock(
 private fun VersionReleaseHistoryCard(
     entry: StableReleaseNoteEntry,
     isExpanded: Boolean,
+    allowBetaBadge: Boolean = AppReleaseChannel.current() == AppReleaseChannel.BETA,
     onToggleExpand: () -> Unit
 ) {
     val c = CtecsTheme.colors
@@ -955,7 +967,7 @@ private fun VersionReleaseHistoryCard(
             .testTag("release_history_item_${entry.versionName}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Header: Version number, optional Beta badge, and release date
+            // Header: Version number, optional Beta badge (Beta builds only), and release date
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -978,7 +990,7 @@ private fun VersionReleaseHistoryCard(
                             fontWeight = FontWeight.Bold,
                             color = dialogColors.titleColor
                         )
-                        if (entry.isBeta) {
+                        if (allowBetaBadge && entry.isBeta) {
                             Surface(
                                 shape = RoundedCornerShape(5.dp),
                                 color = c.warning.copy(alpha = 0.16f)

@@ -252,6 +252,9 @@ class FirstLaunchTermsAndCompactSettingsTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_category_legal_privacy").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_category_index")
+            .performScrollToKey("settings_developer_credit_footer")
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("settings_legal_terms_row").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_legal_privacy_row").assertIsDisplayed()

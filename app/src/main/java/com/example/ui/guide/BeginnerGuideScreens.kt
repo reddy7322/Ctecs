@@ -686,7 +686,11 @@ fun BeginnerGuideHubScreen(
             HorizontalDivider(color = c.subtleSeparator, thickness = 0.5.dp)
             GuideToggleRow(
               title = "Version Update Introduction",
-              subtitle = "Show What's New highlights after Stable or Beta app updates",
+              subtitle = if (com.example.update.AppReleaseChannel.current() == com.example.update.AppReleaseChannel.BETA) {
+                "Show What's New highlights after Beta or Stable app updates"
+              } else {
+                "Show What's New highlights after app updates"
+              },
               checked = uiState.progress.updateIntroEnabled,
               onCheckedChange = onToggleUpdateIntro,
               tag = "guide_toggle_update_intro",

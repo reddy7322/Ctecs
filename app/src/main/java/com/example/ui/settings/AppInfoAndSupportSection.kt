@@ -268,6 +268,7 @@ fun AlwaysVisibleAppInfoSection(
         downloadProgress = updateDownloadProgress
     ),
     selectedUpdateChannel: AppReleaseChannel = updateUiState.selectedChannel,
+    allowChannelSwitching: Boolean = AppReleaseChannel.current() == AppReleaseChannel.BETA,
     onSelectUpdateChannel: ((AppReleaseChannel) -> Unit)? = null,
     onOpenUpdateDetails: (() -> Unit)? = null,
     onInstallDownloadedApk: (() -> Unit)? = null,
@@ -275,8 +276,9 @@ fun AlwaysVisibleAppInfoSection(
 ) {
     val c = CtecsTheme.colors
     val context = LocalContext.current
-    val currentChannel = selectedUpdateChannel
-    val isBetaApp = currentChannel == AppReleaseChannel.BETA
+    val isStableLocked = !allowChannelSwitching
+    val currentChannel = if (isStableLocked) AppReleaseChannel.STABLE else selectedUpdateChannel
+    val isBetaApp = !isStableLocked && currentChannel == AppReleaseChannel.BETA
     val channelColor = if (isBetaApp) {
         if (c.isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
     } else {
@@ -414,7 +416,7 @@ fun AlwaysVisibleAppInfoSection(
                             .weight(1f, fill = false)
                             .testTag("app_info_version")
                     )
-                    if (onSelectUpdateChannel != null) {
+                    if (allowChannelSwitching && onSelectUpdateChannel != null) {
                         Row(
                             modifier = Modifier
                                 .padding(start = 6.dp)
@@ -453,15 +455,27 @@ fun AlwaysVisibleAppInfoSection(
             }
         }
 
-        // Dynamic Update Status Card (shows all states accurately; NEVER claims "You're up to date" on failure/checking)
-        val effectiveRelease = availableUpdate
+        // Dynamic Update Status Card (shows all states accurately; NEVER claims up-to-date on failure/checking)
+        val allowReleaseForUi: (AppReleaseInfo) -> Boolean = { rel ->
+            if (isStableLocked) {
+                !rel.isBeta &&
+                    !rel.isPrerelease &&
+                    rel.channel.equals("stable", ignoreCase = true) &&
+                    !rel.tagName.contains("beta", ignoreCase = true) &&
+                    !rel.versionName.contains("beta", ignoreCase = true)
+            } else {
+                true
+            }
+        }
+        val effectiveRelease = (availableUpdate
             ?: updateUiState.availableRelease
-            ?: updateUiState.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
+            ?: updateUiState.lastKnownValidRelease?.takeIf { it.isUpdateAvailable })
+            ?.takeIf(allowReleaseForUi)
         val effectiveStatus = when {
             isDownloadingUpdate -> UpdateStateKind.DOWNLOADING
             isCheckingUpdate -> UpdateStateKind.CHECKING
             updateUiState.status != UpdateStateKind.IDLE -> updateUiState.status
-            availableUpdate != null -> UpdateStateKind.UPDATE_AVAILABLE
+            effectiveRelease != null -> UpdateStateKind.UPDATE_AVAILABLE
             else -> UpdateStateKind.IDLE
         }
 
@@ -474,7 +488,7 @@ fun AlwaysVisibleAppInfoSection(
                     val releaseDate = remember(updateInfo.publishedAt) {
                         AppUpdateManager.formatReleaseDate(updateInfo.publishedAt)
                     }
-                    val releaseChannelLabel = if (updateInfo.isBeta) "BETA" else "STABLE"
+                    val releaseChannelLabel = if (!isStableLocked && updateInfo.isBeta) "BETA" else "STABLE"
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -556,7 +570,7 @@ fun AlwaysVisibleAppInfoSection(
                             )
                             if (onOpenUpdateDetails != null && effectiveStatus == UpdateStateKind.UPDATE_AVAILABLE) {
                                 Text(
-                                    text = "Release Notes",
+                                    text = "What's New",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = channelColor,
@@ -656,7 +670,11 @@ fun AlwaysVisibleAppInfoSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "You're up to date (${currentChannel.label} v${BuildConfig.VERSION_NAME})",
+                            text = if (isStableLocked) {
+                                "You're using the latest version."
+                            } else {
+                                "You're up to date (${currentChannel.label} v${BuildConfig.VERSION_NAME})"
+                            },
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.success,
@@ -681,13 +699,48 @@ fun AlwaysVisibleAppInfoSection(
                     UpdateStateKind.INCOMPATIBLE_UPDATE -> "app_info_update_status_incompatible"
                     else -> "app_info_update_status_network_error"
                 }
-                val headline = updateUiState.statusMessage.ifBlank {
+                val rawHeadline = updateUiState.statusMessage.ifBlank {
                     when (effectiveStatus) {
-                        UpdateStateKind.RATE_LIMITED -> "GitHub rate limit reached"
-                        UpdateStateKind.APK_UNAVAILABLE -> "Release found — APK unavailable"
+                        UpdateStateKind.RATE_LIMITED -> "Update service busy"
+                        UpdateStateKind.APK_UNAVAILABLE -> "Update package unavailable"
                         UpdateStateKind.INCOMPATIBLE_UPDATE -> "Incompatible update"
-                        else -> "Update check failed"
+                        else -> "Unable to check for updates"
                     }
+                }
+                val containsDisallowedPlatform = { txt: String ->
+                    txt.contains("github", ignoreCase = true) ||
+                        txt.contains("reddy7322", ignoreCase = true) ||
+                        txt.contains("githubusercontent", ignoreCase = true) ||
+                        txt.contains("repository", ignoreCase = true)
+                }
+                val containsBetaLeak = { txt: String ->
+                    isStableLocked && (
+                        txt.contains("beta", ignoreCase = true) ||
+                            txt.contains("pre-release", ignoreCase = true) ||
+                            txt.contains("prerelease", ignoreCase = true)
+                        )
+                }
+                val headline = if (containsBetaLeak(rawHeadline) || containsDisallowedPlatform(rawHeadline)) {
+                    when (effectiveStatus) {
+                        UpdateStateKind.RATE_LIMITED -> "Update service busy"
+                        UpdateStateKind.APK_UNAVAILABLE -> "Update package unavailable"
+                        UpdateStateKind.INCOMPATIBLE_UPDATE -> "Incompatible update"
+                        else -> "Unable to check for updates"
+                    }
+                } else {
+                    rawHeadline
+                }
+                val safeDetail = if (containsBetaLeak(updateUiState.detailMessage) ||
+                    containsDisallowedPlatform(updateUiState.detailMessage)
+                ) {
+                    when (effectiveStatus) {
+                        UpdateStateKind.RATE_LIMITED -> "Update service is temporarily busy. Please try again shortly."
+                        UpdateStateKind.APK_UNAVAILABLE -> "Update package is not ready yet. Please try again shortly."
+                        UpdateStateKind.INCOMPATIBLE_UPDATE -> "This update is not compatible with the installed app."
+                        else -> "Unable to check for updates right now. Please try again."
+                    }
+                } else {
+                    updateUiState.detailMessage
                 }
                 Column(
                     modifier = Modifier
@@ -726,18 +779,18 @@ fun AlwaysVisibleAppInfoSection(
                             )
                         }
                     }
-                    if (updateUiState.detailMessage.isNotBlank()) {
+                    if (safeDetail.isNotBlank()) {
                         Text(
-                            text = updateUiState.detailMessage,
+                            text = safeDetail,
                             fontSize = 10.sp,
                             color = c.textSecondary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    // Retain last known valid release info when latest API check failed
+                    // Retain last known valid release info when latest API check failed (strictly Stable on Stable builds)
                     val retained = updateUiState.lastKnownValidRelease?.takeIf {
-                        it.isUpdateAvailable && !it.apkDownloadUrl.isNullOrBlank()
+                        it.isUpdateAvailable && !it.apkDownloadUrl.isNullOrBlank() && allowReleaseForUi(it)
                     }
                     if (retained != null &&
                         (effectiveStatus == UpdateStateKind.NETWORK_ERROR || effectiveStatus == UpdateStateKind.RATE_LIMITED)
@@ -896,8 +949,13 @@ fun AlwaysVisibleAppInfoSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                val visibleHistorySummary = if (isStableLocked) {
+                    releaseHistory.filter { !it.isBeta }
+                } else {
+                    releaseHistory
+                }
                 val summaryLabel = when {
-                    releaseHistory.isNotEmpty() -> "v${releaseHistory.first().versionName}"
+                    visibleHistorySummary.isNotEmpty() -> "v${visibleHistorySummary.first().versionName}"
                     isLoadingReleaseNotes -> "Syncing..."
                     else -> "History"
                 }
@@ -936,7 +994,8 @@ fun AlwaysVisibleAppInfoSection(
             errorMessage = releaseNotesError,
             sourceStatus = changelogSourceStatus,
             onRefresh = onRefreshReleaseNotes,
-            onDismiss = { showReleaseHistoryDialog = false }
+            onDismiss = { showReleaseHistoryDialog = false },
+            isBetaBuild = allowChannelSwitching
         )
     }
 }

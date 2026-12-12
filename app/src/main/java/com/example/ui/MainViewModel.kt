@@ -2962,6 +2962,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setUpdateChannel(channel: com.example.update.AppReleaseChannel) {
+        // Strict Stable isolation: Stable builds are permanently locked to Stable and never switch to Beta
+        if (appUpdateManager.isStableBuild()) {
+            return
+        }
         if (_selectedUpdateChannel.value == channel && _updateUiState.value.status != com.example.update.UpdateStateKind.IDLE) {
             return
         }
@@ -3000,6 +3004,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val candidate = _updateUiState.value.availableRelease
             ?: _updateUiState.value.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
             ?: return
+        if (appUpdateManager.isStableBuild() && (candidate.isBeta || candidate.isPrerelease)) {
+            return
+        }
         _availableUpdate.value = candidate
     }
 
@@ -3007,7 +3014,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (updateCheckJob?.isActive == true && !forceBypassCache) {
             return
         }
-        val currentChannel = _selectedUpdateChannel.value
+        val isStableBuild = appUpdateManager.isStableBuild()
+        val currentChannel = if (isStableBuild) {
+            com.example.update.AppReleaseChannel.STABLE
+        } else {
+            _selectedUpdateChannel.value
+        }
         updateCheckJob = viewModelScope.launch {
             _isCheckingUpdate.value = true
             _updateUiState.update { prev ->
@@ -3016,7 +3028,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedChannel = currentChannel,
                     installedVersionName = com.example.BuildConfig.VERSION_NAME,
                     installedVersionCode = com.example.BuildConfig.VERSION_CODE,
-                    statusMessage = "Checking ${currentChannel.label} updates...",
+                    statusMessage = if (isStableBuild) "Checking for updates..." else "Checking ${currentChannel.label} updates...",
                     detailMessage = "",
                     canRetry = false
                 )
@@ -3032,6 +3044,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             when (outcome) {
                 is com.example.update.UpdateCheckOutcome.UpdateAvailable -> {
+                    // Defensive Stable isolation guard: never display or notify any prerelease on Stable builds
+                    if (isStableBuild && (outcome.release.isBeta || outcome.release.isPrerelease)) {
+                        return@launch
+                    }
                     unregisterUpdateNetworkRecoveryCallback()
                     val changelogSync = whatsNewManager.syncDynamicChangelog(
                         forceRefresh = true,
@@ -3055,7 +3071,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             selectedChannel = currentChannel,
                             availableRelease = enrichedInfo,
                             lastKnownValidRelease = enrichedInfo,
-                            statusMessage = "${currentChannel.label} Update Available",
+                            statusMessage = if (isStableBuild) "Update Available" else "${currentChannel.label} Update Available",
                             detailMessage = "${enrichedInfo.tagName} is ready to download",
                             lastCheckedAtMs = checkedAtMs,
                             lastCheckSucceeded = true,
@@ -3076,7 +3092,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 is com.example.update.UpdateCheckOutcome.UpToDate -> {
                     unregisterUpdateNetworkRecoveryCallback()
-                    val latest = outcome.latestCheckedRelease
+                    val latest = outcome.latestCheckedRelease?.takeUnless {
+                        isStableBuild && (it.isBeta || it.isPrerelease)
+                    }
                     if (latest != null &&
                         !latest.isBeta &&
                         latest.tagName.isNotBlank() &&
@@ -3090,9 +3108,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             status = com.example.update.UpdateStateKind.UP_TO_DATE,
                             selectedChannel = currentChannel,
                             availableRelease = null,
-                            lastKnownValidRelease = latest ?: prev.lastKnownValidRelease,
-                            statusMessage = "You're up to date",
-                            detailMessage = "${currentChannel.label} v${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})",
+                            lastKnownValidRelease = latest ?: prev.lastKnownValidRelease?.takeUnless {
+                                isStableBuild && (it.isBeta || it.isPrerelease)
+                            },
+                            statusMessage = if (isStableBuild) "You're using the latest version." else "You're up to date",
+                            detailMessage = if (isStableBuild) {
+                                "v${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})"
+                            } else {
+                                "${currentChannel.label} v${com.example.BuildConfig.VERSION_NAME} (Build ${com.example.BuildConfig.VERSION_CODE})"
+                            },
                             lastCheckedAtMs = checkedAtMs,
                             lastCheckSucceeded = true,
                             rateLimitResetAtMs = null,
@@ -3102,7 +3126,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     if (isManual) {
-                        val msg = "You're up to date (${currentChannel.label} v${com.example.BuildConfig.VERSION_NAME})"
+                        val msg = if (isStableBuild) {
+                            "You're using the latest version."
+                        } else {
+                            "You're up to date (${currentChannel.label} v${com.example.BuildConfig.VERSION_NAME})"
+                        }
                         _uiMessages.emit(UiMessage.Info(msg))
                         showToast(msg, ToastType.SUCCESS)
                     }
@@ -3153,12 +3181,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is com.example.update.UpdateCheckOutcome.RateLimited -> {
+                    val safeLastKnown = (outcome.lastKnownValidRelease ?: _updateUiState.value.lastKnownValidRelease)
+                        ?.takeUnless { isStableBuild && (it.isBeta || it.isPrerelease) }
                     _updateUiState.update { prev ->
                         prev.copy(
                             status = com.example.update.UpdateStateKind.RATE_LIMITED,
                             selectedChannel = currentChannel,
-                            lastKnownValidRelease = outcome.lastKnownValidRelease ?: prev.lastKnownValidRelease,
-                            statusMessage = "GitHub rate limit reached",
+                            lastKnownValidRelease = safeLastKnown,
+                            statusMessage = "Update service busy",
                             detailMessage = outcome.message,
                             lastCheckedAtMs = checkedAtMs,
                             lastCheckSucceeded = false,
@@ -3176,13 +3206,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 is com.example.update.UpdateCheckOutcome.NetworkError -> {
                     registerUpdateNetworkRecoveryCallback()
+                    val safeLastKnown = (outcome.lastKnownValidRelease ?: _updateUiState.value.lastKnownValidRelease)
+                        ?.takeUnless { isStableBuild && (it.isBeta || it.isPrerelease) }
+                    val cleanMsg = outcome.message.ifBlank { "Unable to check for updates." }
                     _updateUiState.update { prev ->
                         prev.copy(
                             status = com.example.update.UpdateStateKind.NETWORK_ERROR,
                             selectedChannel = currentChannel,
-                            lastKnownValidRelease = outcome.lastKnownValidRelease ?: prev.lastKnownValidRelease,
-                            statusMessage = "Update check failed",
-                            detailMessage = outcome.message,
+                            lastKnownValidRelease = safeLastKnown,
+                            statusMessage = "Unable to check for updates",
+                            detailMessage = cleanMsg,
                             lastCheckedAtMs = checkedAtMs,
                             lastCheckSucceeded = false,
                             canRetry = true,
@@ -3191,8 +3224,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     if (isManual) {
-                        _uiMessages.emit(UiMessage.Error("Update check failed: ${outcome.message}"))
-                        showToast("Update check failed: ${outcome.message}", ToastType.ERROR)
+                        _uiMessages.emit(UiMessage.Error(cleanMsg))
+                        showToast(cleanMsg, ToastType.ERROR)
                     }
                 }
             }
@@ -3232,12 +3265,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshReleaseNotes(forceRefresh: Boolean = true) {
         if (_isLoadingReleaseNotes.value && !forceRefresh) return
+        val effectiveChannel = if (appUpdateManager.isStableBuild()) {
+            com.example.update.AppReleaseChannel.STABLE
+        } else {
+            _selectedUpdateChannel.value
+        }
         viewModelScope.launch {
             _isLoadingReleaseNotes.value = true
             _releaseNotesError.value = null
             val syncResult = whatsNewManager.syncDynamicChangelog(
                 forceRefresh = forceRefresh,
-                channel = _selectedUpdateChannel.value,
+                channel = effectiveChannel,
                 installedVersion = com.example.BuildConfig.VERSION_NAME
             )
             _isLoadingReleaseNotes.value = false
@@ -3255,6 +3293,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: _updateUiState.value.availableRelease
             ?: _updateUiState.value.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
             ?: return
+        if (appUpdateManager.isStableBuild() && (info.isBeta || info.isPrerelease)) {
+            return
+        }
         val url = info.apkDownloadUrl
         if (url.isNullOrBlank()) {
             _updateUiState.update {
@@ -3334,7 +3375,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     launchValidatedApkInstaller(apkFile, info)
                 }
             } else {
-                val err = result.exceptionOrNull()?.message ?: "Download interrupted"
+                val rawErr = result.exceptionOrNull()?.message.orEmpty()
+                val err = if (rawErr.isBlank() ||
+                    rawErr.contains("github", ignoreCase = true) ||
+                    rawErr.contains("githubusercontent", ignoreCase = true) ||
+                    rawErr.contains("reddy7322", ignoreCase = true)
+                ) {
+                    "Unable to download update. Please check your connection and try again."
+                } else {
+                    rawErr
+                }
                 _updateUiState.update {
                     it.copy(
                         status = com.example.update.UpdateStateKind.NETWORK_ERROR,
@@ -3344,8 +3394,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         canRetry = true
                     )
                 }
-                _uiMessages.emit(UiMessage.Error("Failed to download update: $err"))
-                showToast("Download failed: $err", ToastType.ERROR)
+                _uiMessages.emit(UiMessage.Error(err))
+                showToast(err, ToastType.ERROR)
             }
         }
     }

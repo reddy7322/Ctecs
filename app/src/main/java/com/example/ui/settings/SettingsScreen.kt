@@ -597,7 +597,12 @@ fun SettingsScreen(
                             onRefreshReleaseNotes = { viewModel.refreshReleaseNotes(forceRefresh = true) },
                             updateUiState = updateUiState,
                             selectedUpdateChannel = selectedUpdateChannel,
-                            onSelectUpdateChannel = { viewModel.setUpdateChannel(it) },
+                            allowChannelSwitching = !viewModel.appUpdateManager.isStableBuild(),
+                            onSelectUpdateChannel = if (viewModel.appUpdateManager.isStableBuild()) {
+                                null
+                            } else {
+                                { viewModel.setUpdateChannel(it) }
+                            },
                             onOpenUpdateDetails = { viewModel.openAvailableUpdateDialog() },
                             onInstallDownloadedApk = { viewModel.installDownloadedApkIfReady() }
                         )

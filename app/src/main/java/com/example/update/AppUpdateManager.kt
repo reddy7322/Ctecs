@@ -187,11 +187,18 @@ class AppUpdateManager(
         private const val UPDATE_PREFS_NAME = "ctecs_update_check_prefs"
         private const val KEY_PREFERRED_CHANNEL = "preferred_update_channel"
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
+        // Beta-channel paginated releases cache keys (NEVER read or written by Stable builds)
         private const val KEY_RELEASES_ETAG = "releases_etag"
         private const val KEY_RELEASES_LAST_MODIFIED = "releases_last_modified"
         private const val KEY_CACHED_RELEASES_JSON = "cached_releases_json_v2"
         private const val KEY_CACHE_SAVED_AT_MS = "cached_releases_saved_at_ms"
         private const val KEY_CACHE_APP_VERSION_SIG = "cached_releases_app_version_sig"
+        // Dedicated Stable-only cache keys (strictly isolated from Beta cache)
+        private const val KEY_STABLE_RELEASE_ETAG = "stable_latest_etag"
+        private const val KEY_STABLE_RELEASE_LAST_MODIFIED = "stable_latest_last_modified"
+        private const val KEY_STABLE_CACHED_RELEASE_JSON = "stable_latest_release_json_v1"
+        private const val KEY_STABLE_CACHE_SAVED_AT_MS = "stable_latest_cache_saved_at_ms"
+        private const val KEY_STABLE_CACHE_APP_VERSION_SIG = "stable_latest_app_version_sig"
         private const val KEY_LAST_CHECK_FAILED = "last_update_check_failed"
         private const val KEY_LAST_VALID_RELEASE_PREFIX = "last_valid_release_v2_"
         private const val KEY_ACKNOWLEDGED_UPDATE_KEY = "acknowledged_update_version_key"
@@ -692,7 +699,8 @@ class AppUpdateManager(
         fun parseChangelogJson(
             bodyStr: String,
             fetchedAtMs: Long = System.currentTimeMillis(),
-            sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE
+            sourceStatus: ChangelogSourceStatus = ChangelogSourceStatus.LIVE,
+            includeBeta: Boolean = true
         ): List<StableReleaseNoteEntry> {
             val trimmed = bodyStr.trim()
             if (trimmed.isBlank()) throw IllegalArgumentException("Empty changelog JSON")
@@ -704,10 +712,12 @@ class AppUpdateManager(
 
             val buckets = mutableListOf<Pair<String?, JSONArray>>()
             root.optJSONObject("stable")?.optJSONArray("releases")?.let { buckets.add("stable" to it) }
-            root.optJSONObject("beta")?.optJSONArray("releases")?.let { buckets.add("beta" to it) }
+            if (includeBeta) {
+                root.optJSONObject("beta")?.optJSONArray("releases")?.let { buckets.add("beta" to it) }
+            }
             if (buckets.isEmpty()) {
                 val legacyReleases = root.optJSONArray("releases")
-                    ?: throw IllegalArgumentException("Missing 'stable'/'beta' or 'releases' array in changelog.json")
+                    ?: throw IllegalArgumentException("Missing 'stable' or 'releases' array in changelog.json")
                 buckets.add(null to legacyReleases)
             }
 
@@ -729,6 +739,9 @@ class AppUpdateManager(
                         rawType == "beta" || rawType == "stable" -> rawType
                         versionName.contains("beta", ignoreCase = true) -> "beta"
                         else -> "stable"
+                    }
+                    if (!includeBeta && (releaseType == "beta" || versionName.contains("beta", ignoreCase = true))) {
+                        continue
                     }
 
                     val canonicalVer = canonicalVersionKey(versionName).ifBlank { versionName.lowercase(Locale.ROOT) }
@@ -1002,11 +1015,20 @@ class AppUpdateManager(
         "${installedVersionNameProvider()}|${installedVersionCodeProvider()}|${installedBuildChannelProvider().key}"
 
     /**
-     * Respects the user's persisted update channel preference (`preferred_update_channel`),
-     * defaulting cleanly to the currently installed build's channel when unset.
-     * Never silently switches channels behind the user's back.
+     * True when the installed application build metadata is Stable.
+     * Stable builds are strictly isolated and locked to the Stable channel at the application level.
+     */
+    fun isStableBuild(): Boolean = installedBuildChannelProvider() == AppReleaseChannel.STABLE
+
+    /**
+     * Determines the active update channel from trusted build metadata.
+     * - Stable builds ALWAYS return [AppReleaseChannel.STABLE] regardless of any stored preference.
+     * - Beta builds respect explicit user channel selection, defaulting to Beta.
      */
     fun getSelectedUpdateChannel(): AppReleaseChannel {
+        if (isStableBuild()) {
+            return AppReleaseChannel.STABLE
+        }
         val saved = try {
             updatePrefs().getString(KEY_PREFERRED_CHANNEL, null)
         } catch (_: Exception) {
@@ -1016,10 +1038,14 @@ class AppUpdateManager(
     }
 
     /**
-     * Updates the user's explicit update channel preference and invalidates cached release metadata
-     * so the next check fetches fresh data for the chosen channel.
+     * Updates the user's explicit update channel preference on Beta builds.
+     * On Stable builds, cross-channel switching is permanently disabled to guarantee strict isolation.
      */
     fun setSelectedUpdateChannel(channel: AppReleaseChannel) {
+        if (isStableBuild()) {
+            invalidateStableReleaseCache(reason = "stable_channel_locked")
+            return
+        }
         try {
             updatePrefs().edit()
                 .putString(KEY_PREFERRED_CHANNEL, channel.key)
@@ -1028,8 +1054,22 @@ class AppUpdateManager(
         invalidateReleaseCache(reason = "channel_changed_${channel.key}")
     }
 
-    fun invalidateReleaseCache(reason: String = "manual_invalidation") {
-        logInfo("Cache invalidated (reason=$reason)")
+    fun invalidateStableReleaseCache(reason: String = "manual_invalidation") {
+        logInfo("Stable cache invalidated (reason=$reason)")
+        try {
+            updatePrefs().edit()
+                .remove(KEY_STABLE_RELEASE_ETAG)
+                .remove(KEY_STABLE_RELEASE_LAST_MODIFIED)
+                .remove(KEY_STABLE_CACHED_RELEASE_JSON)
+                .remove(KEY_STABLE_CACHE_SAVED_AT_MS)
+                .remove(KEY_STABLE_CACHE_APP_VERSION_SIG)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun invalidateBetaReleaseCache(reason: String = "manual_invalidation") {
+        if (isStableBuild()) return
+        logInfo("Beta cache invalidated (reason=$reason)")
         try {
             updatePrefs().edit()
                 .remove(KEY_RELEASES_ETAG)
@@ -1041,20 +1081,43 @@ class AppUpdateManager(
         } catch (_: Exception) {}
     }
 
+    fun invalidateReleaseCache(reason: String = "manual_invalidation") {
+        invalidateStableReleaseCache(reason)
+        if (!isStableBuild()) {
+            invalidateBetaReleaseCache(reason)
+        }
+    }
+
     fun getLastKnownValidRelease(channel: AppReleaseChannel): AppReleaseInfo? {
+        val effectiveChannel = if (isStableBuild()) AppReleaseChannel.STABLE else channel
         return try {
-            val raw = updatePrefs().getString("$KEY_LAST_VALID_RELEASE_PREFIX${channel.key}", null)
-            deserializeReleaseInfo(raw)
+            val raw = updatePrefs().getString("$KEY_LAST_VALID_RELEASE_PREFIX${effectiveChannel.key}", null)
+            val parsed = deserializeReleaseInfo(raw) ?: return null
+            if (effectiveChannel == AppReleaseChannel.STABLE && !isStrictlyStableReleaseInfo(parsed)) {
+                return null
+            }
+            parsed
         } catch (_: Exception) {
             null
         }
     }
 
+    private fun isStrictlyStableReleaseInfo(info: AppReleaseInfo): Boolean {
+        if (info.isBeta || info.isPrerelease) return false
+        if (!info.channel.equals("stable", ignoreCase = true)) return false
+        if (info.tagName.contains("beta", ignoreCase = true)) return false
+        if (info.versionName.contains("beta", ignoreCase = true)) return false
+        val parsed = parseVersion(info.versionName.ifBlank { info.tagName })
+        return !parsed.isPrerelease && !parsed.isBeta
+    }
+
     private fun saveLastKnownValidRelease(channel: AppReleaseChannel, info: AppReleaseInfo) {
         if (!info.hasValidApk || info.apkDownloadUrl.isNullOrBlank()) return
+        val effectiveChannel = if (isStableBuild()) AppReleaseChannel.STABLE else channel
+        if (effectiveChannel == AppReleaseChannel.STABLE && !isStrictlyStableReleaseInfo(info)) return
         try {
             updatePrefs().edit()
-                .putString("$KEY_LAST_VALID_RELEASE_PREFIX${channel.key}", serializeReleaseInfo(info))
+                .putString("$KEY_LAST_VALID_RELEASE_PREFIX${effectiveChannel.key}", serializeReleaseInfo(info))
                 .apply()
         } catch (_: Exception) {}
     }
@@ -1135,16 +1198,35 @@ class AppUpdateManager(
             .commit()
     }
 
+    internal fun seedCachedStableReleaseForTesting(
+        releaseJson: String,
+        etag: String? = null,
+        lastModified: String? = null,
+        savedAtMs: Long = clockMs()
+    ) {
+        updatePrefs().edit()
+            .putString(KEY_STABLE_CACHED_RELEASE_JSON, releaseJson)
+            .putString(KEY_STABLE_RELEASE_ETAG, etag)
+            .putString(KEY_STABLE_RELEASE_LAST_MODIFIED, lastModified)
+            .putLong(KEY_STABLE_CACHE_SAVED_AT_MS, savedAtMs)
+            .putString(KEY_STABLE_CACHE_APP_VERSION_SIG, installedVersionSig())
+            .commit()
+    }
+
     /**
      * Fetches the unified dynamic `changelog.json` over HTTPS from GitHub raw content.
+     * On Stable builds, strictly excludes Beta entries and NEVER falls back to the multi-channel releases list.
      */
     suspend fun fetchRemoteChangelog(
         changelogUrl: String = CHANGELOG_RAW_URL,
         fallbackReleasesUrl: String = RELEASES_LIST_URL,
         fallbackLatestStableUrl: String = LATEST_STABLE_API_URL,
-        allowGitHubReleasesFallback: Boolean = true
+        allowGitHubReleasesFallback: Boolean = true,
+        channel: AppReleaseChannel = getSelectedUpdateChannel()
     ): Result<List<StableReleaseNoteEntry>> = withContext(Dispatchers.IO) {
         val nowMs = clockMs()
+        val effectiveChannel = if (isStableBuild()) AppReleaseChannel.STABLE else channel
+        val includeBetaEntries = effectiveChannel == AppReleaseChannel.BETA
         var primaryError: Exception? = null
         try {
             val response = transport.get(
@@ -1159,24 +1241,33 @@ class AppUpdateManager(
                 val parsed = parseChangelogJson(
                     bodyStr = response.body,
                     fetchedAtMs = nowMs,
-                    sourceStatus = ChangelogSourceStatus.LIVE
+                    sourceStatus = ChangelogSourceStatus.LIVE,
+                    includeBeta = includeBetaEntries
                 )
                 return@withContext Result.success(parsed)
             } else {
-                primaryError = Exception("Changelog server error: HTTP ${response.code}")
+                primaryError = Exception("Unable to load What's New right now.")
             }
         } catch (e: Exception) {
             primaryError = e
         }
 
         if (allowGitHubReleasesFallback) {
-            val fallback = fetchStableReleaseHistory(
-                maxPages = 2,
-                releasesListBaseUrl = fallbackReleasesUrl,
-                latestStableUrl = fallbackLatestStableUrl
-            )
-            if (fallback.isSuccess && fallback.getOrDefault(emptyList()).isNotEmpty()) {
-                return@withContext fallback
+            if (effectiveChannel == AppReleaseChannel.STABLE) {
+                // Stable-only fallback: ONLY query /releases/latest (NEVER /releases list containing prereleases)
+                val latestStable = fetchLatestStableEntryDirect(fallbackLatestStableUrl, nowMs)
+                if (latestStable != null && !latestStable.isBeta) {
+                    return@withContext Result.success(listOf(latestStable))
+                }
+            } else {
+                val fallback = fetchStableReleaseHistory(
+                    maxPages = 2,
+                    releasesListBaseUrl = fallbackReleasesUrl,
+                    latestStableUrl = fallbackLatestStableUrl
+                )
+                if (fallback.isSuccess && fallback.getOrDefault(emptyList()).isNotEmpty()) {
+                    return@withContext fallback
+                }
             }
         }
 
@@ -1191,23 +1282,29 @@ class AppUpdateManager(
         targetChannel: AppReleaseChannel = getSelectedUpdateChannel(),
         isManual: Boolean = true
     ): Result<AppReleaseInfo> {
-        return when (val outcome = checkForUpdateDetailed(targetChannel = targetChannel, isManual = isManual)) {
+        val effectiveChannel = if (isStableBuild()) AppReleaseChannel.STABLE else targetChannel
+        return when (val outcome = checkForUpdateDetailed(targetChannel = effectiveChannel, isManual = isManual)) {
             is UpdateCheckOutcome.UpdateAvailable -> Result.success(outcome.release)
             is UpdateCheckOutcome.UpToDate -> {
                 val fallbackVer = installedVersionNameProvider()
+                val upToDateMessage = if (effectiveChannel == AppReleaseChannel.STABLE) {
+                    "You're using the latest version."
+                } else {
+                    "You're up to date on ${effectiveChannel.label}."
+                }
                 val info = outcome.latestCheckedRelease?.copy(isUpdateAvailable = false) ?: AppReleaseInfo(
                     tagName = "v${normalizeVersion(fallbackVer)}",
                     versionName = normalizeVersion(fallbackVer),
-                    releaseName = "Ctecs ${targetChannel.label} v${normalizeVersion(fallbackVer)}",
-                    releaseNotes = "You're up to date on ${targetChannel.label}.",
+                    releaseName = "Ctecs v${normalizeVersion(fallbackVer)}",
+                    releaseNotes = upToDateMessage,
                     publishedAt = "",
                     apkDownloadUrl = null,
                     apkSize = 0L,
                     htmlUrl = REPO_URL,
                     isUpdateAvailable = false,
-                    channel = targetChannel.key,
-                    isBeta = targetChannel == AppReleaseChannel.BETA,
-                    isPrerelease = targetChannel == AppReleaseChannel.BETA,
+                    channel = effectiveChannel.key,
+                    isBeta = effectiveChannel == AppReleaseChannel.BETA,
+                    isPrerelease = effectiveChannel == AppReleaseChannel.BETA,
                     hasValidApk = false
                 )
                 Result.success(info)
@@ -1220,57 +1317,66 @@ class AppUpdateManager(
     }
 
     /**
-     * Full, deduplicated, channel-aware GitHub Releases update check:
-     * - Prevents simultaneous duplicate requests for the same channel
-     * - Fetches official `/repos/reddy7322/Ctecs/releases?per_page=100` with pagination (`Link: rel="next"`)
-     * - Revalidates ETag/Last-Modified properly (never treats HTTP 304 as hardcoded "no update"!)
-     * - Never caches failed responses, empty arrays, or asset-less releases
-     * - Sorts ALL non-draft channel releases strictly by semantic version descending (ignoring GitHub list order)
-     * - Retries asset detection if a newly published release's APK upload is still in progress
-     * - Distinguishes UpdateAvailable, UpToDate, ApkUnavailable, IncompatibleUpdate, RateLimited, and NetworkError
+     * Full, deduplicated, strictly channel-isolated GitHub Releases update check:
+     * - Stable builds ALWAYS use the dedicated Stable-only pipeline (`GET /releases/latest` + isolated Stable cache)
+     *   and NEVER request, parse, or cache prerelease data.
+     * - Beta builds use the full paginated `/releases?per_page=100` pipeline with SemVer 2.0 ordering.
      */
     suspend fun checkForUpdateDetailed(
         targetChannel: AppReleaseChannel = getSelectedUpdateChannel(),
         isManual: Boolean = true,
         forceBypassCache: Boolean = false
     ): UpdateCheckOutcome {
+        val effectiveChannel = if (isStableBuild()) AppReleaseChannel.STABLE else targetChannel
         val existingDeferred: CompletableDeferred<UpdateCheckOutcome>?
         val ownedDeferred: CompletableDeferred<UpdateCheckOutcome>?
         inFlightMutex.withLock {
-            val active = inFlightChecks[targetChannel]
+            val active = inFlightChecks[effectiveChannel]
             if (active != null && active.isActive) {
                 existingDeferred = active
                 ownedDeferred = null
             } else {
                 val fresh = CompletableDeferred<UpdateCheckOutcome>()
-                inFlightChecks[targetChannel] = fresh
+                inFlightChecks[effectiveChannel] = fresh
                 existingDeferred = null
                 ownedDeferred = fresh
             }
         }
         if (existingDeferred != null) {
-            logInfo("Coalesced duplicate in-flight update check for channel=${targetChannel.key}")
+            logInfo("Coalesced duplicate in-flight update check for channel=${effectiveChannel.key}")
             return existingDeferred.await()
         }
 
         val deferred = ownedDeferred!!
         return try {
-            val outcome = executeUpdateCheckInternal(
-                targetChannel = targetChannel,
-                isManual = isManual,
-                forceBypassCache = forceBypassCache
-            )
+            val outcome = if (effectiveChannel == AppReleaseChannel.STABLE) {
+                executeStableOnlyUpdateCheck(
+                    isManual = isManual,
+                    forceBypassCache = forceBypassCache
+                )
+            } else {
+                executeUpdateCheckInternal(
+                    targetChannel = effectiveChannel,
+                    isManual = isManual,
+                    forceBypassCache = forceBypassCache
+                )
+            }
             deferred.complete(outcome)
             outcome
         } catch (t: Throwable) {
             val installedVer = installedVersionNameProvider()
             val installedCode = installedVersionCodeProvider()
+            val errorMsg = if (effectiveChannel == AppReleaseChannel.STABLE) {
+                "Unable to check for Stable updates right now."
+            } else {
+                t.message ?: "Unexpected error while checking for updates"
+            }
             val fallbackOutcome = UpdateCheckOutcome.NetworkError(
-                message = t.message ?: "Unexpected error while checking for updates",
+                message = errorMsg,
                 httpCode = null,
-                lastKnownValidRelease = getLastKnownValidRelease(targetChannel),
+                lastKnownValidRelease = getLastKnownValidRelease(effectiveChannel),
                 diagnostics = UpdateCheckDiagnostics(
-                    selectedChannel = targetChannel.key,
+                    selectedChannel = effectiveChannel.key,
                     installedVersionName = installedVer,
                     installedVersionCode = installedCode,
                     errorSummary = t.message
@@ -1280,8 +1386,8 @@ class AppUpdateManager(
             fallbackOutcome
         } finally {
             inFlightMutex.withLock {
-                if (inFlightChecks[targetChannel] === deferred) {
-                    inFlightChecks.remove(targetChannel)
+                if (inFlightChecks[effectiveChannel] === deferred) {
+                    inFlightChecks.remove(effectiveChannel)
                 }
             }
         }
@@ -1298,6 +1404,389 @@ class AppUpdateManager(
         val rateLimitResetAtMs: Long? = null,
         val errorMessage: String? = null
     )
+
+    private data class SingleStableReleaseFetchResult(
+        val release: JSONObject? = null,
+        val noPublishedStableRelease: Boolean = false,
+        val httpStatusCode: Int? = null,
+        val cacheStatus: String = "miss",
+        val fromCache: Boolean = false,
+        val rateLimited: Boolean = false,
+        val retryAfterMs: Long? = null,
+        val rateLimitResetAtMs: Long? = null,
+        val errorMessage: String? = null
+    )
+
+    /**
+     * Dedicated, strictly isolated Stable-only update check:
+     * - Queries ONLY `GET /repos/reddy7322/Ctecs/releases/latest` (published, non-draft, non-prerelease Stable releases).
+     * - NEVER queries `/releases?per_page=100` and NEVER reads or writes Beta cache keys.
+     * - Defensively rejects any draft or prerelease payload so Beta data can never enter Stable state.
+     */
+    private suspend fun executeStableOnlyUpdateCheck(
+        isManual: Boolean,
+        forceBypassCache: Boolean
+    ): UpdateCheckOutcome = withContext(Dispatchers.IO) {
+        val nowMs = clockMs()
+        val installedVer = installedVersionNameProvider()
+        val installedCode = installedVersionCodeProvider()
+        val installedChannel = installedBuildChannelProvider()
+        val lastKnownValid = getLastKnownValidRelease(AppReleaseChannel.STABLE)
+
+        val cachedSig = try {
+            updatePrefs().getString(KEY_STABLE_CACHE_APP_VERSION_SIG, null)
+        } catch (_: Exception) {
+            null
+        }
+        if (cachedSig != null && cachedSig != installedVersionSig()) {
+            invalidateStableReleaseCache(reason = "installed_version_changed")
+        }
+
+        val bypassCache = forceBypassCache || isManual
+        var fetchResult = fetchLatestStableReleaseWithConditionalCache(bypassCache = bypassCache)
+
+        if (fetchResult.rateLimited) {
+            setLastCheckFailed(true)
+            val diag = UpdateCheckDiagnostics(
+                selectedChannel = AppReleaseChannel.STABLE.key,
+                installedVersionName = installedVer,
+                installedVersionCode = installedCode,
+                httpStatusCode = fetchResult.httpStatusCode,
+                pagesFetched = 1,
+                cacheStatus = fetchResult.cacheStatus,
+                errorSummary = fetchResult.errorMessage
+            )
+            logDiagnostics(diag, "RATE_LIMITED")
+            return@withContext UpdateCheckOutcome.RateLimited(
+                message = fetchResult.errorMessage
+                    ?: "Update service is temporarily busy. Please try again shortly.",
+                retryAfterMs = fetchResult.retryAfterMs,
+                resetAtMs = fetchResult.rateLimitResetAtMs,
+                lastKnownValidRelease = lastKnownValid,
+                diagnostics = diag
+            )
+        }
+
+        if (fetchResult.errorMessage != null) {
+            setLastCheckFailed(true)
+            val diag = UpdateCheckDiagnostics(
+                selectedChannel = AppReleaseChannel.STABLE.key,
+                installedVersionName = installedVer,
+                installedVersionCode = installedCode,
+                httpStatusCode = fetchResult.httpStatusCode,
+                pagesFetched = if (fetchResult.httpStatusCode != null) 1 else 0,
+                cacheStatus = fetchResult.cacheStatus,
+                errorSummary = fetchResult.errorMessage
+            )
+            logDiagnostics(diag, "NETWORK_ERROR")
+            return@withContext UpdateCheckOutcome.NetworkError(
+                message = fetchResult.errorMessage,
+                httpCode = fetchResult.httpStatusCode,
+                lastKnownValidRelease = lastKnownValid,
+                diagnostics = diag
+            )
+        }
+
+        var evaluated = evaluateSingleStableRelease(
+            release = fetchResult.release,
+            installedVersionName = installedVer,
+            installedVersionCode = installedCode,
+            installedChannel = installedChannel,
+            fetchResult = fetchResult
+        )
+
+        // Retry Stable /releases/latest directly if the newest Stable release's APK upload is still in progress
+        if (evaluated is UpdateCheckOutcome.ApkUnavailable) {
+            var assetRetryAttempt = 0
+            while (assetRetryAttempt < maxAssetRetries && evaluated is UpdateCheckOutcome.ApkUnavailable) {
+                assetRetryAttempt++
+                logInfo(
+                    "Stable release ${evaluated.release.tagName} missing compatible APK asset; retrying /releases/latest ($assetRetryAttempt/$maxAssetRetries)"
+                )
+                if (retryDelayMs > 0L) {
+                    delay(retryDelayMs * assetRetryAttempt)
+                }
+                invalidateStableReleaseCache(reason = "stable_apk_upload_retry_$assetRetryAttempt")
+                fetchResult = fetchLatestStableReleaseWithConditionalCache(bypassCache = true)
+                if (fetchResult.rateLimited || fetchResult.errorMessage != null) {
+                    break
+                }
+                evaluated = evaluateSingleStableRelease(
+                    release = fetchResult.release,
+                    installedVersionName = installedVer,
+                    installedVersionCode = installedCode,
+                    installedChannel = installedChannel,
+                    fetchResult = fetchResult
+                )
+            }
+            if (evaluated is UpdateCheckOutcome.ApkUnavailable) {
+                invalidateStableReleaseCache(reason = "stable_apk_still_unavailable")
+            }
+        }
+
+        when (evaluated) {
+            is UpdateCheckOutcome.UpdateAvailable -> {
+                setLastCheckFailed(false)
+                if (!isManual) recordAutomaticCheck(nowMs)
+                saveLastKnownValidRelease(AppReleaseChannel.STABLE, evaluated.release)
+                logDiagnostics(evaluated.diagnostics, "UPDATE_AVAILABLE")
+            }
+            is UpdateCheckOutcome.UpToDate -> {
+                setLastCheckFailed(false)
+                if (!isManual) recordAutomaticCheck(nowMs)
+                evaluated.latestCheckedRelease?.let {
+                    saveLastKnownValidRelease(AppReleaseChannel.STABLE, it)
+                }
+                logDiagnostics(evaluated.diagnostics, "UP_TO_DATE")
+            }
+            is UpdateCheckOutcome.ApkUnavailable -> {
+                setLastCheckFailed(true)
+                logDiagnostics(evaluated.diagnostics, "APK_UNAVAILABLE")
+            }
+            is UpdateCheckOutcome.IncompatibleUpdate -> {
+                setLastCheckFailed(false)
+                logDiagnostics(evaluated.diagnostics, "INCOMPATIBLE_UPDATE")
+            }
+            is UpdateCheckOutcome.RateLimited, is UpdateCheckOutcome.NetworkError -> {
+                setLastCheckFailed(true)
+            }
+        }
+
+        evaluated
+    }
+
+    private suspend fun fetchLatestStableReleaseWithConditionalCache(
+        bypassCache: Boolean
+    ): SingleStableReleaseFetchResult {
+        val prefs = updatePrefs()
+        val cachedJson = try { prefs.getString(KEY_STABLE_CACHED_RELEASE_JSON, null) } catch (_: Exception) { null }
+        val savedEtag = try { prefs.getString(KEY_STABLE_RELEASE_ETAG, null) } catch (_: Exception) { null }
+        val savedLastModified = try { prefs.getString(KEY_STABLE_RELEASE_LAST_MODIFIED, null) } catch (_: Exception) { null }
+        val cacheSavedAt = try { prefs.getLong(KEY_STABLE_CACHE_SAVED_AT_MS, 0L) } catch (_: Exception) { 0L }
+        val cacheAgeMs = (clockMs() - cacheSavedAt).coerceAtLeast(0L)
+        val cachedStableObj = parseSingleStableObjectSafe(cachedJson)
+
+        val useConditionalHeaders = !bypassCache && cachedStableObj != null &&
+            (!savedEtag.isNullOrBlank() || !savedLastModified.isNullOrBlank())
+
+        val headers = mutableMapOf(
+            "Accept" to "application/vnd.github+json",
+            "X-GitHub-Api-Version" to "2022-11-28",
+            "User-Agent" to "Ctecs-Android-App"
+        )
+        if (useConditionalHeaders) {
+            savedEtag?.takeIf { it.isNotBlank() }?.let { headers["If-None-Match"] = it }
+            savedLastModified?.takeIf { it.isNotBlank() }?.let { headers["If-Modified-Since"] = it }
+        } else if (bypassCache) {
+            headers["Cache-Control"] = "no-cache"
+        }
+
+        val response = executeGetWithRetries(LATEST_STABLE_API_URL, headers)
+        if (response.isFailure) {
+            val err = response.exceptionOrNull()
+            return SingleStableReleaseFetchResult(
+                httpStatusCode = null,
+                cacheStatus = if (bypassCache) "stable_bypass_error" else "stable_miss_error",
+                errorMessage = "Unable to check for updates. Please check your internet connection and try again."
+            )
+        }
+
+        val httpResp = response.getOrThrow()
+
+        if (httpResp.code == 304) {
+            if (cachedStableObj != null) {
+                return SingleStableReleaseFetchResult(
+                    release = cachedStableObj,
+                    httpStatusCode = 304,
+                    cacheStatus = "stable_hit_304(age=${cacheAgeMs / 1000}s)",
+                    fromCache = true
+                )
+            }
+            invalidateStableReleaseCache(reason = "stable_304_empty_cache_recovery")
+            return fetchLatestStableReleaseWithConditionalCache(bypassCache = true)
+        }
+
+        if (isRateLimitedResponse(httpResp)) {
+            val resetEpochSec = httpResp.header("X-RateLimit-Reset")?.toLongOrNull()
+            val resetAtMs = resetEpochSec?.let { it * 1000L }
+            val retryAfterSec = httpResp.header("Retry-After")?.toLongOrNull()
+            val retryAfterMs = retryAfterSec?.let { it * 1000L }
+                ?: resetAtMs?.let { (it - clockMs()).coerceAtLeast(1_000L) }
+            val waitHint = retryAfterMs?.let {
+                val mins = ((it + 59_999L) / 60_000L).coerceAtLeast(1L)
+                " Try again in ~$mins min."
+            }.orEmpty()
+            return SingleStableReleaseFetchResult(
+                httpStatusCode = httpResp.code,
+                cacheStatus = "stable_rate_limited",
+                rateLimited = true,
+                retryAfterMs = retryAfterMs,
+                rateLimitResetAtMs = resetAtMs,
+                errorMessage = "Update service is temporarily busy.$waitHint"
+            )
+        }
+
+        // No published Stable release exists yet
+        if (httpResp.code == 404) {
+            return SingleStableReleaseFetchResult(
+                release = null,
+                noPublishedStableRelease = true,
+                httpStatusCode = 404,
+                cacheStatus = "stable_no_published_release"
+            )
+        }
+
+        if (!httpResp.isSuccessful) {
+            val msg = when (httpResp.code) {
+                403 -> "Unable to check for updates right now. Please try again later."
+                in 500..599 -> "Update service is temporarily unavailable. Please try again shortly."
+                else -> "Unable to check for updates right now. Please try again."
+            }
+            return SingleStableReleaseFetchResult(
+                httpStatusCode = httpResp.code,
+                cacheStatus = "stable_http_error_${httpResp.code}",
+                errorMessage = msg
+            )
+        }
+
+        val parsedStable = parseSingleStableObjectSafe(httpResp.body)
+        if (parsedStable == null) {
+            // Defensively ignore any non-stable, draft, or malformed payload without caching it
+            return SingleStableReleaseFetchResult(
+                release = null,
+                noPublishedStableRelease = true,
+                httpStatusCode = httpResp.code,
+                cacheStatus = "stable_no_valid_payload"
+            )
+        }
+
+        // Persist ONLY verified Stable release payload into isolated Stable cache keys
+        try {
+            prefs.edit()
+                .putString(KEY_STABLE_CACHED_RELEASE_JSON, parsedStable.toString())
+                .putString(KEY_STABLE_RELEASE_ETAG, httpResp.header("ETag")?.takeIf { it.isNotBlank() })
+                .putString(KEY_STABLE_RELEASE_LAST_MODIFIED, httpResp.header("Last-Modified")?.takeIf { it.isNotBlank() })
+                .putLong(KEY_STABLE_CACHE_SAVED_AT_MS, clockMs())
+                .putString(KEY_STABLE_CACHE_APP_VERSION_SIG, installedVersionSig())
+                .apply()
+        } catch (_: Exception) {}
+
+        return SingleStableReleaseFetchResult(
+            release = parsedStable,
+            httpStatusCode = httpResp.code,
+            cacheStatus = if (bypassCache) "stable_refresh_bypass" else "stable_refresh_live",
+            fromCache = false
+        )
+    }
+
+    private fun parseSingleStableObjectSafe(rawBody: String?): JSONObject? {
+        val trimmed = rawBody?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        return try {
+            val obj = JSONObject(trimmed)
+            // Strict Stable-only guard: NEVER accept draft or prerelease payloads
+            if (!isStableGitHubRelease(obj)) return null
+            obj
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun evaluateSingleStableRelease(
+        release: JSONObject?,
+        installedVersionName: String,
+        installedVersionCode: Int,
+        installedChannel: AppReleaseChannel,
+        fetchResult: SingleStableReleaseFetchResult
+    ): UpdateCheckOutcome {
+        val baseDiag = UpdateCheckDiagnostics(
+            selectedChannel = AppReleaseChannel.STABLE.key,
+            installedVersionName = installedVersionName,
+            installedVersionCode = installedCodeOrZero(installedVersionCode),
+            httpStatusCode = fetchResult.httpStatusCode,
+            pagesFetched = 1,
+            totalReleasesFetched = if (release != null) 1 else 0,
+            draftReleasesSkipped = 0,
+            betaReleaseCount = 0,
+            stableReleaseCount = if (release != null) 1 else 0,
+            cacheStatus = fetchResult.cacheStatus
+        )
+
+        if (release == null || !isStableGitHubRelease(release)) {
+            return UpdateCheckOutcome.UpToDate(
+                latestCheckedRelease = null,
+                diagnostics = baseDiag.copy(
+                    versionComparisonSummary = "No newer Stable release available"
+                ),
+                fromCache = fetchResult.fromCache
+            )
+        }
+
+        val tag = release.optString("tag_name", "").trim()
+        val versionName = normalizeVersion(tag.ifBlank { release.optString("name", "") })
+        val remoteCode = extractRemoteVersionCode(release)
+        val supportedAbis = supportedAbisProvider()
+        val apkAsset = selectBestCompatibleApkAsset(release, AppReleaseChannel.STABLE, supportedAbis)
+
+        val eligibility = evaluateUpdateEligibility(
+            installedVersionName = installedVersionName,
+            installedVersionCode = installedVersionCode,
+            installedChannel = installedChannel,
+            targetChannel = AppReleaseChannel.STABLE,
+            remoteVersionName = versionName,
+            remoteVersionCode = remoteCode,
+            remoteIsPrerelease = false
+        )
+
+        val releaseInfo = buildAppReleaseInfo(
+            rel = release,
+            targetChannel = AppReleaseChannel.STABLE,
+            apkAsset = apkAsset,
+            remoteVersionCode = remoteCode,
+            isUpdateAvailable = eligibility.isEligible && apkAsset != null
+        )
+
+        val finalDiag = baseDiag.copy(
+            selectedTag = tag,
+            versionComparisonSummary = eligibility.reason,
+            apkAssetSelectionSummary = apkAsset?.let {
+                "Selected ${it.name} (${it.sizeBytes} bytes, score=${it.score})"
+            } ?: "No compatible APK asset found in $tag"
+        )
+
+        if (eligibility.isIncompatibleVersionCode) {
+            return UpdateCheckOutcome.IncompatibleUpdate(
+                release = releaseInfo.copy(
+                    isUpdateAvailable = false,
+                    compatibilityError = eligibility.reason
+                ),
+                reason = eligibility.reason,
+                diagnostics = finalDiag.copy(errorSummary = eligibility.reason)
+            )
+        }
+
+        if (!eligibility.isEligible) {
+            return UpdateCheckOutcome.UpToDate(
+                latestCheckedRelease = releaseInfo.copy(isUpdateAvailable = false),
+                diagnostics = finalDiag,
+                fromCache = fetchResult.fromCache
+            )
+        }
+
+        if (apkAsset == null) {
+            return UpdateCheckOutcome.ApkUnavailable(
+                release = releaseInfo.copy(isUpdateAvailable = false, hasValidApk = false),
+                message = "Stable release $tag is published, but its APK asset is not available yet. Tap Retry shortly.",
+                diagnostics = finalDiag.copy(errorSummary = "APK asset not yet uploaded for $tag")
+            )
+        }
+
+        return UpdateCheckOutcome.UpdateAvailable(
+            release = releaseInfo.copy(isUpdateAvailable = true, hasValidApk = true),
+            diagnostics = finalDiag,
+            fromCache = fetchResult.fromCache
+        )
+    }
 
     private suspend fun executeUpdateCheckInternal(
         targetChannel: AppReleaseChannel,
@@ -1332,7 +1821,7 @@ class AppUpdateManager(
             )
             logDiagnostics(diag, "RATE_LIMITED")
             return@withContext UpdateCheckOutcome.RateLimited(
-                message = fetchResult.errorMessage ?: "GitHub API rate limit reached. Please try again shortly.",
+                message = fetchResult.errorMessage ?: "Update service is temporarily busy. Please try again shortly.",
                 retryAfterMs = fetchResult.retryAfterMs,
                 resetAtMs = fetchResult.rateLimitResetAtMs,
                 lastKnownValidRelease = lastKnownValid,
@@ -1471,12 +1960,11 @@ class AppUpdateManager(
 
             val response = executeGetWithRetries(nextUrl, headers)
             if (response.isFailure) {
-                val err = response.exceptionOrNull()
                 return PaginatedReleasesFetchResult(
                     httpStatusCode = null,
                     pagesFetched = pagesFetched,
                     cacheStatus = if (bypassCache) "bypass_error" else "miss_error",
-                    errorMessage = "Network error: ${err?.message ?: "Unable to reach GitHub Releases"}"
+                    errorMessage = "Unable to check for updates. Please check your internet connection and try again."
                 )
             }
 
@@ -1500,7 +1988,7 @@ class AppUpdateManager(
                 }
             }
 
-            // Detect GitHub API rate limit (HTTP 429 or HTTP 403 with remaining=0 / rate-limit body)
+            // Detect update service rate limit (HTTP 429 or HTTP 403 with remaining=0 / rate-limit body)
             if (isRateLimitedResponse(httpResp)) {
                 val resetEpochSec = httpResp.header("X-RateLimit-Reset")?.toLongOrNull()
                 val resetAtMs = resetEpochSec?.let { it * 1000L }
@@ -1518,16 +2006,16 @@ class AppUpdateManager(
                     rateLimited = true,
                     retryAfterMs = retryAfterMs,
                     rateLimitResetAtMs = resetAtMs,
-                    errorMessage = "GitHub API rate limit reached (HTTP ${httpResp.code}).$waitHint"
+                    errorMessage = "Update service is temporarily busy.$waitHint"
                 )
             }
 
             if (!httpResp.isSuccessful) {
                 val msg = when (httpResp.code) {
-                    403 -> "GitHub access forbidden (HTTP 403). Please try again later."
-                    404 -> "Release repository endpoint not found (HTTP 404)."
-                    in 500..599 -> "GitHub server temporarily unavailable (HTTP ${httpResp.code})."
-                    else -> "Update server returned HTTP ${httpResp.code}."
+                    403 -> "Unable to check for updates right now. Please try again later."
+                    404 -> "Update service endpoint is currently unavailable."
+                    in 500..599 -> "Update service is temporarily unavailable. Please try again shortly."
+                    else -> "Unable to check for updates right now. Please try again."
                 }
                 return PaginatedReleasesFetchResult(
                     httpStatusCode = httpResp.code,
@@ -1848,7 +2336,7 @@ class AppUpdateManager(
                         )
                     )
                     if (!response.isSuccessful) {
-                        lastError = Exception("Release notes server error: HTTP ${response.code}")
+                        lastError = Exception("Unable to load What's New right now.")
                         shouldStopPaging = true
                     } else if (response.body.isBlank()) {
                         shouldStopPaging = true
@@ -1931,7 +2419,7 @@ class AppUpdateManager(
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!isValidOfficialApkDownloadUrl(downloadUrl)) {
-            val msg = "Blocked download: URL is not a verified CTECS GitHub release APK"
+            val msg = "Blocked download: unverified CTECS update package source."
             logWarn(msg)
             return@withContext Result.failure(SecurityException(msg))
         }
@@ -1950,8 +2438,8 @@ class AppUpdateManager(
 
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    val msg = "Download failed: HTTP ${response.code}"
-                    logWarn(msg)
+                    val msg = "Unable to download update right now. Please try again."
+                    logWarn("Download failed with status ${response.code}")
                     return@withContext Result.failure(Exception(msg))
                 }
 
@@ -2205,11 +2693,16 @@ class AppUpdateManager(
     }
 
     private fun logDiagnostics(diag: UpdateCheckDiagnostics, outcomeLabel: String) {
+        val releaseCounts = if (diag.selectedChannel.equals(AppReleaseChannel.STABLE.key, ignoreCase = true)) {
+            "releases=${diag.stableReleaseCount}(stable=${diag.stableReleaseCount})"
+        } else {
+            "releases=${diag.totalReleasesFetched}(beta=${diag.betaReleaseCount},stable=${diag.stableReleaseCount},draft=${diag.draftReleasesSkipped})"
+        }
         logInfo(
             "Outcome=$outcomeLabel | channel=${diag.selectedChannel} | " +
                 "installed=${diag.installedVersionName}(${diag.installedVersionCode}) | " +
                 "http=${diag.httpStatusCode} | pages=${diag.pagesFetched} | " +
-                "releases=${diag.totalReleasesFetched}(beta=${diag.betaReleaseCount},stable=${diag.stableReleaseCount},draft=${diag.draftReleasesSkipped}) | " +
+                "$releaseCounts | " +
                 "selected=${diag.selectedTag ?: "none"} | cmp=${diag.versionComparisonSummary} | " +
                 "apk=${diag.apkAssetSelectionSummary} | cache=${diag.cacheStatus}" +
                 (diag.errorSummary?.let { " | err=$it" } ?: "")

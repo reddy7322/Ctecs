@@ -3,22 +3,28 @@ package com.example
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.settings.AlwaysVisibleAppInfoSection
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.update.ReleaseHistoryDialog
+import com.example.ui.update.UpdateAvailableDialog
 import com.example.update.ApkCompatibilityValidator
 import com.example.update.ApkValidationResult
 import com.example.update.AppReleaseChannel
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateManager
+import com.example.update.ChangelogSourceStatus
+import com.example.update.StableReleaseNoteEntry
 import com.example.update.UpdateCheckOutcome
 import com.example.update.UpdateHttpResponse
 import com.example.update.UpdateHttpTransport
 import com.example.update.UpdateStateKind
 import com.example.update.UpdateUiState
+import com.example.update.WhatsNewManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -230,43 +236,51 @@ class UpdateSystemAuditAndUpgradeTest {
     }
 
     // -------------------------------------------------------------------------
-    // Scenario 4: Installed Stable 1.0.40 -> New Beta published -> Stable MUST NOT offer it
+    // Scenario 4: Installed Stable 1.0.40 -> New Beta published -> Stable MUST NOT fetch or offer it
     // -------------------------------------------------------------------------
 
     @Test
-    fun scenario4_installedStable1040_doesNotOfferBetaPrereleases() = runBlocking {
-        val body = releasesArrayString(
-            releaseJson("v1.0.41-beta.1", prerelease = true, versionCode = 100411),
-            releaseJson("v1.0.40-beta.11", prerelease = true, versionCode = 100411),
-            releaseJson("v1.0.40", prerelease = false, versionCode = 100400)
-        )
+    fun scenario4_installedStable1040_doesNotFetchOrOfferBetaPrereleases() = runBlocking {
+        val latestStableBody = releaseJson("v1.0.40", prerelease = false, versionCode = 100400).toString()
+        val requestedUrls = mutableListOf<String>()
         val manager = createManager(
             installedVersionName = "1.0.40",
             installedVersionCode = 100400,
             installedChannel = AppReleaseChannel.STABLE,
-            transport = UpdateHttpTransport { _, _ -> UpdateHttpResponse(200, body) }
+            transport = UpdateHttpTransport { url, _ ->
+                requestedUrls.add(url)
+                UpdateHttpResponse(200, latestStableBody)
+            }
         )
 
         val outcome = manager.checkForUpdateDetailed(targetChannel = AppReleaseChannel.STABLE, isManual = true)
         assertTrue("Stable channel must NEVER offer Beta prereleases; got $outcome", outcome is UpdateCheckOutcome.UpToDate)
+        assertTrue(
+            "Stable must query ONLY /releases/latest (got $requestedUrls)",
+            requestedUrls.isNotEmpty() && requestedUrls.all { it == AppUpdateManager.LATEST_STABLE_API_URL }
+        )
+        assertFalse(
+            "Stable must NEVER call /releases?per_page=100",
+            requestedUrls.any { it.contains("per_page=100") }
+        )
     }
 
     // -------------------------------------------------------------------------
-    // Scenario 5: Installed Stable 1.0.40 -> New Stable 1.0.41 published -> Detected
+    // Scenario 5: Installed Stable 1.0.40 -> New Stable 1.0.41 published -> Detected via /releases/latest
     // -------------------------------------------------------------------------
 
     @Test
     fun scenario5_installedStable1040_detectsStable1041() = runBlocking {
-        val body = releasesArrayString(
-            releaseJson("v1.0.42-beta.1", prerelease = true, versionCode = 100421),
-            releaseJson("v1.0.41", prerelease = false, versionCode = 100410),
-            releaseJson("v1.0.40", prerelease = false, versionCode = 100400)
-        )
+        val latestStableBody = releaseJson("v1.0.41", prerelease = false, versionCode = 100410).toString()
+        val requestedUrls = mutableListOf<String>()
         val manager = createManager(
             installedVersionName = "1.0.40",
             installedVersionCode = 100400,
             installedChannel = AppReleaseChannel.STABLE,
-            transport = UpdateHttpTransport { _, _ -> UpdateHttpResponse(200, body) }
+            transport = UpdateHttpTransport { url, _ ->
+                requestedUrls.add(url)
+                UpdateHttpResponse(200, latestStableBody)
+            }
         )
 
         val outcome = manager.checkForUpdateDetailed(targetChannel = AppReleaseChannel.STABLE, isManual = true)
@@ -275,6 +289,10 @@ class UpdateSystemAuditAndUpgradeTest {
         assertEquals("v1.0.41", available.release.tagName)
         assertFalse(available.release.isBeta)
         assertEquals("stable", available.release.channel)
+        assertTrue(
+            "Stable check must hit ONLY /releases/latest",
+            requestedUrls.all { it == AppUpdateManager.LATEST_STABLE_API_URL }
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -284,37 +302,40 @@ class UpdateSystemAuditAndUpgradeTest {
 
     @Test
     fun scenario6_installedBeta9_neverSilentlySwitchesToStable_explicitSwitchRespectsVersionCode() = runBlocking {
-        val bodyWithStable1040Only = releasesArrayString(
-            releaseJson("v1.0.40", prerelease = false, versionCode = 100400),
-            releaseJson("v1.0.40-beta.9", prerelease = true, versionCode = 100409)
-        )
-        val bodyWithStable1041 = releasesArrayString(
+        val betaListWithStable1041 = releasesArrayString(
             releaseJson("v1.0.41", prerelease = false, versionCode = 100410),
             releaseJson("v1.0.40", prerelease = false, versionCode = 100400),
             releaseJson("v1.0.40-beta.9", prerelease = true, versionCode = 100409)
         )
+        val latestStable1040 = releaseJson("v1.0.40", prerelease = false, versionCode = 100400).toString()
+        val latestStable1041 = releaseJson("v1.0.41", prerelease = false, versionCode = 100410).toString()
 
-        var currentBody = bodyWithStable1040Only
+        var currentLatestStable = latestStable1040
         val manager = createManager(
             installedVersionName = "1.0.40-beta.9",
             installedVersionCode = 100409,
             installedChannel = AppReleaseChannel.BETA,
-            transport = UpdateHttpTransport { _, _ -> UpdateHttpResponse(200, currentBody) }
+            transport = UpdateHttpTransport { url, _ ->
+                if (url == AppUpdateManager.LATEST_STABLE_API_URL) {
+                    UpdateHttpResponse(200, currentLatestStable)
+                } else {
+                    UpdateHttpResponse(200, betaListWithStable1041)
+                }
+            }
         )
 
         // Default channel remains Beta and MUST NOT silently offer Stable 1.0.40 or 1.0.41
         assertEquals(AppReleaseChannel.BETA, manager.getSelectedUpdateChannel())
-        currentBody = bodyWithStable1041
         val betaOutcome = manager.checkForUpdateDetailed(isManual = true)
         assertTrue("Beta channel must not silently switch to Stable 1.0.41; got $betaOutcome", betaOutcome is UpdateCheckOutcome.UpToDate)
         assertEquals(AppReleaseChannel.BETA, manager.getSelectedUpdateChannel())
 
-        // User explicitly switches to Stable channel:
+        // User explicitly switches to Stable channel (allowed on Beta builds):
         manager.setSelectedUpdateChannel(AppReleaseChannel.STABLE)
         assertEquals(AppReleaseChannel.STABLE, manager.getSelectedUpdateChannel())
 
         // If only Stable 1.0.40 (versionCode 100400 < 100409) exists, Android downgrade is safely blocked as IncompatibleUpdate
-        currentBody = bodyWithStable1040Only
+        currentLatestStable = latestStable1040
         val downgradeBlocked = manager.checkForUpdateDetailed(isManual = true)
         assertTrue(
             "Expected IncompatibleUpdate when Stable 1.0.40 has lower versionCode than Beta 1.0.40-beta.9, got $downgradeBlocked",
@@ -322,7 +343,7 @@ class UpdateSystemAuditAndUpgradeTest {
         )
 
         // When Stable 1.0.41 (versionCode 100410 > 100409) is published, explicit Stable channel offers it cleanly
-        currentBody = bodyWithStable1041
+        currentLatestStable = latestStable1041
         val stableUpgrade = manager.checkForUpdateDetailed(isManual = true)
         assertTrue("Expected UpdateAvailable for Stable 1.0.41 after explicit channel switch, got $stableUpgrade", stableUpgrade is UpdateCheckOutcome.UpdateAvailable)
         assertEquals("v1.0.41", (stableUpgrade as UpdateCheckOutcome.UpdateAvailable).release.tagName)
@@ -722,7 +743,8 @@ class UpdateSystemAuditAndUpgradeTest {
                     ),
                     selectedUpdateChannel = AppReleaseChannel.BETA,
                     onSelectUpdateChannel = { switchedTo = it },
-                    onOpenUpdateDetails = {}
+                    onOpenUpdateDetails = {},
+                    allowChannelSwitching = true
                 )
             }
         }
@@ -731,14 +753,16 @@ class UpdateSystemAuditAndUpgradeTest {
         composeTestRule.onNodeWithTag("app_info_update_retry_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("app_info_retained_release_row").assertIsDisplayed()
         composeTestRule.onNodeWithText("You're up to date", substring = true).assertDoesNotExist()
+        // GitHub branding must NEVER leak into user-facing error text
+        assertTrue(composeTestRule.onAllNodesWithText("GitHub", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
 
-        // Channel selector switches cleanly
+        // Channel selector switches cleanly on Beta builds
         composeTestRule.onNodeWithTag("app_info_channel_stable").performClick()
         assertEquals(AppReleaseChannel.STABLE, switchedTo)
     }
 
     @Test
-    fun uiStates_displayRateLimitAndApkUnavailableAndIncompatibleClearly() {
+    fun uiStates_displayRateLimitAndSanitizesGithubBrandingClearly() {
         composeTestRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
                 AlwaysVisibleAppInfoSection(
@@ -757,12 +781,326 @@ class UpdateSystemAuditAndUpgradeTest {
                         canRetry = true
                     ),
                     selectedUpdateChannel = AppReleaseChannel.BETA,
-                    onSelectUpdateChannel = {}
+                    onSelectUpdateChannel = {},
+                    allowChannelSwitching = true
                 )
             }
         }
 
         composeTestRule.onNodeWithTag("app_info_update_status_rate_limited").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Update service busy", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("You're up to date", substring = true).assertDoesNotExist()
+        assertTrue(composeTestRule.onAllNodesWithText("GitHub", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    // -------------------------------------------------------------------------
+    // Strict Stable Channel Isolation & Branding Removal Acceptance Suite
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun stableIsolation_lockedChannelIgnoresStoredBetaPreferenceAndBetaCache() = runBlocking {
+        // Pre-seed stale Beta preference and Beta release cache before Stable manager starts
+        context.getSharedPreferences("ctecs_update_check_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("preferred_update_channel", "beta")
+            .putString(
+                "cached_releases_json",
+                releasesArrayString(releaseJson("v1.0.99-beta.1", prerelease = true, versionCode = 109901))
+            )
+            .commit()
+
+        val requestedUrls = mutableListOf<String>()
+        val latestStable = releaseJson("v1.0.40", prerelease = false, versionCode = 100400).toString()
+        val manager = createManager(
+            installedVersionName = "1.0.40",
+            installedVersionCode = 100400,
+            installedChannel = AppReleaseChannel.STABLE,
+            transport = UpdateHttpTransport { url, _ ->
+                requestedUrls.add(url)
+                UpdateHttpResponse(200, latestStable)
+            }
+        )
+
+        // Stable build must ignore stored "beta" preference and refuse channel switching
+        assertTrue(manager.isStableBuild())
+        assertEquals(AppReleaseChannel.STABLE, manager.getSelectedUpdateChannel())
+        manager.setSelectedUpdateChannel(AppReleaseChannel.BETA)
+        assertEquals(AppReleaseChannel.STABLE, manager.getSelectedUpdateChannel())
+
+        // Even if caller passes targetChannel = BETA, Stable build must force STABLE and query ONLY /releases/latest
+        val outcome = manager.checkForUpdateDetailed(targetChannel = AppReleaseChannel.BETA, isManual = true)
+        assertTrue("Expected UpToDate on Stable, got $outcome", outcome is UpdateCheckOutcome.UpToDate)
+        assertEquals(listOf(AppUpdateManager.LATEST_STABLE_API_URL), requestedUrls)
+    }
+
+    @Test
+    fun stableIsolation_defensivelyRejectsPrereleasePayloadAndHandlesHttp404Cleanly() = runBlocking {
+        var mode = "prerelease"
+        val requestedUrls = mutableListOf<String>()
+        val manager = createManager(
+            installedVersionName = "1.0.40",
+            installedVersionCode = 100400,
+            installedChannel = AppReleaseChannel.STABLE,
+            transport = UpdateHttpTransport { url, _ ->
+                requestedUrls.add(url)
+                when (mode) {
+                    "prerelease" -> UpdateHttpResponse(
+                        200,
+                        releaseJson("v1.0.41-beta.1", prerelease = true, versionCode = 100411).toString()
+                    )
+                    "404" -> UpdateHttpResponse(404, """{"message":"Not Found"}""")
+                    else -> UpdateHttpResponse(200, releaseJson("v1.0.40", prerelease = false, versionCode = 100400).toString())
+                }
+            }
+        )
+
+        // Defensive check: if /releases/latest ever returned a prerelease, Stable rejects it cleanly
+        val outcomePrerelease = manager.checkForUpdateDetailed(isManual = true)
+        assertTrue("Stable must reject prerelease payload; got $outcomePrerelease", outcomePrerelease is UpdateCheckOutcome.UpToDate)
+
+        // HTTP 404 (no published Stable release yet) -> UpToDate with zero fallback to /releases list
+        mode = "404"
+        val outcome404 = manager.checkForUpdateDetailed(isManual = true)
+        assertTrue("HTTP 404 on /releases/latest should return UpToDate, got $outcome404", outcome404 is UpdateCheckOutcome.UpToDate)
+        assertTrue("Must NEVER touch /releases?per_page=100", requestedUrls.all { it == AppUpdateManager.LATEST_STABLE_API_URL })
+    }
+
+    @Test
+    fun stableIsolation_dedicatedStableCacheAndHttp304Revalidation() = runBlocking {
+        val stable1041 = releaseJson("v1.0.41", prerelease = false, versionCode = 100410).toString()
+        val receivedIfNoneMatch = mutableListOf<String?>()
+        var return304 = false
+
+        val manager = createManager(
+            installedVersionName = "1.0.40",
+            installedVersionCode = 100400,
+            installedChannel = AppReleaseChannel.STABLE,
+            transport = UpdateHttpTransport { url, headers ->
+                assertEquals(AppUpdateManager.LATEST_STABLE_API_URL, url)
+                receivedIfNoneMatch.add(headers["If-None-Match"])
+                if (return304 && headers["If-None-Match"] == "\"stable-etag-41\"") {
+                    UpdateHttpResponse(304, "")
+                } else {
+                    UpdateHttpResponse(200, stable1041, mapOf("ETag" to "\"stable-etag-41\""))
+                }
+            }
+        )
+
+        // Seed older Stable cache
+        manager.seedCachedStableReleaseForTesting(
+            releaseJson = releaseJson("v1.0.40", prerelease = false, versionCode = 100400).toString(),
+            etag = "\"stable-etag-40\""
+        )
+
+        // Manual check bypasses stale Stable cache and fetches v1.0.41
+        val manual = manager.checkForUpdateDetailed(isManual = true)
+        assertTrue("Expected UpdateAvailable v1.0.41, got $manual", manual is UpdateCheckOutcome.UpdateAvailable)
+        assertEquals("v1.0.41", (manual as UpdateCheckOutcome.UpdateAvailable).release.tagName)
+        assertNull(receivedIfNoneMatch.first())
+
+        // Automatic check receives HTTP 304 and re-evaluates dedicated Stable cache cleanly
+        return304 = true
+        val cached304 = manager.checkForUpdateDetailed(isManual = false)
+        assertTrue("Expected UpdateAvailable from Stable 304 cache, got $cached304", cached304 is UpdateCheckOutcome.UpdateAvailable)
+        assertEquals("v1.0.41", (cached304 as UpdateCheckOutcome.UpdateAvailable).release.tagName)
+        assertTrue(cached304.fromCache)
+        assertEquals("\"stable-etag-41\"", receivedIfNoneMatch.last())
+    }
+
+    @Test
+    fun stableIsolation_fetchRemoteChangelogAndWhatsNewNeverParseOrCacheBetaEntries() = runBlocking {
+        val dualChangelogJson = """
+            {
+              "stable": [
+                { "version": "1.0.40", "date": "2026-06-15", "notes": ["Improved GPS accuracy"] }
+              ],
+              "beta": [
+                { "version": "1.0.41-beta.2", "date": "2026-06-16", "notes": ["Experimental Beta feature"] }
+              ]
+            }
+        """.trimIndent()
+
+        val requestedUrls = mutableListOf<String>()
+        val manager = createManager(
+            installedVersionName = "1.0.40",
+            installedVersionCode = 100400,
+            installedChannel = AppReleaseChannel.STABLE,
+            transport = UpdateHttpTransport { url, _ ->
+                requestedUrls.add(url)
+                UpdateHttpResponse(200, dualChangelogJson)
+            }
+        )
+
+        val whatsNew = WhatsNewManager(context)
+        val result = whatsNew.syncDynamicChangelog(
+            forceRefresh = true,
+            channel = AppReleaseChannel.STABLE,
+            installedVersion = "1.0.40",
+            remoteFetcher = { manager.fetchRemoteChangelog(channel = AppReleaseChannel.STABLE) }
+        )
+
+        assertTrue("Stable changelog must contain Stable entry", result.visibleReleases.any { it.versionName == "1.0.40" })
+        assertTrue(
+            "Stable changelog must contain ZERO Beta entries",
+            result.allReleases.none { it.isBeta || it.versionName.contains("beta", ignoreCase = true) }
+        )
+        assertTrue(
+            "Stable cached changelog must contain ZERO Beta entries",
+            whatsNew.getCachedDynamicChangelog(AppReleaseChannel.STABLE).none { it.isBeta }
+        )
+        assertFalse("Must never request /releases?per_page=100", requestedUrls.any { it.contains("per_page=100") })
+    }
+
+    @Test
+    fun brandingRemoval_errorMessagesContainZeroGithubOrExternalReferences() = runBlocking {
+        var mode = "429"
+        val manager = createManager(
+            installedVersionName = "1.0.40",
+            installedVersionCode = 100400,
+            installedChannel = AppReleaseChannel.STABLE,
+            maxNetworkRetries = 0,
+            transport = UpdateHttpTransport { _, _ ->
+                when (mode) {
+                    "429" -> UpdateHttpResponse(429, """{"message":"GitHub API rate limit"}""", mapOf("Retry-After" to "60"))
+                    "500" -> UpdateHttpResponse(500, """{"message":"GitHub internal error"}""")
+                    else -> throw IOException("Unable to resolve host api.github.com")
+                }
+            }
+        )
+
+        val outcomes = listOf("429", "500", "io").map { m ->
+            mode = m
+            manager.checkForUpdateDetailed(isManual = true)
+        }
+
+        outcomes.forEach { outcome ->
+            val msg = when (outcome) {
+                is UpdateCheckOutcome.RateLimited -> outcome.message
+                is UpdateCheckOutcome.NetworkError -> outcome.message
+                else -> ""
+            }
+            assertTrue("Expected non-blank error message for $outcome", msg.isNotBlank())
+            assertFalse("Error message leaked 'GitHub': $msg", msg.contains("github", ignoreCase = true))
+            assertFalse("Error message leaked 'reddy7322': $msg", msg.contains("reddy7322", ignoreCase = true))
+            assertFalse("Error message leaked 'repository': $msg", msg.contains("repository", ignoreCase = true))
+            assertFalse("Error message leaked 'HTTP ': $msg", msg.contains("HTTP ", ignoreCase = true))
+            assertFalse("Stable error message leaked 'Beta': $msg", msg.contains("beta", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun stableUi_upToDateShowsExactMessageZeroBetaZeroGithubAndNoChannelSelector() {
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                AlwaysVisibleAppInfoSection(
+                    isCheckingUpdate = false,
+                    availableUpdate = null,
+                    isDownloadingUpdate = false,
+                    updateDownloadProgress = 0f,
+                    onCheckForUpdate = {},
+                    onDownloadAndInstallUpdate = {},
+                    onRequestResetDefaults = {},
+                    updateUiState = UpdateUiState(
+                        status = UpdateStateKind.UP_TO_DATE,
+                        selectedChannel = AppReleaseChannel.STABLE,
+                        installedVersionName = "1.0.40",
+                        installedVersionCode = 100400,
+                        statusMessage = "You're using the latest version.",
+                        lastCheckSucceeded = true
+                    ),
+                    selectedUpdateChannel = AppReleaseChannel.STABLE,
+                    onSelectUpdateChannel = null,
+                    allowChannelSwitching = false
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("You're using the latest version.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("What's New", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_info_channel_selector").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Release Notes", substring = true, ignoreCase = true).assertDoesNotExist()
+        assertTrue(composeTestRule.onAllNodesWithText("Beta", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Pre-release", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("GitHub", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun stableUi_releaseHistoryDialogStrictlyFiltersOutBetaEntriesAndShowsZeroBetaText() {
+        val mixedHistory = listOf(
+            StableReleaseNoteEntry(
+                versionName = "1.0.41-beta.2",
+                tagName = "v1.0.41-beta.2",
+                releaseName = "CTECS v1.0.41-beta.2",
+                publishedAt = "2026-06-16T10:00:00Z",
+                formattedDate = "16 Jun 2026",
+                rawNotes = "- Beta feature",
+                releaseType = "beta",
+                sourceStatus = ChangelogSourceStatus.LIVE
+            ),
+            StableReleaseNoteEntry(
+                versionName = "1.0.40",
+                tagName = "v1.0.40",
+                releaseName = "CTECS v1.0.40",
+                publishedAt = "2026-06-15T10:00:00Z",
+                formattedDate = "15 Jun 2026",
+                rawNotes = "- Improved chainage precision",
+                releaseType = "stable",
+                sourceStatus = ChangelogSourceStatus.LIVE
+            )
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                ReleaseHistoryDialog(
+                    history = mixedHistory,
+                    isLoading = false,
+                    errorMessage = null,
+                    sourceStatus = ChangelogSourceStatus.LIVE,
+                    onRefresh = {},
+                    onDismiss = {},
+                    isBetaBuild = false
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("v1.0.40", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("1.0.41-beta.2", substring = true).assertDoesNotExist()
+        assertTrue(composeTestRule.onAllNodesWithText("Beta", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("GitHub", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun stableUi_updateAvailableDialogNeverShowsBetaOrGithubText() {
+        val stableRelease = AppReleaseInfo(
+            tagName = "v1.0.41",
+            versionName = "1.0.41",
+            releaseName = "CTECS v1.0.41",
+            releaseNotes = "### New Features\n- Improved survey speed",
+            publishedAt = "2026-06-16T10:00:00Z",
+            apkDownloadUrl = "https://github.com/reddy7322/Ctecs/releases/download/v1.0.41/Ctecs-v1.0.41.apk",
+            apkSize = 28_500_000L,
+            htmlUrl = "https://github.com/reddy7322/Ctecs/releases/tag/v1.0.41",
+            isUpdateAvailable = true,
+            channel = "stable",
+            isBeta = false
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                UpdateAvailableDialog(
+                    releaseInfo = stableRelease,
+                    isDownloading = false,
+                    downloadProgress = 0f,
+                    onDownloadAndInstall = {},
+                    onDismiss = {},
+                    isBetaBuild = false
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Update Available").assertIsDisplayed()
+        assertTrue(composeTestRule.onAllNodesWithText("Beta", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("GitHub", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("reddy7322", substring = true, ignoreCase = true).fetchSemanticsNodes().isEmpty())
     }
 }

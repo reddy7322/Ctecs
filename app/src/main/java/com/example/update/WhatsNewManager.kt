@@ -918,8 +918,17 @@ class WhatsNewManager(private val context: Context) {
         val sourceStatus: ChangelogSourceStatus
     )
 
-    suspend fun getCachedDynamicChangelog(): List<StableReleaseNoteEntry> {
+    suspend fun getCachedDynamicChangelog(
+        channel: AppReleaseChannel = AppReleaseChannel.current()
+    ): List<StableReleaseNoteEntry> {
         val prefs = context.updateDataStore.data.first()
+        if (channel == AppReleaseChannel.STABLE) {
+            val stableOnly = deserializeHistory(
+                prefs[KEY_STABLE_RELEASE_HISTORY_JSON],
+                maxItems = MAX_STABLE_RELEASES
+            ).filter { !it.isBeta }
+            return stableOnly.map { it.copy(sourceStatus = ChangelogSourceStatus.CACHED) }
+        }
         val dynamicEntries = deserializeHistory(
             prefs[KEY_DYNAMIC_CHANGELOG_JSON],
             maxItems = MAX_CACHED_DYNAMIC_RELEASES
@@ -934,12 +943,23 @@ class WhatsNewManager(private val context: Context) {
         return legacyStable.map { it.copy(sourceStatus = ChangelogSourceStatus.CACHED) }
     }
 
-    suspend fun cacheDynamicChangelog(entries: List<StableReleaseNoteEntry>) {
+    suspend fun cacheDynamicChangelog(
+        entries: List<StableReleaseNoteEntry>,
+        channel: AppReleaseChannel = AppReleaseChannel.current()
+    ) {
         if (entries.isEmpty()) return
-        val normalized = sortAndDeduplicateDynamicEntries(entries, limit = MAX_CACHED_DYNAMIC_RELEASES)
+        val effectiveEntries = if (channel == AppReleaseChannel.STABLE) {
+            entries.filter { !it.isBeta }
+        } else {
+            entries
+        }
+        if (effectiveEntries.isEmpty()) return
+        val normalized = sortAndDeduplicateDynamicEntries(effectiveEntries, limit = MAX_CACHED_DYNAMIC_RELEASES)
         val stableOnly = normalized.filter { !it.isBeta }.take(MAX_STABLE_RELEASES)
         context.updateDataStore.edit { prefs ->
-            prefs[KEY_DYNAMIC_CHANGELOG_JSON] = serializeHistory(normalized, maxItems = MAX_CACHED_DYNAMIC_RELEASES)
+            if (channel != AppReleaseChannel.STABLE) {
+                prefs[KEY_DYNAMIC_CHANGELOG_JSON] = serializeHistory(normalized, maxItems = MAX_CACHED_DYNAMIC_RELEASES)
+            }
             if (stableOnly.isNotEmpty()) {
                 prefs[KEY_STABLE_RELEASE_HISTORY_JSON] = serializeHistory(stableOnly, maxItems = MAX_STABLE_RELEASES)
                 prefs[KEY_LAST_FETCHED_LATEST_TAG] = stableOnly.first().tagName
@@ -960,7 +980,7 @@ class WhatsNewManager(private val context: Context) {
         installedVersion: String = BuildConfig.VERSION_NAME,
         remoteFetcher: (suspend () -> Result<List<StableReleaseNoteEntry>>)? = null
     ): ChangelogSyncResult {
-        val cachedBefore = getCachedDynamicChangelog()
+        val cachedBefore = getCachedDynamicChangelog(channel)
         if (!forceRefresh && cachedBefore.isNotEmpty() && !isHistoryStale()) {
             val visible = filterReleasesForChannelPolicy(cachedBefore, channel, installedVersion)
             val resolvedCurrent = resolveEntryForVersion(cachedBefore, installedVersion, channel)
@@ -979,13 +999,19 @@ class WhatsNewManager(private val context: Context) {
         }
 
         val fetchResult = try {
-            remoteFetcher?.invoke() ?: appUpdateManager.fetchRemoteChangelog()
+            remoteFetcher?.invoke() ?: appUpdateManager.fetchRemoteChangelog(channel = channel)
         } catch (e: Exception) {
             Result.failure(e)
         }
 
         if (fetchResult.isSuccess) {
-            val remoteEntries = fetchResult.getOrDefault(emptyList())
+            val rawRemote = fetchResult.getOrDefault(emptyList())
+            val channelScopedRemote = if (channel == AppReleaseChannel.STABLE) {
+                rawRemote.filter { !it.isBeta }
+            } else {
+                rawRemote
+            }
+            val remoteEntries = channelScopedRemote
                 .map { entry ->
                     if (entry.hasNotesContent && entry.sourceStatus != ChangelogSourceStatus.DEFAULT) {
                         entry.copy(sourceStatus = ChangelogSourceStatus.LIVE)
@@ -994,7 +1020,7 @@ class WhatsNewManager(private val context: Context) {
                     }
                 }
             if (remoteEntries.isNotEmpty()) {
-                cacheDynamicChangelog(remoteEntries)
+                cacheDynamicChangelog(remoteEntries, channel = channel)
                 val visible = filterReleasesForChannelPolicy(remoteEntries, channel, installedVersion)
                 val resolvedCurrent = resolveEntryForVersion(remoteEntries, installedVersion, channel)
                 val effectiveVisible = visible.ifEmpty { listOf(resolvedCurrent) }
