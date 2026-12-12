@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-12T02:15:22Z",
+  "last_updated": "2026-12-12T03:52:03Z",
   "stable": {
     "latest_version": "1.0.40",
     "latest_build": "100400",
@@ -140,9 +140,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.40-beta.3",
-    "latest_build": "100403",
+    "latest_version": "1.0.40-beta.4",
+    "latest_build": "100404",
     "releases": [
+      {
+        "version": "1.0.40-beta.4",
+        "build": "100404",
+        "previous_version": "1.0.40-beta.3",
+        "previous_build": "100403",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add PDF report generation and preview dialog."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.40-beta.3",
         "build": "100403",
