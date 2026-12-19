@@ -191,251 +191,378 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.release_channel }}
+          INPUT_VERSION_TAG: ${{ github.event.inputs.version_tag }}
+          INPUT_RELEASE_TITLE: ${{ github.event.inputs.release_title }}
         run: |
           set -euo pipefail
           echo "Fetching git tags and history..."
           git fetch --unshallow || git fetch --tags || true
 
-          # 1. Determine Channel
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            CHANNEL="${{ github.event.inputs.release_channel }}"
-          else
-            TAG_REF="${{ github.ref_name }}"
-            if echo "$TAG_REF" | grep -iq "beta"; then
-              CHANNEL="beta"
-            else
-              CHANNEL="stable"
-            fi
-          fi
-          echo "Resolved Channel: $CHANNEL"
-          echo "CHANNEL=$CHANNEL" >> $GITHUB_ENV
+          python3 - <<'PYEOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.request
 
-          # 2. Discover highest already-published versionCode for this channel
-          # Checks changelog.json, GitHub Releases API (Version Code metadata), and git tags.
-          MAX_PUBLISHED_CODE=$(python3 - "$CHANNEL" <<'PYEOF'
-          import json, os, re, subprocess, sys, urllib.request
+          STABLE_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
+          BETA_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)-beta\.(\d+)$", re.IGNORECASE)
+          VC_RE = re.compile(
+              r"(?i)\b(?:version\s*code|versionCode|build\s*(?:number|code)?)\s*[:=#-]?\s*(\d{3,10})\b"
+          )
 
-          channel = sys.argv[1].strip().lower()
-          max_code = 0
+          def fail(msg):
+              print(f"::error::{msg}", file=sys.stderr)
+              sys.exit(1)
 
-          def parse_formula_code(ver_str, is_beta):
-              clean = ver_str.strip().lstrip("vV")
-              base = clean.split("-", 1)[0]
-              parts = base.split(".")
-              try:
-                  major = int(parts[0]) if len(parts) > 0 else 1
-                  minor = int(parts[1]) if len(parts) > 1 else 0
-                  patch = int(parts[2]) if len(parts) > 2 else 0
-              except ValueError:
-                  return 0
-              if is_beta:
-                  m = re.search(r"(\d+)$", clean)
-                  rev = int(m.group(1)) if m else 1
-                  return major * 100000 + minor * 1000 + patch * 10 + rev
+          def warn(msg):
+              print(f"::warning::{msg}", file=sys.stderr)
+
+          def parse_stable(raw):
+              m = STABLE_RE.match((raw or "").strip())
+              if not m:
+                  return None
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+          def parse_beta(raw):
+              m = BETA_RE.match((raw or "").strip())
+              if not m:
+                  return None
+              rev = int(m.group(4))
+              if rev < 1:
+                  return None
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3)), rev)
+
+          def stable_code(ver):
+              major, minor, patch = ver
               return major * 100000 + minor * 1000 + patch * 10
 
-          # Source A: changelog.json
-          if os.path.exists("changelog.json"):
-              try:
-                  with open("changelog.json", "r", encoding="utf-8") as f:
-                      data = json.load(f)
-                  section = data.get(channel, {})
-                  lb = str(section.get("latest_build", "")).strip()
-                  if lb.isdigit():
-                      max_code = max(max_code, int(lb))
-                  for rel in section.get("releases", []):
-                      b = str(rel.get("build", "")).strip()
-                      if b.isdigit():
-                          max_code = max(max_code, int(b))
-              except Exception:
-                  pass
+          def beta_code(ver):
+              major, minor, patch, rev = ver
+              return major * 100000 + minor * 1000 + patch * 10 + rev
 
-          # Source B: Published GitHub Releases API (non-draft releases for this channel)
-          repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-          token = os.environ.get("GITHUB_TOKEN", "").strip()
-          if repo:
-              try:
-                  url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
-                  req = urllib.request.Request(url)
-                  req.add_header("Accept", "application/vnd.github+json")
-                  req.add_header("User-Agent", "Ctecs-Release-Workflow")
-                  if token:
-                      req.add_header("Authorization", f"Bearer {token}")
-                  with urllib.request.urlopen(req, timeout=15) as resp:
-                      releases = json.loads(resp.read().decode("utf-8"))
-                  vc_re = re.compile(r"(?i)\b(?:version\s*code|versionCode|build\s*(?:number|code)?)\s*[:=#-]?\s*(\d{3,10})\b")
-                  for rel in releases:
-                      if rel.get("draft"):
-                          continue
-                      tag = (rel.get("tag_name") or "").strip()
-                      is_pre = bool(rel.get("prerelease")) or ("beta" in tag.lower())
-                      if (channel == "beta") != is_pre:
-                          continue
-                      body = f"{rel.get('name') or ''}\n{rel.get('body') or ''}"
-                      m = vc_re.search(body)
-                      if m:
-                          max_code = max(max_code, int(m.group(1)))
+          def format_stable(ver):
+              return f"{ver[0]}.{ver[1]}.{ver[2]}"
+
+          def format_beta(ver):
+              return f"{ver[0]}.{ver[1]}.{ver[2]}-beta.{ver[3]}"
+
+          def write_kv(path, pairs):
+              if not path:
+                  return
+              with open(path, "a", encoding="utf-8") as fh:
+                  for key, val in pairs:
+                      val_str = str(val)
+                      if "\n" in val_str or "\r" in val_str:
+                          delim = "__CTECS_EOF__"
+                          fh.write(f"{key}<<{delim}\n{val_str}\n{delim}\n")
                       else:
-                          max_code = max(max_code, parse_formula_code(tag, is_pre))
-              except Exception:
-                  pass
+                          fh.write(f"{key}={val_str}\n")
 
-          # Source C: Git tags fallback
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+          github_ref = os.environ.get("GITHUB_REF", "").strip()
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          input_channel = os.environ.get("INPUT_CHANNEL", "").strip().lower()
+          raw_version_tag = os.environ.get("INPUT_VERSION_TAG", "").strip()
+          custom_title = os.environ.get("INPUT_RELEASE_TITLE", "").strip()
+          is_tag_push = (event_name == "push") and github_ref.startswith("refs/tags/v")
+
+          # 1. Resolve channel
+          if event_name == "workflow_dispatch":
+              if input_channel not in ("stable", "beta"):
+                  fail(f"Invalid release_channel '{input_channel}'. Must be 'stable' or 'beta'.")
+              channel = input_channel
+          else:
+              channel = "beta" if re.search(r"beta", ref_name, re.IGNORECASE) else "stable"
+
+          print(f"Resolved Channel: {channel}")
+
+          stable_versions = set()
+          beta_versions = set()
+          channel_codes = {"stable": [], "beta": []}
+
+          def record_code(ch, code, source):
+              if isinstance(code, int) and code > 0:
+                  channel_codes[ch].append((code, source))
+
+          # 2. Source A: changelog.json (authoritative version history alongside tags & releases)
+          changelog_path = os.environ.get("CHANGELOG_PATH", "changelog.json")
+          if os.path.exists(changelog_path):
+              try:
+                  with open(changelog_path, "r", encoding="utf-8") as fh:
+                      raw_changelog = fh.read().strip()
+                  data = json.loads(raw_changelog) if raw_changelog else {}
+              except Exception as exc:
+                  warn(f"Failed to parse {changelog_path}: {exc}. Continuing with Git tags and GitHub Releases.")
+                  data = {}
+
+              if isinstance(data, dict):
+                  # Stable entries
+                  st_block = data.get("stable")
+                  if isinstance(st_block, dict):
+                      lv = str(st_block.get("latest_version") or "").strip()
+                      lb = str(st_block.get("latest_build") or "").strip()
+                      if lv:
+                          pv = parse_stable(lv)
+                          if pv is not None:
+                              stable_versions.add(pv)
+                              if lb.isdigit():
+                                  record_code("stable", int(lb), f"changelog.json:stable.latest_version={lv}")
+                          else:
+                              warn(f"Ignoring invalid stable.latest_version in changelog.json: '{lv}'")
+                      st_releases = st_block.get("releases")
+                      if isinstance(st_releases, list):
+                          for rel in st_releases:
+                              if not isinstance(rel, dict):
+                                  continue
+                              ver_str = str(rel.get("version") or "").strip()
+                              if not ver_str:
+                                  continue
+                              pv = parse_stable(ver_str)
+                              if pv is None:
+                                  warn(f"Ignoring invalid stable entry in changelog.json: '{ver_str}'")
+                                  continue
+                              stable_versions.add(pv)
+                              b_str = str(rel.get("build") or "").strip()
+                              code = int(b_str) if b_str.isdigit() else stable_code(pv)
+                              record_code("stable", code, f"changelog.json:stable:{ver_str}")
+
+                  # Beta entries
+                  bt_block = data.get("beta")
+                  if isinstance(bt_block, dict):
+                      lv = str(bt_block.get("latest_version") or "").strip()
+                      lb = str(bt_block.get("latest_build") or "").strip()
+                      if lv:
+                          pv = parse_beta(lv)
+                          if pv is not None:
+                              beta_versions.add(pv)
+                              if lb.isdigit():
+                                  record_code("beta", int(lb), f"changelog.json:beta.latest_version={lv}")
+                          else:
+                              warn(f"Ignoring invalid beta.latest_version in changelog.json: '{lv}'")
+                      bt_releases = bt_block.get("releases")
+                      if isinstance(bt_releases, list):
+                          for rel in bt_releases:
+                              if not isinstance(rel, dict):
+                                  continue
+                              ver_str = str(rel.get("version") or "").strip()
+                              if not ver_str:
+                                  continue
+                              pv = parse_beta(ver_str)
+                              if pv is None:
+                                  warn(f"Ignoring invalid/mismatched beta entry in changelog.json: '{ver_str}'")
+                                  continue
+                              beta_versions.add(pv)
+                              b_str = str(rel.get("build") or "").strip()
+                              code = int(b_str) if b_str.isdigit() else beta_code(pv)
+                              record_code("beta", code, f"changelog.json:beta:{ver_str}")
+
+          # 3. Source B: Existing Git tags
           try:
-              out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True)
-              for tag in out.splitlines():
-                  tag = tag.strip()
+              tag_out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True, stderr=subprocess.DEVNULL)
+              for line in tag_out.splitlines():
+                  tag = line.strip()
                   if not tag:
                       continue
-                  is_pre = "beta" in tag.lower() or "alpha" in tag.lower()
-                  if (channel == "beta") != is_pre:
+                  if is_tag_push and tag == ref_name:
+                      # Exclude the brand-new tag currently triggering this push workflow.
                       continue
-                  max_code = max(max_code, parse_formula_code(tag, is_pre))
-          except Exception:
-              pass
+                  ps = parse_stable(tag)
+                  if ps is not None:
+                      stable_versions.add(ps)
+                      record_code("stable", stable_code(ps), f"git-tag:{tag}")
+                      continue
+                  pb = parse_beta(tag)
+                  if pb is not None:
+                      beta_versions.add(pb)
+                      record_code("beta", beta_code(pb), f"git-tag:{tag}")
+          except Exception as exc:
+              warn(f"Could not read Git tags safely: {exc}. Continuing with other sources.")
 
-          print(max_code)
+          # 4. Source C: Published (non-draft) GitHub Releases API (paginated)
+          repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          token = os.environ.get("GITHUB_TOKEN", "").strip()
+          api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").strip().rstrip("/")
+          if repo and api_base:
+              try:
+                  for page in range(1, 11):
+                      url = f"{api_base}/repos/{repo}/releases?per_page=100&page={page}"
+                      req = urllib.request.Request(url)
+                      req.add_header("Accept", "application/vnd.github+json")
+                      req.add_header("User-Agent", "Ctecs-Release-Workflow")
+                      if token:
+                          req.add_header("Authorization", f"Bearer {token}")
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          releases = json.loads(resp.read().decode("utf-8"))
+                      if not isinstance(releases, list) or not releases:
+                          break
+                      for rel in releases:
+                          if not isinstance(rel, dict) or rel.get("draft"):
+                              continue
+                          tag = str(rel.get("tag_name") or "").strip()
+                          is_pre = bool(rel.get("prerelease"))
+                          body = f"{rel.get('name') or ''}\n{rel.get('body') or ''}"
+                          m = VC_RE.search(body)
+                          explicit_vc = int(m.group(1)) if m else None
+                          pb = parse_beta(tag)
+                          ps = parse_stable(tag)
+                          if pb is not None:
+                              beta_versions.add(pb)
+                              code = explicit_vc if explicit_vc is not None else beta_code(pb)
+                              record_code("beta", code, f"github-release:{tag}")
+                          elif ps is not None and not is_pre:
+                              stable_versions.add(ps)
+                              code = explicit_vc if explicit_vc is not None else stable_code(ps)
+                              record_code("stable", code, f"github-release:{tag}")
+                          elif tag:
+                              warn(f"Ignoring GitHub release with invalid/mismatched tag '{tag}' (prerelease={is_pre})")
+                      if len(releases) < 100:
+                          break
+              except Exception as exc:
+                  warn(f"Could not inspect GitHub Releases API: {exc}. Continuing with changelog.json and Git tags.")
+
+          # 5. Determine target version (manual vs automatic)
+          if raw_version_tag:
+              is_manual_tag = True
+              candidate_tag = raw_version_tag
+              print(f"Using explicit manual version_tag input: {candidate_tag}")
+          elif is_tag_push:
+              is_manual_tag = True
+              candidate_tag = ref_name
+              print(f"Using git push tag: {candidate_tag}")
+          else:
+              is_manual_tag = False
+              latest_stable = max(stable_versions) if stable_versions else (1, 0, 0)
+              if not stable_versions:
+                  warn("No valid stable version found in changelog.json, Git tags, or GitHub Releases; falling back to base 1.0.0.")
+              else:
+                  print(f"Highest discovered stable version: {format_stable(latest_stable)}")
+              next_stable = (latest_stable[0], latest_stable[1], latest_stable[2] + 1)
+
+              if channel == "beta":
+                  # Only consider beta revisions belonging strictly to the next patch base above latest stable.
+                  matching_betas = [b for b in beta_versions if b[:3] == next_stable]
+                  if matching_betas:
+                      highest_beta_rev = max(b[3] for b in matching_betas)
+                      next_beta_rev = highest_beta_rev + 1
+                      print(
+                          f"Highest existing beta for {format_stable(next_stable)}: "
+                          f"{format_stable(next_stable)}-beta.{highest_beta_rev}"
+                      )
+                  else:
+                      next_beta_rev = 1
+                      print(f"Starting new beta series for {format_stable(next_stable)}")
+                  new_ver_str = format_beta((next_stable[0], next_stable[1], next_stable[2], next_beta_rev))
+                  candidate_tag = f"v{new_ver_str}"
+                  print(f"Auto-incremented Beta Version: {new_ver_str} ({candidate_tag})")
+              else:
+                  new_ver_str = format_stable(next_stable)
+                  candidate_tag = f"v{new_ver_str}"
+                  print(f"Auto-incremented Stable Version: {new_ver_str} ({candidate_tag})")
+
+          # 6. Validate candidate strictly against selected channel & compute versionCode
+          if channel == "beta":
+              parsed = parse_beta(candidate_tag)
+              if parsed is None:
+                  fail(
+                      f"Channel mismatch or invalid beta version '{candidate_tag}'. "
+                      "Beta releases must match vMAJOR.MINOR.PATCH-beta.N (N >= 1), e.g. v1.0.43-beta.1."
+                  )
+              new_version = format_beta(parsed)
+              new_tag = f"v{new_version}"
+              new_code = beta_code(parsed)
+              is_prerelease = "true"
+              default_title = f"Ctecs Beta {new_version}"
+          else:
+              parsed = parse_stable(candidate_tag)
+              if parsed is None:
+                  fail(
+                      f"Channel mismatch or invalid stable version '{candidate_tag}'. "
+                      "Stable releases must match vMAJOR.MINOR.PATCH with no prerelease suffix, e.g. v1.0.43."
+                  )
+              new_version = format_stable(parsed)
+              new_tag = f"v{new_version}"
+              new_code = stable_code(parsed)
+              is_prerelease = "false"
+              default_title = f"Ctecs Release {new_version}"
+
+          if new_code <= 0:
+              fail(f"Computed invalid versionCode ({new_code}) for {channel} version {new_version}.")
+
+          # 7. Strict versionCode monotonicity & collision guard (never silently mutate versionCode)
+          ch_entries = channel_codes[channel]
+          max_entry = max(ch_entries, key=lambda item: item[0]) if ch_entries else (0, "none")
+          max_published_code, max_source = max_entry
+          print(f"Latest published {channel} build code: {max_published_code} (source: {max_source})")
+
+          if max_published_code > 0 and new_code <= max_published_code:
+              mode_label = "manual" if is_manual_tag else "auto-incremented"
+              fail(
+                  f"versionCode collision for {mode_label} {channel} release {new_tag}: "
+                  f"calculated versionCode {new_code} is not strictly greater than already published "
+                  f"{channel} versionCode {max_published_code} ({max_source}). "
+                  "Refusing to silently reassign versionCode or publish a duplicate/downgrade build."
+              )
+
+          other_channel = "beta" if channel == "stable" else "stable"
+          for other_code, other_source in channel_codes[other_channel]:
+              if other_code == new_code:
+                  fail(
+                      f"versionCode collision for {channel} release {new_tag}: "
+                      f"calculated versionCode {new_code} duplicates already published "
+                      f"{other_channel} build ({other_source}). "
+                      "Refusing to silently reassign versionCode."
+                  )
+
+          final_title = custom_title if custom_title else default_title
+
+          print(f"Final VersionName: {new_version}")
+          print(f"Final VersionCode: {new_code} (previous max {channel}: {max_published_code})")
+          print(f"Final TagName: {new_tag}")
+          print(f"Final Title: {final_title}")
+          print(f"Is Prerelease: {is_prerelease}")
+
+          gradle_file = "app/build.gradle.kts"
+          if not os.path.exists(gradle_file):
+              fail("app/build.gradle.kts not found!")
+          with open(gradle_file, "r", encoding="utf-8") as fh:
+              gradle_text = fh.read()
+          gradle_text, vc_subs = re.subn(r"versionCode = [0-9]+", f"versionCode = {new_code}", gradle_text)
+          gradle_text, vn_subs = re.subn(r'versionName = "[^"]*"', f'versionName = "{new_version}"', gradle_text)
+          if vc_subs == 0 or vn_subs == 0:
+              fail(f"Failed to update versionCode/versionName in {gradle_file} (vc_subs={vc_subs}, vn_subs={vn_subs}).")
+          with open(gradle_file, "w", encoding="utf-8") as fh:
+              fh.write(gradle_text)
+
+          write_kv(os.environ.get("GITHUB_ENV"), [
+              ("CHANNEL", channel),
+              ("NEW_VERSION", new_version),
+              ("NEW_TAG", new_tag),
+              ("NEW_CODE", new_code),
+              ("MAX_PUBLISHED_CODE", max_published_code),
+              ("IS_PRERELEASE", is_prerelease),
+              ("RELEASE_TITLE", final_title),
+          ])
+          write_kv(os.environ.get("GITHUB_OUTPUT"), [
+              ("channel", channel),
+              ("new_version", new_version),
+              ("new_code", new_code),
+              ("new_tag", new_tag),
+              ("release_title", final_title),
+              ("is_prerelease", is_prerelease),
+          ])
           PYEOF
-          )
-          MAX_PUBLISHED_CODE=${MAX_PUBLISHED_CODE:-0}
-          echo "Latest published $CHANNEL build code: $MAX_PUBLISHED_CODE"
-
-          # 3. Determine Tag and Version
-          IS_MANUAL_TAG="false"
-          EXPLICIT_TAG="${{ github.event.inputs.version_tag }}"
-          if [ -n "$EXPLICIT_TAG" ]; then
-            NEW_TAG="$EXPLICIT_TAG"
-            NEW_VERSION="${NEW_TAG#v}"
-            IS_MANUAL_TAG="true"
-            echo "Using explicit tag input: $NEW_TAG ($NEW_VERSION)"
-          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" =~ refs/tags/v ]]; then
-            NEW_TAG="${{ github.ref_name }}"
-            NEW_VERSION="${NEW_TAG#v}"
-            IS_MANUAL_TAG="true"
-            echo "Using git push tag: $NEW_TAG ($NEW_VERSION)"
-          else
-            # Auto-increment based on channel
-            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1 || true)
-            if [ -z "$LATEST_STABLE_TAG" ]; then
-              LATEST_STABLE_TAG="v1.0.0"
-            fi
-            CLEAN_STABLE=${LATEST_STABLE_TAG#v}
-            IFS='.' read -r S_MAJOR S_MINOR S_PATCH <<< "$CLEAN_STABLE"
-            S_MAJOR=${S_MAJOR:-1}
-            S_MINOR=${S_MINOR:-0}
-            S_PATCH=${S_PATCH:-0}
-
-            if [ "$CHANNEL" = "beta" ]; then
-              # Prefer continuing the highest existing Beta sequence (or next patch if none exists)
-              LATEST_ANY_BETA_TAG=$(git tag -l 'v*-beta*' | sort -V | tail -n 1 || true)
-              TARGET_BASE="$S_MAJOR.$S_MINOR.$((S_PATCH + 1))"
-              LATEST_TARGET_BETA=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1 || true)
-              if [ -n "$LATEST_TARGET_BETA" ]; then
-                BETA_NUM=$(echo "$LATEST_TARGET_BETA" | grep -o -E '[0-9]+$' || echo "1")
-                NEXT_BETA=$((BETA_NUM + 1))
-                NEW_VERSION="${TARGET_BASE}-beta.${NEXT_BETA}"
-              elif [ -n "$LATEST_ANY_BETA_TAG" ]; then
-                # Check if the latest existing beta belongs to the current stable base (e.g. 1.0.40-beta.14 -> 1.0.40-beta.15)
-                BETA_BASE=$(echo "${LATEST_ANY_BETA_TAG#v}" | cut -d'-' -f1)
-                BETA_NUM=$(echo "$LATEST_ANY_BETA_TAG" | grep -o -E '[0-9]+$' || echo "1")
-                NEXT_BETA=$((BETA_NUM + 1))
-                NEW_VERSION="${BETA_BASE}-beta.${NEXT_BETA}"
-              else
-                NEW_VERSION="${TARGET_BASE}-beta.1"
-              fi
-              NEW_TAG="v$NEW_VERSION"
-              echo "Auto-incremented Beta Version: $NEW_VERSION ($NEW_TAG)"
-            else
-              NEXT_PATCH=$((S_PATCH + 1))
-              NEW_VERSION="$S_MAJOR.$S_MINOR.$NEXT_PATCH"
-              NEW_TAG="v$NEW_VERSION"
-              echo "Auto-incremented Stable Version: $NEW_VERSION ($NEW_TAG)"
-            fi
-          fi
-
-          # 4. Calculate strictly increasing 32-bit positive versionCode
-          BASE_NUMS=$(echo "$NEW_VERSION" | cut -d'-' -f1)
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_NUMS"
-          MAJOR=${MAJOR:-1}
-          MINOR=${MINOR:-0}
-          PATCH=${PATCH:-0}
-
-          if [ "$CHANNEL" = "beta" ]; then
-            BETA_REV=$(echo "$NEW_VERSION" | grep -o -E '[0-9]+$' || echo "1")
-            FORMULA_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 + BETA_REV ))
-            IS_PRERELEASE="true"
-            DEFAULT_TITLE="Ctecs Beta $NEW_VERSION"
-          else
-            FORMULA_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 ))
-            IS_PRERELEASE="false"
-            DEFAULT_TITLE="Ctecs Release $NEW_VERSION"
-          fi
-
-          NEW_CODE="$FORMULA_CODE"
-
-          # Strict monotonicity guard:
-          # - Manual tag that would produce a duplicate or lower versionCode MUST fail fast with a clear error.
-          # - Auto-incremented builds automatically advance strictly above MAX_PUBLISHED_CODE (never colliding).
-          if [ "$MAX_PUBLISHED_CODE" -gt 0 ] && [ "$NEW_CODE" -le "$MAX_PUBLISHED_CODE" ]; then
-            if [ "$IS_MANUAL_TAG" = "true" ]; then
-              echo "::error::Invalid versionCode ($NEW_CODE) for manual $CHANNEL tag $NEW_TAG: must be strictly greater than latest published $CHANNEL build code ($MAX_PUBLISHED_CODE). Refusing to publish an unusable downgrade or duplicate APK."
-              exit 1
-            else
-              NEW_CODE=$(( MAX_PUBLISHED_CODE + 1 ))
-              echo "Adjusted auto-incremented $CHANNEL versionCode from $FORMULA_CODE to $NEW_CODE (strictly > $MAX_PUBLISHED_CODE)."
-            fi
-          fi
-
-          if [ -z "$NEW_CODE" ] || [ "$NEW_CODE" -le 0 ]; then
-            echo "::error::Computed invalid versionCode: $NEW_CODE"
-            exit 1
-          fi
-
-          # Final pre-build invariant check
-          if [ "$MAX_PUBLISHED_CODE" -gt 0 ] && [ "$NEW_CODE" -le "$MAX_PUBLISHED_CODE" ]; then
-            echo "::error::Pre-publish guard failed: NEW_CODE ($NEW_CODE) <= MAX_PUBLISHED_CODE ($MAX_PUBLISHED_CODE)."
-            exit 1
-          fi
-
-          CUSTOM_TITLE="${{ github.event.inputs.release_title }}"
-          if [ -n "$CUSTOM_TITLE" ]; then
-            FINAL_TITLE="$CUSTOM_TITLE"
-          else
-            FINAL_TITLE="$DEFAULT_TITLE"
-          fi
-
-          echo "Final VersionName: $NEW_VERSION"
-          echo "Final VersionCode: $NEW_CODE (previous max $CHANNEL: $MAX_PUBLISHED_CODE)"
-          echo "Final TagName: $NEW_TAG"
-          echo "Final Title: $FINAL_TITLE"
-          echo "Is Prerelease: $IS_PRERELEASE"
-
-          if [ -f "app/build.gradle.kts" ]; then
-            sed -i "s/versionCode = [0-9]\+/versionCode = $NEW_CODE/g" app/build.gradle.kts
-            sed -i "s/versionName = \"[^\"]*\"/versionName = \"$NEW_VERSION\"/g" app/build.gradle.kts
-          else
-            echo "ERROR: app/build.gradle.kts not found!"
-            exit 1
-          fi
 
           echo "Verifying build.gradle.kts changes:"
           grep -E "versionCode|versionName" app/build.gradle.kts
 
-          echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_ENV
-          echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
-          echo "NEW_CODE=$NEW_CODE" >> $GITHUB_ENV
-          echo "MAX_PUBLISHED_CODE=$MAX_PUBLISHED_CODE" >> $GITHUB_ENV
-          echo "IS_PRERELEASE=$IS_PRERELEASE" >> $GITHUB_ENV
-          echo "RELEASE_TITLE=$FINAL_TITLE" >> $GITHUB_ENV
-
-          {
-            echo "channel=$CHANNEL"
-            echo "new_version=$NEW_VERSION"
-            echo "new_code=$NEW_CODE"
-            echo "new_tag=$NEW_TAG"
-            echo "release_title=$FINAL_TITLE"
-            echo "is_prerelease=$IS_PRERELEASE"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -570,6 +697,7 @@ jobs:
 
   update-changelog:
     name: Update Dynamic Changelog
+    needs: build-release
     runs-on: ubuntu-latest
     continue-on-error: true
     concurrency:
@@ -594,114 +722,100 @@ jobs:
 
       - name: Resolve Channel, Build Number & Previous Channel Build
         id: meta
+        env:
+          CHANNEL: ${{ needs.build-release.outputs.channel }}
+          NEW_VERSION: ${{ needs.build-release.outputs.new_version }}
+          NEW_CODE: ${{ needs.build-release.outputs.new_code }}
+          NEW_TAG: ${{ needs.build-release.outputs.new_tag }}
+          IS_PRERELEASE: ${{ needs.build-release.outputs.is_prerelease }}
         run: |
+          set -euo pipefail
           git fetch --unshallow || git fetch --tags || true
 
-          # 1. Resolve Release Channel (mirrors build-release)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            CHANNEL="${{ github.event.inputs.release_channel }}"
-          else
-            TAG_REF="${{ github.ref_name }}"
-            if echo "$TAG_REF" | grep -iq "beta"; then
-              CHANNEL="beta"
-            else
-              CHANNEL="stable"
-            fi
-          fi
-
-          # 2. Resolve Version & Tag (mirrors build-release)
-          EXPLICIT_TAG="${{ github.event.inputs.version_tag }}"
-          if [ -n "$EXPLICIT_TAG" ]; then
-            NEW_TAG="$EXPLICIT_TAG"
-            NEW_VERSION="${NEW_TAG#v}"
-          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" =~ refs/tags/v ]]; then
-            NEW_TAG="${{ github.ref_name }}"
-            NEW_VERSION="${NEW_TAG#v}"
-          else
-            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1)
-            if [ -z "$LATEST_STABLE_TAG" ]; then
-              LATEST_STABLE_TAG="v1.0.0"
-            fi
-            CLEAN_STABLE=${LATEST_STABLE_TAG#v}
-            IFS='.' read -r S_MAJOR S_MINOR S_PATCH <<< "$CLEAN_STABLE"
-            S_MAJOR=${S_MAJOR:-1}
-            S_MINOR=${S_MINOR:-0}
-            S_PATCH=${S_PATCH:-0}
-
-            if [ "$CHANNEL" = "beta" ]; then
-              TARGET_BASE="$S_MAJOR.$S_MINOR.$((S_PATCH + 1))"
-              LATEST_BETA_TAG=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1)
-              if [ -n "$LATEST_BETA_TAG" ]; then
-                BETA_NUM=$(echo "$LATEST_BETA_TAG" | grep -o -E '[0-9]+$' || echo "1")
-                NEXT_BETA=$((BETA_NUM + 1))
-                NEW_VERSION="${TARGET_BASE}-beta.${NEXT_BETA}"
-              else
-                NEW_VERSION="${TARGET_BASE}-beta.1"
-              fi
-              NEW_TAG="v$NEW_VERSION"
-            else
-              NEXT_PATCH=$((S_PATCH + 1))
-              NEW_VERSION="$S_MAJOR.$S_MINOR.$NEXT_PATCH"
-              NEW_TAG="v$NEW_VERSION"
-            fi
-          fi
-
-          # 3. Compute build number / versionCode (exact mirror of build-release)
-          compute_build_code() {
-            local ver="$1"
-            local ch="$2"
-            local base_nums major minor patch beta_rev code
-            base_nums=$(echo "$ver" | cut -d'-' -f1)
-            IFS='.' read -r major minor patch <<< "$base_nums"
-            major=${major:-1}
-            minor=${minor:-0}
-            patch=${patch:-0}
-            if [ "$ch" = "beta" ]; then
-              beta_rev=$(echo "$ver" | grep -o -E '[0-9]+$' || echo "1")
-              code=$(( major * 100000 + minor * 1000 + patch * 10 + beta_rev ))
-            else
-              code=$(( major * 100000 + minor * 1000 + patch * 10 ))
-            fi
-            if [ -z "$code" ] || [ "$code" -le 0 ]; then
-              code=1
-            fi
-            echo "$code"
-          }
-
-          NEW_CODE=$(compute_build_code "$NEW_VERSION" "$CHANNEL")
-
-          IS_PRERELEASE="false"
-          if [ "$CHANNEL" = "beta" ]; then
-            IS_PRERELEASE="true"
+          if [ -z "$CHANNEL" ] || [ -z "$NEW_VERSION" ] || [ -z "$NEW_CODE" ] || [ -z "$NEW_TAG" ]; then
+            echo "::error::Missing resolved release metadata from build-release job."
+            exit 1
           fi
 
           RELEASE_DATE=$(date -u +%Y-%m-%d)
 
-          # 4. Identify previous build strictly in the SAME channel (prevents Beta notes leaking into Stable)
+          # Identify previous build strictly in the SAME channel (prevents Beta notes leaking into Stable)
           if [ "$CHANNEL" = "stable" ]; then
-            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -v -i 'beta' | grep -v -i 'alpha' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
           else
-            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -i 'beta' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
             if [ -z "$PREV_TAG" ]; then
-              PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -v -i 'beta' | grep -v -i 'alpha' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+              PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
             fi
           fi
 
-          PREV_VERSION=""
-          PREV_BUILD=""
+          # Compute previous version/build from git tag or fallback to changelog.json when tags are missing
+          PREV_META=$(python3 - "$CHANNEL" "$NEW_VERSION" "$PREV_TAG" <<'PYEOF'
+          import json, os, re, sys
+
+          channel = sys.argv[1].strip().lower()
+          new_ver = sys.argv[2].strip().lstrip("vV")
+          prev_tag = sys.argv[3].strip()
+
+          STABLE_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
+          BETA_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)-beta\.(\d+)$", re.IGNORECASE)
+
+          def parse_ver(raw, ch):
+              if ch == "beta":
+                  m = BETA_RE.match((raw or "").strip())
+                  return (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))) if m and int(m.group(4)) >= 1 else None
+              m = STABLE_RE.match((raw or "").strip())
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+          def calc_code(raw, ch):
+              pv = parse_ver(raw, ch)
+              if pv is None:
+                  return ""
+              if ch == "beta":
+                  return str(pv[0] * 100000 + pv[1] * 1000 + pv[2] * 10 + pv[3])
+              return str(pv[0] * 100000 + pv[1] * 1000 + pv[2] * 10)
+
+          prev_ver = ""
+          prev_build = ""
+          if prev_tag:
+              prev_ver = prev_tag.lstrip("vV")
+              pt_ch = "beta" if "beta" in prev_tag.lower() else "stable"
+              prev_build = calc_code(prev_ver, pt_ch)
+          elif os.path.exists("changelog.json"):
+              try:
+                  with open("changelog.json", "r", encoding="utf-8") as fh:
+                      data = json.load(fh)
+                  candidates = []
+                  sec = data.get(channel, {})
+                  if isinstance(sec, dict):
+                      for rel in sec.get("releases", []):
+                          if not isinstance(rel, dict):
+                              continue
+                          v = str(rel.get("version") or "").strip().lstrip("vV")
+                          if not v or v.lower() == new_ver.lower():
+                              continue
+                          pv = parse_ver(v, channel)
+                          if pv is None:
+                              continue
+                          b = str(rel.get("build") or "").strip()
+                          b = b if b.isdigit() else calc_code(v, channel)
+                          candidates.append((pv, v, b))
+                  if candidates:
+                      _, prev_ver, prev_build = max(candidates, key=lambda x: x[0])
+              except Exception:
+                  pass
+
+          print(f"{prev_ver}\t{prev_build}")
+          PYEOF
+          )
+          IFS=$'\t' read -r PREV_VERSION PREV_BUILD <<< "$PREV_META"
           if [ -n "$PREV_TAG" ]; then
-            PREV_VERSION="${PREV_TAG#v}"
-            PREV_TAG_CHANNEL="stable"
-            if echo "$PREV_TAG" | grep -iq "beta"; then
-              PREV_TAG_CHANNEL="beta"
-            fi
-            PREV_BUILD=$(compute_build_code "$PREV_VERSION" "$PREV_TAG_CHANNEL")
             COMMIT_RANGE="${PREV_TAG}..HEAD"
           else
             COMMIT_RANGE=""
           fi
 
-          # 5. Determine target branch for committing changelog.json
+          # Determine target branch for committing changelog.json
           TARGET_BRANCH="${{ github.event.repository.default_branch }}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
             TARGET_BRANCH="${{ github.ref_name }}"
