@@ -20,6 +20,7 @@ import com.example.data.PreferencesManager
 import com.example.geo.ChainageMatcher
 import com.example.location.LocationState
 import com.example.location.LocationStatus
+import com.example.model.ChainageAlarmSettings
 import com.example.model.KmStoneAlertSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,13 @@ private data class KmStoneMonitoringRenderSignature(
     val showOnLockScreen: Boolean
 )
 
+private data class MonitoringLoopState(
+    val telemetry: Triple<LockScreenNavUiState, LocationState, Boolean>?,
+    val alertCfg: KmStoneAlertSettings,
+    val alarmCfg: ChainageAlarmSettings,
+    val lastEvent: KmStoneAlertEvent?
+)
+
 /**
  * Pure, testable formatter for the persistent KM Stone Monitoring notification.
  * Includes:
@@ -62,11 +70,11 @@ object KmStoneMonitoringNotificationFormatter {
             locationState.status == LocationStatus.PERMISSION_DENIED -> "GPS Permission Needed"
             locationState.status == LocationStatus.DISABLED -> "GPS Off"
             locationState.status == LocationStatus.POOR_ACCURACY ->
-                "GPS Weak (±${locationState.accuracy.toInt()}m)"
+                "GPS Weak ±${locationState.accuracy.toInt()} m"
             locationState.point == null -> "GPS Acquiring"
             !locationState.isUsable || locationState.accuracy > 30f ->
-                "GPS Weak (±${locationState.accuracy.toInt()}m)"
-            isLiveValid -> "GPS Live (±${locationState.accuracy.toInt()}m)"
+                "GPS Weak ±${locationState.accuracy.toInt()} m"
+            isLiveValid -> "GPS Live ±${locationState.accuracy.toInt()} m"
             else -> "GPS Active"
         }
     }
@@ -75,30 +83,31 @@ object KmStoneMonitoringNotificationFormatter {
         navState: LockScreenNavUiState,
         locationState: LocationState?,
         lastEvent: KmStoneAlertEvent? = null,
-        conservingPower: Boolean = false
+        conservingPower: Boolean = false,
+        chainageAlarmOnly: Boolean = false
     ): KmStoneMonitoringNotificationContent {
         val validChainage = navState.chainageText.isNotBlank() && navState.chainageText != "--+---"
         val gpsLabel = resolveGpsStatusLabel(locationState, navState.isLiveGpsValid)
+        val headerPrefix = if (chainageAlarmOnly) "Chainage Alarm" else "KM Stone Monitoring"
 
         val title = buildString {
-            append("KM Stone Monitoring")
+            append(headerPrefix)
             if (validChainage) {
-                append(" • CH ${navState.chainageText}")
+                append(" · CH ${navState.chainageText}")
                 if (!navState.reliableSide.isNullOrBlank()) {
                     append(" ${navState.reliableSide}")
-                } else if (navState.directionState == com.example.model.DirectionDetectionState.DIRECTION_CHANGING) {
-                    append(" Changing")
                 }
             } else if (!navState.hasRouteData) {
-                append(" • Waiting for Route")
+                append(" · No Route")
             } else {
-                append(" • $gpsLabel")
+                append(" · $gpsLabel")
             }
         }
 
+        // Minimal, compact single-line telemetry summary
         val compactParts = mutableListOf<String>()
         if (!navState.nextMarkerLabel.isNullOrBlank()) {
-            val distSuffix = navState.distanceToNextText?.let { " in $it" }.orEmpty()
+            val distSuffix = navState.distanceToNextText?.let { " · $it" }.orEmpty()
             compactParts.add("${navState.nextMarkerLabel}$distSuffix")
         } else if (!validChainage) {
             compactParts.add(navState.directionInstruction)
@@ -107,17 +116,13 @@ object KmStoneMonitoringNotificationFormatter {
             compactParts.add("${navState.speedKmh} km/h")
         }
         compactParts.add(gpsLabel)
-        val contentText = compactParts.joinToString(" • ")
+        val contentText = compactParts.joinToString(" · ")
 
         val expandedLines = mutableListOf<String>()
-        expandedLines.add(
-            buildString {
-                append("Status: Active")
-                if (conservingPower) append(" (Battery Saver)")
-                append(" • ")
-                append(gpsLabel)
-            }
-        )
+        if (!navState.nextMarkerLabel.isNullOrBlank()) {
+            val distText = navState.distanceToNextText ?: "--"
+            expandedLines.add("${navState.nextMarkerLabel} · Remaining: $distText")
+        }
         expandedLines.add(
             buildString {
                 append("Current Chainage: ")
@@ -125,32 +130,32 @@ object KmStoneMonitoringNotificationFormatter {
                 if (!navState.reliableSide.isNullOrBlank()) {
                     append(" (${navState.reliableSide}")
                     if (navState.directionArrow.isNotBlank()) append(" ${navState.directionArrow}")
-                    if (navState.isDirectionManual) append(" • Manual")
+                    if (navState.isDirectionManual) append(" · Manual")
                     append(")")
                 } else if (validChainage) {
                     append(" (${navState.directionState.shortLabel})")
                 }
             }
         )
-        if (!navState.nextMarkerLabel.isNullOrBlank()) {
-            val distText = navState.distanceToNextText ?: "--"
-            expandedLines.add("${navState.nextMarkerLabel} • Remaining: $distText")
-        } else if (!navState.hasRouteData) {
-            expandedLines.add("Route: Load a KMZ/KML alignment to detect KM Stones")
-        }
-        if (navState.speedKmh != null && navState.isLiveGpsValid) {
-            expandedLines.add("Speed: ${navState.speedKmh} km/h")
-        }
+        val speedPart = if (navState.speedKmh != null && navState.isLiveGpsValid) "${navState.speedKmh} km/h" else "-- km/h"
+        expandedLines.add(
+            buildString {
+                append("$speedPart · $gpsLabel")
+                if (conservingPower) append(" · Battery Saver")
+            }
+        )
         if (lastEvent != null) {
-            val prefix = if (lastEvent.kind == KmStoneAlertKind.ARRIVAL) "Last Arrived" else "Approaching"
+            val prefix = if (lastEvent.kind == KmStoneAlertKind.ARRIVAL) "Arrived" else "Approaching"
             val sidePart = lastEvent.directionSide.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             expandedLines.add("$prefix: KM ${lastEvent.stoneFormattedChainage}$sidePart")
         }
         if (!navState.roadOrStretchName.isNullOrBlank()) {
-            expandedLines.add("Alignment: ${navState.roadOrStretchName}")
+            expandedLines.add(navState.roadOrStretchName)
+        } else if (!navState.hasRouteData) {
+            expandedLines.add("Load a KMZ/KML route to track KM Stones")
         }
 
-        val subText = if (navState.isLiveGpsValid) "Monitoring Active" else gpsLabel
+        val subText = if (navState.isLiveGpsValid) gpsLabel else "Waiting for GPS"
 
         return KmStoneMonitoringNotificationContent(
             title = title,
@@ -202,6 +207,12 @@ class KmStoneMonitoringForegroundService : Service() {
                         CtecsNavigationTelemetryHub.updateTelemetry(kmStoneAlertSettings = updated)
                         pm.updateKmStoneAlertSettings(updated)
                     }
+                    val currentAlarms = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
+                    if (currentAlarms.backgroundMonitoringEnabled) {
+                        val updatedAlarms = currentAlarms.copy(backgroundMonitoringEnabled = false)
+                        CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = updatedAlarms)
+                        pm.updateChainageAlarmSettings(updatedAlarms)
+                    }
                 } catch (_: Exception) {}
             }
             stopMonitoringService()
@@ -218,14 +229,16 @@ class KmStoneMonitoringForegroundService : Service() {
         }
 
         val settings = CtecsNavigationTelemetryHub.kmStoneAlertSettings.value
+        val alarmSettings = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
         val hasRoute = CtecsNavigationTelemetryHub.activeRoute.value != null
         val isRestartAfterProcessDeath = intent == null
         // When recreated by Android after process death (`intent == null`), keep running if user
         // still has monitoring + background monitoring enabled so GPS/route recovery can resume.
         val allowRun = if (isRestartAfterProcessDeath) {
-            settings.enabled && settings.backgroundMonitoringEnabled && settings.persistentNotificationEnabled
+            (settings.enabled && settings.backgroundMonitoringEnabled && settings.persistentNotificationEnabled) ||
+                (alarmSettings.hasActiveEnabledAlarms && alarmSettings.backgroundMonitoringEnabled)
         } else {
-            shouldServiceStayActive(settings, hasRoute)
+            shouldServiceStayActive(settings, alarmSettings, hasRoute)
         }
 
         if (!allowRun) {
@@ -243,11 +256,14 @@ class KmStoneMonitoringForegroundService : Service() {
             is24HourFormat = CtecsNavigationTelemetryHub.is24HourFormat.value
         )
         val powerState = DevicePowerThermalMonitor.snapshot(applicationContext)
+        val chainageAlarmOnly = !settings.shouldRunBackgroundForegroundService(hasRoute) &&
+            alarmSettings.shouldRunBackgroundMonitoring(hasRoute)
         val initialContent = KmStoneMonitoringNotificationFormatter.format(
             navState = initialNavState,
             locationState = tracker.locationState.value,
             lastEvent = CtecsNavigationTelemetryHub.lastKmStoneEvent.value,
-            conservingPower = powerState.shouldConserveUiResources
+            conservingPower = powerState.shouldConserveUiResources,
+            chainageAlarmOnly = chainageAlarmOnly
         )
         val initialSig = KmStoneMonitoringRenderSignature(
             content = initialContent,
@@ -357,8 +373,9 @@ class KmStoneMonitoringForegroundService : Service() {
                     match
                 }
 
-                // Evaluate KM Stone arrivals immediately (independent of UI rendering or power-save throttling)
+                // Evaluate KM Stone arrivals & Chainage Alarms immediately (independent of UI rendering or power-save throttling)
                 val alertCfg = CtecsNavigationTelemetryHub.kmStoneAlertSettings.value
+                val isRec = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                 val events = CtecsNavigationTelemetryHub.sharedKmStoneDetector.evaluate(
                     locationState = loc,
                     matchResult = effectiveMatch,
@@ -368,13 +385,33 @@ class KmStoneMonitoringForegroundService : Service() {
                     smartDirectionState = effectiveMatch.smartDirectionState
                 )
                 if (events.isNotEmpty()) {
-                    val isRec = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                     events.forEach { evt ->
                         CtecsNavigationTelemetryHub.recordKmStoneAlertEvent(evt)
                         KmStoneAlertFeedbackManager.dispatchAlert(
                             context = applicationContext,
                             event = evt,
                             settings = alertCfg,
+                            isRecordingActive = isRec
+                        )
+                    }
+                }
+
+                val alarmCfg = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
+                val alarmEvents = CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
+                    locationState = loc,
+                    matchResult = effectiveMatch,
+                    routeData = route,
+                    projectRoadSide = profile.roadSide,
+                    settings = alarmCfg,
+                    smartDirectionState = effectiveMatch.smartDirectionState
+                )
+                if (alarmEvents.isNotEmpty()) {
+                    alarmEvents.forEach { evt ->
+                        CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
+                        ChainageAlarmFeedbackManager.dispatchTrigger(
+                            context = applicationContext,
+                            event = evt,
+                            settings = alarmCfg,
                             isRecordingActive = isRec
                         )
                     }
@@ -394,14 +431,18 @@ class KmStoneMonitoringForegroundService : Service() {
             combine(
                 telemetryFlow,
                 CtecsNavigationTelemetryHub.kmStoneAlertSettings,
+                CtecsNavigationTelemetryHub.chainageAlarmSettings,
                 CtecsNavigationTelemetryHub.lastKmStoneEvent
-            ) { telemetry, alertCfg, lastEvent ->
-                Triple(telemetry, alertCfg, lastEvent)
-            }.collect { (telemetry, alertCfg, lastEvent) ->
-                if (telemetry == null) return@collect
+            ) { telemetry, alertCfg, alarmCfg, lastEvent ->
+                MonitoringLoopState(telemetry, alertCfg, alarmCfg, lastEvent)
+            }.collect { loopState ->
+                val telemetry = loopState.telemetry ?: return@collect
+                val alertCfg = loopState.alertCfg
+                val alarmCfg = loopState.alarmCfg
+                val lastEvent = loopState.lastEvent
                 val (uiState, locState, hasRoute) = telemetry
 
-                if (!shouldServiceStayActive(alertCfg, hasRoute)) {
+                if (!shouldServiceStayActive(alertCfg, alarmCfg, hasRoute)) {
                     stopMonitoringService()
                     return@collect
                 }
@@ -410,11 +451,14 @@ class KmStoneMonitoringForegroundService : Service() {
                 com.example.widget.CtecsWidgetUpdater.updateAllWidgets(applicationContext)
 
                 val powerState = DevicePowerThermalMonitor.snapshot(applicationContext)
+                val chainageAlarmOnly = !alertCfg.shouldRunBackgroundForegroundService(hasRoute) &&
+                    alarmCfg.shouldRunBackgroundMonitoring(hasRoute)
                 val content = KmStoneMonitoringNotificationFormatter.format(
                     navState = uiState,
                     locationState = locState,
                     lastEvent = lastEvent,
-                    conservingPower = powerState.shouldConserveUiResources
+                    conservingPower = powerState.shouldConserveUiResources,
+                    chainageAlarmOnly = chainageAlarmOnly
                 )
                 val signature = KmStoneMonitoringRenderSignature(
                     content = content,
@@ -497,6 +541,8 @@ class KmStoneMonitoringForegroundService : Service() {
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
+            .setColor(CtecsNotificationBranding.BRAND_ACCENT_COLOR)
+            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(this))
             .setContentTitle(content.title)
             .setContentText(content.contentText)
             .setSubText(content.subText)
@@ -576,6 +622,14 @@ class KmStoneMonitoringForegroundService : Service() {
             settings: KmStoneAlertSettings,
             hasActiveRoute: Boolean
         ): Boolean = settings.shouldRunBackgroundForegroundService(hasActiveRoute)
+
+        fun shouldServiceStayActive(
+            kmStoneSettings: KmStoneAlertSettings,
+            chainageAlarmSettings: ChainageAlarmSettings,
+            hasActiveRoute: Boolean
+        ): Boolean =
+            kmStoneSettings.shouldRunBackgroundForegroundService(hasActiveRoute) ||
+                chainageAlarmSettings.shouldRunBackgroundMonitoring(hasActiveRoute)
 
         fun hasLocationPermission(context: Context): Boolean {
             val fine = ContextCompat.checkSelfPermission(

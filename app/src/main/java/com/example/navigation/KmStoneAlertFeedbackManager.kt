@@ -438,11 +438,16 @@ object KmStoneAlertFeedbackManager {
         } else {
             NotificationCompat.PRIORITY_DEFAULT
         }
-        val accentColor = if (isArrival) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
+        val accentColor = if (isArrival) {
+            CtecsNotificationBranding.ALERT_ARRIVAL_COLOR
+        } else {
+            CtecsNotificationBranding.ALERT_WARNING_COLOR
+        }
 
         return NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
             .setColor(accentColor)
+            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setContentTitle(title)
             .setContentText(collapsedBody)
             .setStyle(

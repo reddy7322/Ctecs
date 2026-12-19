@@ -1110,6 +1110,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastKmStoneAlertEvent = MutableStateFlow<com.example.navigation.KmStoneAlertEvent?>(null)
     val lastKmStoneAlertEvent: StateFlow<com.example.navigation.KmStoneAlertEvent?> = _lastKmStoneAlertEvent.asStateFlow()
 
+    private val _chainageAlarmSettings = MutableStateFlow(preferencesManager.getInitialChainageAlarmSettings())
+    val chainageAlarmSettings: StateFlow<com.example.model.ChainageAlarmSettings> = _chainageAlarmSettings.asStateFlow()
+    private val chainageAlarmMutationLock = Any()
+    private var chainageAlarmWriteVersion = 0L
+    private var chainageAlarmFlushedVersion = 0L
+
+    private val _lastChainageAlarmEvent = MutableStateFlow<com.example.navigation.ChainageAlarmTriggerEvent?>(null)
+    val lastChainageAlarmEvent: StateFlow<com.example.navigation.ChainageAlarmTriggerEvent?> = _lastChainageAlarmEvent.asStateFlow()
+
     private fun updateWidgetSettingsState(
         transform: (com.example.model.CtecsWidgetSettings) -> com.example.model.CtecsWidgetSettings
     ) {
@@ -1219,6 +1228,116 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CtecsNavigationTelemetryHub.sharedKmStoneDetector.reset()
         syncBackgroundNavigationService()
         showToast("KM Stone Arrival alert settings reset to default", ToastType.SUCCESS)
+    }
+
+    private fun updateChainageAlarmState(
+        transform: (com.example.model.ChainageAlarmSettings) -> com.example.model.ChainageAlarmSettings
+    ) {
+        val snapshot = synchronized(chainageAlarmMutationLock) {
+            chainageAlarmWriteVersion += 1L
+            val updated = transform(_chainageAlarmSettings.value)
+            _chainageAlarmSettings.value = updated
+            updated
+        }
+        CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = snapshot)
+        settingsAutoSaveCoordinator.saveSetting(
+            settingKey = "chainage_alarms",
+            sectionKey = "chainage_alarms",
+            valueSignature = snapshot.hashCode()
+        ) {
+            preferencesManager.executeSafeEdit {
+                val (targetVersion, targetSnapshot) = synchronized(chainageAlarmMutationLock) {
+                    if (chainageAlarmWriteVersion <= chainageAlarmFlushedVersion) return@executeSafeEdit
+                    chainageAlarmWriteVersion to _chainageAlarmSettings.value
+                }
+                preferencesManager.updateChainageAlarmSettings(targetSnapshot)
+                synchronized(chainageAlarmMutationLock) {
+                    if (targetVersion > chainageAlarmFlushedVersion) {
+                        chainageAlarmFlushedVersion = targetVersion
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateChainageAlarmSettings(
+        transform: (com.example.model.ChainageAlarmSettings) -> com.example.model.ChainageAlarmSettings
+    ) {
+        updateChainageAlarmState(transform)
+        val updated = _chainageAlarmSettings.value
+        if (updated.hasActiveEnabledAlarms && activeRouteData.value != null) {
+            startLocation()
+        }
+        syncBackgroundNavigationService()
+    }
+
+    fun saveChainageAlarm(alarm: com.example.model.ChainageAlarmItem) {
+        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarm.id)
+        updateChainageAlarmSettings { current ->
+            current.withAddedOrUpdatedAlarm(alarm)
+        }
+    }
+
+    fun toggleChainageAlarmEnabled(alarmId: String, enabled: Boolean) {
+        if (enabled) {
+            CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+        }
+        updateChainageAlarmSettings { current ->
+            current.copy(
+                alarms = current.alarms.map { item ->
+                    if (item.id == alarmId) item.copy(enabled = enabled) else item
+                }
+            )
+        }
+    }
+
+    fun deleteChainageAlarm(alarmId: String) {
+        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+        updateChainageAlarmSettings { current ->
+            current.withoutAlarm(alarmId)
+        }
+    }
+
+    fun resetChainageAlarmTriggers(alarmId: String? = null) {
+        if (alarmId != null) {
+            CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+        } else {
+            CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.reset()
+        }
+    }
+
+    fun triggerTestChainageAlarm(alarm: com.example.model.ChainageAlarmItem? = null): com.example.navigation.ChainageAlarmTriggerEvent {
+        val currentSettings = _chainageAlarmSettings.value
+        val sampleAlarm = alarm ?: currentSettings.alarms.firstOrNull { it.enabled }
+            ?: currentSettings.alarms.firstOrNull()
+            ?: com.example.model.ChainageAlarmItem(
+                id = "test_preview",
+                label = "Test Chainage",
+                targetChainageMetres = 145_000L,
+                sideFilter = com.example.model.ChainageAlarmSideFilter.LHS,
+                directionFilter = com.example.model.ChainageAlarmDirectionFilter.FWD,
+                stageDistancesMetres = listOf(500, 100, 0)
+            )
+        val evt = com.example.navigation.ChainageAlarmFeedbackManager.triggerTestAlarm(
+            context = getApplication(),
+            alarm = sampleAlarm,
+            settings = currentSettings
+        )
+        _lastChainageAlarmEvent.value = evt
+        CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
+        return evt
+    }
+
+    fun computeChainageAlarmStatuses(): Map<String, com.example.navigation.ChainageAlarmLiveStatus> {
+        val match = liveMatchResult.value
+        return CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.computeLiveStatusList(
+            locationState = locationTracker.locationState.value,
+            matchResult = match,
+            routeData = activeRouteData.value,
+            projectRoadSide = _projectProfile.value.roadSide,
+            settings = _chainageAlarmSettings.value,
+            smartDirectionState = match.smartDirectionState
+        )
     }
 
     private fun updateHomeScreensaverState(transform: (HomeScreensaverSettings) -> HomeScreensaverSettings) {
@@ -1491,14 +1610,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncBackgroundNavigationService() {
         val hasRoute = activeRouteData.value != null
         val alertCfg = _kmStoneAlertSettings.value
+        val alarmCfg = _chainageAlarmSettings.value
         val navCfg = _navigationNotificationSettings.value
 
-        // Dedicated KM Stone Monitoring Foreground Service
-        val kmStoneServiceActive = com.example.navigation.KmStoneMonitoringForegroundService
-            .shouldServiceStayActive(alertCfg, hasRoute)
+        // Dedicated KM Stone & Chainage Alarm Monitoring Foreground Service
+        val monitoringServiceActive = com.example.navigation.KmStoneMonitoringForegroundService
+            .shouldServiceStayActive(alertCfg, alarmCfg, hasRoute)
         com.example.navigation.KmStoneMonitoringForegroundService.syncServiceState(
             getApplication(),
-            kmStoneServiceActive
+            monitoringServiceActive
         )
 
         // Navigation Notification Foreground Service (only runs when Navigation Notification itself is enabled,
@@ -2607,6 +2727,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Synchronize Chainage Alarm settings with DataStore & Hub
+        viewModelScope.launch {
+            preferencesManager.chainageAlarmSettingsFlow.collect { savedAlarms ->
+                var resolvedAlarms: com.example.model.ChainageAlarmSettings? = null
+                synchronized(chainageAlarmMutationLock) {
+                    if (chainageAlarmFlushedVersion == chainageAlarmWriteVersion) {
+                        _chainageAlarmSettings.value = savedAlarms
+                        resolvedAlarms = savedAlarms
+                    }
+                }
+                resolvedAlarms?.let { snap ->
+                    CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = snap)
+                    syncBackgroundNavigationService()
+                }
+            }
+        }
+
         // Track active Camera or Survey recording so KM Stone alerts never interrupt recording
         viewModelScope.launch {
             combine(_isRecording, surveyManager.activeSession) { isRec, surveySession ->
@@ -2769,18 +2906,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Evaluate KM Stone Arrival Alerts & update Home-Screen Widgets on GPS/Chainage changes
+        // Evaluate KM Stone Arrival Alerts, Chainage Alarms & update Home-Screen Widgets on GPS/Chainage changes
         viewModelScope.launch(Dispatchers.Default) {
             combine(
                 locationTracker.locationState,
                 liveMatchResult,
                 activeRouteData,
                 _projectProfile,
-                _kmStoneAlertSettings
-            ) { loc, match, route, profile, alertSettings ->
+                combine(_kmStoneAlertSettings, _chainageAlarmSettings) { kmCfg, alarmCfg -> kmCfg to alarmCfg }
+            ) { loc, match, route, profile, (alertSettings, chainageAlarmCfg) ->
                 if (!CtecsNavigationTelemetryHub.isServiceRunning.value &&
                     !CtecsNavigationTelemetryHub.isKmStoneServiceRunning.value
                 ) {
+                    val isRec = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                     val events = CtecsNavigationTelemetryHub.sharedKmStoneDetector.evaluate(
                         locationState = loc,
                         matchResult = match,
@@ -2796,7 +2934,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 context = getApplication(),
                                 event = evt,
                                 settings = alertSettings,
-                                isRecordingActive = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
+                                isRecordingActive = isRec
+                            )
+                        }
+                    }
+
+                    val alarmEvents = CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
+                        locationState = loc,
+                        matchResult = match,
+                        routeData = route,
+                        projectRoadSide = profile.roadSide,
+                        settings = chainageAlarmCfg,
+                        smartDirectionState = match.smartDirectionState
+                    )
+                    if (alarmEvents.isNotEmpty()) {
+                        alarmEvents.forEach { evt ->
+                            _lastChainageAlarmEvent.value = evt
+                            CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
+                            com.example.navigation.ChainageAlarmFeedbackManager.dispatchTrigger(
+                                context = getApplication(),
+                                event = evt,
+                                settings = chainageAlarmCfg,
+                                isRecordingActive = isRec
                             )
                         }
                     }
@@ -3105,6 +3264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", _navigationNotificationSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", _widgetSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", _kmStoneAlertSettings.value.hashCode())
+        settingsAutoSaveCoordinator.seedPersistedSignature("chainage_alarms", _chainageAlarmSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", offlineMapAutoPreload.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_wifi_only", offlineMapWifiOnly.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("map_theme", mapThemePreference.value.lowercase().hashCode())
@@ -3150,7 +3310,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         screensaverSettings = _homeScreensaverSettings.value,
                         navigationNotificationSettings = _navigationNotificationSettings.value,
                         widgetSettings = _widgetSettings.value,
-                        kmStoneAlertSettings = _kmStoneAlertSettings.value
+                        kmStoneAlertSettings = _kmStoneAlertSettings.value,
+                        chainageAlarmSettings = _chainageAlarmSettings.value
                     )
                 }
             )
@@ -5942,6 +6103,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _navigationNotificationSettings.value = com.example.model.NavigationNotificationSettings()
             _widgetSettings.value = com.example.model.CtecsWidgetSettings()
             _kmStoneAlertSettings.value = com.example.model.KmStoneAlertSettings()
+            _chainageAlarmSettings.value = com.example.model.ChainageAlarmSettings()
+            CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.reset()
             _manualChainage.value = null
             _manualChainageText.value = null
             _liveManualCalibration.value = com.example.model.ManualChainageCalibrationState()
@@ -5963,6 +6126,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 navigationNotificationSettings = com.example.model.NavigationNotificationSettings(),
                 widgetSettings = com.example.model.CtecsWidgetSettings(),
                 kmStoneAlertSettings = com.example.model.KmStoneAlertSettings(),
+                chainageAlarmSettings = com.example.model.ChainageAlarmSettings(),
                 is24HourFormat = false
             )
             com.example.widget.CtecsWidgetUpdater.cacheWidgetSettings(

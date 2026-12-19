@@ -175,9 +175,15 @@ object BackupWorkScheduler {
                 }
                 nm.createNotificationChannel(channel)
             }
-            val icon = if (isSuccess) android.R.drawable.stat_sys_upload_done else android.R.drawable.stat_notify_error
+            val accent = if (isSuccess) {
+                com.example.navigation.CtecsNotificationBranding.ALERT_ARRIVAL_COLOR
+            } else {
+                com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
+            }
             val notif = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(icon)
+                .setSmallIcon(com.example.R.drawable.ic_stat_ctecs_nav)
+                .setColor(accent)
+                .setLargeIcon(com.example.navigation.CtecsNotificationBranding.getBrandLargeIcon(context))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

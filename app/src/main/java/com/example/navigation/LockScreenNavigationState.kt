@@ -3,6 +3,7 @@ package com.example.navigation
 import android.content.Context
 import com.example.location.LocationState
 import com.example.location.LocationTracker
+import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageMatchResult
 import com.example.model.ChainageSource
 import com.example.model.CtecsWidgetSettings
@@ -64,6 +65,7 @@ object CtecsNavigationTelemetryHub {
                 val notif = prefsManager.getInitialNavigationNotificationSettings()
                 val widgets = prefsManager.getInitialWidgetSettings()
                 val alerts = prefsManager.getInitialKmStoneAlertSettings()
+                val chainageAlarms = prefsManager.getInitialChainageAlarmSettings()
                 val directionPrefs = prefsManager.getInitialSmartDirectionPreferences()
                 val cam = prefsManager.getInitialCameraSettings()
                 val overlay = prefsManager.getInitialOverlayConfig()
@@ -74,6 +76,7 @@ object CtecsNavigationTelemetryHub {
                 _navigationNotificationSettings.value = notif
                 _widgetSettings.value = widgets
                 _kmStoneAlertSettings.value = alerts
+                _chainageAlarmSettings.value = chainageAlarms
                 _directionPreferences.value = directionPrefs
                 _kmzCalibrations.value = calibrations
                 _is24HourFormat.value = cam.is24HourFormat
@@ -113,6 +116,9 @@ object CtecsNavigationTelemetryHub {
     private val _kmStoneAlertSettings = MutableStateFlow(KmStoneAlertSettings())
     val kmStoneAlertSettings: StateFlow<KmStoneAlertSettings> = _kmStoneAlertSettings.asStateFlow()
 
+    private val _chainageAlarmSettings = MutableStateFlow(ChainageAlarmSettings())
+    val chainageAlarmSettings: StateFlow<ChainageAlarmSettings> = _chainageAlarmSettings.asStateFlow()
+
     private val _isCameraOrSurveyRecording = MutableStateFlow(false)
     val isCameraOrSurveyRecording: StateFlow<Boolean> = _isCameraOrSurveyRecording.asStateFlow()
 
@@ -134,8 +140,12 @@ object CtecsNavigationTelemetryHub {
     private val _lastKmStoneEvent = MutableStateFlow<KmStoneAlertEvent?>(null)
     val lastKmStoneEvent: StateFlow<KmStoneAlertEvent?> = _lastKmStoneEvent.asStateFlow()
 
-    // Shared single KM Stone Arrival Detector & Smart LHS/RHS Direction Manager across Services & ViewModel
+    private val _lastChainageAlarmEvent = MutableStateFlow<ChainageAlarmTriggerEvent?>(null)
+    val lastChainageAlarmEvent: StateFlow<ChainageAlarmTriggerEvent?> = _lastChainageAlarmEvent.asStateFlow()
+
+    // Shared single KM Stone Arrival Detector, Chainage Alarm Engine & Smart LHS/RHS Direction Manager
     val sharedKmStoneDetector = KmStoneArrivalDetector()
+    val sharedChainageAlarmEngine = ChainageAlarmEngine()
     val sharedDirectionManager = SmartDirectionManager()
 
     private val _directionState = MutableStateFlow(SmartDirectionState.alignmentUnavailable())
@@ -157,6 +167,7 @@ object CtecsNavigationTelemetryHub {
         navigationNotificationSettings: NavigationNotificationSettings? = null,
         widgetSettings: CtecsWidgetSettings? = null,
         kmStoneAlertSettings: KmStoneAlertSettings? = null,
+        chainageAlarmSettings: ChainageAlarmSettings? = null,
         isCameraOrSurveyRecording: Boolean? = null,
         is24HourFormat: Boolean? = null,
         directionState: SmartDirectionState? = null,
@@ -175,6 +186,7 @@ object CtecsNavigationTelemetryHub {
         if (navigationNotificationSettings != null) _navigationNotificationSettings.value = navigationNotificationSettings
         if (widgetSettings != null) _widgetSettings.value = widgetSettings
         if (kmStoneAlertSettings != null) _kmStoneAlertSettings.value = kmStoneAlertSettings
+        if (chainageAlarmSettings != null) _chainageAlarmSettings.value = chainageAlarmSettings
         if (isCameraOrSurveyRecording != null) _isCameraOrSurveyRecording.value = isCameraOrSurveyRecording
         if (is24HourFormat != null) _is24HourFormat.value = is24HourFormat
         if (directionState != null) _directionState.value = directionState
@@ -194,6 +206,10 @@ object CtecsNavigationTelemetryHub {
 
     fun recordKmStoneAlertEvent(event: KmStoneAlertEvent?) {
         _lastKmStoneEvent.value = event
+    }
+
+    fun recordChainageAlarmEvent(event: ChainageAlarmTriggerEvent?) {
+        _lastChainageAlarmEvent.value = event
     }
 }
 

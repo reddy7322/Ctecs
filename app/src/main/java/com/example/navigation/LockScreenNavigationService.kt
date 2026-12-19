@@ -288,9 +288,10 @@ class LockScreenNavigationService : Service() {
                 } else {
                     match
                 }
-                // Evaluate KM Stone arrival / advance warning alerts ONLY if dedicated KM Stone
-                // foreground service is not already running (prevents duplicate detector passes).
+                // Evaluate KM Stone arrival / advance warning & Chainage Alarm alerts ONLY if dedicated
+                // monitoring foreground service is not already running (prevents duplicate detector passes).
                 if (!CtecsNavigationTelemetryHub.isKmStoneServiceRunning.value) {
+                    val isRec = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                     val alertCfg = CtecsNavigationTelemetryHub.kmStoneAlertSettings.value
                     val events = CtecsNavigationTelemetryHub.sharedKmStoneDetector.evaluate(
                         locationState = loc,
@@ -301,12 +302,32 @@ class LockScreenNavigationService : Service() {
                         smartDirectionState = effectiveMatch.smartDirectionState
                     )
                     if (events.isNotEmpty()) {
-                        val isRec = CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value
                         events.forEach { evt ->
                             KmStoneAlertFeedbackManager.dispatchAlert(
                                 context = applicationContext,
                                 event = evt,
                                 settings = alertCfg,
+                                isRecordingActive = isRec
+                            )
+                        }
+                    }
+
+                    val alarmCfg = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
+                    val alarmEvents = CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
+                        locationState = loc,
+                        matchResult = effectiveMatch,
+                        routeData = route,
+                        projectRoadSide = profile.roadSide,
+                        settings = alarmCfg,
+                        smartDirectionState = effectiveMatch.smartDirectionState
+                    )
+                    if (alarmEvents.isNotEmpty()) {
+                        alarmEvents.forEach { evt ->
+                            CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
+                            ChainageAlarmFeedbackManager.dispatchTrigger(
+                                context = applicationContext,
+                                event = evt,
+                                settings = alarmCfg,
                                 isRecordingActive = isRec
                             )
                         }
@@ -432,7 +453,8 @@ class LockScreenNavigationService : Service() {
 
         val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(0xFF0EA5E9.toInt())
+            .setColor(CtecsNotificationBranding.BRAND_ACCENT_COLOR)
+            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(this))
             .setContentTitle(summary.title)
             .setContentText(summary.contentText)
             .setOngoing(true)

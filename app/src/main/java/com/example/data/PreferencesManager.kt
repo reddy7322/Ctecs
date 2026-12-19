@@ -24,6 +24,7 @@ import com.example.model.CameraSettings
 import com.example.model.CaptureMode
 import com.example.model.CaptureTimer
 import com.example.model.Chainage
+import com.example.model.ChainageAlarmSettings
 import com.example.model.CoordinateFormat
 import com.example.model.CtecsWidgetSettings
 import com.example.model.DefinedProject
@@ -368,6 +369,7 @@ class PreferencesManager(context: Context) {
         val KEY_NAV_NOTIFICATION_JSON = stringPreferencesKey("nav_notification_settings_json")
         val KEY_WIDGET_SETTINGS_JSON = stringPreferencesKey("widget_settings_config_json")
         val KEY_KM_STONE_ALERT_JSON = stringPreferencesKey("km_stone_alert_settings_json")
+        val KEY_CHAINAGE_ALARM_JSON = stringPreferencesKey("chainage_alarm_settings_json")
         val KEY_SMART_DIRECTION_PREFS_JSON = stringPreferencesKey("smart_direction_preferences_json")
         val KEY_CHAINAGE_INTEGRITY_HISTORY_JSON = stringPreferencesKey("chainage_integrity_history_json")
 
@@ -404,13 +406,15 @@ class PreferencesManager(context: Context) {
             "scientific_calculator",
             "animated_smart_compass",
             "camera_tools",
+            "chainage_alarm",
             "quick_access_kmz",
             "quick_access_survey",
             "quick_access_notes",
             "quick_access_simple_calculator",
             "quick_access_scientific_calculator",
             "quick_access_animated_smart_compass",
-            "quick_access_camera_tools"
+            "quick_access_camera_tools",
+            "quick_access_chainage_alarm"
         )
 
         fun parseRecentHighwayToolIds(raw: String?): List<String> {
@@ -527,6 +531,9 @@ class PreferencesManager(context: Context) {
 
     fun getInitialKmStoneAlertSettings(): KmStoneAlertSettings =
         KmStoneAlertSettings.fromJsonString(getInitialPreferences()[KEY_KM_STONE_ALERT_JSON])
+
+    fun getInitialChainageAlarmSettings(): ChainageAlarmSettings =
+        ChainageAlarmSettings.fromJsonString(getInitialPreferences()[KEY_CHAINAGE_ALARM_JSON])
 
     fun getInitialSmartDirectionPreferences(): SmartDirectionPreferences =
         SmartDirectionPreferences.fromJsonString(getInitialPreferences()[KEY_SMART_DIRECTION_PREFS_JSON])
@@ -844,6 +851,27 @@ class PreferencesManager(context: Context) {
             val current = KmStoneAlertSettings.fromJsonString(prefs[KEY_KM_STONE_ALERT_JSON])
             updated = transform(current)
             prefs[KEY_KM_STONE_ALERT_JSON] = updated.toJsonString()
+        }
+        return updated
+    }
+
+    val chainageAlarmSettingsFlow: Flow<ChainageAlarmSettings> =
+        observedDataFlow.map { prefs ->
+            ChainageAlarmSettings.fromJsonString(prefs[KEY_CHAINAGE_ALARM_JSON])
+        }.distinctUntilChanged()
+
+    suspend fun updateChainageAlarmSettings(settings: ChainageAlarmSettings) {
+        safeEdit { prefs ->
+            prefs[KEY_CHAINAGE_ALARM_JSON] = settings.toJsonString()
+        }
+    }
+
+    suspend fun editChainageAlarmSettings(transform: (ChainageAlarmSettings) -> ChainageAlarmSettings): ChainageAlarmSettings {
+        var updated = ChainageAlarmSettings()
+        safeEdit { prefs ->
+            val current = ChainageAlarmSettings.fromJsonString(prefs[KEY_CHAINAGE_ALARM_JSON])
+            updated = transform(current)
+            prefs[KEY_CHAINAGE_ALARM_JSON] = updated.toJsonString()
         }
         return updated
     }

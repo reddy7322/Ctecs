@@ -55,8 +55,15 @@ class VideoExportForegroundService : Service() {
                     } else {
                         finalState.errorMessage ?: "Unable to export video."
                     }
+                    val accentColor = if (finalState.status == VideoExportStatus.COMPLETED) {
+                        com.example.navigation.CtecsNotificationBranding.ALERT_ARRIVAL_COLOR
+                    } else {
+                        com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
+                    }
                     val resultNotification = NotificationCompat.Builder(context, CHANNEL_ID)
-                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
+                        .setColor(accentColor)
+                        .setLargeIcon(com.example.navigation.CtecsNotificationBranding.getBrandLargeIcon(context))
                         .setContentTitle(title)
                         .setContentText(text)
                         .setAutoCancel(true)
@@ -106,11 +113,14 @@ class VideoExportForegroundService : Service() {
             }
 
             return NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
+                .setColor(com.example.navigation.CtecsNotificationBranding.BRAND_ACCENT_COLOR)
+                .setLargeIcon(com.example.navigation.CtecsNotificationBranding.getBrandLargeIcon(context))
                 .setContentTitle("Exporting Highway Video")
                 .setContentText(subText)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setSilent(true)
                 .setProgress(100, state.progressPercent, indeterminate)
                 .addAction(0, "Cancel", cancelPending)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

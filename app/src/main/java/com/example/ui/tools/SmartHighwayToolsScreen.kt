@@ -213,6 +213,14 @@ fun SmartHighwayToolsScreen(
                 accentColor = Color(0xFFEA580C),
                 testTag = "quick_access_camera_tools",
                 aliases = listOf("Height Calculator", "Distance Calculator", "Camera Measurement", "Clinometer", "Slope")
+            ),
+            QuickAccessToolItem(
+                id = "chainage_alarm",
+                title = "Chainage Alarm",
+                icon = Icons.Default.Alarm,
+                accentColor = Color(0xFFEF4444),
+                testTag = "quick_access_chainage_alarm",
+                aliases = listOf("Chainage Alarm", "Alarm", "Alert", "Voice Alert", "Approaching", "Reminder")
             )
         )
     }
@@ -681,7 +689,8 @@ fun SmartHighwayToolsScreen(
                                                 "simple_calculator",
                                                 "scientific_calculator",
                                                 "animated_smart_compass",
-                                                "camera_tools" -> activeToolId = item.id
+                                                "camera_tools",
+                                                "chainage_alarm" -> activeToolId = item.id
                                             }
                                         },
                                         modifier = Modifier
@@ -818,6 +827,7 @@ fun SmartHighwayToolsScreen(
                         viewModel = viewModel,
                         context = context
                     )
+                    "chainage_alarm" -> ChainageAlarmScreen(viewModel = viewModel)
                     "chainage_calc" -> ChainageCalculatorScreen(context)
                     "distance_gradient_calc" -> DistanceGradientCalculatorScreen(context)
                     "curve_calc" -> CurveCalculatorScreen(context)

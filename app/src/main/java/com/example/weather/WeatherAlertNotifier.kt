@@ -219,8 +219,15 @@ class WeatherAlertNotifier {
                     WeatherAlertSeverity.WARNING -> NotificationCompat.PRIORITY_DEFAULT
                     WeatherAlertSeverity.ADVISORY -> NotificationCompat.PRIORITY_LOW
                 }
+                val severityColor = when (alert.severity) {
+                    WeatherAlertSeverity.SEVERE -> com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
+                    WeatherAlertSeverity.WARNING -> com.example.navigation.CtecsNotificationBranding.ALERT_WARNING_COLOR
+                    WeatherAlertSeverity.ADVISORY -> com.example.navigation.CtecsNotificationBranding.BRAND_ACCENT_COLOR
+                }
                 val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setSmallIcon(com.example.R.drawable.ic_stat_ctecs_nav)
+                    .setColor(severityColor)
+                    .setLargeIcon(com.example.navigation.CtecsNotificationBranding.getBrandLargeIcon(context))
                     .setContentTitle(alert.title)
                     .setContentText(alert.description)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(alert.description))
