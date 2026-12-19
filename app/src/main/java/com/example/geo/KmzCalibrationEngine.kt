@@ -503,17 +503,20 @@ object KmzCalibrationEngine {
     fun resolveAlignmentPositionForOriginalChainage(
         routeData: RouteData,
         originalKmzMetres: Long,
-        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
+        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData),
+        preferredDistanceAlongMetres: Double? = null
     ): ResolvedAlignmentPosition = resolveAlignmentPositionForOriginalChainageMillimetres(
         routeData = routeData,
         originalKmzMillimetres = originalKmzMetres * Chainage.MILLIMETRES_PER_METRE,
-        targetAlignment = targetAlignment
+        targetAlignment = targetAlignment,
+        preferredDistanceAlongMetres = preferredDistanceAlongMetres
     )
 
     fun resolveAlignmentPositionForOriginalChainageMillimetres(
         routeData: RouteData,
         originalKmzMillimetres: Long,
-        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
+        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData),
+        preferredDistanceAlongMetres: Double? = null
     ): ResolvedAlignmentPosition {
         val originalKmzMetres = Chainage.millimetresToRoundedMetres(originalKmzMillimetres)
         if (targetAlignment == null || targetAlignment.points.size < 2) {
@@ -543,6 +546,7 @@ object KmzCalibrationEngine {
                 val last = mapped.last()
                 val isDecreasing = first.chainageMillimetres > last.chainageMillimetres
                 var resolvedDist: Double? = null
+                var bestPrefDelta = Double.MAX_VALUE
 
                 for (i in 0 until mapped.size - 1) {
                     val mA = mapped[i]
@@ -554,9 +558,18 @@ object KmzCalibrationEngine {
                         val frac = if (abs(chSpan) > 1.0) {
                             ((originalKmzMillimetres - mA.chainageMillimetres).toDouble() / chSpan).coerceIn(0.0, 1.0)
                         } else 0.0
-                        resolvedDist = mA.distanceAlongAlignmentM +
+                        val candidateDist = mA.distanceAlongAlignmentM +
                             frac * (mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM)
-                        break
+                        if (preferredDistanceAlongMetres == null || !preferredDistanceAlongMetres.isFinite()) {
+                            resolvedDist = candidateDist
+                            break
+                        } else {
+                            val prefDelta = abs(candidateDist - preferredDistanceAlongMetres)
+                            if (prefDelta < bestPrefDelta) {
+                                bestPrefDelta = prefDelta
+                                resolvedDist = candidateDist
+                            }
+                        }
                     }
                 }
 
@@ -2673,12 +2686,27 @@ object KmzCalibrationEngine {
         calibration: KmzManualCalibration?,
         targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
     ): Pair<Long, Long> {
-        val rawMin = routeData.startChainage?.metres
-            ?: routeData.markers.minOfOrNull { it.chainage.metres }
-            ?: 0L
-        val rawMax = routeData.endChainage?.metres
-            ?: routeData.markers.maxOfOrNull { it.chainage.metres }
-            ?: rawMin
+        // Scope range directly to targetAlignment's mapped markers when available so multi-alignment
+        // KMZ files never validate one alignment's chainage against another alignment's bounds.
+        val alignMapped = if (targetAlignment != null && targetAlignment.points.size >= 2 && routeData.alignments.size > 1) {
+            ChainageMatcher.getOrCreateCachedGeometry(targetAlignment, routeData.markers).mappedMarkers
+        } else {
+            emptyList()
+        }
+        val rawMin = if (alignMapped.isNotEmpty()) {
+            alignMapped.minOf { it.chainageMetres }
+        } else {
+            routeData.startChainage?.metres
+                ?: routeData.markers.minOfOrNull { it.chainage.metres }
+                ?: 0L
+        }
+        val rawMax = if (alignMapped.isNotEmpty()) {
+            alignMapped.maxOf { it.chainageMetres }
+        } else {
+            routeData.endChainage?.metres
+                ?: routeData.markers.maxOfOrNull { it.chainage.metres }
+                ?: rawMin
+        }
         val baseMin = minOf(rawMin, rawMax)
         val baseMax = maxOf(rawMin, rawMax)
 
@@ -2713,7 +2741,8 @@ object KmzCalibrationEngine {
         targetCalibratedMetres: Long,
         routeData: RouteData,
         calibration: KmzManualCalibration?,
-        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData)
+        targetAlignment: RouteAlignment? = resolveEffectiveAlignment(routeData),
+        preferredDistanceAlongMetres: Double? = null
     ): Pair<Double, Long> {
         val decreasing = isDecreasingAlignment(routeData, targetAlignment)
         if (calibration != null &&
@@ -2727,7 +2756,8 @@ object KmzCalibrationEngine {
             val candidatePos = resolveAlignmentPositionForOriginalChainage(
                 routeData = routeData,
                 originalKmzMetres = candidateRaw,
-                targetAlignment = targetAlignment
+                targetAlignment = targetAlignment,
+                preferredDistanceAlongMetres = preferredDistanceAlongMetres
             )
             if (isCalibrationEligibleForOriginalChainage(
                     calibration = calibration,
@@ -2745,9 +2775,88 @@ object KmzCalibrationEngine {
         val rawPos = resolveAlignmentPositionForOriginalChainage(
             routeData = routeData,
             originalKmzMetres = targetCalibratedMetres,
-            targetAlignment = targetAlignment
+            targetAlignment = targetAlignment,
+            preferredDistanceAlongMetres = preferredDistanceAlongMetres
         )
         return rawPos.distanceAlongAlignmentMetres to targetCalibratedMetres
+    }
+
+    /**
+     * Structured chainage equation / discontinuity span detected between consecutive mapped markers.
+     */
+    data class SpanEquationInfo(
+        val fromChainageMetres: Long,
+        val toChainageMetres: Long,
+        val fromDistanceAlongM: Double,
+        val toDistanceAlongM: Double,
+        val nominalDeltaMetres: Long,
+        val physicalDistanceMetres: Double,
+        val discrepancyMetres: Double,
+        val isBackEquation: Boolean,
+        val isAheadEquation: Boolean,
+        val isInversion: Boolean
+    ) {
+        val summary: String
+            get() {
+                val fromStr = Chainage.fromMetres(fromChainageMetres).format()
+                val toStr = Chainage.fromMetres(toChainageMetres).format()
+                val kind = when {
+                    isInversion -> "Direction inversion"
+                    isBackEquation -> "Back equation"
+                    isAheadEquation -> "Ahead equation"
+                    else -> "Chainage equation"
+                }
+                return "$kind $fromStr → $toStr (Δ ${nominalDeltaMetres}m vs geom ${physicalDistanceMetres.roundToLong()}m)"
+            }
+    }
+
+    /**
+     * Detects real chainage equations (back/ahead/discontinuity/inversion) lying strictly between
+     * [startDistAlongM] and [endDistAlongM] along [cached]. Never double-applies offsets or masks
+     * equations behind percentage thresholds.
+     */
+    fun detectSpanEquations(
+        cached: ChainageMatcher.CachedAlignmentGeometry,
+        startDistAlongM: Double,
+        endDistAlongM: Double,
+        minDiscrepancyMetres: Double = 15.0
+    ): List<SpanEquationInfo> {
+        val mapped = cached.mappedMarkers
+        if (mapped.size < 2) return emptyList()
+        val lo = minOf(startDistAlongM, endDistAlongM)
+        val hi = maxOf(startDistAlongM, endDistAlongM)
+        val overallIncreasing = mapped.last().chainageMillimetres >= mapped.first().chainageMillimetres
+        val results = mutableListOf<SpanEquationInfo>()
+        for (i in 0 until mapped.size - 1) {
+            val mA = mapped[i]
+            val mB = mapped[i + 1]
+            // Include marker spans that intersect [lo, hi]
+            if (mB.distanceAlongAlignmentM < lo || mA.distanceAlongAlignmentM > hi) continue
+            val geomSpanM = (mB.distanceAlongAlignmentM - mA.distanceAlongAlignmentM).coerceAtLeast(0.0)
+            val signedChDeltaM = (mB.chainageMetres - mA.chainageMetres)
+            val absChDeltaM = abs(signedChDeltaM)
+            val isInversion = (overallIncreasing && signedChDeltaM < -1L) || (!overallIncreasing && signedChDeltaM > 1L)
+            val discrepancy = abs(geomSpanM - absChDeltaM.toDouble())
+            if (discrepancy >= minDiscrepancyMetres || isInversion) {
+                val isBack = !isInversion && geomSpanM > absChDeltaM.toDouble() + minDiscrepancyMetres
+                val isAhead = !isInversion && absChDeltaM.toDouble() > geomSpanM + minDiscrepancyMetres
+                results.add(
+                    SpanEquationInfo(
+                        fromChainageMetres = mA.chainageMetres,
+                        toChainageMetres = mB.chainageMetres,
+                        fromDistanceAlongM = mA.distanceAlongAlignmentM,
+                        toDistanceAlongM = mB.distanceAlongAlignmentM,
+                        nominalDeltaMetres = absChDeltaM,
+                        physicalDistanceMetres = geomSpanM,
+                        discrepancyMetres = discrepancy,
+                        isBackEquation = isBack,
+                        isAheadEquation = isAhead,
+                        isInversion = isInversion
+                    )
+                )
+            }
+        }
+        return results
     }
 
     private fun targetAlignIdOrRoute(alignment: RouteAlignment, routeData: RouteData): String =

@@ -232,9 +232,10 @@ class KmStoneMonitoringForegroundService : Service() {
         val alarmSettings = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
         val hasRoute = CtecsNavigationTelemetryHub.activeRoute.value != null
         val isRestartAfterProcessDeath = intent == null
-        // When recreated by Android after process death (`intent == null`), keep running if user
-        // still has monitoring + background monitoring enabled so GPS/route recovery can resume.
-        val allowRun = if (isRestartAfterProcessDeath) {
+        val isBootResume = intent?.action == ACTION_BOOT_RESUME_MONITORING
+        // When recreated by Android after process death (`intent == null`) or boot recovery,
+        // keep running if user still has monitoring + non-dismissed active alarms enabled.
+        val allowRun = if (isRestartAfterProcessDeath || isBootResume) {
             (settings.enabled && settings.backgroundMonitoringEnabled && settings.persistentNotificationEnabled) ||
                 (alarmSettings.hasActiveEnabledAlarms && alarmSettings.backgroundMonitoringEnabled)
         } else {
@@ -407,13 +408,29 @@ class KmStoneMonitoringForegroundService : Service() {
                 )
                 if (alarmEvents.isNotEmpty()) {
                     alarmEvents.forEach { evt ->
+                        val liveItem = CtecsNavigationTelemetryHub.chainageAlarmSettings.value.alarms
+                            .firstOrNull { it.id == evt.alarm.id }
+                        if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
+                            return@forEach
+                        }
+                        val optimisticSettings = alarmCfg.withTriggeredAlarm(
+                            alarmId = evt.alarm.id,
+                            stageMetres = evt.stageMetres,
+                            nowMs = evt.timestampMs
+                        )
+                        CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = optimisticSettings)
                         CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
                         ChainageAlarmFeedbackManager.dispatchTrigger(
                             context = applicationContext,
                             event = evt,
-                            settings = alarmCfg,
+                            settings = optimisticSettings,
                             isRecordingActive = isRec
                         )
+                        serviceScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                ChainageAlarmFeedbackManager.markAlarmTriggered(applicationContext, evt)
+                            }
+                        }
                     }
                 }
 
@@ -613,6 +630,7 @@ class KmStoneMonitoringForegroundService : Service() {
         const val NOTIFICATION_ID = 4110
         const val ACTION_START_MONITORING = "com.example.action.START_KM_STONE_MONITORING"
         const val ACTION_STOP_MONITORING = "com.example.action.STOP_KM_STONE_MONITORING"
+        const val ACTION_BOOT_RESUME_MONITORING = "com.example.action.BOOT_RESUME_KM_STONE_MONITORING"
 
         private const val NORMAL_UPDATE_THROTTLE_MS = 1_000L
         private const val POWER_SAVE_UPDATE_THROTTLE_MS = 3_000L
@@ -690,6 +708,29 @@ class KmStoneMonitoringForegroundService : Service() {
                 CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
                     running = false,
                     note = e.message ?: "Foreground service unavailable while app is restricted"
+                )
+            }
+        }
+
+        fun syncBootRecovery(context: Context) {
+            val appCtx = context.applicationContext
+            if (!hasLocationPermission(appCtx)) {
+                CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
+                    running = false,
+                    note = "Grant location permission to resume Chainage Alarm monitoring"
+                )
+                return
+            }
+            val startIntent = Intent(appCtx, KmStoneMonitoringForegroundService::class.java).apply {
+                action = ACTION_BOOT_RESUME_MONITORING
+            }
+            try {
+                ContextCompat.startForegroundService(appCtx, startIntent)
+            } catch (e: Exception) {
+                // Respects Android 12-16 background FGS start restrictions without crashing
+                CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
+                    running = false,
+                    note = e.message ?: "Open CTECS to resume Chainage Alarm monitoring"
                 )
             }
         }

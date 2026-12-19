@@ -225,6 +225,15 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_DETAILS)
             intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_SETTINGS)
         }
+        val openChainageAlarm = intent.getBooleanExtra(
+            com.example.navigation.ChainageAlarmFeedbackManager.EXTRA_OPEN_CHAINAGE_ALARM,
+            false
+        )
+        if (openChainageAlarm) {
+            viewModel.setTab(AppTab.HIGHWAY_TOOLS)
+            intent.removeExtra(com.example.navigation.ChainageAlarmFeedbackManager.EXTRA_OPEN_CHAINAGE_ALARM)
+            intent.removeExtra(com.example.navigation.ChainageAlarmFeedbackManager.EXTRA_ALARM_ID)
+        }
         val target = intent.getStringExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET) ?: return
         when (target) {
             CtecsWidgetUpdater.TARGET_CHAINAGE,

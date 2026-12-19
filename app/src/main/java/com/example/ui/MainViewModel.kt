@@ -1018,6 +1018,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Persistent Navigate to Chainage live navigation state (reuses existing single GPS stream; survives rotation & tab switches)
+    private val chainageLiveNavigationTracker = com.example.navigation.ChainageLiveNavigationTracker()
+    private val _activeChainageNavTarget = MutableStateFlow<com.example.navigation.ActiveChainageNavigationTarget?>(null)
+    val activeChainageNavTarget: StateFlow<com.example.navigation.ActiveChainageNavigationTarget?> =
+        _activeChainageNavTarget.asStateFlow()
+
+    private val _liveChainageNavState = MutableStateFlow<com.example.navigation.ChainageLiveNavigationState?>(null)
+    val liveChainageNavState: StateFlow<com.example.navigation.ChainageLiveNavigationState?> =
+        _liveChainageNavState.asStateFlow()
+
+    fun startChainageNavigationTarget(target: com.example.navigation.ActiveChainageNavigationTarget) {
+        _activeChainageNavTarget.value = target
+        val initial = chainageLiveNavigationTracker.startNavigation(target)
+        _liveChainageNavState.value = initial
+        // Immediately evaluate against latest known live fix so status/remaining updates without waiting
+        val loc = locationTracker.locationState.value
+        val updated = chainageLiveNavigationTracker.update(
+            matchResult = liveMatchResult.value,
+            gpsPoint = loc.point,
+            gpsAccuracy = loc.accuracy,
+            routeData = activeRouteData.value,
+            calibration = activeKmzCalibration.value
+        )
+        if (updated != null) {
+            _liveChainageNavState.value = updated
+            if (chainageLiveNavigationTracker.consumeArrivalNotification()) {
+                com.example.navigation.ChainageArrivalNotifier.notifyDestinationReached(getApplication(), target)
+            }
+        }
+    }
+
+    fun clearChainageNavigationTarget() {
+        chainageLiveNavigationTracker.clear()
+        _activeChainageNavTarget.value = null
+        _liveChainageNavState.value = null
+    }
+
     val surveyShow200mLabels: StateFlow<Boolean> = preferencesManager.surveyShow200mLabelsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -1295,26 +1332,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveChainageAlarm(alarm: com.example.model.ChainageAlarmItem) {
         CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarm.id)
+        val normalized = if (alarm.enabled) {
+            alarm.markReactivated()
+        } else {
+            com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
+                getApplication(),
+                alarm.id
+            )
+            alarm.markDisabled()
+        }
         updateChainageAlarmSettings { current ->
-            current.withAddedOrUpdatedAlarm(alarm)
+            current.withAddedOrUpdatedAlarm(normalized)
         }
     }
 
     fun toggleChainageAlarmEnabled(alarmId: String, enabled: Boolean) {
         if (enabled) {
             CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+            updateChainageAlarmSettings { current ->
+                current.withReactivatedAlarm(alarmId)
+            }
+        } else {
+            com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
+                getApplication(),
+                alarmId
+            )
+            if (_lastChainageAlarmEvent.value?.alarm?.id == alarmId) {
+                com.example.navigation.ChainageAlarmFeedbackManager.stopActiveAlertPlayback()
+                _lastChainageAlarmEvent.value = null
+            }
+            updateChainageAlarmSettings { current ->
+                current.withDisabledAlarm(alarmId)
+            }
+        }
+    }
+
+    fun dismissChainageAlarm(alarmId: String) {
+        com.example.navigation.ChainageAlarmFeedbackManager.stopActiveAlertPlayback()
+        com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
+            getApplication(),
+            alarmId
+        )
+        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+        if (_lastChainageAlarmEvent.value?.alarm?.id == alarmId) {
+            _lastChainageAlarmEvent.value = null
+            CtecsNavigationTelemetryHub.recordChainageAlarmEvent(null)
         }
         updateChainageAlarmSettings { current ->
-            current.copy(
-                alarms = current.alarms.map { item ->
-                    if (item.id == alarmId) item.copy(enabled = enabled) else item
-                }
-            )
+            current.withDismissedAlarm(alarmId)
+        }
+    }
+
+    fun snoozeChainageAlarm(alarmId: String) {
+        com.example.navigation.ChainageAlarmFeedbackManager.stopActiveAlertPlayback()
+        com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
+            getApplication(),
+            alarmId
+        )
+        updateChainageAlarmSettings { current ->
+            current.withSnoozedAlarm(alarmId)
         }
     }
 
     fun deleteChainageAlarm(alarmId: String) {
         CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+        com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
+            getApplication(),
+            alarmId
+        )
+        if (_lastChainageAlarmEvent.value?.alarm?.id == alarmId) {
+            com.example.navigation.ChainageAlarmFeedbackManager.stopActiveAlertPlayback()
+            _lastChainageAlarmEvent.value = null
+        }
         updateChainageAlarmSettings { current ->
             current.withoutAlarm(alarmId)
         }
@@ -1325,6 +1414,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
         } else {
             CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.reset()
+        }
+        updateChainageAlarmSettings { current ->
+            current.withRearmedActiveAlarms(alarmId)
         }
     }
 
@@ -2786,6 +2878,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 CtecsNavigationTelemetryHub.updateTelemetry(matchResult = match)
                 val loc = locationTracker.locationState.value
                 evaluateChainageIntegrityReadOnly(match = match, loc = loc)
+                // Incremental live chainage navigation update (zero duplicate GPS listener)
+                val currentNavTarget = _activeChainageNavTarget.value
+                if (currentNavTarget != null) {
+                    val updatedNav = chainageLiveNavigationTracker.update(
+                        matchResult = match,
+                        gpsPoint = loc.point,
+                        gpsAccuracy = loc.accuracy,
+                        routeData = activeRouteData.value,
+                        calibration = activeKmzCalibration.value
+                    )
+                    if (updatedNav != null) {
+                        _liveChainageNavState.value = updatedNav
+                        if (chainageLiveNavigationTracker.consumeArrivalNotification()) {
+                            com.example.navigation.ChainageArrivalNotifier.notifyDestinationReached(
+                                getApplication(),
+                                currentNavTarget
+                            )
+                        }
+                    }
+                }
                 val pt = loc.point
                 if (pt != null && !isGpsLocationUnavailableOrInvalid(loc) && !match.isGpsStaleOrUnavailable) {
                     val sameFix = lastSurveyedTimeMs == loc.lastFixTime &&
@@ -2971,12 +3083,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (alarmEvents.isNotEmpty()) {
                         alarmEvents.forEach { evt ->
+                            val liveItem = _chainageAlarmSettings.value.alarms
+                                .firstOrNull { it.id == evt.alarm.id }
+                            if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
+                                return@forEach
+                            }
+                            updateChainageAlarmState { current ->
+                                current.withTriggeredAlarm(
+                                    alarmId = evt.alarm.id,
+                                    stageMetres = evt.stageMetres,
+                                    nowMs = evt.timestampMs
+                                )
+                            }
                             _lastChainageAlarmEvent.value = evt
                             CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
                             com.example.navigation.ChainageAlarmFeedbackManager.dispatchTrigger(
                                 context = getApplication(),
                                 event = evt,
-                                settings = chainageAlarmCfg,
+                                settings = _chainageAlarmSettings.value,
                                 isRecordingActive = isRec
                             )
                         }

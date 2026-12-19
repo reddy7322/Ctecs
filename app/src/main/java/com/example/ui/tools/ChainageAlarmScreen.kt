@@ -76,6 +76,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.ChainageAlarmAlertMode
 import com.example.model.ChainageAlarmItem
+import com.example.model.ChainageAlarmLifecycleState
 import com.example.model.ChainageAlarmSoundSource
 import com.example.navigation.ChainageAlarmEngine
 import com.example.navigation.ChainageAlarmLivePhase
@@ -679,9 +680,12 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                 ChainageAlarmRowCard(
                     alarm = alarm,
                     status = liveStatuses[alarm.id],
+                    snoozeMinutes = settings.snoozeDurationMinutes,
                     onToggleEnabled = { enabled ->
                         viewModel.toggleChainageAlarmEnabled(alarm.id, enabled)
                     },
+                    onDismiss = { viewModel.dismissChainageAlarm(alarm.id) },
+                    onSnooze = { viewModel.snoozeChainageAlarm(alarm.id) },
                     onTest = { viewModel.triggerTestChainageAlarm(alarm) },
                     onEdit = {
                         editingAlarm = alarm
@@ -771,19 +775,45 @@ private fun CompactDistanceChip(
 private fun ChainageAlarmRowCard(
     alarm: ChainageAlarmItem,
     status: ChainageAlarmLiveStatus?,
+    snoozeMinutes: Int,
     onToggleEnabled: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    onSnooze: () -> Unit,
     onTest: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val c = CtecsTheme.colors
     var showMenu by remember { mutableStateOf(false) }
+    val effectiveState = alarm.effectiveLifecycleState()
+    val badgeInfo = remember(effectiveState, status?.phase, alarm.enabled) {
+        when {
+            effectiveState == ChainageAlarmLifecycleState.DISMISSED ->
+                "Dismissed" to Color(0xFF94A3B8)
+            effectiveState == ChainageAlarmLifecycleState.COMPLETED ->
+                "Completed" to Color(0xFF64748B)
+            !alarm.enabled || effectiveState == ChainageAlarmLifecycleState.DISABLED ->
+                "Paused" to Color(0xFF64748B)
+            effectiveState == ChainageAlarmLifecycleState.SNOOZED ->
+                "Snoozed" to Color(0xFF38BDF8)
+            effectiveState == ChainageAlarmLifecycleState.TRIGGERED ->
+                "Triggered" to Color(0xFFF97316)
+            status?.phase == ChainageAlarmLivePhase.APPROACHING ||
+                status?.phase == ChainageAlarmLivePhase.ARRIVED ->
+                "Approaching" to AlarmAmber
+            else ->
+                "Active" to Color(0xFF10B981)
+        }
+    }
     val phaseColor = when (status?.phase) {
         ChainageAlarmLivePhase.ARRIVED -> c.success
-        ChainageAlarmLivePhase.APPROACHING -> AlarmAmber
+        ChainageAlarmLivePhase.TRIGGERED -> Color(0xFFF97316)
+        ChainageAlarmLivePhase.SNOOZED -> Color(0xFF38BDF8)
+        ChainageAlarmLivePhase.APPROACHING,
         ChainageAlarmLivePhase.SIDE_MISMATCH,
         ChainageAlarmLivePhase.DIRECTION_MISMATCH,
         ChainageAlarmLivePhase.GPS_WEAK -> AlarmAmber
+        ChainageAlarmLivePhase.DISMISSED -> Color(0xFF94A3B8)
         else -> Color(0xFF64748B)
     }
 
@@ -792,72 +822,93 @@ private fun ChainageAlarmRowCard(
         color = AlarmCardBg,
         border = BorderStroke(
             1.dp,
-            if (alarm.enabled) AlarmBorder else Color(0x10FFFFFF)
+            when {
+                effectiveState == ChainageAlarmLifecycleState.TRIGGERED -> Color(0x66F97316)
+                effectiveState == ChainageAlarmLifecycleState.SNOOZED -> Color(0x4438BDF8)
+                alarm.enabled -> AlarmBorder
+                else -> Color(0x10FFFFFF)
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("chainage_alarm_card_${alarm.id}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = alarm.formattedTargetChainage,
-                        color = if (alarm.enabled) Color.White else Color(0xFF64748B),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    if (alarm.label.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
-                            text = alarm.label,
-                            color = Color(0xFF94A3B8),
-                            fontSize = 11.5.sp,
+                            text = alarm.formattedTargetChainage,
+                            color = if (alarm.enabled) Color.White else Color(0xFF64748B),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeInfo.second.copy(alpha = 0.16f),
+                            border = BorderStroke(0.5.dp, badgeInfo.second.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("chainage_alarm_badge_${alarm.id}")
+                        ) {
+                            Text(
+                                text = badgeInfo.first,
+                                color = badgeInfo.second,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (alarm.label.isNotBlank()) {
+                            Text(
+                                text = alarm.label,
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    val stageText = alarm.normalizedStagesDescending.joinToString(", ") {
+                        ChainageAlarmItem.formatStageLabel(it)
+                    }
+                    Text(
+                        text = "${alarm.sideFilter.label} · ${alarm.directionFilter.label} · $stageText",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (status != null) {
+                        Text(
+                            text = status.statusDetail,
+                            color = phaseColor,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                val stageText = alarm.normalizedStagesDescending.joinToString(", ") {
-                    ChainageAlarmItem.formatStageLabel(it)
-                }
-                Text(
-                    text = "${alarm.sideFilter.label} · ${alarm.directionFilter.label} · $stageText",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+
+                Switch(
+                    checked = alarm.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
                 )
-                if (status != null && alarm.enabled) {
-                    Text(
-                        text = status.statusDetail,
-                        color = phaseColor,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
 
-            Switch(
-                checked = alarm.enabled,
-                onCheckedChange = onToggleEnabled,
-                modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
-            )
-
-            Box {
+                Box {
                 IconButton(
                     onClick = { showMenu = true },
                     modifier = Modifier.testTag("chainage_alarm_menu_${alarm.id}")
@@ -902,6 +953,56 @@ private fun ChainageAlarmRowCard(
                         },
                         modifier = Modifier.testTag("chainage_alarm_delete_${alarm.id}")
                     )
+                }
+            }
+            }
+
+            AnimatedVisibility(
+                visible = effectiveState == ChainageAlarmLifecycleState.TRIGGERED ||
+                    effectiveState == ChainageAlarmLifecycleState.SNOOZED
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (effectiveState == ChainageAlarmLifecycleState.TRIGGERED) {
+                        OutlinedButton(
+                            onClick = onSnooze,
+                            border = BorderStroke(1.dp, Color(0x6638BDF8)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("chainage_alarm_snooze_${alarm.id}")
+                        ) {
+                            Text(
+                                text = "Snooze ${snoozeMinutes.coerceIn(1, 60)}m",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF97316)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("chainage_alarm_dismiss_${alarm.id}")
+                    ) {
+                        Text(
+                            text = "Dismiss",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

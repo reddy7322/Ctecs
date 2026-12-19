@@ -89,16 +89,25 @@ data class ChainageDestinationCalculation(
     val formattedDifferenceMetresDetail: String = "",
     // Alignment distance along active KMZ/KML when both current and destination lie on the alignment
     val alignmentTravelDistanceMetres: Long? = null,
+    // Separate external road-network route distance (only populated when reported by an external router)
+    val externalRouteDistanceMetres: Long? = null,
     val hasChainageEquationOnSpan: Boolean = false,
     val chainageEquationNote: String? = null,
+    val equationSpans: List<KmzCalibrationEngine.SpanEquationInfo> = emptyList(),
     val travelDirection: ChainageTravelDirection? = null,
+    val directionStatusLabel: String = "",
     val carriagewayCompatibilityNote: String? = null,
     // Destination location resolution on active KMZ/KML alignment
     val resolutionStatus: DestinationResolutionStatus = DestinationResolutionStatus.INVALID_INPUT,
     val isLocationResolved: Boolean = false,
+    val isAlignmentVerified: Boolean = false,
+    val isRouteContinuous: Boolean = true,
+    val discontinuityWarning: String? = null,
+    val routeSlice: ChainageNavigationRoute? = null,
     val destinationPoint: GeoPoint? = null,
     val destinationAlignmentDistanceMetres: Double? = null,
     val currentAlignmentDistanceMetres: Double? = null,
+    val alignmentId: String = "",
     val alignmentName: String = "",
     val locationDetailsText: String = "",
     val nearestMarkerInfo: String = "",
@@ -108,6 +117,7 @@ data class ChainageDestinationCalculation(
         get() = isValidChainageInput &&
             destinationChainage != null &&
             isLocationResolved &&
+            isRouteContinuous &&
             destinationPoint != null &&
             LocationTracker.isValidCoordinate(destinationPoint.latitude, destinationPoint.longitude)
 }
@@ -122,7 +132,12 @@ data class ActiveChainageNavigationTarget(
     val routeId: String,
     val travelDirection: ChainageTravelDirection,
     val initialDistanceMetres: Long?,
-    val startedAtMs: Long = System.currentTimeMillis()
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val alignmentId: String = "",
+    val destinationAlignmentDistanceMetres: Double? = null,
+    val routeSlicePoints: List<GeoPoint> = emptyList(),
+    val hasChainageEquationOnSpan: Boolean = false,
+    val equationNote: String? = null
 )
 
 /**
@@ -133,6 +148,7 @@ data class ExternalNavLaunchResult(
     val appUsed: ExternalNavApp?,
     val usedSystemChooser: Boolean = false,
     val requiresAppSelectionChoice: Boolean = false,
+    val requestedAppMissing: Boolean = false,
     val message: String
 )
 
@@ -318,12 +334,25 @@ object ChainageNavigationResolver {
         }
 
         val smartDir = matchResult?.smartDirectionState
+        val directionStatusLabel = when {
+            travelDirection == ChainageTravelDirection.AT_DESTINATION -> "At Destination"
+            smartDir != null && !smartDir.hasConfirmedDirection -> "Direction Uncertain"
+            travelDirection == ChainageTravelDirection.INCREASING -> "Increasing"
+            travelDirection == ChainageTravelDirection.DECREASING -> "Decreasing"
+            else -> "Direction Uncertain"
+        }
+
+        // Pre-select alignment early so direction convention checks respect the actual alignment metadata
+        val preliminaryAlignment = activeRoute?.let {
+            selectAlignmentForCarriageway(it, matchResult?.matchedAlignmentName, currentSide)
+        }
+        val alignmentDirectionConvention = preliminaryAlignment?.direction?.uppercase(Locale.ROOT)
         val carriagewayNote: String? = if (travelDirection != null) {
             when {
                 travelDirection == ChainageTravelDirection.AT_DESTINATION ->
-                    "You are currently at destination chainage $destFormatted ($currentSide)."
+                    "At destination chainage $destFormatted ($currentSide)."
                 smartDir != null && !smartDir.hasConfirmedDirection ->
-                    "${travelDirection.label} (${smartDir.detectionState.shortLabel})"
+                    "${travelDirection.label} • Direction Uncertain"
                 smartDir != null && smartDir.isIncreasingChainage != null && (currentSide == "LHS" || currentSide == "RHS") -> {
                     val forwardAlongCurrent =
                         (smartDir.isIncreasingChainage && travelDirection == ChainageTravelDirection.INCREASING) ||
@@ -331,17 +360,21 @@ object ChainageNavigationResolver {
                     if (forwardAlongCurrent) {
                         "Forward along $currentSide (${travelDirection.label})"
                     } else {
-                        "${travelDirection.label} (opposite to active $currentSide travel direction)"
+                        "${travelDirection.label} (reverse of current $currentSide motion)"
                     }
                 }
-                currentSide == "LHS" && travelDirection == ChainageTravelDirection.INCREASING ->
-                    "Forward along LHS (Increasing Chainage)"
-                currentSide == "RHS" && travelDirection == ChainageTravelDirection.DECREASING ->
-                    "Forward along RHS (Decreasing Chainage)"
-                currentSide == "LHS" && travelDirection == ChainageTravelDirection.DECREASING ->
-                    "Decreasing chainage (opposite to standard LHS increasing direction)"
-                currentSide == "RHS" && travelDirection == ChainageTravelDirection.INCREASING ->
-                    "Increasing chainage (opposite to standard RHS decreasing direction)"
+                alignmentDirectionConvention == "INCREASING" ->
+                    if (travelDirection == ChainageTravelDirection.INCREASING) {
+                        "Forward along alignment (Increasing)"
+                    } else {
+                        "Reverse along alignment (Decreasing)"
+                    }
+                alignmentDirectionConvention == "DECREASING" ->
+                    if (travelDirection == ChainageTravelDirection.DECREASING) {
+                        "Forward along alignment (Decreasing)"
+                    } else {
+                        "Reverse along alignment (Increasing)"
+                    }
                 else -> "${travelDirection.label} ($currentSide)"
             }
         } else {
@@ -472,12 +505,66 @@ object ChainageNavigationResolver {
             )
         }
 
-        // 5. Resolve exact alignment distance and geographic coordinate for destination chainage
+        // 5. Resolve current position strictly on targetAlignment BEFORE resolving destination so
+        // back/ahead chainage equations can select the nearest continuous span.
+        val matchedTargetAlignment = targetAlignment != null && (
+            (matchResult?.matchedAlignmentId?.isNotBlank() == true && matchResult.matchedAlignmentId == targetAlignment.id) ||
+                (matchResult?.matchedAlignmentId.isNullOrBlank() &&
+                    matchResult?.matchedAlignmentName?.isNotBlank() == true &&
+                    matchResult.matchedAlignmentName == targetAlignment.name)
+            )
+        val currentDistAlongM: Double? = when {
+            matchedTargetAlignment &&
+                matchResult != null &&
+                matchResult.matchedSegmentIndex >= 0 &&
+                matchResult.distanceAlongAlignmentMetres.isFinite() &&
+                matchResult.distanceAlongAlignmentMetres >= 0.0 ->
+                matchResult.distanceAlongAlignmentMetres
+            targetAlignment != null && matchResult?.projectedPoint != null &&
+                LocationTracker.isValidCoordinate(matchResult.projectedPoint.latitude, matchResult.projectedPoint.longitude) &&
+                cachedGeometry != null && cachedGeometry.points.size >= 2 -> {
+                // Project directly onto targetAlignment when matchResult came from a different carriageway/alignment
+                val singleAlignRoute = activeRoute.copy(
+                    alignments = listOf(targetAlignment),
+                    selectedAlignmentId = targetAlignment.id
+                )
+                val projectedOnTarget = ChainageMatcher.match(
+                    gpsPoint = matchResult.projectedPoint,
+                    gpsAccuracy = matchResult.gpsAccuracy.coerceAtLeast(1f),
+                    routeData = singleAlignRoute
+                )
+                if (projectedOnTarget.matchedSegmentIndex >= 0 &&
+                    projectedOnTarget.distanceAlongAlignmentMetres.isFinite()
+                ) {
+                    projectedOnTarget.distanceAlongAlignmentMetres
+                } else {
+                    currentCh?.let {
+                        KmzCalibrationEngine.resolveAlignmentDistanceForCalibratedChainage(
+                            targetCalibratedMetres = it.metres,
+                            routeData = activeRoute,
+                            calibration = effectiveCalibration,
+                            targetAlignment = targetAlignment
+                        ).first
+                    }
+                }
+            }
+            currentCh != null ->
+                KmzCalibrationEngine.resolveAlignmentDistanceForCalibratedChainage(
+                    targetCalibratedMetres = currentCh.metres,
+                    routeData = activeRoute,
+                    calibration = effectiveCalibration,
+                    targetAlignment = targetAlignment
+                ).first
+            else -> null
+        }
+
+        // Resolve exact alignment distance and geographic coordinate for destination chainage
         val (destDistAlongM, origKmzMetres) = KmzCalibrationEngine.resolveAlignmentDistanceForCalibratedChainage(
             targetCalibratedMetres = destMetres,
             routeData = activeRoute,
             calibration = effectiveCalibration,
-            targetAlignment = targetAlignment
+            targetAlignment = targetAlignment,
+            preferredDistanceAlongMetres = currentDistAlongM
         )
         val effectiveAppliedOffset = if (effectiveCalibration != null &&
             KmzCalibrationEngine.isCalibrationEligibleForOriginalChainage(
@@ -502,7 +589,8 @@ object ChainageNavigationResolver {
                 KmzCalibrationEngine.resolveAlignmentPositionForOriginalChainage(
                     routeData = activeRoute,
                     originalKmzMetres = origKmzMetres,
-                    targetAlignment = targetAlignment
+                    targetAlignment = targetAlignment,
+                    preferredDistanceAlongMetres = currentDistAlongM
                 ).point
             }
             else -> null
@@ -522,44 +610,59 @@ object ChainageNavigationResolver {
                 formattedChainageDifference = formattedDiff,
                 formattedDifferenceMetresDetail = formattedDiffDetail,
                 travelDirection = travelDirection,
+                directionStatusLabel = directionStatusLabel,
                 carriagewayCompatibilityNote = carriagewayNote,
                 resolutionStatus = DestinationResolutionStatus.UNAVAILABLE_NO_GEOMETRY,
                 isLocationResolved = false,
+                alignmentId = targetAlignment?.id.orEmpty(),
                 alignmentName = targetAlignment?.name ?: activeRoute.name,
                 unavailableReason = "Unable to resolve valid geographic coordinates for $destFormatted on the active alignment."
             )
         }
 
-        // 6. Check for chainage equations / discontinuities between current chainage and destination chainage
-        val currentDistAlongM: Double? = when {
-            matchResult != null && matchResult.distanceAlongAlignmentMetres > 0.01 ->
-                matchResult.distanceAlongAlignmentMetres
-            currentCh != null ->
-                KmzCalibrationEngine.resolveAlignmentDistanceForCalibratedChainage(
-                    targetCalibratedMetres = currentCh.metres,
-                    routeData = activeRoute,
-                    calibration = effectiveCalibration,
-                    targetAlignment = targetAlignment
-                ).first
-            else -> null
-        }
-
+        // 6. Compute true physical alignment distance & detect ALL genuine chainage equations on span
+        // (no hidden percentage threshold that masks a 200 m equation on a 5 km route!)
         val alignmentTravelMetres: Long? = if (currentDistAlongM != null && cachedGeometry != null) {
             abs(destDistAlongM - currentDistAlongM).roundToLong()
         } else null
+
+        val equationSpans = if (cachedGeometry != null && currentDistAlongM != null) {
+            KmzCalibrationEngine.detectSpanEquations(
+                cached = cachedGeometry,
+                startDistAlongM = currentDistAlongM,
+                endDistAlongM = destDistAlongM,
+                minDiscrepancyMetres = 15.0
+            )
+        } else emptyList()
 
         val equationDiscrepancyMetres = if (diffMetres != null && alignmentTravelMetres != null) {
             abs(alignmentTravelMetres - diffMetres)
         } else 0L
 
-        val hasEquationOnSpan = equationDiscrepancyMetres >= 25L &&
-            diffMetres != null &&
-            diffMetres > 0L &&
-            (equationDiscrepancyMetres.toDouble() / diffMetres.coerceAtLeast(1L).toDouble()) > 0.05
+        val hasEquationOnSpan = equationSpans.isNotEmpty() || equationDiscrepancyMetres >= 15L
 
         val equationNote = if (hasEquationOnSpan && alignmentTravelMetres != null) {
-            "Chainage equation along route: alignment travel distance is ${formatChainageDifference(alignmentTravelMetres)} (nominal Δ $formattedDiff)."
+            val detail = equationSpans.firstOrNull()?.summary
+            if (detail != null) {
+                "Physical alignment distance is ${formatChainageDifference(alignmentTravelMetres)} vs nominal Δ $formattedDiff ($detail)."
+            } else {
+                "Physical alignment distance is ${formatChainageDifference(alignmentTravelMetres)} vs nominal Δ $formattedDiff (difference ${formatChainageDifference(equationDiscrepancyMetres)})."
+            }
         } else null
+
+        // 7. Build & validate internal route slice along the selected KMZ/KML alignment
+        val routeSlice = if (cachedGeometry != null && currentDistAlongM != null) {
+            ChainageNavigationRouteBuilder.buildRouteSlice(
+                cached = cachedGeometry,
+                startDistAlongM = currentDistAlongM,
+                endDistAlongM = destDistAlongM,
+                nominalChainageDiffMetres = diffMetres,
+                equationSpans = equationSpans
+            )
+        } else null
+
+        val isRouteContinuous = routeSlice?.isContinuous ?: true
+        val discontinuityWarning = routeSlice?.discontinuityNote
 
         val nearestMarkerDescription = buildNearestMarkerDescription(
             activeRoute = activeRoute,
@@ -575,6 +678,10 @@ object ChainageNavigationResolver {
             resolvedPoint.longitude
         )
 
+        val isVerified = isRouteContinuous &&
+            (matchResult == null || (!matchResult.isUncertain && matchResult.confidence != MatchConfidence.NO_MATCH)) &&
+            (routeSlice == null || routeSlice.isValid)
+
         return ChainageDestinationCalculation(
             rawInput = rawDestinationInput,
             isValidChainageInput = true,
@@ -587,24 +694,33 @@ object ChainageNavigationResolver {
             chainageDifferenceMetres = diffMetres,
             formattedChainageDifference = formattedDiff,
             formattedDifferenceMetresDetail = formattedDiffDetail,
-            alignmentTravelDistanceMetres = if (hasEquationOnSpan) alignmentTravelMetres else diffMetres,
+            alignmentTravelDistanceMetres = alignmentTravelMetres,
             hasChainageEquationOnSpan = hasEquationOnSpan,
             chainageEquationNote = equationNote,
+            equationSpans = equationSpans,
             travelDirection = travelDirection,
+            directionStatusLabel = directionStatusLabel,
             carriagewayCompatibilityNote = carriagewayNote,
-            resolutionStatus = if (exactMarker != null) {
-                DestinationResolutionStatus.RESOLVED_EXACT_MARKER
-            } else {
-                DestinationResolutionStatus.RESOLVED_INTERPOLATED
+            resolutionStatus = when {
+                !isRouteContinuous -> DestinationResolutionStatus.UNAVAILABLE_NO_GEOMETRY
+                exactMarker != null -> DestinationResolutionStatus.RESOLVED_EXACT_MARKER
+                else -> DestinationResolutionStatus.RESOLVED_INTERPOLATED
             },
             isLocationResolved = true,
+            isAlignmentVerified = isVerified,
+            isRouteContinuous = isRouteContinuous,
+            discontinuityWarning = discontinuityWarning,
+            routeSlice = routeSlice,
             destinationPoint = resolvedPoint,
             destinationAlignmentDistanceMetres = destDistAlongM,
             currentAlignmentDistanceMetres = currentDistAlongM,
+            alignmentId = targetAlignment?.id.orEmpty(),
             alignmentName = targetAlignment?.name ?: activeRoute.name,
             locationDetailsText = "${targetAlignment?.name ?: activeRoute.name} ($coordFormatted)",
             nearestMarkerInfo = nearestMarkerDescription,
-            unavailableReason = null
+            unavailableReason = if (!isRouteContinuous) {
+                routeSlice?.validationMessage ?: discontinuityWarning ?: "Alignment discontinuity prevents generating a safe route."
+            } else null
         )
     }
 
@@ -645,7 +761,7 @@ object ChainageNavigationResolver {
             projectRoadSide == RoadSide.RHS -> "RHS"
             projectRoadSide == RoadSide.MEDIAN -> "MEDIAN"
             projectRoadSide == RoadSide.BOTH -> "BHS"
-            else -> "RHS"
+            else -> "Uncertain"
         }
     }
 
@@ -816,14 +932,44 @@ object ExternalNavigationLauncher {
                 }
             }
             ExternalNavApp.MAPPLS -> {
-                // Mappls supports standard geo: and https://maps.mappls.com/ intents targeted to com.mmi.maps
-                val encodedLabel = Uri.encode("KM $destinationChainageLabel")
-                val uri = Uri.parse("geo:$destLatLng?q=$destLatLng($encodedLabel)")
+                val uri = if (hasValidOrigin && originPoint != null) {
+                    val origLatLng = String.format(
+                        Locale.US,
+                        "%.6f,%.6f",
+                        originPoint.latitude,
+                        originPoint.longitude
+                    )
+                    Uri.parse("https://maps.mappls.com/direction?places=$origLatLng;$destLatLng")
+                } else {
+                    val encodedLabel = Uri.encode("KM $destinationChainageLabel")
+                    Uri.parse("geo:$destLatLng?q=$destLatLng($encodedLabel)")
+                }
                 Intent(Intent.ACTION_VIEW, uri).apply {
                     setPackage(ExternalNavApp.MAPPLS.packageName)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
+        }
+    }
+
+    /**
+     * Fallback geo URI intent specifically for older Mappls builds that don't handle web direction links.
+     */
+    private fun buildMapplsGeoFallbackIntent(
+        destinationPoint: GeoPoint,
+        destinationChainageLabel: String
+    ): Intent {
+        val destLatLng = String.format(
+            Locale.US,
+            "%.6f,%.6f",
+            destinationPoint.latitude,
+            destinationPoint.longitude
+        )
+        val encodedLabel = Uri.encode("KM $destinationChainageLabel")
+        val uri = Uri.parse("geo:$destLatLng?q=$destLatLng($encodedLabel)")
+        return Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(ExternalNavApp.MAPPLS.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 
@@ -923,24 +1069,30 @@ object ExternalNavigationLauncher {
                     launchedExternalApp = true,
                     appUsed = preferredApp,
                     message = if (isStartMode) {
-                        "Started navigation to KM $destinationChainageLabel in ${preferredApp.displayName}"
+                        "Started in ${preferredApp.displayName} (road-network distance may differ from alignment distance)."
                     } else {
-                        "Opened directions to KM $destinationChainageLabel in ${preferredApp.displayName}"
+                        "Opened directions in ${preferredApp.displayName} (road-network distance may differ from alignment distance)."
                     }
                 )
             }
-            // If google.navigation: scheme failed on a stripped Google Maps build, try directions URI on same package
-            val secondaryIntent = buildDirectionsIntent(preferredApp, originPoint, destinationPoint, destinationChainageLabel)
+            // Retry with directions URI / geo fallback on the SAME requested package before switching apps
+            val secondaryIntent = if (preferredApp == ExternalNavApp.MAPPLS) {
+                buildMapplsGeoFallbackIntent(destinationPoint, destinationChainageLabel)
+            } else {
+                buildDirectionsIntent(preferredApp, originPoint, destinationPoint, destinationChainageLabel)
+            }
             if (tryStartActivity(context, secondaryIntent)) {
                 return ExternalNavLaunchResult(
                     launchedExternalApp = true,
                     appUsed = preferredApp,
-                    message = "Opened route to KM $destinationChainageLabel in ${preferredApp.displayName}"
+                    message = "Opened route in ${preferredApp.displayName} (road-network distance may differ from alignment distance)."
                 )
             }
         }
 
-        // 2. If preferredApp wasn't installed, but another supported app (Google Maps or Mappls) IS installed, try it
+        val preferredMissing = preferredApp != null && !installedApps.contains(preferredApp)
+
+        // 2. If preferredApp wasn't installed, but another supported app IS installed, offer clear fallback notice
         val alternateApp = installedApps.firstOrNull { it != preferredApp }
         if (alternateApp != null) {
             val altIntent = if (isStartMode) {
@@ -948,34 +1100,40 @@ object ExternalNavigationLauncher {
             } else {
                 buildDirectionsIntent(alternateApp, originPoint, destinationPoint, destinationChainageLabel)
             }
-            if (tryStartActivity(context, altIntent) ||
-                tryStartActivity(context, buildDirectionsIntent(alternateApp, originPoint, destinationPoint, destinationChainageLabel))
-            ) {
+            val altFallback = if (alternateApp == ExternalNavApp.MAPPLS) {
+                buildMapplsGeoFallbackIntent(destinationPoint, destinationChainageLabel)
+            } else {
+                buildDirectionsIntent(alternateApp, originPoint, destinationPoint, destinationChainageLabel)
+            }
+            if (tryStartActivity(context, altIntent) || tryStartActivity(context, altFallback)) {
                 val notePrefix = if (preferredApp != null) {
-                    "${preferredApp.displayName} is not installed — opened in ${alternateApp.displayName}"
+                    "${preferredApp.displayName} not installed — opened in ${alternateApp.displayName} (external route distance may differ)."
                 } else {
-                    "Opened KM $destinationChainageLabel in ${alternateApp.displayName}"
+                    "Opened KM $destinationChainageLabel in ${alternateApp.displayName}."
                 }
                 return ExternalNavLaunchResult(
                     launchedExternalApp = true,
                     appUsed = alternateApp,
+                    requestedAppMissing = preferredMissing,
                     message = notePrefix
                 )
             }
         }
 
-        // 3. Even if getPackageInfo didn't report installed (or user has a browser/maps handler), try direct package intent then universal https/geo intent
+        // 3. Even if getPackageInfo didn't report installed (e.g. Android 11+ visibility), try direct package intent
         if (preferredApp != null) {
             val directAttempt = if (isStartMode) {
                 buildStartNavigationIntent(preferredApp, originPoint, destinationPoint, destinationChainageLabel)
             } else {
                 buildDirectionsIntent(preferredApp, originPoint, destinationPoint, destinationChainageLabel)
             }
-            if (tryStartActivity(context, directAttempt)) {
+            if (tryStartActivity(context, directAttempt) ||
+                (preferredApp == ExternalNavApp.MAPPLS && tryStartActivity(context, buildMapplsGeoFallbackIntent(destinationPoint, destinationChainageLabel)))
+            ) {
                 return ExternalNavLaunchResult(
                     launchedExternalApp = true,
                     appUsed = preferredApp,
-                    message = "Opened KM $destinationChainageLabel in ${preferredApp.displayName}"
+                    message = "Opened KM $destinationChainageLabel in ${preferredApp.displayName}."
                 )
             }
         }
@@ -987,14 +1145,24 @@ object ExternalNavigationLauncher {
                 launchedExternalApp = true,
                 appUsed = null,
                 usedSystemChooser = true,
-                message = "Opened directions to KM $destinationChainageLabel"
+                requestedAppMissing = preferredMissing,
+                message = if (preferredMissing && preferredApp != null) {
+                    "${preferredApp.displayName} not installed — opened system directions for KM $destinationChainageLabel."
+                } else {
+                    "Opened directions to KM $destinationChainageLabel."
+                }
             )
         }
 
         return ExternalNavLaunchResult(
             launchedExternalApp = false,
             appUsed = null,
-            message = "Neither Google Maps nor Mappls is available on this device."
+            requestedAppMissing = preferredMissing,
+            message = if (preferredApp != null) {
+                "${preferredApp.displayName} could not be launched and no fallback navigation app was found."
+            } else {
+                "Neither Google Maps nor Mappls is available on this device."
+            }
         )
     }
 

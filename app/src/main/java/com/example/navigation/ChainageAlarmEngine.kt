@@ -4,6 +4,7 @@ import com.example.location.LocationState
 import com.example.model.Chainage
 import com.example.model.ChainageAlarmDirectionFilter
 import com.example.model.ChainageAlarmItem
+import com.example.model.ChainageAlarmLifecycleState
 import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageAlarmSideFilter
 import com.example.model.ChainageMatchResult
@@ -28,6 +29,10 @@ data class ChainageAlarmTriggerEvent(
 
 enum class ChainageAlarmLivePhase(val label: String) {
     DISABLED("Paused"),
+    DISMISSED("Dismissed"),
+    COMPLETED("Completed"),
+    SNOOZED("Snoozed"),
+    TRIGGERED("Triggered"),
     GPS_WEAK("GPS Signal Weak"),
     NO_ROUTE("Waiting for Route"),
     SIDE_MISMATCH("Wrong Side"),
@@ -53,7 +58,8 @@ class ChainageAlarmEngine {
 
     private data class AlarmRuntimeTracker(
         val triggeredStages: MutableSet<Int> = linkedSetOf(),
-        var lastTriggerTimeMs: Long = 0L
+        var lastTriggerTimeMs: Long = 0L,
+        var lastClearedSnoozeExpiryMs: Long = 0L
     )
 
     private val lock = Any()
@@ -119,15 +125,44 @@ class ChainageAlarmEngine {
 
             val triggers = mutableListOf<ChainageAlarmTriggerEvent>()
             for (alarm in settings.alarms) {
-                if (!alarm.enabled) continue
+                if (!alarm.isEligibleForMonitoring()) {
+                    runtimeStates.remove(alarm.id)
+                    continue
+                }
+                if (alarm.isSnoozed(nowMs)) {
+                    // Never fire or loop while alarm is snoozed
+                    continue
+                }
 
                 val tracker = runtimeStates.getOrPut(alarm.id) { AlarmRuntimeTracker() }
                 val absDist = abs(alarm.targetChainageMetres - currentMetres)
                 val stagesDesc = alarm.normalizedStagesDescending
                 val maxStage = stagesDesc.firstOrNull() ?: 500
 
-                // Auto re-arm once vehicle moves cleanly away beyond maxStage + rearmDistanceMetres
-                if (tracker.triggeredStages.isNotEmpty() &&
+                // Snooze window just expired -> clear previous triggered stages once so alert can re-fire
+                if (alarm.lifecycleState == ChainageAlarmLifecycleState.SNOOZED &&
+                    alarm.snoozedUntilMs > 0L &&
+                    nowMs >= alarm.snoozedUntilMs &&
+                    tracker.lastClearedSnoozeExpiryMs != alarm.snoozedUntilMs
+                ) {
+                    tracker.triggeredStages.clear()
+                    tracker.lastClearedSnoozeExpiryMs = alarm.snoozedUntilMs
+                }
+
+                // Prevent duplicate re-trigger after process restart for the exact same persisted stage
+                val persistedStage = alarm.lastTriggeredStageMetres
+                if (alarm.lifecycleState == ChainageAlarmLifecycleState.TRIGGERED &&
+                    persistedStage != null &&
+                    persistedStage !in tracker.triggeredStages
+                ) {
+                    stagesDesc.filter { it >= persistedStage }.forEach { tracker.triggeredStages.add(it) }
+                }
+
+                // Auto re-arm once vehicle moves cleanly away beyond maxStage + rearmDistanceMetres,
+                // EXCEPT for DISMISSED/COMPLETED/DISABLED alarms (already skipped above) and TRIGGERED
+                // alarms awaiting explicit user dismissal/snooze/reactivation.
+                if (alarm.lifecycleState != ChainageAlarmLifecycleState.TRIGGERED &&
+                    tracker.triggeredStages.isNotEmpty() &&
                     absDist >= (maxStage + alarm.rearmDistanceMetres).toLong()
                 ) {
                     tracker.triggeredStages.clear()
@@ -199,11 +234,51 @@ class ChainageAlarmEngine {
 
         synchronized(lock) {
             for (alarm in settings.alarms) {
-                if (!settings.masterEnabled || !alarm.enabled) {
+                val effectiveState = alarm.effectiveLifecycleState(nowMs)
+                if (effectiveState == ChainageAlarmLifecycleState.DISMISSED) {
+                    result[alarm.id] = ChainageAlarmLiveStatus(
+                        alarmId = alarm.id,
+                        phase = ChainageAlarmLivePhase.DISMISSED,
+                        statusDetail = "Dismissed · Toggle on to re-arm"
+                    )
+                    continue
+                }
+                if (effectiveState == ChainageAlarmLifecycleState.COMPLETED) {
+                    result[alarm.id] = ChainageAlarmLiveStatus(
+                        alarmId = alarm.id,
+                        phase = ChainageAlarmLivePhase.COMPLETED,
+                        statusDetail = "Completed"
+                    )
+                    continue
+                }
+                if (!settings.masterEnabled || !alarm.enabled || effectiveState == ChainageAlarmLifecycleState.DISABLED) {
                     result[alarm.id] = ChainageAlarmLiveStatus(
                         alarmId = alarm.id,
                         phase = ChainageAlarmLivePhase.DISABLED,
                         statusDetail = "Paused"
+                    )
+                    continue
+                }
+                if (effectiveState == ChainageAlarmLifecycleState.SNOOZED) {
+                    val remainingMs = (alarm.snoozedUntilMs - nowMs).coerceAtLeast(0L)
+                    val remainingMin = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                    val distM = reliableChainage?.let { abs(alarm.targetChainageMetres - it.metres) }
+                    result[alarm.id] = ChainageAlarmLiveStatus(
+                        alarmId = alarm.id,
+                        phase = ChainageAlarmLivePhase.SNOOZED,
+                        distanceMetres = distM,
+                        statusDetail = "Snoozed · ${remainingMin}m left"
+                    )
+                    continue
+                }
+                if (effectiveState == ChainageAlarmLifecycleState.TRIGGERED) {
+                    val distM = reliableChainage?.let { abs(alarm.targetChainageMetres - it.metres) }
+                    val distPart = distM?.let { "${formatDistanceShort(it)} · " }.orEmpty()
+                    result[alarm.id] = ChainageAlarmLiveStatus(
+                        alarmId = alarm.id,
+                        phase = ChainageAlarmLivePhase.TRIGGERED,
+                        distanceMetres = distM,
+                        statusDetail = "${distPart}Dismiss to deactivate"
                     )
                     continue
                 }

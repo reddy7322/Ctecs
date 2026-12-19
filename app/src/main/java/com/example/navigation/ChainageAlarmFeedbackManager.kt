@@ -12,7 +12,7 @@ import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
-import com.example.model.ChainageAlarmAlertMode
+import com.example.data.PreferencesManager
 import com.example.model.ChainageAlarmItem
 import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageAlarmSoundSource
@@ -28,11 +28,29 @@ object ChainageAlarmFeedbackManager {
     const val CHANNEL_ID = "ctecs_chainage_alarm_alerts"
     const val NOTIFICATION_ID_BASE = 4150
 
+    const val ACTION_DISMISS_ALARM = "com.example.action.CHAINAGE_ALARM_DISMISS"
+    const val ACTION_SNOOZE_ALARM = "com.example.action.CHAINAGE_ALARM_SNOOZE"
+    const val EXTRA_ALARM_ID = "extra_chainage_alarm_id"
+    const val EXTRA_ALARM_STAGE = "extra_chainage_alarm_stage"
+    const val EXTRA_OPEN_CHAINAGE_ALARM = "extra_open_chainage_alarm"
+
+    private const val REQUEST_SALT_OPEN = 1
+    private const val REQUEST_SALT_DISMISS = 2
+    private const val REQUEST_SALT_SNOOZE = 3
+
     private val ttsRef = AtomicReference<TextToSpeech?>(null)
     @Volatile
     private var ttsReady = false
     @Volatile
     private var pendingUtterance: String? = null
+
+    fun notificationIdForAlarm(alarmId: String): Int {
+        return NOTIFICATION_ID_BASE + (alarmId.hashCode() and 0x7F)
+    }
+
+    private fun requestCodeFor(alarmId: String, salt: Int): Int {
+        return ((alarmId.hashCode() and 0x0FFF) * 10) + salt
+    }
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -56,7 +74,8 @@ object ChainageAlarmFeedbackManager {
 
     fun buildAlarmNotification(
         context: Context,
-        event: ChainageAlarmTriggerEvent
+        event: ChainageAlarmTriggerEvent,
+        snoozeMinutes: Int = ChainageAlarmSettings.DEFAULT_SNOOZE_MINUTES
     ): Notification {
         val title = if (event.isArrival) {
             "Target Reached · ${event.alarm.formattedTargetChainage}"
@@ -78,11 +97,38 @@ object ChainageAlarmFeedbackManager {
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_CHAINAGE_ALARM, true)
+            putExtra(EXTRA_ALARM_ID, event.alarm.id)
         }
         val openPending = PendingIntent.getActivity(
             context,
-            NOTIFICATION_ID_BASE + (event.alarm.id.hashCode() and 0xFF),
+            requestCodeFor(event.alarm.id, REQUEST_SALT_OPEN),
             openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(context, ChainageAlarmActionReceiver::class.java).apply {
+            action = ACTION_DISMISS_ALARM
+            putExtra(EXTRA_ALARM_ID, event.alarm.id)
+            putExtra(EXTRA_ALARM_STAGE, event.stageMetres)
+        }
+        val dismissPending = PendingIntent.getBroadcast(
+            context,
+            requestCodeFor(event.alarm.id, REQUEST_SALT_DISMISS),
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val safeSnoozeMin = snoozeMinutes.coerceIn(1, 60)
+        val snoozeIntent = Intent(context, ChainageAlarmActionReceiver::class.java).apply {
+            action = ACTION_SNOOZE_ALARM
+            putExtra(EXTRA_ALARM_ID, event.alarm.id)
+            putExtra(EXTRA_ALARM_STAGE, event.stageMetres)
+        }
+        val snoozePending = PendingIntent.getBroadcast(
+            context,
+            requestCodeFor(event.alarm.id, REQUEST_SALT_SNOOZE),
+            snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -103,13 +149,15 @@ object ChainageAlarmFeedbackManager {
                     .bigText(expandedText)
             )
             .setContentIntent(openPending)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setSilent(true)
             .setShowWhen(true)
             .setWhen(event.timestampMs)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .addAction(0, "Dismiss", dismissPending)
+            .addAction(0, "Snooze ${safeSnoozeMin}m", snoozePending)
             .build()
     }
 
@@ -120,7 +168,16 @@ object ChainageAlarmFeedbackManager {
         isRecordingActive: Boolean = false,
         isTestDispatch: Boolean = false
     ) {
-        postNotificationIfPermitted(context, event)
+        if (!isTestDispatch) {
+            // Final race-guard against simultaneous dismissal/snooze/disable
+            val liveAlarm = CtecsNavigationTelemetryHub.chainageAlarmSettings.value.alarms
+                .firstOrNull { it.id == event.alarm.id }
+            if (liveAlarm != null && (!liveAlarm.isEligibleForMonitoring() || liveAlarm.isSnoozed(event.timestampMs))) {
+                return
+            }
+        }
+
+        postNotificationIfPermitted(context, event, settings.snoozeDurationMinutes)
 
         if (isRecordingActive && !isTestDispatch) return
 
@@ -192,6 +249,82 @@ object ChainageAlarmFeedbackManager {
         return event
     }
 
+    fun stopActiveAlertPlayback() {
+        runCatching {
+            ChainageAlarmSoundManager.stopPlayback()
+            pendingUtterance = null
+            ttsRef.get()?.stop()
+        }
+    }
+
+    fun cancelAlarmNotification(context: Context, alarmId: String) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(notificationIdForAlarm(alarmId))
+        }
+    }
+
+    suspend fun markAlarmTriggered(
+        context: Context,
+        event: ChainageAlarmTriggerEvent
+    ): ChainageAlarmSettings {
+        val appCtx = context.applicationContext
+        val updated = PreferencesManager(appCtx).editChainageAlarmSettings { current ->
+            current.withTriggeredAlarm(
+                alarmId = event.alarm.id,
+                stageMetres = event.stageMetres,
+                nowMs = event.timestampMs
+            )
+        }
+        CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = updated)
+        return updated
+    }
+
+    suspend fun dismissAlarm(
+        context: Context,
+        alarmId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): ChainageAlarmSettings {
+        val appCtx = context.applicationContext
+        stopActiveAlertPlayback()
+        cancelAlarmNotification(appCtx, alarmId)
+        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
+        if (CtecsNavigationTelemetryHub.lastChainageAlarmEvent.value?.alarm?.id == alarmId) {
+            CtecsNavigationTelemetryHub.recordChainageAlarmEvent(null)
+        }
+
+        val updated = PreferencesManager(appCtx).editChainageAlarmSettings { current ->
+            current.withDismissedAlarm(alarmId, nowMs)
+        }
+        CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = updated)
+
+        val shouldKeepService = KmStoneMonitoringForegroundService.shouldServiceStayActive(
+            kmStoneSettings = CtecsNavigationTelemetryHub.kmStoneAlertSettings.value,
+            chainageAlarmSettings = updated,
+            hasActiveRoute = CtecsNavigationTelemetryHub.activeRoute.value != null
+        )
+        if (!shouldKeepService && !updated.hasActiveEnabledAlarms) {
+            KmStoneMonitoringForegroundService.syncServiceState(appCtx, enabled = false)
+        }
+        return updated
+    }
+
+    suspend fun snoozeAlarm(
+        context: Context,
+        alarmId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): ChainageAlarmSettings {
+        val appCtx = context.applicationContext
+        stopActiveAlertPlayback()
+        cancelAlarmNotification(appCtx, alarmId)
+
+        val updated = PreferencesManager(appCtx).editChainageAlarmSettings { current ->
+            current.withSnoozedAlarm(alarmId, nowMs)
+        }
+        CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = updated)
+        return updated
+    }
+
     fun speakAnnouncement(context: Context, message: String) {
         if (message.isBlank()) return
         try {
@@ -247,14 +380,15 @@ object ChainageAlarmFeedbackManager {
 
     private fun postNotificationIfPermitted(
         context: Context,
-        event: ChainageAlarmTriggerEvent
+        event: ChainageAlarmTriggerEvent,
+        snoozeMinutes: Int
     ): Boolean {
         if (!LockScreenNavigationService.hasNotificationPermission(context)) return false
         return try {
             ensureChannel(context)
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
-            val notifId = NOTIFICATION_ID_BASE + (event.alarm.id.hashCode() and 0x7F)
-            nm.notify(notifId, buildAlarmNotification(context, event))
+            val notifId = notificationIdForAlarm(event.alarm.id)
+            nm.notify(notifId, buildAlarmNotification(context, event, snoozeMinutes))
             true
         } catch (_: Throwable) {
             false

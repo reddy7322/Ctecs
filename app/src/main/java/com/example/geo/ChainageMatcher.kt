@@ -118,15 +118,34 @@ object ChainageMatcher {
     // Thread-safe spatial geometry cache keyed by alignment geometry signature
     private val geometryCache = ConcurrentHashMap<String, CachedAlignmentGeometry>()
 
+    private fun buildAlignmentCacheKey(alignment: RouteAlignment, allMarkers: List<RouteMarker>): String {
+        val pts = alignment.points
+        val firstPt = pts.firstOrNull()
+        val midPt = if (pts.isNotEmpty()) pts[pts.size / 2] else null
+        val quarterPt = if (pts.size >= 4) pts[pts.size / 4] else null
+        val lastPt = pts.lastOrNull()
+        val firstMCh = allMarkers.firstOrNull()?.chainageMillimetres ?: -1L
+        val midMCh = if (allMarkers.isNotEmpty()) allMarkers[allMarkers.size / 2].chainageMillimetres else -1L
+        val lastMCh = allMarkers.lastOrNull()?.chainageMillimetres ?: -1L
+        return buildString(128) {
+            append(alignment.id).append(':')
+            append(alignment.direction).append(':')
+            append(alignment.carriagewayType).append(':')
+            append(pts.size).append(':')
+            append(allMarkers.size).append(':')
+            append(firstMCh).append(':').append(midMCh).append(':').append(lastMCh).append(':')
+            append(firstPt?.latitude).append(',').append(firstPt?.longitude).append(':')
+            append(quarterPt?.latitude).append(',').append(quarterPt?.longitude).append(':')
+            append(midPt?.latitude).append(',').append(midPt?.longitude).append(':')
+            append(lastPt?.latitude).append(',').append(lastPt?.longitude)
+        }
+    }
+
     /**
      * Retrieves or calculates cached geometry for the alignment.
      */
     fun getOrCreateCachedGeometry(alignment: RouteAlignment, allMarkers: List<RouteMarker>): CachedAlignmentGeometry {
-        val firstPt = alignment.points.firstOrNull()
-        val lastPt = alignment.points.lastOrNull()
-        val firstMCh = allMarkers.firstOrNull()?.chainageMillimetres ?: -1L
-        val lastMCh = allMarkers.lastOrNull()?.chainageMillimetres ?: -1L
-        val cacheKey = "${alignment.id}:${alignment.direction}:${alignment.points.size}:${allMarkers.size}:$firstMCh:$lastMCh:${firstPt?.latitude},${firstPt?.longitude}:${lastPt?.latitude},${lastPt?.longitude}"
+        val cacheKey = buildAlignmentCacheKey(alignment, allMarkers)
         val existing = geometryCache[cacheKey]
         if (existing != null) {
             cacheHits.incrementAndGet()
@@ -324,16 +343,24 @@ object ChainageMatcher {
         if (clampedDist <= 0.0) return pts.first()
         if (clampedDist >= cached.totalLengthM) return pts.last()
 
-        // Binary search or linear scan over cumulativeDistances
-        var segIdx = 0
-        for (i in 0 until cached.segmentCount) {
-            val segStart = cached.cumulativeDistances[i]
-            val segEnd = cached.cumulativeDistances[i + 1]
-            if (clampedDist in segStart..segEnd) {
-                segIdx = i
-                break
+        // Binary search over monotonically non-decreasing cumulativeDistances in O(log n)
+        var low = 0
+        var high = cached.segmentCount - 1
+        var segIdx = high
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val segStart = cached.cumulativeDistances[mid]
+            val segEnd = cached.cumulativeDistances[mid + 1]
+            when {
+                clampedDist < segStart -> high = mid - 1
+                clampedDist > segEnd -> low = mid + 1
+                else -> {
+                    segIdx = mid
+                    break
+                }
             }
         }
+        segIdx = segIdx.coerceIn(0, (cached.segmentCount - 1).coerceAtLeast(0))
         val segLen = cached.segmentLengths[segIdx]
         if (segLen <= 1e-6) return pts[segIdx]
 
@@ -397,6 +424,7 @@ object ChainageMatcher {
                 return ChainageMatchResult.noRoute(effectiveGpsAccuracy).copy(timestamp = effectiveFixTimeMs)
             }
 
+            val prevAlignmentId = previousResult?.matchedAlignmentId.orEmpty()
             val prevAlignmentName = previousResult?.matchedAlignmentName.orEmpty()
             val prevDistAlongM = previousResult?.distanceAlongAlignmentMetres
                 ?.takeIf { previousResult.matchedSegmentIndex >= 0 && it.isFinite() }
@@ -492,9 +520,14 @@ object ChainageMatcher {
                     proj.perpendicularDistance
                 }
 
-                // Parallel carriageway continuity hysteresis (balanced so GPS bearing switches LHS/RHS cleanly)
-                val isPrevAlignment = prevAlignmentName.isNotBlank() && alignName == prevAlignmentName
-                val alignmentContinuityBonus = if (isPrevAlignment) {
+                // Parallel carriageway continuity hysteresis keyed by alignment ID first (name fallback)
+                // Only hold continuity while still reasonably close to the road (<= 45m) so unrelated parallel roads are never forced
+                val isPrevAlignment = when {
+                    prevAlignmentId.isNotBlank() && cached.alignmentId.isNotBlank() ->
+                        cached.alignmentId == prevAlignmentId
+                    else -> prevAlignmentName.isNotBlank() && alignName == prevAlignmentName
+                }
+                val alignmentContinuityBonus = if (isPrevAlignment && effectivePerpDist <= 45.0) {
                     if (gpsAccuracy > 15.0f) 4.0 else 2.5
                 } else 0.0
 
@@ -1378,11 +1411,7 @@ object ChainageMatcher {
      */
     fun isCacheValidFor(alignment: RouteAlignment, allMarkers: List<RouteMarker>): Boolean {
         if (alignment.points.size < 2) return false
-        val firstPt = alignment.points.firstOrNull()
-        val lastPt = alignment.points.lastOrNull()
-        val firstMCh = allMarkers.firstOrNull()?.chainage?.metres ?: -1L
-        val lastMCh = allMarkers.lastOrNull()?.chainage?.metres ?: -1L
-        val cacheKey = "${alignment.id}:${alignment.direction}:${alignment.points.size}:${allMarkers.size}:$firstMCh:$lastMCh:${firstPt?.latitude},${firstPt?.longitude}:${lastPt?.latitude},${lastPt?.longitude}"
+        val cacheKey = buildAlignmentCacheKey(alignment, allMarkers)
         val cached = geometryCache[cacheKey] ?: return false
         return cached.segmentCount == alignment.points.size - 1 && cached.totalLengthM > 0.0
     }

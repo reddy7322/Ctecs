@@ -295,7 +295,8 @@ fun HomeScreen(
     var showNavigateToChainageDialog by remember { mutableStateOf(false) }
     var showExpandedCalibrationMap by remember { mutableStateOf(false) }
     var showProjectQuickSettings by remember { mutableStateOf(false) }
-    var activeChainageNavTarget by remember { mutableStateOf<ActiveChainageNavigationTarget?>(null) }
+    val activeChainageNavTarget by viewModel.activeChainageNavTarget.collectAsStateWithLifecycle()
+    val liveChainageNavState by viewModel.liveChainageNavState.collectAsStateWithLifecycle()
     val preferredExternalNavAppId by viewModel.preferredExternalNavAppId.collectAsStateWithLifecycle()
     var isScreensaverVisible by remember { mutableStateOf(false) }
     val screensaverStateHolder = remember { ScreensaverChainageStateHolder() }
@@ -1028,13 +1029,14 @@ fun HomeScreen(
                     detectedSideLabel = smartDirectionState.confirmedSide.orEmpty(),
                     nextKmStoneSuggestion = nextKmState.nextChainage.takeIf { nextKmState.isReliable },
                     activeTarget = activeChainageNavTarget?.takeIf { it.routeId == activeRoute?.id },
+                    liveNavState = liveChainageNavState?.takeIf { it.target.routeId == activeRoute?.id },
                     preferredExternalAppId = preferredExternalNavAppId,
                     onSavePreferredExternalAppId = { viewModel.setPreferredExternalNavAppId(it) },
                     onStartInAppTarget = { target ->
-                        activeChainageNavTarget = target
+                        viewModel.startChainageNavigationTarget(target)
                     },
                     onClearActiveTarget = {
-                        activeChainageNavTarget = null
+                        viewModel.clearChainageNavigationTarget()
                     },
                     onFeedbackMessage = { msg ->
                         viewModel.showToast(msg, com.example.ui.ToastType.INFO)

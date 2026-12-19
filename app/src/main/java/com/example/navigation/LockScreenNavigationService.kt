@@ -312,24 +312,42 @@ class LockScreenNavigationService : Service() {
                         }
                     }
 
-                    val alarmCfg = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
-                    val alarmEvents = CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
-                        locationState = loc,
-                        matchResult = effectiveMatch,
-                        routeData = route,
-                        projectRoadSide = profile.roadSide,
-                        settings = alarmCfg,
-                        smartDirectionState = effectiveMatch.smartDirectionState
-                    )
-                    if (alarmEvents.isNotEmpty()) {
-                        alarmEvents.forEach { evt ->
-                            CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
-                            ChainageAlarmFeedbackManager.dispatchTrigger(
-                                context = applicationContext,
-                                event = evt,
-                                settings = alarmCfg,
-                                isRecordingActive = isRec
-                            )
+                    if (!CtecsNavigationTelemetryHub.isKmStoneServiceRunning.value) {
+                        val alarmCfg = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
+                        val alarmEvents = CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
+                            locationState = loc,
+                            matchResult = effectiveMatch,
+                            routeData = route,
+                            projectRoadSide = profile.roadSide,
+                            settings = alarmCfg,
+                            smartDirectionState = effectiveMatch.smartDirectionState
+                        )
+                        if (alarmEvents.isNotEmpty()) {
+                            alarmEvents.forEach { evt ->
+                                val liveItem = CtecsNavigationTelemetryHub.chainageAlarmSettings.value.alarms
+                                    .firstOrNull { it.id == evt.alarm.id }
+                                if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
+                                    return@forEach
+                                }
+                                val optimistic = alarmCfg.withTriggeredAlarm(
+                                    alarmId = evt.alarm.id,
+                                    stageMetres = evt.stageMetres,
+                                    nowMs = evt.timestampMs
+                                )
+                                CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = optimistic)
+                                CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
+                                ChainageAlarmFeedbackManager.dispatchTrigger(
+                                    context = applicationContext,
+                                    event = evt,
+                                    settings = optimistic,
+                                    isRecordingActive = isRec
+                                )
+                                serviceScope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        ChainageAlarmFeedbackManager.markAlarmTriggered(applicationContext, evt)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
