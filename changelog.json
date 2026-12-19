@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T09:55:10Z",
+  "last_updated": "2026-12-19T11:59:03Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,26 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.1",
-    "latest_build": "100453",
+    "latest_version": "1.0.44-beta.2",
+    "latest_build": "100454",
     "releases": [
+      {
+        "version": "1.0.44-beta.2",
+        "build": "100454",
+        "previous_version": "1.0.44-beta.1",
+        "previous_build": "100453",
+        "date": "2026-12-19",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add foreground service type to WorkManager service.",
+              "Add in-app update management and enhance chainage alarms."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.1",
         "build": "100453",
