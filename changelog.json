@@ -1,10 +1,33 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T09:08:27Z",
+  "last_updated": "2026-12-19T09:36:29Z",
   "stable": {
-    "latest_version": "1.0.42",
-    "latest_build": "100420",
+    "latest_version": "1.0.43",
+    "latest_build": "100430",
     "releases": [
+      {
+        "version": "1.0.43",
+        "build": "100430",
+        "previous_version": "1.0.42",
+        "previous_build": "100420",
+        "date": "2026-12-19",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Implement chainage alarm engine and feedback manager.",
+              "Implement core highway timestamp camera and tools."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Improve version code and channel regex matching in workflow."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.42",
         "build": "100420",
