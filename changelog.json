@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T09:36:29Z",
+  "last_updated": "2026-12-19T09:55:10Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.43-beta.1",
-    "latest_build": "100431",
+    "latest_version": "1.0.44-beta.1",
+    "latest_build": "100453",
     "releases": [
+      {
+        "version": "1.0.44-beta.1",
+        "build": "100453",
+        "previous_version": "1.0.1-beta.1",
+        "previous_build": "100011",
+        "date": "2026-12-19",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Improve version code and channel regex matching in workflow."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.43-beta.1",
         "build": "100431",
