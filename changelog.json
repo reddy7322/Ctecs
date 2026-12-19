@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-18T19:39:23Z",
+  "last_updated": "2026-12-19T06:28:03Z",
   "stable": {
     "latest_version": "1.0.41",
     "latest_build": "100410",
@@ -239,6 +239,22 @@
             "items": [
               "Add offline AI assistant feature with MediaPipe and ML Kit.",
               "Remove offline AI features and add recent highway tools tracking."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41",
+        "build": "100451",
+        "previous_version": "1.0.43-beta.1",
+        "previous_build": "100431",
+        "date": "2026-12-19",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Implement core highway timestamp camera and tools."
             ]
           }
         ]
