@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-16T21:19:37Z",
+  "last_updated": "2026-12-18T19:39:23Z",
   "stable": {
     "latest_version": "1.0.41",
     "latest_build": "100410",
@@ -198,9 +198,34 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.42-beta.1",
-    "latest_build": "100421",
+    "latest_version": "1.0.43-beta.1",
+    "latest_build": "100431",
     "releases": [
+      {
+        "version": "1.0.43-beta.1",
+        "build": "100431",
+        "previous_version": "1.0.41-beta.15",
+        "previous_build": "100425",
+        "date": "2026-12-18",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add chainage alarm feature and engine."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Delete broadcast-server directory.",
+              "Remove Bubble Level tool and related tests.",
+              "Remove chainage alarm feature and clean up notifications.",
+              "Remove unused getAttachedPreviewView method."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.42-beta.1",
         "build": "100421",

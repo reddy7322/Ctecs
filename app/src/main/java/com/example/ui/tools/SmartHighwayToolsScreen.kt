@@ -15,13 +15,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -218,14 +213,6 @@ fun SmartHighwayToolsScreen(
                 accentColor = Color(0xFFEA580C),
                 testTag = "quick_access_camera_tools",
                 aliases = listOf("Height Calculator", "Distance Calculator", "Camera Measurement", "Clinometer", "Slope")
-            ),
-            QuickAccessToolItem(
-                id = "bubble_level",
-                title = "Bubble Level",
-                icon = SpiritLevelIcon,
-                accentColor = Color(0xFF10B981),
-                testTag = "quick_access_bubble_level",
-                aliases = listOf("Bubble Level", "Spirit Level", "Tilt", "Leveler", "Inclinometer", "Plumb")
             )
         )
     }
@@ -694,8 +681,7 @@ fun SmartHighwayToolsScreen(
                                                 "simple_calculator",
                                                 "scientific_calculator",
                                                 "animated_smart_compass",
-                                                "camera_tools",
-                                                "bubble_level" -> activeToolId = item.id
+                                                "camera_tools" -> activeToolId = item.id
                                             }
                                         },
                                         modifier = Modifier
@@ -778,9 +764,8 @@ fun SmartHighwayToolsScreen(
                     } else if (filteredQuickAccess.isEmpty() && trimmedQuery.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
-                            color = Color.Transparent,
-                            border = null,
-                            shadowElevation = 0.dp,
+                            color = c.surface,
+                            border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.65f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 12.dp)
@@ -831,9 +816,6 @@ fun SmartHighwayToolsScreen(
                     )
                     "camera_tools" -> CameraToolsHubScreen(
                         viewModel = viewModel,
-                        context = context
-                    )
-                    "bubble_level" -> BubbleLevelToolScreen(
                         context = context
                     )
                     "chainage_calc" -> ChainageCalculatorScreen(context)
@@ -891,36 +873,19 @@ private fun QuickAccessBigCard(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.965f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "quick_card_scale"
+    val cardBorder = BorderStroke(
+        width = 1.dp,
+        color = item.accentColor.copy(alpha = if (c.isDark) 0.34f else 0.26f)
     )
-
-    val cardShape = RoundedCornerShape(20.dp)
 
     Surface(
         modifier = modifier
             .heightIn(min = 108.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(cardShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(),
-                onClick = onClick
-            ),
-        shape = cardShape,
-        color = Color.Transparent,
-        border = null,
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = c.surface,
+        border = cardBorder,
         shadowElevation = 0.dp
     ) {
         Column(
@@ -966,36 +931,19 @@ private fun ToolsBigCard(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.965f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "tool_card_scale"
+    val cardBorder = BorderStroke(
+        width = 1.dp,
+        color = c.subtleSeparator.copy(alpha = if (c.isDark) 0.55f else 0.75f)
     )
-
-    val cardShape = RoundedCornerShape(18.dp)
 
     Surface(
         modifier = modifier
             .heightIn(min = 108.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(cardShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(),
-                onClick = onClick
-            ),
-        shape = cardShape,
-        color = Color.Transparent,
-        border = null,
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = c.surface,
+        border = cardBorder,
         shadowElevation = 0.dp
     ) {
         Column(
@@ -1004,19 +952,31 @@ private fun ToolsBigCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top: Tool icon badge ONLY (Arrow mark completely removed)
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(item.badgeBg),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(item.badgeBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = item.title,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
                 Icon(
-                    imageVector = item.icon,
-                    contentDescription = item.title,
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = c.textMuted,
+                    modifier = Modifier.size(18.dp)
                 )
             }
 

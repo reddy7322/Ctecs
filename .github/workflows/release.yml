@@ -1,0 +1,871 @@
+name: Release APK & AAB
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_channel:
+        description: 'Select Release Channel (stable or beta)'
+        required: true
+        type: choice
+        default: 'stable'
+        options:
+          - 'stable'
+          - 'beta'
+      version_tag:
+        description: 'Release Tag (leave empty for auto-increment, or specify e.g. v1.0.1 or v1.0.1-beta.1)'
+        required: false
+        default: ''
+      release_title:
+        description: 'Release Title (optional custom title)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.resolve_meta.outputs.channel }}
+      new_version: ${{ steps.resolve_meta.outputs.new_version }}
+      new_code: ${{ steps.resolve_meta.outputs.new_code }}
+      new_tag: ${{ steps.resolve_meta.outputs.new_tag }}
+      release_title: ${{ steps.resolve_meta.outputs.release_title }}
+      is_prerelease: ${{ steps.resolve_meta.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          mkdir -p "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses"
+          echo "24333f8a63b6825ea9c5514f83c2829b004d1fee" > "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-license"
+          echo "d56f5187479451eabf01fb78af6dfcb131a6481e" >> "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-license"
+          echo "84831b9409646a233e8a4d45d625514c33f2601a" > "${ANDROID_HOME:-/usr/local/lib/android/sdk}/licenses/android-sdk-preview-license"
+          yes | sdkmanager --licenses 2>/dev/null || true
+
+      - name: Decode Upload Keystore
+        env:
+          SECRET_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "Decoding and verifying release keystore..."
+
+          cat << 'EOF' > /tmp/VerifyKeystore.java
+          import java.io.File;
+          import java.security.KeyStore;
+
+          public class VerifyKeystore {
+              public static void main(String[] args) throws Exception {
+                  File file = new File(args[0]);
+                  char[] storePass = args[1].toCharArray();
+                  char[] keyPass = args[2].toCharArray();
+                  String alias = args[3];
+                  KeyStore ks = KeyStore.getInstance(file, storePass);
+                  if (ks.getKey(alias, keyPass) == null) {
+                      throw new RuntimeException("Alias not found: " + alias);
+                  }
+              }
+          }
+          EOF
+
+          CANDIDATE_FILES=()
+          CANDIDATE_LABELS=()
+
+          if [ -n "$SECRET_KEYSTORE_BASE64" ]; then
+            if printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > /tmp/ks_secret.jks 2>/dev/null && [ -s /tmp/ks_secret.jks ]; then
+              CANDIDATE_FILES+=("/tmp/ks_secret.jks")
+              CANDIDATE_LABELS+=("secrets.UPLOAD_KEYSTORE_BASE64")
+            else
+              echo "::warning::Failed to base64-decode secrets.UPLOAD_KEYSTORE_BASE64; falling back to repository keystore."
+            fi
+          fi
+
+          if [ -f "upload.keystore.base64" ]; then
+            if tr -d ' \t\r\n' < upload.keystore.base64 | base64 --decode > /tmp/ks_repo_b64.jks 2>/dev/null && [ -s /tmp/ks_repo_b64.jks ]; then
+              CANDIDATE_FILES+=("/tmp/ks_repo_b64.jks")
+              CANDIDATE_LABELS+=("upload.keystore.base64")
+            fi
+          fi
+
+          if [ -f "upload-keystore.jks" ]; then
+            cp upload-keystore.jks /tmp/ks_repo_upload.jks
+            CANDIDATE_FILES+=("/tmp/ks_repo_upload.jks")
+            CANDIDATE_LABELS+=("upload-keystore.jks")
+          fi
+
+          if [ -f "my-upload-key.jks" ]; then
+            cp my-upload-key.jks /tmp/ks_repo_my.jks
+            CANDIDATE_FILES+=("/tmp/ks_repo_my.jks")
+            CANDIDATE_LABELS+=("my-upload-key.jks")
+          fi
+
+          if [ "${#CANDIDATE_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: Keystore not found!"
+            exit 1
+          fi
+
+          TRIM_SP=$(printf '%s' "$SECRET_STORE_PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          TRIM_KP=$(printf '%s' "$SECRET_KEY_PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          DEFAULT_PW="ctecs123456"
+
+          PW_STORE_LIST=()
+          PW_KEY_LIST=()
+          add_pw_pair() {
+            local sp="$1"
+            local kp="$2"
+            if [ -n "$sp" ] && [ -n "$kp" ]; then
+              PW_STORE_LIST+=("$sp")
+              PW_KEY_LIST+=("$kp")
+            fi
+          }
+
+          add_pw_pair "$SECRET_STORE_PASSWORD" "$SECRET_KEY_PASSWORD"
+          add_pw_pair "$TRIM_SP" "$TRIM_KP"
+          add_pw_pair "$TRIM_SP" "$TRIM_SP"
+          add_pw_pair "$TRIM_KP" "$TRIM_KP"
+          add_pw_pair "$DEFAULT_PW" "$DEFAULT_PW"
+
+          MATCHED_KS=""
+          MATCHED_LABEL=""
+          MATCHED_SP=""
+          MATCHED_KP=""
+
+          for i in "${!CANDIDATE_FILES[@]}"; do
+            ks="${CANDIDATE_FILES[$i]}"
+            label="${CANDIDATE_LABELS[$i]}"
+            for j in "${!PW_STORE_LIST[@]}"; do
+              sp="${PW_STORE_LIST[$j]}"
+              kp="${PW_KEY_LIST[$j]}"
+              if java /tmp/VerifyKeystore.java "$ks" "$sp" "$kp" "upload" >/dev/null 2>&1; then
+                MATCHED_KS="$ks"
+                MATCHED_LABEL="$label"
+                MATCHED_SP="$sp"
+                MATCHED_KP="$kp"
+                break 2
+              fi
+            done
+          done
+
+          if [ -z "$MATCHED_KS" ]; then
+            echo "ERROR: Could not unlock key alias 'upload' in any available keystore with the provided or default passwords."
+            rm -f /tmp/VerifyKeystore.java /tmp/ks_*.jks
+            exit 1
+          fi
+
+          cp "$MATCHED_KS" upload-keystore.jks
+          # Ensure both expected filenames exist for build configuration compatibility
+          cp "$MATCHED_KS" my-upload-key.jks
+          rm -f /tmp/VerifyKeystore.java /tmp/ks_*.jks
+
+          echo "::add-mask::$MATCHED_SP"
+          echo "::add-mask::$MATCHED_KP"
+          {
+            echo "RESOLVED_STORE_PASSWORD<<__CTECS_PW_EOF__"
+            printf '%s\n' "$MATCHED_SP"
+            echo "__CTECS_PW_EOF__"
+            echo "RESOLVED_KEY_PASSWORD<<__CTECS_PW_EOF__"
+            printf '%s\n' "$MATCHED_KP"
+            echo "__CTECS_PW_EOF__"
+          } >> "$GITHUB_ENV"
+
+          echo "Verified keystore ($MATCHED_LABEL) with alias 'upload' ready at $(pwd)/upload-keystore.jks"
+
+      - name: Resolve Channel, Auto Increment & Update Version
+        id: resolve_meta
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "Fetching git tags and history..."
+          git fetch --unshallow || git fetch --tags || true
+
+          # 1. Determine Channel
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ github.event.inputs.release_channel }}"
+          else
+            TAG_REF="${{ github.ref_name }}"
+            if echo "$TAG_REF" | grep -iq "beta"; then
+              CHANNEL="beta"
+            else
+              CHANNEL="stable"
+            fi
+          fi
+          echo "Resolved Channel: $CHANNEL"
+          echo "CHANNEL=$CHANNEL" >> $GITHUB_ENV
+
+          # 2. Discover highest already-published versionCode for this channel
+          # Checks changelog.json, GitHub Releases API (Version Code metadata), and git tags.
+          MAX_PUBLISHED_CODE=$(python3 - "$CHANNEL" <<'PYEOF'
+          import json, os, re, subprocess, sys, urllib.request
+
+          channel = sys.argv[1].strip().lower()
+          max_code = 0
+
+          def parse_formula_code(ver_str, is_beta):
+              clean = ver_str.strip().lstrip("vV")
+              base = clean.split("-", 1)[0]
+              parts = base.split(".")
+              try:
+                  major = int(parts[0]) if len(parts) > 0 else 1
+                  minor = int(parts[1]) if len(parts) > 1 else 0
+                  patch = int(parts[2]) if len(parts) > 2 else 0
+              except ValueError:
+                  return 0
+              if is_beta:
+                  m = re.search(r"(\d+)$", clean)
+                  rev = int(m.group(1)) if m else 1
+                  return major * 100000 + minor * 1000 + patch * 10 + rev
+              return major * 100000 + minor * 1000 + patch * 10
+
+          # Source A: changelog.json
+          if os.path.exists("changelog.json"):
+              try:
+                  with open("changelog.json", "r", encoding="utf-8") as f:
+                      data = json.load(f)
+                  section = data.get(channel, {})
+                  lb = str(section.get("latest_build", "")).strip()
+                  if lb.isdigit():
+                      max_code = max(max_code, int(lb))
+                  for rel in section.get("releases", []):
+                      b = str(rel.get("build", "")).strip()
+                      if b.isdigit():
+                          max_code = max(max_code, int(b))
+              except Exception:
+                  pass
+
+          # Source B: Published GitHub Releases API (non-draft releases for this channel)
+          repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          token = os.environ.get("GITHUB_TOKEN", "").strip()
+          if repo:
+              try:
+                  url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
+                  req = urllib.request.Request(url)
+                  req.add_header("Accept", "application/vnd.github+json")
+                  req.add_header("User-Agent", "Ctecs-Release-Workflow")
+                  if token:
+                      req.add_header("Authorization", f"Bearer {token}")
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      releases = json.loads(resp.read().decode("utf-8"))
+                  vc_re = re.compile(r"(?i)\b(?:version\s*code|versionCode|build\s*(?:number|code)?)\s*[:=#-]?\s*(\d{3,10})\b")
+                  for rel in releases:
+                      if rel.get("draft"):
+                          continue
+                      tag = (rel.get("tag_name") or "").strip()
+                      is_pre = bool(rel.get("prerelease")) or ("beta" in tag.lower())
+                      if (channel == "beta") != is_pre:
+                          continue
+                      body = f"{rel.get('name') or ''}\n{rel.get('body') or ''}"
+                      m = vc_re.search(body)
+                      if m:
+                          max_code = max(max_code, int(m.group(1)))
+                      else:
+                          max_code = max(max_code, parse_formula_code(tag, is_pre))
+              except Exception:
+                  pass
+
+          # Source C: Git tags fallback
+          try:
+              out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True)
+              for tag in out.splitlines():
+                  tag = tag.strip()
+                  if not tag:
+                      continue
+                  is_pre = "beta" in tag.lower() or "alpha" in tag.lower()
+                  if (channel == "beta") != is_pre:
+                      continue
+                  max_code = max(max_code, parse_formula_code(tag, is_pre))
+          except Exception:
+              pass
+
+          print(max_code)
+          PYEOF
+          )
+          MAX_PUBLISHED_CODE=${MAX_PUBLISHED_CODE:-0}
+          echo "Latest published $CHANNEL build code: $MAX_PUBLISHED_CODE"
+
+          # 3. Determine Tag and Version
+          IS_MANUAL_TAG="false"
+          EXPLICIT_TAG="${{ github.event.inputs.version_tag }}"
+          if [ -n "$EXPLICIT_TAG" ]; then
+            NEW_TAG="$EXPLICIT_TAG"
+            NEW_VERSION="${NEW_TAG#v}"
+            IS_MANUAL_TAG="true"
+            echo "Using explicit tag input: $NEW_TAG ($NEW_VERSION)"
+          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" =~ refs/tags/v ]]; then
+            NEW_TAG="${{ github.ref_name }}"
+            NEW_VERSION="${NEW_TAG#v}"
+            IS_MANUAL_TAG="true"
+            echo "Using git push tag: $NEW_TAG ($NEW_VERSION)"
+          else
+            # Auto-increment based on channel
+            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1 || true)
+            if [ -z "$LATEST_STABLE_TAG" ]; then
+              LATEST_STABLE_TAG="v1.0.0"
+            fi
+            CLEAN_STABLE=${LATEST_STABLE_TAG#v}
+            IFS='.' read -r S_MAJOR S_MINOR S_PATCH <<< "$CLEAN_STABLE"
+            S_MAJOR=${S_MAJOR:-1}
+            S_MINOR=${S_MINOR:-0}
+            S_PATCH=${S_PATCH:-0}
+
+            if [ "$CHANNEL" = "beta" ]; then
+              # Prefer continuing the highest existing Beta sequence (or next patch if none exists)
+              LATEST_ANY_BETA_TAG=$(git tag -l 'v*-beta*' | sort -V | tail -n 1 || true)
+              TARGET_BASE="$S_MAJOR.$S_MINOR.$((S_PATCH + 1))"
+              LATEST_TARGET_BETA=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1 || true)
+              if [ -n "$LATEST_TARGET_BETA" ]; then
+                BETA_NUM=$(echo "$LATEST_TARGET_BETA" | grep -o -E '[0-9]+$' || echo "1")
+                NEXT_BETA=$((BETA_NUM + 1))
+                NEW_VERSION="${TARGET_BASE}-beta.${NEXT_BETA}"
+              elif [ -n "$LATEST_ANY_BETA_TAG" ]; then
+                # Check if the latest existing beta belongs to the current stable base (e.g. 1.0.40-beta.14 -> 1.0.40-beta.15)
+                BETA_BASE=$(echo "${LATEST_ANY_BETA_TAG#v}" | cut -d'-' -f1)
+                BETA_NUM=$(echo "$LATEST_ANY_BETA_TAG" | grep -o -E '[0-9]+$' || echo "1")
+                NEXT_BETA=$((BETA_NUM + 1))
+                NEW_VERSION="${BETA_BASE}-beta.${NEXT_BETA}"
+              else
+                NEW_VERSION="${TARGET_BASE}-beta.1"
+              fi
+              NEW_TAG="v$NEW_VERSION"
+              echo "Auto-incremented Beta Version: $NEW_VERSION ($NEW_TAG)"
+            else
+              NEXT_PATCH=$((S_PATCH + 1))
+              NEW_VERSION="$S_MAJOR.$S_MINOR.$NEXT_PATCH"
+              NEW_TAG="v$NEW_VERSION"
+              echo "Auto-incremented Stable Version: $NEW_VERSION ($NEW_TAG)"
+            fi
+          fi
+
+          # 4. Calculate strictly increasing 32-bit positive versionCode
+          BASE_NUMS=$(echo "$NEW_VERSION" | cut -d'-' -f1)
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_NUMS"
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
+
+          if [ "$CHANNEL" = "beta" ]; then
+            BETA_REV=$(echo "$NEW_VERSION" | grep -o -E '[0-9]+$' || echo "1")
+            FORMULA_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 + BETA_REV ))
+            IS_PRERELEASE="true"
+            DEFAULT_TITLE="Ctecs Beta $NEW_VERSION"
+          else
+            FORMULA_CODE=$(( MAJOR * 100000 + MINOR * 1000 + PATCH * 10 ))
+            IS_PRERELEASE="false"
+            DEFAULT_TITLE="Ctecs Release $NEW_VERSION"
+          fi
+
+          NEW_CODE="$FORMULA_CODE"
+
+          # Strict monotonicity guard:
+          # - Manual tag that would produce a duplicate or lower versionCode MUST fail fast with a clear error.
+          # - Auto-incremented builds automatically advance strictly above MAX_PUBLISHED_CODE (never colliding).
+          if [ "$MAX_PUBLISHED_CODE" -gt 0 ] && [ "$NEW_CODE" -le "$MAX_PUBLISHED_CODE" ]; then
+            if [ "$IS_MANUAL_TAG" = "true" ]; then
+              echo "::error::Invalid versionCode ($NEW_CODE) for manual $CHANNEL tag $NEW_TAG: must be strictly greater than latest published $CHANNEL build code ($MAX_PUBLISHED_CODE). Refusing to publish an unusable downgrade or duplicate APK."
+              exit 1
+            else
+              NEW_CODE=$(( MAX_PUBLISHED_CODE + 1 ))
+              echo "Adjusted auto-incremented $CHANNEL versionCode from $FORMULA_CODE to $NEW_CODE (strictly > $MAX_PUBLISHED_CODE)."
+            fi
+          fi
+
+          if [ -z "$NEW_CODE" ] || [ "$NEW_CODE" -le 0 ]; then
+            echo "::error::Computed invalid versionCode: $NEW_CODE"
+            exit 1
+          fi
+
+          # Final pre-build invariant check
+          if [ "$MAX_PUBLISHED_CODE" -gt 0 ] && [ "$NEW_CODE" -le "$MAX_PUBLISHED_CODE" ]; then
+            echo "::error::Pre-publish guard failed: NEW_CODE ($NEW_CODE) <= MAX_PUBLISHED_CODE ($MAX_PUBLISHED_CODE)."
+            exit 1
+          fi
+
+          CUSTOM_TITLE="${{ github.event.inputs.release_title }}"
+          if [ -n "$CUSTOM_TITLE" ]; then
+            FINAL_TITLE="$CUSTOM_TITLE"
+          else
+            FINAL_TITLE="$DEFAULT_TITLE"
+          fi
+
+          echo "Final VersionName: $NEW_VERSION"
+          echo "Final VersionCode: $NEW_CODE (previous max $CHANNEL: $MAX_PUBLISHED_CODE)"
+          echo "Final TagName: $NEW_TAG"
+          echo "Final Title: $FINAL_TITLE"
+          echo "Is Prerelease: $IS_PRERELEASE"
+
+          if [ -f "app/build.gradle.kts" ]; then
+            sed -i "s/versionCode = [0-9]\+/versionCode = $NEW_CODE/g" app/build.gradle.kts
+            sed -i "s/versionName = \"[^\"]*\"/versionName = \"$NEW_VERSION\"/g" app/build.gradle.kts
+          else
+            echo "ERROR: app/build.gradle.kts not found!"
+            exit 1
+          fi
+
+          echo "Verifying build.gradle.kts changes:"
+          grep -E "versionCode|versionName" app/build.gradle.kts
+
+          echo "NEW_VERSION=$NEW_VERSION" >> $GITHUB_ENV
+          echo "NEW_TAG=$NEW_TAG" >> $GITHUB_ENV
+          echo "NEW_CODE=$NEW_CODE" >> $GITHUB_ENV
+          echo "MAX_PUBLISHED_CODE=$MAX_PUBLISHED_CODE" >> $GITHUB_ENV
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> $GITHUB_ENV
+          echo "RELEASE_TITLE=$FINAL_TITLE" >> $GITHUB_ENV
+
+          {
+            echo "channel=$CHANNEL"
+            echo "new_version=$NEW_VERSION"
+            echo "new_code=$NEW_CODE"
+            echo "new_tag=$NEW_TAG"
+            echo "release_title=$FINAL_TITLE"
+            echo "is_prerelease=$IS_PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Release APK and AAB
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/upload-keystore.jks
+          STORE_PASSWORD: ${{ env.RESOLVED_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ env.RESOLVED_KEY_PASSWORD }}
+          BUILD_CHANNEL: ${{ env.CHANNEL }}
+        run: |
+          set -o pipefail
+          # Guard against stale retired cloud-backup files if left behind in repo history
+          for legacy_file in \
+            app/src/main/java/com/example/backup/unified/CloudBackupProvider.kt \
+            app/src/main/java/com/example/backup/unified/CloudOAuthPkceManager.kt \
+            app/src/main/java/com/example/backup/unified/CloudProvidersImpl.kt; do
+            if [ -f "$legacy_file" ] && grep -qE "CloudProviderType|SecureCloudTokenStore|CloudAccountInfo" "$legacy_file"; then
+              echo "Removing stale legacy file: $legacy_file"
+              rm -f "$legacy_file"
+            fi
+          done
+
+          GRADLE_CMD="gradle"
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          fi
+
+          # Retry transient Maven/network rate limits (HTTP 429 / 5xx) with backoff; fail fast on code errors
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            LOG_FILE="/tmp/gradle-release-attempt-${attempt}.log"
+            set +e
+            "$GRADLE_CMD" :app:assembleRelease :app:bundleRelease \
+              -PbuildChannel=${{ env.CHANNEL }} \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 \
+              --no-daemon 2>&1 | tee "$LOG_FILE"
+            EXIT_CODE=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$EXIT_CODE" -eq 0 ]; then
+              rm -f /tmp/gradle-release-attempt-*.log
+              break
+            fi
+
+            if [ "$attempt" -lt "$MAX_ATTEMPTS" ] && grep -qE "status code 429|Too Many Requests|status code 50[234]|Connection reset|Read timed out|Could not GET" "$LOG_FILE"; then
+              SLEEP_SEC=$(( attempt * 20 ))
+              echo "::warning::Transient Maven/network error on attempt ${attempt}/${MAX_ATTEMPTS}. Retrying in ${SLEEP_SEC}s..."
+              sleep "$SLEEP_SEC"
+            else
+              rm -f /tmp/gradle-release-attempt-*.log
+              exit "$EXIT_CODE"
+            fi
+          done
+
+      - name: Verify VersionCode Valid in Android BuildConfig
+        run: |
+          BUILD_CONFIG_FILE=$(find app/build/generated/source/buildConfig -name "BuildConfig.java" | head -n 1 || true)
+          if [ -n "$BUILD_CONFIG_FILE" ] && [ -f "$BUILD_CONFIG_FILE" ]; then
+            BUILT_CODE=$(grep -E "int VERSION_CODE =" "$BUILD_CONFIG_FILE" | grep -o -E '[0-9]+' | head -n 1 || echo "0")
+            if [ "$BUILT_CODE" != "${{ env.NEW_CODE }}" ]; then
+              echo "::error::Compiled VERSION_CODE ($BUILT_CODE) does not match expected NEW_CODE (${{ env.NEW_CODE }})."
+              exit 1
+            fi
+            if [ "${{ env.MAX_PUBLISHED_CODE }}" -gt 0 ] && [ "$BUILT_CODE" -le "${{ env.MAX_PUBLISHED_CODE }}" ]; then
+              echo "::error::Compiled VERSION_CODE ($BUILT_CODE) is not greater than previous published build (${{ env.MAX_PUBLISHED_CODE }})."
+              exit 1
+            fi
+            echo "Verified: compiled VERSION_CODE=$BUILT_CODE (> ${{ env.MAX_PUBLISHED_CODE }})."
+          fi
+
+      - name: Locate and Package Artifacts
+        id: artifacts
+        run: |
+          mkdir -p release_artifacts
+
+          TAG_NAME="${{ env.NEW_TAG }}"
+          if [ -z "$TAG_NAME" ]; then
+            TAG_NAME="v1.0.1"
+          fi
+
+          # Find APK
+          APK_PATH=$(find app/build -name "*release*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            APK_PATH=$(find app/build -name "*.apk" | head -n 1)
+          fi
+
+          # Find AAB
+          AAB_PATH=$(find app/build -name "*release*.aab" | head -n 1)
+          if [ -z "$AAB_PATH" ]; then
+            AAB_PATH=$(find app/build -name "*.aab" | head -n 1)
+          fi
+
+          if [ -f "$APK_PATH" ]; then
+            cp "$APK_PATH" "release_artifacts/Ctecs-${TAG_NAME}.apk"
+            echo "apk_path=release_artifacts/Ctecs-${TAG_NAME}.apk" >> $GITHUB_OUTPUT
+            echo "Packaged APK: release_artifacts/Ctecs-${TAG_NAME}.apk"
+          fi
+
+          if [ -f "$AAB_PATH" ]; then
+            cp "$AAB_PATH" "release_artifacts/Ctecs-${TAG_NAME}.aab"
+            echo "aab_path=release_artifacts/Ctecs-${TAG_NAME}.aab" >> $GITHUB_OUTPUT
+            echo "Packaged AAB: release_artifacts/Ctecs-${TAG_NAME}.aab"
+          fi
+
+      - name: Upload Artifacts to GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ctecs-Release-Binaries
+          path: release_artifacts/*
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        with:
+          name: ${{ env.RELEASE_TITLE }}
+          tag_name: ${{ env.NEW_TAG }}
+          draft: false
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          generate_release_notes: true
+          body: |
+            Version: ${{ env.NEW_VERSION }}
+            Version Code: ${{ env.NEW_CODE }}
+            Channel: ${{ env.CHANNEL }}
+          files: |
+            release_artifacts/*.apk
+            release_artifacts/*.aab
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  update-changelog:
+    name: Update Dynamic Changelog
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    concurrency:
+      group: ctecs-dynamic-changelog
+      cancel-in-progress: false
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      !contains(github.event.head_commit.message, '[skip ci]') &&
+      !contains(github.event.head_commit.message, '[changelog skip]')
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Resolve Channel, Build Number & Previous Channel Build
+        id: meta
+        run: |
+          git fetch --unshallow || git fetch --tags || true
+
+          # 1. Resolve Release Channel (mirrors build-release)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ github.event.inputs.release_channel }}"
+          else
+            TAG_REF="${{ github.ref_name }}"
+            if echo "$TAG_REF" | grep -iq "beta"; then
+              CHANNEL="beta"
+            else
+              CHANNEL="stable"
+            fi
+          fi
+
+          # 2. Resolve Version & Tag (mirrors build-release)
+          EXPLICIT_TAG="${{ github.event.inputs.version_tag }}"
+          if [ -n "$EXPLICIT_TAG" ]; then
+            NEW_TAG="$EXPLICIT_TAG"
+            NEW_VERSION="${NEW_TAG#v}"
+          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" =~ refs/tags/v ]]; then
+            NEW_TAG="${{ github.ref_name }}"
+            NEW_VERSION="${NEW_TAG#v}"
+          else
+            LATEST_STABLE_TAG=$(git tag -l 'v*' | grep -v -i 'beta' | grep -v -i 'alpha' | sort -V | tail -n 1)
+            if [ -z "$LATEST_STABLE_TAG" ]; then
+              LATEST_STABLE_TAG="v1.0.0"
+            fi
+            CLEAN_STABLE=${LATEST_STABLE_TAG#v}
+            IFS='.' read -r S_MAJOR S_MINOR S_PATCH <<< "$CLEAN_STABLE"
+            S_MAJOR=${S_MAJOR:-1}
+            S_MINOR=${S_MINOR:-0}
+            S_PATCH=${S_PATCH:-0}
+
+            if [ "$CHANNEL" = "beta" ]; then
+              TARGET_BASE="$S_MAJOR.$S_MINOR.$((S_PATCH + 1))"
+              LATEST_BETA_TAG=$(git tag -l "v${TARGET_BASE}-beta*" | sort -V | tail -n 1)
+              if [ -n "$LATEST_BETA_TAG" ]; then
+                BETA_NUM=$(echo "$LATEST_BETA_TAG" | grep -o -E '[0-9]+$' || echo "1")
+                NEXT_BETA=$((BETA_NUM + 1))
+                NEW_VERSION="${TARGET_BASE}-beta.${NEXT_BETA}"
+              else
+                NEW_VERSION="${TARGET_BASE}-beta.1"
+              fi
+              NEW_TAG="v$NEW_VERSION"
+            else
+              NEXT_PATCH=$((S_PATCH + 1))
+              NEW_VERSION="$S_MAJOR.$S_MINOR.$NEXT_PATCH"
+              NEW_TAG="v$NEW_VERSION"
+            fi
+          fi
+
+          # 3. Compute build number / versionCode (exact mirror of build-release)
+          compute_build_code() {
+            local ver="$1"
+            local ch="$2"
+            local base_nums major minor patch beta_rev code
+            base_nums=$(echo "$ver" | cut -d'-' -f1)
+            IFS='.' read -r major minor patch <<< "$base_nums"
+            major=${major:-1}
+            minor=${minor:-0}
+            patch=${patch:-0}
+            if [ "$ch" = "beta" ]; then
+              beta_rev=$(echo "$ver" | grep -o -E '[0-9]+$' || echo "1")
+              code=$(( major * 100000 + minor * 1000 + patch * 10 + beta_rev ))
+            else
+              code=$(( major * 100000 + minor * 1000 + patch * 10 ))
+            fi
+            if [ -z "$code" ] || [ "$code" -le 0 ]; then
+              code=1
+            fi
+            echo "$code"
+          }
+
+          NEW_CODE=$(compute_build_code "$NEW_VERSION" "$CHANNEL")
+
+          IS_PRERELEASE="false"
+          if [ "$CHANNEL" = "beta" ]; then
+            IS_PRERELEASE="true"
+          fi
+
+          RELEASE_DATE=$(date -u +%Y-%m-%d)
+
+          # 4. Identify previous build strictly in the SAME channel (prevents Beta notes leaking into Stable)
+          if [ "$CHANNEL" = "stable" ]; then
+            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -v -i 'beta' | grep -v -i 'alpha' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+          else
+            PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -i 'beta' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+            if [ -z "$PREV_TAG" ]; then
+              PREV_TAG=$(git tag -l 'v*' --merged HEAD | grep -v -i 'beta' | grep -v -i 'alpha' | grep -Fxv "$NEW_TAG" | sort -V | tail -n 1 || true)
+            fi
+          fi
+
+          PREV_VERSION=""
+          PREV_BUILD=""
+          if [ -n "$PREV_TAG" ]; then
+            PREV_VERSION="${PREV_TAG#v}"
+            PREV_TAG_CHANNEL="stable"
+            if echo "$PREV_TAG" | grep -iq "beta"; then
+              PREV_TAG_CHANNEL="beta"
+            fi
+            PREV_BUILD=$(compute_build_code "$PREV_VERSION" "$PREV_TAG_CHANNEL")
+            COMMIT_RANGE="${PREV_TAG}..HEAD"
+          else
+            COMMIT_RANGE=""
+          fi
+
+          # 5. Determine target branch for committing changelog.json
+          TARGET_BRANCH="${{ github.event.repository.default_branch }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [[ "${{ github.ref }}" == refs/heads/* ]]; then
+            TARGET_BRANCH="${{ github.ref_name }}"
+          fi
+          if [ -z "$TARGET_BRANCH" ]; then
+            TARGET_BRANCH="main"
+          fi
+
+          {
+            echo "CHANNEL=$CHANNEL"
+            echo "NEW_TAG=$NEW_TAG"
+            echo "NEW_VERSION=$NEW_VERSION"
+            echo "NEW_CODE=$NEW_CODE"
+            echo "IS_PRERELEASE=$IS_PRERELEASE"
+            echo "RELEASE_DATE=$RELEASE_DATE"
+            echo "PREV_TAG=$PREV_TAG"
+            echo "PREV_VERSION=$PREV_VERSION"
+            echo "PREV_BUILD=$PREV_BUILD"
+            echo "COMMIT_RANGE=$COMMIT_RANGE"
+            echo "TARGET_BRANCH=$TARGET_BRANCH"
+          } >> "$GITHUB_ENV"
+
+          echo "Changelog target: [${CHANNEL}] v${NEW_VERSION} (build ${NEW_CODE}) | prev: ${PREV_VERSION:-none} (${PREV_BUILD:-none}) | range: ${COMMIT_RANGE:-recent commits}"
+
+      - name: Collect Merged PR Descriptions & Generate Dual-Channel changelog.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          # Build on top of latest changelog.json from the target branch
+          git fetch origin "${TARGET_BRANCH}" || true
+          git checkout "origin/${TARGET_BRANCH}" -- changelog.json 2>/dev/null || true
+
+          # Collect merged PR titles & descriptions since PREV_TAG (best-effort, non-blocking)
+          MERGED_PR_NOTES=$(python3 - <<'PYEOF'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          token = os.environ.get("GITHUB_TOKEN", "")
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          commit_range = os.environ.get("COMMIT_RANGE", "").strip()
+          lines = []
+
+          since_iso = ""
+          if prev_tag:
+              try:
+                  since_iso = subprocess.check_output(
+                      ["git", "log", "-1", "--format=%cI", prev_tag],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  ).strip()
+              except Exception:
+                  since_iso = ""
+
+          if repo and token:
+              try:
+                  url = f"https://api.github.com/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=30"
+                  req = urllib.request.Request(
+                      url,
+                      headers={
+                          "Authorization": f"Bearer {token}",
+                          "Accept": "application/vnd.github+json",
+                          "X-GitHub-Api-Version": "2022-11-28",
+                      },
+                  )
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      prs = json.loads(resp.read().decode("utf-8"))
+                  for pr in prs:
+                      merged_at = pr.get("merged_at") or ""
+                      if not merged_at:
+                          continue
+                      if since_iso and merged_at <= since_iso:
+                          continue
+                      title = (pr.get("title") or "").strip()
+                      body = (pr.get("body") or "").strip()
+                      if title:
+                          lines.append(f"- {title}")
+                      if body:
+                          lines.append(body)
+              except Exception:
+                  pass
+
+          # Fallback: read merge commit subjects/bodies from git log
+          if not lines:
+              try:
+                  cmd = ["git", "log", "--merges", "--format=%s%n%b"]
+                  cmd.append(commit_range if commit_range else "-n 10")
+                  out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
+                  for ln in out.splitlines():
+                      s = ln.strip()
+                      if s:
+                          lines.append(s)
+              except Exception:
+                  pass
+
+          print("\n".join(lines))
+          PYEOF
+          )
+
+          printf '%s\n' "$MERGED_PR_NOTES" > /tmp/merged_pr_notes.txt
+          export RELEASE_BODY="$MERGED_PR_NOTES"
+          export RELEASE_PRERELEASE="$IS_PRERELEASE"
+          python3 .github/scripts/update_changelog.py \
+            --changelog-path changelog.json \
+            --repo-root . \
+            --event release \
+            --version "$NEW_VERSION" \
+            --build "$NEW_CODE" \
+            --previous-version "$PREV_VERSION" \
+            --previous-build "$PREV_BUILD" \
+            --channel "$CHANNEL" \
+            --release-date "$RELEASE_DATE" \
+            --commit-range "$COMMIT_RANGE"
+
+          # Validate JSON syntax & dual-channel schema before committing
+          python3 -m json.tool changelog.json > /dev/null
+          python3 -c "import pathlib, sys; sys.path.insert(0, '.github/scripts'); import update_changelog as uc; uc.validate_changelog(uc.load_changelog(pathlib.Path('changelog.json'))); print('dual-channel changelog.json validated successfully')"
+          cp changelog.json /tmp/changelog.updated.json
+
+      - name: Commit & Push Updated changelog.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            git fetch origin "${TARGET_BRANCH}"
+            git checkout -B changelog-sync "origin/${TARGET_BRANCH}"
+            cp /tmp/changelog.updated.json changelog.json
+
+            if git diff --quiet changelog.json; then
+              echo "changelog.json is already up to date on ${TARGET_BRANCH}; skipping commit."
+              exit 0
+            fi
+
+            git add changelog.json
+            git commit -m "chore(changelog): update ${CHANNEL} changelog.json for ${NEW_TAG} [skip ci]"
+
+            if git push origin "HEAD:refs/heads/${TARGET_BRANCH}"; then
+              echo "Pushed updated changelog.json for ${NEW_TAG} (${CHANNEL}) to ${TARGET_BRANCH}."
+              exit 0
+            fi
+
+            echo "::warning::Git push conflict on attempt ${attempt}; retrying against latest ${TARGET_BRANCH}..."
+            git fetch origin "${TARGET_BRANCH}"
+            git checkout -B changelog-sync "origin/${TARGET_BRANCH}"
+            export RELEASE_BODY="$(cat /tmp/merged_pr_notes.txt 2>/dev/null || true)"
+            export RELEASE_PRERELEASE="$IS_PRERELEASE"
+            python3 .github/scripts/update_changelog.py \
+              --changelog-path changelog.json \
+              --repo-root . \
+              --event release \
+              --version "$NEW_VERSION" \
+              --build "$NEW_CODE" \
+              --previous-version "$PREV_VERSION" \
+              --previous-build "$PREV_BUILD" \
+              --channel "$CHANNEL" \
+              --release-date "$RELEASE_DATE" \
+              --commit-range "$COMMIT_RANGE"
+            python3 -m json.tool changelog.json > /dev/null
+            cp changelog.json /tmp/changelog.updated.json
+          done
+
+          echo "::warning::Could not push changelog.json after 3 attempts; skipping without blocking release."
+

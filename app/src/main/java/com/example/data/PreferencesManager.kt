@@ -404,15 +404,13 @@ class PreferencesManager(context: Context) {
             "scientific_calculator",
             "animated_smart_compass",
             "camera_tools",
-            "bubble_level",
             "quick_access_kmz",
             "quick_access_survey",
             "quick_access_notes",
             "quick_access_simple_calculator",
             "quick_access_scientific_calculator",
             "quick_access_animated_smart_compass",
-            "quick_access_camera_tools",
-            "quick_access_bubble_level"
+            "quick_access_camera_tools"
         )
 
         fun parseRecentHighwayToolIds(raw: String?): List<String> {
