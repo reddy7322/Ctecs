@@ -542,7 +542,6 @@ class KmStoneMonitoringForegroundService : Service() {
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
             .setColor(CtecsNotificationBranding.BRAND_ACCENT_COLOR)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(this))
             .setContentTitle(content.title)
             .setContentText(content.contentText)
             .setSubText(content.subText)

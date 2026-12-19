@@ -15,7 +15,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
-import com.example.navigation.CtecsNotificationBranding
 import java.io.File
 
 /**
@@ -194,7 +193,6 @@ object UpdateNotificationManager {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setColor(accentForChannel(release.channel))
             .setContentTitle(title)
             .setContentText(summary)
@@ -258,7 +256,6 @@ object UpdateNotificationManager {
         val openSettingsPi = createOpenAppPendingIntent(context, 41201, openDetails = false)
         val builder = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setColor(accentForChannel(channel))
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -359,7 +356,6 @@ object UpdateNotificationManager {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setColor(SUCCESS_ACCENT_COLOR)
             .setContentTitle("CTECS $releaseTag ready to install")
             .setContentText(verificationSummary)
@@ -396,7 +392,6 @@ object UpdateNotificationManager {
         val safeReason = sanitizeNotificationMessage(reason)
         val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setColor(ERROR_ACCENT_COLOR)
             .setContentTitle(if (canRetry) "Update download failed" else "Update verification failed")
             .setContentText(safeReason)

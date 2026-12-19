@@ -95,7 +95,6 @@ object ChainageAlarmFeedbackManager {
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
             .setColor(accent)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setContentTitle(title)
             .setContentText(collapsedText)
             .setStyle(

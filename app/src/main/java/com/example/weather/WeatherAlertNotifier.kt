@@ -227,7 +227,6 @@ class WeatherAlertNotifier {
                 val notification = NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(com.example.R.drawable.ic_stat_ctecs_nav)
                     .setColor(severityColor)
-                    .setLargeIcon(com.example.navigation.CtecsNotificationBranding.getBrandLargeIcon(context))
                     .setContentTitle(alert.title)
                     .setContentText(alert.description)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(alert.description))

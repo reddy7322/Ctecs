@@ -447,7 +447,6 @@ object KmStoneAlertFeedbackManager {
         return NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
             .setColor(accentColor)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setContentTitle(title)
             .setContentText(collapsedBody)
             .setStyle(

@@ -454,7 +454,6 @@ class LockScreenNavigationService : Service() {
         val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
             .setColor(CtecsNotificationBranding.BRAND_ACCENT_COLOR)
-            .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(this))
             .setContentTitle(summary.title)
             .setContentText(summary.contentText)
             .setOngoing(true)
