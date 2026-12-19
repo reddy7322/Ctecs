@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T13:17:31Z",
+  "last_updated": "2026-12-19T19:22:35Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.3",
-    "latest_build": "100455",
+    "latest_version": "1.0.44-beta.4",
+    "latest_build": "100456",
     "releases": [
+      {
+        "version": "1.0.44-beta.4",
+        "build": "100456",
+        "previous_version": "1.0.44-beta.3",
+        "previous_build": "100455",
+        "date": "2026-12-19",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Implement chainage alarm system and receivers."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.3",
         "build": "100455",
