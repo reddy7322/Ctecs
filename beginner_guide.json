@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "catalog_version": "2.2.0",
+  "updated_at": "2026-12-09",
+  "modules": [
+    {
+      "module_id": "mod_getting_started",
+      "category_id": "GETTING_STARTED",
+      "title": "Home & Main Navigation",
+      "subtitle": "Project selection, live chainage, GPS, mini map & shortcuts",
+      "screen_id": "HOME",
+      "icon_key": "home",
+      "min_app_version": "1.0",
+      "channel": "all",
+      "tutorial_version": 2,
+      "steps": [
+        {
+          "step_id": "home_project_select",
+          "feature_id": "home_project_select",
+          "content_version": 1,
+          "title": "Project Selection",
+          "description": "Shows your active highway project and lets you switch or manage projects anytime.",
+          "how_to_use": [
+            "Tap the project chip at the top of Home.",
+            "Pick an existing project or open Projects to create a new one."
+          ],
+          "screen_id": "HOME",
+          "target_anchor_id": "home_project_selector",
+          "icon_key": "folder",
+          "min_app_version": "1.0",
+          "channel": "all",
+          "last_updated_version": "2.2.0",
+          "allow_direct_interaction": true
+        },
+        {
+          "step_id": "home_live_chainage",
+          "feature_id": "home_live_chainage",
+          "content_version": 2,
+          "title": "Live Chainage",
+          "description": "Displays your current highway chainage and road side (LHS/RHS) using GPS and your project alignment.",
+          "how_to_use": [
+            "Move along the alignment to see chainage update live.",
+            "Tap the chainage card to open calibration or chainage tools."
+          ],
+          "screen_id": "HOME",
+          "target_anchor_id": "home_chainage_card",
+          "icon_key": "route",
+          "min_app_version": "1.0",
+          "channel": "all",
+          "last_updated_version": "2.2.0"
+        },
+        {
+          "step_id": "home_mini_map",
+          "feature_id": "home_mini_map",
+          "content_version": 2,
+          "title": "Mini Map & Centreline",
+          "description": "Shows your live position, direction and the selected highway centreline.",
+          "how_to_use": [
+            "View the centreline path and nearby kilometre stones.",
+            "Pinch or tap map controls to inspect alignment coverage."
+          ],
+          "screen_id": "HOME",
+          "target_anchor_id": "home_mini_map",
+          "icon_key": "map",
+          "min_app_version": "1.0",
+          "channel": "all",
+          "last_updated_version": "2.2.0"
+        }
+      ]
+    }
+  ]
+}

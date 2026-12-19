@@ -1,0 +1,783 @@
+{
+  "app": "CTECS",
+  "last_updated": "2026-12-16T21:19:37Z",
+  "stable": {
+    "latest_version": "1.0.41",
+    "latest_build": "100410",
+    "releases": [
+      {
+        "version": "1.0.41",
+        "build": "100410",
+        "previous_version": "1.0.40",
+        "previous_build": "100400",
+        "date": "2026-12-14",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add alignment caching and improve weather refresh logic.",
+              "Add Smart Chainage Integrity Monitor and diagnostic models.",
+              "Add GitHub Actions workflow for building and releasing APK & AAB.",
+              "Create deploy-supabase.yml.",
+              "Enhance release handling and version resolution.",
+              "Add conditional admin access visibility control."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Improve location resolver throttling and calibration flow.",
+              "Improve release versioning and Supabase client configuration.",
+              "Robustify APK signature verification parsing.",
+              "Improve CI workflow security and error handling."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Remove Supabase integration and admin analytics.",
+              "Update release.yml.",
+              "Update verify-signing.yml.",
+              "Update deploy-supabase.yml."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40",
+        "build": "100400",
+        "previous_version": "1.0.39",
+        "previous_build": "100390",
+        "date": "2026-12-11",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "High-Quality Resolution-Independent Timestamp Rendering with subpixel anti-aliasing and proportional scaling on photos and videos.",
+              "Configurable Device Sounds selection for Photo Capture, Video Start, Video Stop, Focus Lock, and UI Feedback via RingtoneManager.",
+              "Smart audio preview with Volume / Silent mode detection, debounced playback, and Mute support.",
+              "Enforce strict stable build isolation.",
+              "Add comprehensive in-app update UI state management.",
+              "Add local usage analytics engine and battery policy support.",
+              "Add theme switcher button to home screen header.",
+              "Update themes and add borderless settings watermark test.",
+              "Add first-time launch terms of use and disclaimer gate.",
+              "Add weather share menu and enhance PDF export pipeline.",
+              "Add weather export options dialog and site photo support to reports.",
+              "Add PDF report generation and preview dialog.",
+              "Add weather report snapshot and image sharing functionality.",
+              "Improve landscape recording dock and add button audit tests.",
+              "Add customizable sound options and improve overlay rendering.",
+              "Optimize preview intro and add recording animations."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Shutter sound playback triggered strictly upon successful image capture verification.",
+              "Sharp typography with linear text flags, dithering, hinting, and rounded stroke miter caps.",
+              "Comprehensive stable release audit across GPS tracking, chainage calibration priority, and camera pipeline."
+            ]
+          },
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Update project quick settings to compact layout."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39",
+        "build": "100390",
+        "previous_version": "1.0.38",
+        "previous_build": "100380",
+        "date": "2026-12-11",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add SCAN capture mode and update gesture controls.",
+              "Add live chainage precision support and refine UI layouts.",
+              "Add support for configurable carriageway offsets and map layers.",
+              "Upgrade chainage precision to millimetres across tracking and calibration engines.",
+              "Add advanced customization options for logo custom text.",
+              "Remove legacy cloud backup providers and add CI cleanup step.",
+              "Integrate Supabase backend and admin dashboard."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Reconcile remote supabase migrations non-destructively."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Refine chainage formatting, tracking, and location accuracy."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.38",
+        "build": "100380",
+        "previous_version": "1.0.37",
+        "previous_build": "100370",
+        "date": "2026-12-09",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add custom text watermark and update release workflow.",
+              "Add once-daily WhatsApp community invitation popup.",
+              "Implement validation range logic.",
+              "Add cloud account switching and OAuth flow.",
+              "Add unified cloud backup and recovery system."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Move developer credit footer to main list."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.36",
+        "build": "100360",
+        "previous_version": "1.0.35",
+        "previous_build": "100350",
+        "date": "2026-12-07",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Moved KMZ / KML Converter into the Highway Tools section with standalone navigation.",
+              "Connected What's New and in-app update notifications to a unified dynamic GitHub changelog."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Resolved large multi-geometry KMZ/KML highway alignment import failures.",
+              "Added automatic default changelog fallback so release notes are never blank."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.35",
+        "build": "100350",
+        "previous_version": "",
+        "previous_build": "",
+        "date": "2026-12-06",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "Enhancements",
+            "items": [
+              "Added single continuous centreline generation and global chainage calibration in KMZ / KML Converter."
+            ]
+          },
+          {
+            "category": "Performance Improvements",
+            "items": [
+              "Optimized streaming KML/KMZ parsing for complex highway alignments."
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "beta": {
+    "latest_version": "1.0.42-beta.1",
+    "latest_build": "100421",
+    "releases": [
+      {
+        "version": "1.0.42-beta.1",
+        "build": "100421",
+        "previous_version": "1.0.41-beta.9",
+        "previous_build": "100419",
+        "date": "2026-12-15",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add offline AI assistant feature with MediaPipe and ML Kit.",
+              "Remove offline AI features and add recent highway tools tracking."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.8",
+        "build": "100418",
+        "previous_version": "1.0.41-beta.7",
+        "previous_build": "100417",
+        "date": "2026-12-14",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add alignment caching and improve weather refresh logic."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.7",
+        "build": "100417",
+        "previous_version": "1.0.41-beta.6",
+        "previous_build": "100416",
+        "date": "2026-12-14",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Improve location resolver throttling and calibration flow."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.6",
+        "build": "100416",
+        "previous_version": "1.0.41-beta.5",
+        "previous_build": "100415",
+        "date": "2026-12-14",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add Smart Chainage Integrity Monitor and diagnostic models."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.5",
+        "build": "100415",
+        "previous_version": "1.0.41-beta.4",
+        "previous_build": "100414",
+        "date": "2026-12-13",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Enhancements",
+            "items": [
+              "Remove Supabase integration and admin analytics."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.4",
+        "build": "100414",
+        "previous_version": "1.0.41-beta.3",
+        "previous_build": "100413",
+        "date": "2026-12-13",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add GitHub Actions workflow for building and releasing APK & AAB."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Improve release versioning and Supabase client configuration."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.2",
+        "build": "100412",
+        "previous_version": "1.0.41-beta.1",
+        "previous_build": "100411",
+        "date": "2026-12-13",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Enhance release handling and version resolution."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.41-beta.1",
+        "build": "100411",
+        "previous_version": "1.0.40-beta.14",
+        "previous_build": "100414",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add conditional admin access visibility control."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.14",
+        "build": "100414",
+        "previous_version": "1.0.40-beta.13",
+        "previous_build": "100413",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Enforce strict stable build isolation."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.13",
+        "build": "100413",
+        "previous_version": "1.0.40-beta.12",
+        "previous_build": "100412",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "New features and enhancement added."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Minor Bugs Fixed."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.12",
+        "build": "100412",
+        "previous_version": "1.0.40-beta.11",
+        "previous_build": "100411",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add comprehensive in-app update UI state management."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.11",
+        "build": "100411",
+        "previous_version": "1.0.40-beta.10",
+        "previous_build": "100410",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add local usage analytics engine and battery policy support."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.10",
+        "build": "100410",
+        "previous_version": "1.0.40-beta.9",
+        "previous_build": "100409",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Update project quick settings to compact layout."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.9",
+        "build": "100409",
+        "previous_version": "1.0.40-beta.8",
+        "previous_build": "100408",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add theme switcher button to home screen header."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.8",
+        "build": "100408",
+        "previous_version": "1.0.40-beta.7",
+        "previous_build": "100407",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Update themes and add borderless settings watermark test."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.7",
+        "build": "100407",
+        "previous_version": "1.0.40-beta.6",
+        "previous_build": "100406",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add first-time launch terms of use and disclaimer gate."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.6",
+        "build": "100406",
+        "previous_version": "1.0.40-beta.5",
+        "previous_build": "100405",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add weather share menu and enhance PDF export pipeline."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.5",
+        "build": "100405",
+        "previous_version": "1.0.40-beta.4",
+        "previous_build": "100404",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add weather export options dialog and site photo support to reports."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.4",
+        "build": "100404",
+        "previous_version": "1.0.40-beta.3",
+        "previous_build": "100403",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add PDF report generation and preview dialog."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.3",
+        "build": "100403",
+        "previous_version": "1.0.40-beta.2",
+        "previous_build": "100402",
+        "date": "2026-12-12",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add weather report snapshot and image sharing functionality."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.2",
+        "build": "100402",
+        "previous_version": "1.0.40-beta.1",
+        "previous_build": "100401",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Improve landscape recording dock and add button audit tests."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.40-beta.1",
+        "build": "100401",
+        "previous_version": "1.0.39-beta.9",
+        "previous_build": "100399",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add customizable sound options and improve overlay rendering.",
+              "Optimize preview intro and add recording animations."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.9",
+        "build": "100399",
+        "previous_version": "1.0.39-beta.8",
+        "previous_build": "100398",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add SCAN capture mode and update gesture controls."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.8",
+        "build": "100398",
+        "previous_version": "1.0.39-beta.7",
+        "previous_build": "100397",
+        "date": "2026-12-11",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add live chainage precision support and refine UI layouts."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.7",
+        "build": "100397",
+        "previous_version": "1.0.39-beta.6",
+        "previous_build": "100396",
+        "date": "2026-12-10",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add support for configurable carriageway offsets and map layers."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.6",
+        "build": "100396",
+        "previous_version": "1.0.39-beta.5",
+        "previous_build": "100395",
+        "date": "2026-12-10",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Enhancements",
+            "items": [
+              "Refine chainage formatting, tracking, and location accuracy."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.5",
+        "build": "100395",
+        "previous_version": "1.0.39-beta.4",
+        "previous_build": "100394",
+        "date": "2026-12-10",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Upgrade chainage precision to millimetres across tracking and calibration engines."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.4",
+        "build": "100394",
+        "previous_version": "1.0.39-beta.3",
+        "previous_build": "100393",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add advanced customization options for logo custom text."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.3",
+        "build": "100393",
+        "previous_version": "1.0.39-beta.2",
+        "previous_build": "100392",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Reconcile remote supabase migrations non-destructively."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.2",
+        "build": "100392",
+        "previous_version": "1.0.39-beta.1",
+        "previous_build": "100391",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "New features and enhancement added."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Minor Bugs Fixed."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.39-beta.1",
+        "build": "100391",
+        "previous_version": "1.0.38-beta.6",
+        "previous_build": "100386",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Integrate Supabase backend and admin dashboard.",
+              "Remove legacy cloud backup providers and add CI cleanup step."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.38-beta.6",
+        "build": "100386",
+        "previous_version": "1.0.38-beta.5",
+        "previous_build": "100385",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add custom text watermark and update release workflow."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Move developer credit footer to main list."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.38-beta.5",
+        "build": "100385",
+        "previous_version": "1.0.38-beta.4",
+        "previous_build": "100384",
+        "date": "2026-12-09",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add once-daily WhatsApp community invitation popup."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.38-beta.4",
+        "build": "100384",
+        "previous_version": "",
+        "previous_build": "",
+        "date": "2026-12-08",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "New features and enhancement added."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Minor Bugs Fixed."
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
