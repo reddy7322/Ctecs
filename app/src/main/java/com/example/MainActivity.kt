@@ -208,7 +208,24 @@ class MainActivity : ComponentActivity() {
     }
 
     fun handleWidgetLaunchIntent(intent: Intent?) {
-        val target = intent?.getStringExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET) ?: return
+        if (intent == null) return
+        val openUpdateDetails = intent.getBooleanExtra(
+            com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_DETAILS,
+            false
+        )
+        val openUpdateSettings = intent.getBooleanExtra(
+            com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_SETTINGS,
+            false
+        )
+        if (openUpdateDetails || openUpdateSettings) {
+            viewModel.setTab(AppTab.SETTINGS)
+            if (openUpdateDetails) {
+                viewModel.openAvailableUpdateDialog()
+            }
+            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_DETAILS)
+            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_SETTINGS)
+        }
+        val target = intent.getStringExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET) ?: return
         when (target) {
             CtecsWidgetUpdater.TARGET_CHAINAGE,
             CtecsWidgetUpdater.TARGET_DASHBOARD -> {

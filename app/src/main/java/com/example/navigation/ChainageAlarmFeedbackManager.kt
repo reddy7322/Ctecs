@@ -15,6 +15,7 @@ import com.example.R
 import com.example.model.ChainageAlarmAlertMode
 import com.example.model.ChainageAlarmItem
 import com.example.model.ChainageAlarmSettings
+import com.example.model.ChainageAlarmSoundSource
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
@@ -63,10 +64,16 @@ object ChainageAlarmFeedbackManager {
             "Chainage Alert · ${event.alarm.formattedTargetChainage}"
         }
         val labelPrefix = event.alarm.label.trim().takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-        val body = if (event.isArrival) {
+        val detailLine = if (event.isArrival) {
             "${labelPrefix}At CH ${event.currentFormattedChainage} · ${event.directionSide}"
         } else {
             "${labelPrefix}${event.remainingMetres} m left · CH ${event.currentFormattedChainage} · ${event.directionSide}"
+        }
+        val collapsedText = event.voiceAnnouncementText.trim().ifBlank { detailLine }
+        val expandedText = if (detailLine.isNotBlank() && !collapsedText.equals(detailLine, ignoreCase = true)) {
+            "$collapsedText\n$detailLine"
+        } else {
+            collapsedText
         }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -90,8 +97,12 @@ object ChainageAlarmFeedbackManager {
             .setColor(accent)
             .setLargeIcon(CtecsNotificationBranding.getBrandLargeIcon(context))
             .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(title).bigText(event.voiceAnnouncementText))
+            .setContentText(collapsedText)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(expandedText)
+            )
             .setContentIntent(openPending)
             .setAutoCancel(true)
             .setSilent(true)
@@ -122,14 +133,21 @@ object ChainageAlarmFeedbackManager {
             )
         }
 
-        if (settings.alertMode.playsSound) {
-            KmStoneAlertFeedbackManager.triggerAlertSound(
+        if (settings.alertMode.playsSound && settings.soundSource != ChainageAlarmSoundSource.SILENT) {
+            val handledByDeviceSound = ChainageAlarmSoundManager.playAlarmSound(
                 context = context,
-                soundOption = settings.soundOption,
-                customSoundUri = "",
-                volumePercent = settings.volumePercent,
-                bypassSilentCheckForPreview = isTestDispatch
+                settings = settings,
+                isPreview = isTestDispatch
             )
+            if (!handledByDeviceSound) {
+                KmStoneAlertFeedbackManager.triggerAlertSound(
+                    context = context,
+                    soundOption = settings.soundOption,
+                    customSoundUri = "",
+                    volumePercent = settings.volumePercent,
+                    bypassSilentCheckForPreview = isTestDispatch
+                )
+            }
         }
 
         if (settings.alertMode.speaksVoice) {
@@ -218,6 +236,7 @@ object ChainageAlarmFeedbackManager {
 
     fun shutdown() {
         runCatching {
+            ChainageAlarmSoundManager.stopPlayback()
             ttsRef.getAndSet(null)?.let {
                 it.stop()
                 it.shutdown()

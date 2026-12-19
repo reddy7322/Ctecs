@@ -52,6 +52,23 @@ enum class ChainageAlarmAlertMode(val storageKey: String, val label: String) {
     }
 }
 
+enum class ChainageAlarmSoundSource(val storageKey: String, val label: String) {
+    DEFAULT_SYSTEM_ALARM("DEFAULT_SYSTEM_ALARM", "Default System Alarm"),
+    DEVICE_ALARM("DEVICE_ALARM", "Device Alarm Tones"),
+    NOTIFICATION_TONE("NOTIFICATION_TONE", "Notification Tones"),
+    RINGTONE("RINGTONE", "Available Ringtones"),
+    CUSTOM_AUDIO("CUSTOM_AUDIO", "Custom Audio"),
+    SILENT("SILENT", "Silent");
+
+    companion object {
+        fun fromStorageKey(raw: String?): ChainageAlarmSoundSource {
+            return entries.firstOrNull {
+                it.storageKey.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+            } ?: DEFAULT_SYSTEM_ALARM
+        }
+    }
+}
+
 data class ChainageAlarmItem(
     val id: String = UUID.randomUUID().toString(),
     val label: String = "",
@@ -89,7 +106,14 @@ data class ChainageAlarmItem(
 
     companion object {
         const val DEFAULT_REARM_DISTANCE_METRES = 250
-        val PRESET_STAGE_DISTANCES_METRES = listOf(1000, 500, 200, 100, 0)
+        val ANNOUNCEMENT_PRESET_DISTANCES_METRES = listOf(100, 250, 500, 1000, 2000)
+        val PRESET_STAGE_DISTANCES_METRES = listOf(2000, 1000, 500, 250, 100, 0)
+
+        fun formatStageLabel(distanceMetres: Int): String = when {
+            distanceMetres <= 0 -> "Arrival"
+            distanceMetres % 1000 == 0 -> "${distanceMetres / 1000} km"
+            else -> "$distanceMetres m"
+        }
 
         fun fromJson(obj: JSONObject?): ChainageAlarmItem? {
             if (obj == null) return null
@@ -125,6 +149,10 @@ data class ChainageAlarmSettings(
     val backgroundMonitoringEnabled: Boolean = false,
     val alertMode: ChainageAlarmAlertMode = ChainageAlarmAlertMode.SOUND_AND_VOICE,
     val soundOption: KmAlertSoundOption = KmAlertSoundOption.DOUBLE_BEEP,
+    val soundSource: ChainageAlarmSoundSource = ChainageAlarmSoundSource.DEFAULT_SYSTEM_ALARM,
+    val soundUri: String = "",
+    val soundTitle: String = "",
+    val defaultAnnouncementDistanceMetres: Int = 500,
     val volumePercent: Int = 90,
     val vibrateEnabled: Boolean = true,
     val vibrationPattern: KmVibrationPattern = KmVibrationPattern.DOUBLE_PULSE,
@@ -133,6 +161,13 @@ data class ChainageAlarmSettings(
 ) {
     val hasActiveEnabledAlarms: Boolean
         get() = masterEnabled && alarms.any { it.enabled }
+
+    val resolvedSoundDisplayName: String
+        get() = when (soundSource) {
+            ChainageAlarmSoundSource.SILENT -> "Silent"
+            ChainageAlarmSoundSource.DEFAULT_SYSTEM_ALARM -> soundTitle.ifBlank { "Default System Alarm" }
+            else -> soundTitle.ifBlank { soundSource.label }
+        }
 
     fun shouldRunBackgroundMonitoring(hasRoute: Boolean): Boolean {
         return hasActiveEnabledAlarms && backgroundMonitoringEnabled && hasRoute
@@ -152,12 +187,21 @@ data class ChainageAlarmSettings(
         return copy(alarms = alarms.filterNot { it.id == alarmId })
     }
 
+    fun withDefaultAnnouncementDistance(distanceMetres: Int): ChainageAlarmSettings {
+        val safe = distanceMetres.coerceIn(50, 10_000)
+        return copy(defaultAnnouncementDistanceMetres = safe)
+    }
+
     fun toJsonString(): String {
         val root = JSONObject().apply {
             put("masterEnabled", masterEnabled)
             put("backgroundMonitoringEnabled", backgroundMonitoringEnabled)
             put("alertMode", alertMode.storageKey)
             put("soundOption", soundOption.name)
+            put("soundSource", soundSource.storageKey)
+            put("soundUri", soundUri)
+            put("soundTitle", soundTitle)
+            put("defaultAnnouncementDistanceMetres", defaultAnnouncementDistanceMetres.coerceIn(50, 10_000))
             put("volumePercent", volumePercent.coerceIn(0, 100))
             put("vibrateEnabled", vibrateEnabled)
             put("vibrationPattern", vibrationPattern.name)
@@ -194,6 +238,15 @@ data class ChainageAlarmSettings(
                     ),
                     alertMode = ChainageAlarmAlertMode.fromStorageKey(obj.optString("alertMode", null)),
                     soundOption = KmAlertSoundOption.fromString(obj.optString("soundOption", null)),
+                    soundSource = ChainageAlarmSoundSource.fromStorageKey(
+                        obj.optString("soundSource", null)
+                    ),
+                    soundUri = obj.optString("soundUri", ""),
+                    soundTitle = obj.optString("soundTitle", ""),
+                    defaultAnnouncementDistanceMetres = obj.optInt(
+                        "defaultAnnouncementDistanceMetres",
+                        defaults.defaultAnnouncementDistanceMetres
+                    ).coerceIn(50, 10_000),
                     volumePercent = obj.optInt("volumePercent", defaults.volumePercent).coerceIn(0, 100),
                     vibrateEnabled = obj.optBoolean("vibrateEnabled", defaults.vibrateEnabled),
                     vibrationPattern = KmVibrationPattern.fromString(obj.optString("vibrationPattern", null)),

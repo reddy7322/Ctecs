@@ -325,7 +325,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateDownloadProgress = MutableStateFlow(0f)
     val updateDownloadProgress: StateFlow<Float> = _updateDownloadProgress.asStateFlow()
 
+    val updatePreferences: StateFlow<com.example.update.UpdatePreferences> =
+        com.example.update.UpdatePreferencesStore.preferencesFlow
+
+    private val _updateDownloadHistory = MutableStateFlow(
+        com.example.update.UpdatePreferencesStore.loadHistory(application)
+    )
+    val updateDownloadHistory: StateFlow<List<com.example.update.UpdateDownloadHistoryEntry>> =
+        _updateDownloadHistory.asStateFlow()
+
     private var updateCheckJob: kotlinx.coroutines.Job? = null
+    private var updateDownloadJob: kotlinx.coroutines.Job? = null
     private var updateNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var lastUpdateSectionAutoCheckMs: Long = 0L
 
@@ -452,11 +462,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = preferencesManager.getInitialGalleryGroupOption()
     )
 
-    fun updateGalleryPrefs(viewMode: String? = null, sortOption: String? = null, groupOption: String? = null) {
+    val galleryDateFilter: StateFlow<String> = preferencesManager.galleryDateFilterFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = preferencesManager.getInitialGalleryDateFilter()
+    )
+
+    fun updateGalleryPrefs(
+        viewMode: String? = null,
+        sortOption: String? = null,
+        groupOption: String? = null,
+        dateFilter: String? = null
+    ) {
         val signature = listOf(
             viewMode ?: galleryViewMode.value,
             sortOption ?: gallerySortOption.value,
-            groupOption ?: galleryGroupOption.value
+            groupOption ?: galleryGroupOption.value,
+            dateFilter ?: galleryDateFilter.value
         ).hashCode()
         settingsAutoSaveCoordinator.saveSetting(
             settingKey = "gallery_prefs",
@@ -464,7 +486,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             valueSignature = signature
         ) {
             preferencesManager.executeSafeEdit {
-                preferencesManager.updateGalleryPreferences(viewMode, sortOption, groupOption)
+                preferencesManager.updateGalleryPreferences(viewMode, sortOption, groupOption, dateFilter)
             }
         }
     }
@@ -3228,10 +3250,151 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Silent non-blocking startup check for updates (respects selected channel & retries if prior check failed)
+        // Hydrate update preferences, detect finished upgrades, sync periodic WorkManager checks, and mirror background downloads
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val loadedPrefs = com.example.update.UpdatePreferencesStore.load(appCtx)
+            if (com.example.update.UpdatePreferencesStore.detectAndRecordAppUpgrade(appCtx, com.example.BuildConfig.VERSION_CODE)) {
+                com.example.update.CtecsPackageReplacedReceiver.handlePackageReplaced(appCtx, com.example.BuildConfig.VERSION_CODE)
+            } else {
+                com.example.update.UpdateWorkScheduler.syncPeriodicCheck(appCtx)
+            }
+            _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+            if (loadedPrefs.lastCheckedAtMs > 0L && _updateUiState.value.lastCheckedAtMs == 0L) {
+                _updateUiState.update { it.copy(lastCheckedAtMs = loadedPrefs.lastCheckedAtMs) }
+            }
+            com.example.update.UpdateDownloadBus.snapshot.collect { snap ->
+                when (snap.status) {
+                    com.example.update.UpdateDownloadStatus.IDLE -> Unit
+                    com.example.update.UpdateDownloadStatus.QUEUED,
+                    com.example.update.UpdateDownloadStatus.DOWNLOADING -> {
+                        if (!_isDownloadingUpdate.value) _isDownloadingUpdate.value = true
+                        _updateDownloadProgress.value = snap.progress
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = com.example.update.UpdateStateKind.DOWNLOADING,
+                                downloadProgress = snap.progress,
+                                downloadedBytes = snap.downloadedBytes,
+                                totalBytes = if (snap.totalBytes > 0L) snap.totalBytes else prev.totalBytes,
+                                downloadSpeedBytesPerSec = snap.speedBytesPerSec,
+                                etaSeconds = snap.etaSeconds,
+                                isDownloadPaused = false,
+                                apkFileName = snap.apkFileName.ifBlank { prev.apkFileName },
+                                statusMessage = if (snap.status == com.example.update.UpdateDownloadStatus.QUEUED) "Queued..." else "Downloading ${snap.releaseTag}...",
+                                canRetry = false
+                            )
+                        }
+                    }
+                    com.example.update.UpdateDownloadStatus.PAUSED -> {
+                        _isDownloadingUpdate.value = false
+                        _updateDownloadProgress.value = snap.progress
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = com.example.update.UpdateStateKind.DOWNLOADING,
+                                downloadProgress = snap.progress,
+                                downloadedBytes = snap.downloadedBytes,
+                                totalBytes = if (snap.totalBytes > 0L) snap.totalBytes else prev.totalBytes,
+                                downloadSpeedBytesPerSec = 0L,
+                                etaSeconds = null,
+                                isDownloadPaused = true,
+                                apkFileName = snap.apkFileName.ifBlank { prev.apkFileName },
+                                statusMessage = "Download paused",
+                                detailMessage = "Tap Resume to continue downloading",
+                                canRetry = true
+                            )
+                        }
+                    }
+                    com.example.update.UpdateDownloadStatus.VERIFYING -> {
+                        _isDownloadingUpdate.value = false
+                        _updateDownloadProgress.value = 1f
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = com.example.update.UpdateStateKind.DOWNLOAD_COMPLETED,
+                                downloadProgress = 1f,
+                                isDownloadPaused = false,
+                                downloadedApkPath = snap.apkFilePath ?: prev.downloadedApkPath,
+                                statusMessage = "Download completed",
+                                detailMessage = "Verifying package identity, signature & checksum..."
+                            )
+                        }
+                    }
+                    com.example.update.UpdateDownloadStatus.COMPLETED -> {
+                        _isDownloadingUpdate.value = false
+                        _updateDownloadProgress.value = 1f
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = com.example.update.UpdateStateKind.INSTALLATION_PENDING,
+                                downloadProgress = 1f,
+                                isDownloadPaused = false,
+                                downloadedApkPath = snap.apkFilePath ?: prev.downloadedApkPath,
+                                apkFileName = snap.apkFileName.ifBlank { prev.apkFileName },
+                                signatureVerified = snap.signatureVerified,
+                                sha256Verified = snap.sha256Verified,
+                                statusMessage = "Update ready to install",
+                                detailMessage = buildString {
+                                    append(if (snap.signatureVerified) "Signature verified" else "Package verified")
+                                    if (snap.sha256Verified == true) append(" · SHA-256 verified")
+                                }
+                            )
+                        }
+                    }
+                    com.example.update.UpdateDownloadStatus.CANCELLED -> {
+                        _isDownloadingUpdate.value = false
+                        _updateDownloadProgress.value = 0f
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = if (prev.availableRelease != null) com.example.update.UpdateStateKind.UPDATE_AVAILABLE else com.example.update.UpdateStateKind.IDLE,
+                                downloadProgress = 0f,
+                                downloadedBytes = 0L,
+                                downloadSpeedBytesPerSec = 0L,
+                                etaSeconds = null,
+                                isDownloadPaused = false,
+                                statusMessage = "Download cancelled",
+                                detailMessage = "",
+                                canRetry = prev.availableRelease != null
+                            )
+                        }
+                    }
+                    com.example.update.UpdateDownloadStatus.FAILED -> {
+                        _isDownloadingUpdate.value = false
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = com.example.update.UpdateStateKind.NETWORK_ERROR,
+                                isDownloadPaused = false,
+                                downloadSpeedBytesPerSec = 0L,
+                                etaSeconds = null,
+                                statusMessage = "Download failed",
+                                detailMessage = snap.errorMessage.orEmpty(),
+                                canRetry = snap.canRetry
+                            )
+                        }
+                    }
+                    com.example.update.UpdateDownloadStatus.VERIFICATION_FAILED -> {
+                        _isDownloadingUpdate.value = false
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                        _updateUiState.update { prev ->
+                            prev.copy(
+                                status = com.example.update.UpdateStateKind.INCOMPATIBLE_UPDATE,
+                                isDownloadPaused = false,
+                                downloadedApkPath = null,
+                                statusMessage = "Update verification failed",
+                                detailMessage = snap.errorMessage.orEmpty(),
+                                canRetry = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Silent non-blocking startup check for updates (respects user auto-check pref, selected channel & retries)
         viewModelScope.launch {
             kotlinx.coroutines.delay(2_500L)
-            if (appUpdateManager.shouldRunAutomaticCheck()) {
+            val prefs = com.example.update.UpdatePreferencesStore.load(getApplication())
+            if (prefs.autoCheckEnabled && appUpdateManager.shouldRunAutomaticCheck()) {
                 checkForAppUpdate(isManual = false)
             }
         }
@@ -3398,6 +3561,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _isCheckingUpdate.value = false
             val checkedAtMs = System.currentTimeMillis()
+            com.example.update.UpdatePreferencesStore.recordLastCheckTimestamp(getApplication(), checkedAtMs)
 
             when (outcome) {
                 is com.example.update.UpdateCheckOutcome.UpdateAvailable -> {
@@ -3444,6 +3608,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (isManual || !appUpdateManager.isUpdateVersionAcknowledged(enrichedInfo.tagName)) {
                         _availableUpdate.value = enrichedInfo
+                    }
+                    if (!isManual) {
+                        val prefs = com.example.update.UpdatePreferencesStore.load(getApplication())
+                        com.example.update.UpdateNotificationManager.showUpdateAvailableNotification(
+                            context = getApplication(),
+                            release = enrichedInfo,
+                            forceManual = false
+                        )
+                        if (prefs.autoDownloadEnabled &&
+                            !enrichedInfo.apkDownloadUrl.isNullOrBlank() &&
+                            !_isDownloadingUpdate.value
+                        ) {
+                            com.example.update.UpdateWorkScheduler.enqueueBackgroundDownload(
+                                context = getApplication(),
+                                release = enrichedInfo,
+                                forceReplace = false
+                            )
+                        }
                     }
                 }
 
@@ -3666,28 +3848,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
+        val appCtx = getApplication<Application>()
+        val fileName = info.apkFileName.ifBlank { "Ctecs-${info.tagName}.apk" }
+        com.example.update.UpdateDownloadBus.resetControlFlags()
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
             _isDownloadingUpdate.value = true
-            _updateDownloadProgress.value = 0f
+            _updateDownloadProgress.value = _updateUiState.value.downloadProgress.takeIf { _updateUiState.value.isDownloadPaused } ?: 0f
             _updateUiState.update {
                 it.copy(
                     status = com.example.update.UpdateStateKind.DOWNLOADING,
                     availableRelease = info,
+                    apkFileName = fileName,
+                    totalBytes = info.apkSize,
+                    isDownloadPaused = false,
                     statusMessage = "Downloading ${info.tagName}...",
                     detailMessage = "",
-                    downloadProgress = 0f,
                     canRetry = false
                 )
             }
 
-            val fileName = info.apkFileName.ifBlank { "Ctecs-${info.tagName}.apk" }
-            val result = appUpdateManager.downloadApk(
+            val prefs = com.example.update.UpdatePreferencesStore.load(appCtx)
+            var lastNotifAtMs = 0L
+            val result = appUpdateManager.downloadApkResumable(
                 downloadUrl = url,
                 targetFileName = fileName,
-                expectedSizeBytes = info.apkSize
+                expectedSizeBytes = info.apkSize,
+                maxRetries = 2,
+                shouldPause = { com.example.update.UpdateDownloadBus.isPauseRequested() },
+                shouldCancel = { com.example.update.UpdateDownloadBus.isCancelRequested() },
+                onRefreshDownloadUrl = {
+                    when (
+                        val fresh = appUpdateManager.checkForUpdateDetailed(
+                            targetChannel = if (appUpdateManager.isStableBuild()) {
+                                com.example.update.AppReleaseChannel.STABLE
+                            } else {
+                                _selectedUpdateChannel.value
+                            },
+                            isManual = true,
+                            forceBypassCache = true
+                        )
+                    ) {
+                        is com.example.update.UpdateCheckOutcome.UpdateAvailable -> fresh.release.apkDownloadUrl
+                        else -> null
+                    }
+                }
             ) { progress ->
-                _updateDownloadProgress.value = progress
-                _updateUiState.update { it.copy(downloadProgress = progress) }
+                _updateDownloadProgress.value = progress.progress
+                _updateUiState.update {
+                    it.copy(
+                        downloadProgress = progress.progress,
+                        downloadedBytes = progress.downloadedBytes,
+                        totalBytes = if (progress.totalBytes > 0L) progress.totalBytes else info.apkSize,
+                        downloadSpeedBytesPerSec = progress.speedBytesPerSec,
+                        etaSeconds = progress.etaSeconds,
+                        isDownloadPaused = false,
+                        apkFileName = fileName
+                    )
+                }
+                if (prefs.backgroundNotificationsEnabled) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotifAtMs >= 600L || progress.progress >= 1f) {
+                        lastNotifAtMs = now
+                        com.example.update.UpdateNotificationManager.showDownloadProgressNotification(
+                            context = appCtx,
+                            releaseTag = info.tagName,
+                            channel = info.channel,
+                            apkFileName = fileName,
+                            progress = progress,
+                            apkUrl = url,
+                            apkSize = info.apkSize,
+                            versionName = info.versionName,
+                            remoteVersionCode = info.remoteVersionCode ?: -1,
+                            expectedSha256 = info.expectedSha256.orEmpty(),
+                            sha256AssetUrl = info.sha256AssetUrl.orEmpty()
+                        )
+                    }
+                }
             }
             _isDownloadingUpdate.value = false
 
@@ -3698,27 +3935,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             status = com.example.update.UpdateStateKind.DOWNLOAD_COMPLETED,
                             downloadProgress = 1f,
+                            downloadedBytes = apkFile.length(),
+                            totalBytes = apkFile.length(),
+                            downloadSpeedBytesPerSec = 0L,
+                            etaSeconds = null,
+                            isDownloadPaused = false,
                             downloadedApkPath = apkFile.absolutePath,
+                            apkFileName = apkFile.name,
                             statusMessage = "Download completed",
-                            detailMessage = "Verifying package identity & signature..."
+                            detailMessage = "Verifying package identity, signature & checksum..."
                         )
                     }
 
+                    val expectedSha = withContext(Dispatchers.IO) {
+                        appUpdateManager.fetchExpectedSha256IfAvailable(info)
+                    }
                     val validation = withContext(Dispatchers.IO) {
                         appUpdateManager.validateDownloadedApk(
                             apkFile = apkFile,
                             expectedApkSize = info.apkSize,
                             expectedVersionCode = info.remoteVersionCode,
-                            expectedVersionName = info.versionName
+                            expectedVersionName = info.versionName,
+                            expectedSha256 = expectedSha
                         )
                     }
                     if (!validation.isCompatible) {
                         runCatching { apkFile.delete() }
                         val reason = validation.errorReason ?: "Downloaded APK is incompatible with installed CTECS app."
+                        com.example.update.UpdatePreferencesStore.appendHistory(
+                            appCtx,
+                            com.example.update.UpdateDownloadHistoryEntry(
+                                id = "${info.tagName}_${System.currentTimeMillis()}",
+                                versionName = info.versionName,
+                                tagName = info.tagName,
+                                channel = info.channel,
+                                apkFileName = apkFile.name,
+                                sizeBytes = info.apkSize,
+                                status = com.example.update.UpdateDownloadStatus.VERIFICATION_FAILED,
+                                timestampMs = System.currentTimeMillis(),
+                                signatureVerified = validation.signatureVerified,
+                                sha256Verified = validation.sha256Verified,
+                                errorMessage = reason
+                            )
+                        )
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
                         _availableUpdate.value = null
                         if (validation.isDowngradeOrSameVersion) {
-                            // Never show a persistent "Incompatible update blocked" error for an older/duplicate build.
-                            // Record and skip it cleanly, refresh cache, and report latest available version.
                             appUpdateManager.markReleaseTagIncompatible(info.tagName)
                             appUpdateManager.invalidateReleaseCache("downloaded_apk_older_or_same_version")
                             val latestMsg = if (appUpdateManager.isStableBuild()) {
@@ -3726,6 +3988,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 "You're using the latest available version."
                             }
+                            com.example.update.UpdateNotificationManager.cancelNotification(
+                                appCtx,
+                                com.example.update.UpdateNotificationManager.NOTIFICATION_ID_DOWNLOAD
+                            )
                             _updateUiState.update {
                                 it.copy(
                                     status = com.example.update.UpdateStateKind.UP_TO_DATE,
@@ -3741,11 +4007,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _uiMessages.emit(UiMessage.Info(latestMsg))
                             showToast(latestMsg, ToastType.INFO)
                         } else {
-                            // Preserve genuine security, package ID, signing certificate, checksum, and metadata errors
+                            if (prefs.backgroundNotificationsEnabled) {
+                                com.example.update.UpdateNotificationManager.showUpdateFailedNotification(
+                                    context = appCtx,
+                                    releaseTag = info.tagName,
+                                    channel = info.channel,
+                                    reason = reason,
+                                    canRetry = false
+                                )
+                            }
                             _updateUiState.update {
                                 it.copy(
                                     status = com.example.update.UpdateStateKind.INCOMPATIBLE_UPDATE,
                                     downloadedApkPath = null,
+                                    signatureVerified = validation.signatureVerified,
+                                    sha256Verified = validation.sha256Verified,
                                     statusMessage = "Update verification failed",
                                     detailMessage = reason,
                                     canRetry = false
@@ -3757,6 +4033,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
 
+                    com.example.update.UpdatePreferencesStore.appendHistory(
+                        appCtx,
+                        com.example.update.UpdateDownloadHistoryEntry(
+                            id = "${info.tagName}_${System.currentTimeMillis()}",
+                            versionName = info.versionName,
+                            tagName = info.tagName,
+                            channel = info.channel,
+                            apkFileName = apkFile.name,
+                            sizeBytes = apkFile.length(),
+                            status = com.example.update.UpdateDownloadStatus.COMPLETED,
+                            timestampMs = System.currentTimeMillis(),
+                            signatureVerified = validation.signatureVerified,
+                            sha256Verified = validation.sha256Verified
+                        )
+                    )
+                    _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                    _updateUiState.update {
+                        it.copy(
+                            signatureVerified = validation.signatureVerified,
+                            sha256Verified = validation.sha256Verified
+                        )
+                    }
+                    if (prefs.backgroundNotificationsEnabled) {
+                        com.example.update.UpdateNotificationManager.showUpdateReadyToInstallNotification(
+                            context = appCtx,
+                            releaseTag = info.tagName,
+                            channel = info.channel,
+                            apkFile = apkFile,
+                            signatureVerified = validation.signatureVerified,
+                            sha256Verified = validation.sha256Verified
+                        )
+                    } else {
+                        com.example.update.UpdateNotificationManager.cancelNotification(
+                            appCtx,
+                            com.example.update.UpdateNotificationManager.NOTIFICATION_ID_DOWNLOAD
+                        )
+                    }
+
                     if (!info.isBeta) {
                         whatsNewManager.recordStableReleaseInfo(info)
                     }
@@ -3764,29 +4078,226 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     launchValidatedApkInstaller(apkFile, info)
                 }
             } else {
-                val rawErr = result.exceptionOrNull()?.message.orEmpty()
-                val err = if (rawErr.isBlank() ||
-                    rawErr.contains("github", ignoreCase = true) ||
-                    rawErr.contains("githubusercontent", ignoreCase = true) ||
-                    rawErr.contains("reddy7322", ignoreCase = true)
-                ) {
-                    "Unable to download update. Please check your connection and try again."
-                } else {
-                    rawErr
+                val ex = result.exceptionOrNull()
+                when (ex) {
+                    is com.example.update.AppUpdateManager.DownloadPausedException -> {
+                        val pct = if (info.apkSize > 0L) (ex.downloadedBytes.toFloat() / info.apkSize.toFloat()).coerceIn(0f, 1f) else _updateDownloadProgress.value
+                        _updateDownloadProgress.value = pct
+                        _updateUiState.update {
+                            it.copy(
+                                status = com.example.update.UpdateStateKind.DOWNLOADING,
+                                availableRelease = info,
+                                downloadProgress = pct,
+                                downloadedBytes = ex.downloadedBytes,
+                                totalBytes = info.apkSize,
+                                downloadSpeedBytesPerSec = 0L,
+                                etaSeconds = null,
+                                isDownloadPaused = true,
+                                apkFileName = fileName,
+                                statusMessage = "Download paused",
+                                detailMessage = "Tap Resume to continue from ${com.example.update.UpdateFormatUtils.formatBytes(ex.downloadedBytes)}",
+                                canRetry = true
+                            )
+                        }
+                        if (prefs.backgroundNotificationsEnabled) {
+                            com.example.update.UpdateNotificationManager.showDownloadProgressNotification(
+                                context = appCtx,
+                                releaseTag = info.tagName,
+                                channel = info.channel,
+                                apkFileName = fileName,
+                                progress = com.example.update.UpdateDownloadProgress(
+                                    downloadedBytes = ex.downloadedBytes,
+                                    totalBytes = info.apkSize,
+                                    progress = pct
+                                ),
+                                isPaused = true,
+                                apkUrl = url,
+                                apkSize = info.apkSize,
+                                versionName = info.versionName,
+                                remoteVersionCode = info.remoteVersionCode ?: -1,
+                                expectedSha256 = info.expectedSha256.orEmpty(),
+                                sha256AssetUrl = info.sha256AssetUrl.orEmpty()
+                            )
+                        }
+                    }
+                    is com.example.update.AppUpdateManager.DownloadCancelledException -> {
+                        _updateDownloadProgress.value = 0f
+                        com.example.update.UpdateNotificationManager.cancelNotification(
+                            appCtx,
+                            com.example.update.UpdateNotificationManager.NOTIFICATION_ID_DOWNLOAD
+                        )
+                        com.example.update.UpdatePreferencesStore.appendHistory(
+                            appCtx,
+                            com.example.update.UpdateDownloadHistoryEntry(
+                                id = "${info.tagName}_${System.currentTimeMillis()}",
+                                versionName = info.versionName,
+                                tagName = info.tagName,
+                                channel = info.channel,
+                                apkFileName = fileName,
+                                sizeBytes = info.apkSize,
+                                status = com.example.update.UpdateDownloadStatus.CANCELLED,
+                                timestampMs = System.currentTimeMillis()
+                            )
+                        )
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                        _updateUiState.update {
+                            it.copy(
+                                status = com.example.update.UpdateStateKind.UPDATE_AVAILABLE,
+                                availableRelease = info,
+                                downloadProgress = 0f,
+                                downloadedBytes = 0L,
+                                downloadSpeedBytesPerSec = 0L,
+                                etaSeconds = null,
+                                isDownloadPaused = false,
+                                statusMessage = "Download cancelled",
+                                detailMessage = "",
+                                canRetry = true
+                            )
+                        }
+                    }
+                    else -> {
+                        val rawErr = ex?.message.orEmpty()
+                        val err = if (rawErr.isBlank() ||
+                            rawErr.contains("github", ignoreCase = true) ||
+                            rawErr.contains("githubusercontent", ignoreCase = true) ||
+                            rawErr.contains("reddy7322", ignoreCase = true)
+                        ) {
+                            "Unable to download update. Please check your connection and try again."
+                        } else {
+                            rawErr
+                        }
+                        com.example.update.UpdatePreferencesStore.appendHistory(
+                            appCtx,
+                            com.example.update.UpdateDownloadHistoryEntry(
+                                id = "${info.tagName}_${System.currentTimeMillis()}",
+                                versionName = info.versionName,
+                                tagName = info.tagName,
+                                channel = info.channel,
+                                apkFileName = fileName,
+                                sizeBytes = info.apkSize,
+                                status = com.example.update.UpdateDownloadStatus.FAILED,
+                                timestampMs = System.currentTimeMillis(),
+                                errorMessage = err
+                            )
+                        )
+                        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(appCtx)
+                        if (prefs.backgroundNotificationsEnabled) {
+                            com.example.update.UpdateNotificationManager.showUpdateFailedNotification(
+                                context = appCtx,
+                                releaseTag = info.tagName,
+                                channel = info.channel,
+                                reason = err,
+                                canRetry = ex !is com.example.update.AppUpdateManager.InsufficientStorageException,
+                                apkUrl = url,
+                                apkFileName = fileName,
+                                apkSize = info.apkSize,
+                                versionName = info.versionName,
+                                remoteVersionCode = info.remoteVersionCode ?: -1,
+                                expectedSha256 = info.expectedSha256.orEmpty(),
+                                sha256AssetUrl = info.sha256AssetUrl.orEmpty()
+                            )
+                        }
+                        _updateUiState.update {
+                            it.copy(
+                                status = com.example.update.UpdateStateKind.NETWORK_ERROR,
+                                availableRelease = info,
+                                isDownloadPaused = false,
+                                downloadSpeedBytesPerSec = 0L,
+                                etaSeconds = null,
+                                statusMessage = "Download failed",
+                                detailMessage = err,
+                                canRetry = ex !is com.example.update.AppUpdateManager.InsufficientStorageException
+                            )
+                        }
+                        _uiMessages.emit(UiMessage.Error(err))
+                        showToast(err, ToastType.ERROR)
+                    }
                 }
-                _updateUiState.update {
-                    it.copy(
-                        status = com.example.update.UpdateStateKind.NETWORK_ERROR,
-                        availableRelease = info,
-                        statusMessage = "Download failed",
-                        detailMessage = err,
-                        canRetry = true
-                    )
-                }
-                _uiMessages.emit(UiMessage.Error(err))
-                showToast(err, ToastType.ERROR)
             }
         }
+    }
+
+    fun pauseUpdateDownload() {
+        com.example.update.UpdateDownloadBus.requestPause()
+    }
+
+    fun resumeUpdateDownload() {
+        if (!_isDownloadingUpdate.value) {
+            downloadAndInstallUpdate()
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        com.example.update.UpdateDownloadBus.requestCancel()
+        com.example.update.UpdateWorkScheduler.cancelActiveDownloadWork(getApplication())
+        val fileName = _updateUiState.value.apkFileName.ifBlank {
+            _updateUiState.value.availableRelease?.apkFileName.orEmpty()
+        }
+        if (fileName.isNotBlank()) {
+            runCatching { appUpdateManager.getPartialApkFile(fileName).delete() }
+        }
+        com.example.update.UpdateNotificationManager.cancelNotification(
+            getApplication(),
+            com.example.update.UpdateNotificationManager.NOTIFICATION_ID_DOWNLOAD
+        )
+        if (!_isDownloadingUpdate.value) {
+            _updateDownloadProgress.value = 0f
+            _updateUiState.update { prev ->
+                prev.copy(
+                    status = if (prev.availableRelease != null) com.example.update.UpdateStateKind.UPDATE_AVAILABLE else com.example.update.UpdateStateKind.IDLE,
+                    downloadProgress = 0f,
+                    downloadedBytes = 0L,
+                    downloadSpeedBytesPerSec = 0L,
+                    etaSeconds = null,
+                    isDownloadPaused = false,
+                    statusMessage = "Download cancelled",
+                    detailMessage = ""
+                )
+            }
+        }
+    }
+
+    fun setUpdateAutoCheckEnabled(enabled: Boolean) {
+        val ctx = getApplication<Application>()
+        com.example.update.UpdatePreferencesStore.update(ctx) { it.copy(autoCheckEnabled = enabled) }
+        com.example.update.UpdateWorkScheduler.syncPeriodicCheck(ctx)
+    }
+
+    fun setUpdateAutoDownloadEnabled(enabled: Boolean) {
+        com.example.update.UpdatePreferencesStore.update(getApplication()) { it.copy(autoDownloadEnabled = enabled) }
+    }
+
+    fun setUpdateWifiOnlyDownload(enabled: Boolean) {
+        com.example.update.UpdatePreferencesStore.update(getApplication()) {
+            it.copy(
+                wifiOnlyDownload = enabled,
+                allowMobileDataDownload = if (enabled) false else it.allowMobileDataDownload
+            )
+        }
+    }
+
+    fun setUpdateAllowMobileDataDownload(enabled: Boolean) {
+        com.example.update.UpdatePreferencesStore.update(getApplication()) {
+            it.copy(
+                allowMobileDataDownload = enabled,
+                wifiOnlyDownload = if (enabled) false else true
+            )
+        }
+    }
+
+    fun setUpdateBackgroundNotificationsEnabled(enabled: Boolean) {
+        com.example.update.UpdatePreferencesStore.update(getApplication()) {
+            it.copy(backgroundNotificationsEnabled = enabled)
+        }
+    }
+
+    fun refreshUpdateDownloadHistory() {
+        _updateDownloadHistory.value = com.example.update.UpdatePreferencesStore.loadHistory(getApplication())
+    }
+
+    fun clearUpdateDownloadHistory() {
+        com.example.update.UpdatePreferencesStore.clearHistory(getApplication())
+        _updateDownloadHistory.value = emptyList()
     }
 
     fun installDownloadedApkIfReady() {
@@ -3798,8 +4309,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            val expectedSha = if (info != null) {
+                withContext(Dispatchers.IO) { appUpdateManager.fetchExpectedSha256IfAvailable(info) }
+            } else null
             val validation = withContext(Dispatchers.IO) {
-                appUpdateManager.validateDownloadedApk(apkFile, expectedApkSize = info?.apkSize ?: 0L)
+                appUpdateManager.validateDownloadedApk(
+                    apkFile = apkFile,
+                    expectedApkSize = info?.apkSize ?: 0L,
+                    expectedVersionCode = info?.remoteVersionCode,
+                    expectedVersionName = info?.versionName,
+                    expectedSha256 = expectedSha
+                )
             }
             if (!validation.isCompatible) {
                 runCatching { apkFile.delete() }

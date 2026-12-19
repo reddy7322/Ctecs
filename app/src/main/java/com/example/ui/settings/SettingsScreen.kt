@@ -227,6 +227,8 @@ fun SettingsScreen(
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val isDownloadingUpdate by viewModel.isDownloadingUpdate.collectAsStateWithLifecycle()
     val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsStateWithLifecycle()
+    val updatePreferences by viewModel.updatePreferences.collectAsStateWithLifecycle()
+    val updateDownloadHistory by viewModel.updateDownloadHistory.collectAsStateWithLifecycle()
     val releaseHistory by viewModel.releaseHistory.collectAsStateWithLifecycle()
     val isLoadingReleaseNotes by viewModel.isLoadingReleaseNotes.collectAsStateWithLifecycle()
     val releaseNotesError by viewModel.releaseNotesError.collectAsStateWithLifecycle()
@@ -564,7 +566,18 @@ fun SettingsScreen(
                                 { viewModel.setUpdateChannel(it) }
                             },
                             onOpenUpdateDetails = { viewModel.openAvailableUpdateDialog() },
-                            onInstallDownloadedApk = { viewModel.installDownloadedApkIfReady() }
+                            onInstallDownloadedApk = { viewModel.installDownloadedApkIfReady() },
+                            updatePreferences = updatePreferences,
+                            updateDownloadHistory = updateDownloadHistory,
+                            onPauseUpdateDownload = { viewModel.pauseUpdateDownload() },
+                            onResumeUpdateDownload = { viewModel.resumeUpdateDownload() },
+                            onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
+                            onAutoCheckChange = { viewModel.setUpdateAutoCheckEnabled(it) },
+                            onAutoDownloadChange = { viewModel.setUpdateAutoDownloadEnabled(it) },
+                            onWifiOnlyChange = { viewModel.setUpdateWifiOnlyDownload(it) },
+                            onAllowMobileDataChange = { viewModel.setUpdateAllowMobileDataDownload(it) },
+                            onBackgroundNotificationsChange = { viewModel.setUpdateBackgroundNotificationsEnabled(it) },
+                            onClearDownloadHistory = { viewModel.clearUpdateDownloadHistory() }
                         )
                     },
                     modifier = Modifier

@@ -142,6 +142,18 @@
                 android:resource="@xml/widget_info_dashboard" />
         </receiver>
 
+        <receiver
+            android:name=".update.CtecsUpdateActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".update.CtecsPackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -15,11 +15,14 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -51,6 +54,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -83,11 +87,15 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -140,6 +148,7 @@ fun PhotosScreen(
     val galleryViewModeRaw by viewModel.galleryViewMode.collectAsStateWithLifecycle()
     val gallerySortOption by viewModel.gallerySortOption.collectAsStateWithLifecycle()
     val galleryGroupOption by viewModel.galleryGroupOption.collectAsStateWithLifecycle()
+    val galleryDateFilterRaw by viewModel.galleryDateFilter.collectAsStateWithLifecycle()
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
     val videoExportState by viewModel.videoExportState.collectAsStateWithLifecycle()
     val galleryCameraSettings by viewModel.cameraSettings.collectAsStateWithLifecycle()
@@ -151,11 +160,18 @@ fun PhotosScreen(
     val groupMode = remember(galleryGroupOption) {
         GalleryGroupMode.fromPrefValue(galleryGroupOption)
     }
+    val dateFilter = remember(galleryDateFilterRaw) {
+        GalleryDateFilter.fromStorageJson(galleryDateFilterRaw)
+    }
 
     var selectedMediaTab by rememberSaveable { mutableStateOf(GalleryMediaTab.ALL) }
     var isSearchVisible by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showOptionsSheet by remember { mutableStateOf(false) }
+    var showDateFilterSheet by remember { mutableStateOf(false) }
+    var lastViewToggleMs by remember { mutableLongStateOf(0L) }
+    var viewPulseActive by remember { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
 
     var viewingPhoto by remember { mutableStateOf<PhotoRecordEntity?>(null) }
     var viewingVideo by remember { mutableStateOf<PhotoRecordEntity?>(null) }
@@ -201,8 +217,8 @@ fun PhotosScreen(
         viewModel.syncGalleryMedia()
     }
 
-    val filteredSortedPhotos = remember(photos, searchQuery, gallerySortOption, selectedMediaTab, context) {
-        val filtered = photos.filter { p ->
+    val tabAndSearchFiltered = remember(photos, searchQuery, selectedMediaTab) {
+        photos.filter { p ->
             val isVid = isVideoRecord(p)
             val matchesTab = when (selectedMediaTab) {
                 GalleryMediaTab.ALL -> true
@@ -221,33 +237,46 @@ fun PhotosScreen(
                     p.formattedOverlayText.contains(searchQuery, ignoreCase = true)
             }
         }
+    }
+
+    val filteredSortedPhotos = remember(tabAndSearchFiltered, dateFilter, gallerySortOption, context) {
+        val dateFiltered = filterGalleryMediaByDate(tabAndSearchFiltered, dateFilter)
 
         when (gallerySortOption) {
-            "OLDEST_FIRST" -> filtered.sortedBy { it.timestamp }
-            "NAME_ASC" -> filtered.sortedBy { it.fileName.lowercase(Locale.US) }
-            "NAME_DESC" -> filtered.sortedByDescending { it.fileName.lowercase(Locale.US) }
-            "SIZE_DESC" -> filtered.sortedByDescending { resolveMediaFileSizeBytes(context, it) }
-            "SIZE_ASC" -> filtered.sortedBy { resolveMediaFileSizeBytes(context, it) }
-            "RES_DESC" -> filtered.sortedByDescending {
+            "OLDEST_FIRST" -> dateFiltered.sortedBy { it.timestamp }
+            "NAME_ASC" -> dateFiltered.sortedBy { it.fileName.lowercase(Locale.US) }
+            "NAME_DESC" -> dateFiltered.sortedByDescending { it.fileName.lowercase(Locale.US) }
+            "SIZE_DESC" -> dateFiltered.sortedByDescending { resolveMediaFileSizeBytes(context, it) }
+            "SIZE_ASC" -> dateFiltered.sortedBy { resolveMediaFileSizeBytes(context, it) }
+            "RES_DESC" -> dateFiltered.sortedByDescending {
                 val r = resolveMediaResolution(context, it)
                 r.first * r.second
             }
-            "RES_ASC" -> filtered.sortedBy {
+            "RES_ASC" -> dateFiltered.sortedBy {
                 val r = resolveMediaResolution(context, it)
                 r.first * r.second
             }
-            else -> filtered.sortedByDescending { it.timestamp }
+            else -> dateFiltered.sortedByDescending { it.timestamp }
         }
     }
 
-    val groupedMedia = remember(filteredSortedPhotos, groupMode) {
-        groupGalleryMedia(filteredSortedPhotos, groupMode)
+    val effectiveGroupMode = remember(groupMode, dateFilter) {
+        if (dateFilter.isActive && groupMode == GalleryGroupMode.NONE) {
+            GalleryGroupMode.DAY
+        } else {
+            groupMode
+        }
+    }
+
+    val groupedMedia = remember(filteredSortedPhotos, effectiveGroupMode) {
+        groupGalleryMedia(filteredSortedPhotos, effectiveGroupMode)
     }
 
     val galleryBg = Color(0xFF0B0D12)
 
-    BackHandler(enabled = isSelectionMode || showOptionsSheet || isSearchVisible) {
+    BackHandler(enabled = isSelectionMode || showOptionsSheet || showDateFilterSheet || isSearchVisible) {
         when {
+            showDateFilterSheet -> showDateFilterSheet = false
             showOptionsSheet -> showOptionsSheet = false
             isSelectionMode -> {
                 isSelectionMode = false
@@ -382,39 +411,73 @@ fun PhotosScreen(
                         )
                     },
                     actions = {
-                        // Compact 3-mode view toggle icons: Big, Medium, Details
+                        // Single smart dynamic view-selection button cycling: Grid -> Compact -> List -> Grid
+                        val pulseScale by animateFloatAsState(
+                            targetValue = if (viewPulseActive) 0.86f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessHigh
+                            ),
+                            label = "view_cycle_scale"
+                        )
                         IconButton(
-                            onClick = { viewModel.updateGalleryPrefs(viewMode = GalleryDisplayMode.BIG_THUMBNAILS.prefValue) },
-                            modifier = Modifier.testTag("gallery_view_big")
+                            onClick = {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastViewToggleMs >= 180L) {
+                                    lastViewToggleMs = now
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val nextMode = displayMode.next()
+                                    viewModel.updateGalleryPrefs(viewMode = nextMode.prefValue)
+                                    viewPulseActive = true
+                                    uiScope.launch {
+                                        delay(110L)
+                                        viewPulseActive = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("gallery_view_cycle_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.GridView,
-                                contentDescription = "Big Thumbnails",
-                                tint = if (displayMode == GalleryDisplayMode.BIG_THUMBNAILS) c.accent else Color(0xFF94A3B8),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.updateGalleryPrefs(viewMode = GalleryDisplayMode.MEDIUM_THUMBNAILS.prefValue) },
-                            modifier = Modifier.testTag("gallery_view_medium")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Apps,
-                                contentDescription = "Medium Thumbnails",
-                                tint = if (displayMode == GalleryDisplayMode.MEDIUM_THUMBNAILS) c.accent else Color(0xFF94A3B8),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.updateGalleryPrefs(viewMode = GalleryDisplayMode.DETAILS.prefValue) },
-                            modifier = Modifier.testTag("gallery_view_details")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FormatListBulleted,
-                                contentDescription = "Details View",
-                                tint = if (displayMode == GalleryDisplayMode.DETAILS) c.accent else Color(0xFF94A3B8),
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = pulseScale
+                                    scaleY = pulseScale
+                                }
+                            ) {
+                                AnimatedContent(
+                                    targetState = displayMode,
+                                    transitionSpec = {
+                                        (fadeIn(tween(140)) + scaleIn(initialScale = 0.78f, animationSpec = tween(140))) togetherWith
+                                            (fadeOut(tween(110)) + scaleOut(targetScale = 0.78f, animationSpec = tween(110)))
+                                    },
+                                    label = "dynamic_view_mode_icon"
+                                ) { mode ->
+                                    val icon = when (mode) {
+                                        GalleryDisplayMode.BIG_THUMBNAILS -> Icons.Default.GridView
+                                        GalleryDisplayMode.MEDIUM_THUMBNAILS -> Icons.Default.Apps
+                                        GalleryDisplayMode.DETAILS -> Icons.Default.FormatListBulleted
+                                    }
+                                    val desc = when (mode) {
+                                        GalleryDisplayMode.BIG_THUMBNAILS -> "Grid View (tap for Compact Grid)"
+                                        GalleryDisplayMode.MEDIUM_THUMBNAILS -> "Compact Grid View (tap for List View)"
+                                        GalleryDisplayMode.DETAILS -> "List View (tap for Grid View)"
+                                    }
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = desc,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(top = 24.dp)
+                                        .size(width = 10.dp, height = 2.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(c.accent.copy(alpha = 0.75f))
+                                )
+                            }
                         }
                         IconButton(
                             onClick = {
@@ -434,12 +497,22 @@ fun PhotosScreen(
                             onClick = { showOptionsSheet = true },
                             modifier = Modifier.testTag("gallery_options_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = "Gallery Options",
-                                tint = if (groupMode != GalleryGroupMode.NONE) c.accent else Color(0xFF94A3B8),
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Filter & Options",
+                                    tint = if (groupMode != GalleryGroupMode.NONE || dateFilter.isActive) c.accent else Color(0xFF94A3B8),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (dateFilter.isActive || groupMode != GalleryGroupMode.NONE) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(6.dp)
+                                            .background(c.accent, CircleShape)
+                                    )
+                                }
+                            }
                         }
                     }
                 )
@@ -481,6 +554,59 @@ fun PhotosScreen(
                         onClick = { selectedMediaTab = GalleryMediaTab.VIDEOS },
                         modifier = Modifier.testTag("tab_videos")
                     )
+                    Spacer(modifier = Modifier.weight(1f))
+                    // Compact Date Filter pill showing current range + instant All Time clear when active
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (dateFilter.isActive) c.accent.copy(alpha = 0.2f) else Color(0xFF141821))
+                            .clickable { showDateFilterSheet = true }
+                            .padding(horizontal = 10.dp)
+                            .testTag("gallery_date_filter_pill"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Filter by date",
+                                tint = if (dateFilter.isActive) c.accent else Color(0xFF94A3B8),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = if (dateFilter.isActive) {
+                                    "${dateFilter.displayLabel()} · ${filteredSortedPhotos.size}"
+                                } else {
+                                    "${filteredSortedPhotos.size}"
+                                },
+                                color = if (dateFilter.isActive) Color.White else Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                                fontWeight = if (dateFilter.isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (dateFilter.isActive) {
+                        IconButton(
+                            onClick = {
+                                viewModel.updateGalleryPrefs(
+                                    dateFilter = GalleryDateFilter.ALL_TIME.toStorageJson()
+                                )
+                            },
+                            modifier = Modifier.testTag("gallery_date_filter_clear")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Reset date filter to All Time",
+                                tint = c.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -549,15 +675,48 @@ fun PhotosScreen(
                 val bigColumns = if (maxWidth < 600.dp) 2 else 3
 
                 if (filteredSortedPhotos.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text(
-                            text = if (photos.isEmpty()) "No media yet" else "No matching media",
-                            color = Color(0xFF64748B),
-                            fontSize = 14.sp
+                        Icon(
+                            imageVector = Icons.Default.CalendarMonth,
+                            contentDescription = null,
+                            tint = Color(0xFF475569),
+                            modifier = Modifier.size(30.dp)
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = when {
+                                photos.isEmpty() -> "No media yet"
+                                dateFilter.isActive -> "No media for ${dateFilter.displayLabel()}"
+                                else -> "No matching media"
+                            },
+                            color = Color(0xFF94A3B8),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (dateFilter.isActive) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            TextButton(
+                                onClick = {
+                                    viewModel.updateGalleryPrefs(
+                                        dateFilter = GalleryDateFilter.ALL_TIME.toStorageJson()
+                                    )
+                                },
+                                modifier = Modifier.testTag("gallery_empty_reset_date_button")
+                            ) {
+                                Text(
+                                    text = "Show All Time",
+                                    color = c.accent,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 } else {
                     AnimatedContent(
@@ -567,10 +726,10 @@ fun PhotosScreen(
                         },
                         label = "gallery_display_mode_transition"
                     ) { activeMode ->
-                        val showGroupHeaders = groupMode != GalleryGroupMode.NONE || groupedMedia.size > 1
-                        val isDateGrouping = groupMode == GalleryGroupMode.DAY ||
-                            groupMode == GalleryGroupMode.WEEK ||
-                            groupMode == GalleryGroupMode.MONTH
+                        val showGroupHeaders = effectiveGroupMode != GalleryGroupMode.NONE || groupedMedia.size > 1
+                        val isDateGrouping = effectiveGroupMode == GalleryGroupMode.DAY ||
+                            effectiveGroupMode == GalleryGroupMode.WEEK ||
+                            effectiveGroupMode == GalleryGroupMode.MONTH
 
                         LazyColumn(
                             modifier = Modifier
@@ -761,6 +920,7 @@ fun PhotosScreen(
             displayMode = displayMode,
             groupMode = groupMode,
             sortOption = gallerySortOption,
+            dateFilter = dateFilter,
             isSelectionMode = isSelectionMode,
             onSelectDisplayMode = { mode ->
                 viewModel.updateGalleryPrefs(viewMode = mode.prefValue)
@@ -771,6 +931,12 @@ fun PhotosScreen(
             onSelectSortOption = { code ->
                 viewModel.updateGalleryPrefs(sortOption = code)
             },
+            onOpenDateFilter = {
+                showDateFilterSheet = true
+            },
+            onResetDateFilter = {
+                viewModel.updateGalleryPrefs(dateFilter = GalleryDateFilter.ALL_TIME.toStorageJson())
+            },
             onEnterSelectionMode = {
                 isSelectionMode = true
             },
@@ -779,6 +945,22 @@ fun PhotosScreen(
                 filteredSortedPhotos.forEach { if (existing.add(it.id)) selectedPhotoIds.add(it.id) }
             },
             onDismiss = { showOptionsSheet = false }
+        )
+    }
+
+    if (showDateFilterSheet) {
+        GalleryDateFilterSheet(
+            currentFilter = dateFilter,
+            matchingCountProvider = { draft ->
+                filterGalleryMediaByDate(tabAndSearchFiltered, draft).size
+            },
+            onApply = { selected ->
+                viewModel.updateGalleryPrefs(dateFilter = selected.toStorageJson())
+            },
+            onReset = {
+                viewModel.updateGalleryPrefs(dateFilter = GalleryDateFilter.ALL_TIME.toStorageJson())
+            },
+            onDismiss = { showDateFilterSheet = false }
         )
     }
 

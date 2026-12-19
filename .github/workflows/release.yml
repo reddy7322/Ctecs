@@ -745,6 +745,27 @@ jobs:
             cp "$APK_PATH" "release_artifacts/Ctecs-${TAG_NAME}.apk"
             echo "apk_path=release_artifacts/Ctecs-${TAG_NAME}.apk" >> $GITHUB_OUTPUT
             echo "Packaged APK: release_artifacts/Ctecs-${TAG_NAME}.apk"
+
+            APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+            SIGNER_SHA256=""
+            if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+              echo "Verifying APK signature with $APKSIGNER..."
+              VERIFY_OUT=$("$APKSIGNER" verify --print-certs "release_artifacts/Ctecs-${TAG_NAME}.apk")
+              echo "$VERIFY_OUT"
+              if echo "$VERIFY_OUT" | grep -qi "CN=Android Debug"; then
+                echo "::error::Release APK appears to be signed with the Android Debug certificate! Aborting release."
+                exit 1
+              fi
+              SIGNER_SHA256=$(echo "$VERIFY_OUT" | grep -m1 "certificate SHA-256 digest:" | awk -F': ' '{print $2}' | tr -d ' \r\n' || true)
+            else
+              echo "::warning::apksigner not found in ANDROID_HOME/build-tools; skipping apksigner certificate verification."
+            fi
+
+            APK_SHA256=$(sha256sum "release_artifacts/Ctecs-${TAG_NAME}.apk" | awk '{print $1}')
+            printf '%s  Ctecs-%s.apk\n' "$APK_SHA256" "$TAG_NAME" > "release_artifacts/Ctecs-${TAG_NAME}.apk.sha256"
+            echo "APK SHA-256: $APK_SHA256"
+            echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
+            echo "SIGNER_SHA256=$SIGNER_SHA256" >> "$GITHUB_ENV"
           fi
 
           if [ -f "$AAB_PATH" ]; then
@@ -842,8 +863,11 @@ jobs:
             Version: ${{ env.NEW_VERSION }}
             Version Code: ${{ env.NEW_CODE }}
             Channel: ${{ env.CHANNEL }}
+            SHA-256: ${{ env.APK_SHA256 }}
+            Signer SHA-256: ${{ env.SIGNER_SHA256 }}
           files: |
             release_artifacts/*.apk
+            release_artifacts/*.apk.sha256
             release_artifacts/*.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

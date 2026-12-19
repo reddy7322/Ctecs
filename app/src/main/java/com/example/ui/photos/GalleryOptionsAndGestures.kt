@@ -21,11 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -106,10 +109,13 @@ fun GalleryOptionsSheet(
     displayMode: GalleryDisplayMode,
     groupMode: GalleryGroupMode,
     sortOption: String,
+    dateFilter: GalleryDateFilter,
     isSelectionMode: Boolean,
     onSelectDisplayMode: (GalleryDisplayMode) -> Unit,
     onSelectGroupMode: (GalleryGroupMode) -> Unit,
     onSelectSortOption: (String) -> Unit,
+    onOpenDateFilter: () -> Unit,
+    onResetDateFilter: () -> Unit,
     onEnterSelectionMode: () -> Unit,
     onSelectAllVisible: () -> Unit,
     onDismiss: () -> Unit
@@ -182,7 +188,7 @@ fun GalleryOptionsSheet(
                     ) {
                         OptionTileButton(
                             icon = Icons.Default.GridView,
-                            label = "Big",
+                            label = "Grid",
                             selected = displayMode == GalleryDisplayMode.BIG_THUMBNAILS,
                             accent = c.accent,
                             onClick = { onSelectDisplayMode(GalleryDisplayMode.BIG_THUMBNAILS) },
@@ -190,7 +196,7 @@ fun GalleryOptionsSheet(
                         )
                         OptionTileButton(
                             icon = Icons.Default.Apps,
-                            label = "Medium",
+                            label = "Compact",
                             selected = displayMode == GalleryDisplayMode.MEDIUM_THUMBNAILS,
                             accent = c.accent,
                             onClick = { onSelectDisplayMode(GalleryDisplayMode.MEDIUM_THUMBNAILS) },
@@ -198,12 +204,93 @@ fun GalleryOptionsSheet(
                         )
                         OptionTileButton(
                             icon = Icons.Default.FormatListBulleted,
-                            label = "Details",
+                            label = "List",
                             selected = displayMode == GalleryDisplayMode.DETAILS,
                             accent = c.accent,
                             onClick = { onSelectDisplayMode(GalleryDisplayMode.DETAILS) },
                             modifier = Modifier.weight(1f).testTag("sheet_view_details")
                         )
+                    }
+
+                    HorizontalDivider(color = Color(0xFF1F2633))
+
+                    // 1b. Date Filter entry row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Date Filter",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (dateFilter.isActive) {
+                            TextButton(
+                                onClick = onResetDateFilter,
+                                modifier = Modifier.testTag("sheet_date_filter_reset")
+                            ) {
+                                Text(
+                                    text = "All Time",
+                                    color = c.accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (dateFilter.isActive) c.accent.copy(alpha = 0.16f) else Color(0xFF1D2330),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .then(
+                                if (dateFilter.isActive) {
+                                    Modifier.border(1.dp, c.accent, RoundedCornerShape(12.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable {
+                                onDismiss()
+                                onOpenDateFilter()
+                            }
+                            .testTag("sheet_open_date_filter")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = "Date Filter",
+                                    tint = if (dateFilter.isActive) c.accent else Color(0xFFCBD5E1),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = dateFilter.displayLabel(),
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (dateFilter.isActive) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     HorizontalDivider(color = Color(0xFF1F2633))

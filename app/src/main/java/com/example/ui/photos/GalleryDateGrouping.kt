@@ -14,6 +14,12 @@ enum class GalleryDisplayMode(
     MEDIUM_THUMBNAILS("MEDIUM_THUMBNAILS", "Medium Thumbnails"),
     DETAILS("DETAILS", "Details View");
 
+    fun next(): GalleryDisplayMode = when (this) {
+        BIG_THUMBNAILS -> MEDIUM_THUMBNAILS
+        MEDIUM_THUMBNAILS -> DETAILS
+        DETAILS -> BIG_THUMBNAILS
+    }
+
     companion object {
         fun fromPrefValue(raw: String?): GalleryDisplayMode {
             return when (raw?.trim()?.uppercase(Locale.US)) {

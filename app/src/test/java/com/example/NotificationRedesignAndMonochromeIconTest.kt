@@ -43,6 +43,7 @@ import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class NotificationRedesignAndMonochromeIconTest {
 
     private lateinit var app: Application
@@ -176,6 +177,7 @@ class NotificationRedesignAndMonochromeIconTest {
         assertEquals(R.drawable.ic_stat_ctecs_nav, exportDoneNotif!!.smallIcon.resId)
 
         // Chainage Alarm alert notification
+        val alarmTimestampMs = 1_760_000_000_000L
         val alarmEvent = ChainageAlarmTriggerEvent(
             alarm = ChainageAlarmItem(
                 id = "a1",
@@ -192,10 +194,24 @@ class NotificationRedesignAndMonochromeIconTest {
             currentFormattedChainage = "144+500",
             directionSide = "LHS",
             travelDirectionLabel = "FWD",
-            voiceAnnouncementText = "500 metres remaining for chainage 145+000"
+            voiceAnnouncementText = "500 metres remaining for chainage 145+000",
+            timestampMs = alarmTimestampMs
         )
         val alarmNotif = ChainageAlarmFeedbackManager.buildAlarmNotification(context, alarmEvent)
         assertEquals(R.drawable.ic_stat_ctecs_nav, alarmNotif.smallIcon.resId)
+        assertNotNull("Expected branded large icon on Chainage Alert", alarmNotif.getLargeIcon())
+        assertEquals(ChainageAlarmFeedbackManager.CHANNEL_ID, alarmNotif.channelId)
+        assertEquals(alarmTimestampMs, alarmNotif.`when`)
+        assertTrue(alarmNotif.extras.getBoolean(Notification.EXTRA_SHOW_WHEN))
+        assertEquals("Chainage Alert · 145+000", alarmNotif.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(
+            "500 metres remaining for chainage 145+000",
+            alarmNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        )
+        val bigText = alarmNotif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue(bigText.contains("500 metres remaining for chainage 145+000"))
+        assertTrue(bigText.contains("144+500"))
+        assertEquals(Notification.VISIBILITY_PUBLIC, alarmNotif.visibility)
 
         // Weather risk alert notifier also dispatches with ic_stat_ctecs_nav
         nm.cancelAll()
@@ -218,5 +234,72 @@ class NotificationRedesignAndMonochromeIconTest {
         val postedWeather = Shadows.shadowOf(nm).allNotifications.lastOrNull()
         assertNotNull(postedWeather)
         assertEquals(R.drawable.ic_stat_ctecs_nav, postedWeather!!.smallIcon.resId)
+    }
+
+    @Test
+    fun `adaptive icon monochrome layer uses transparent vector instead of opaque foreground png`() {
+        val launcherFiles = listOf(
+            "mipmap-anydpi-v26/ic_launcher.xml",
+            "mipmap-anydpi-v26/ic_launcher_round.xml"
+        )
+        launcherFiles.forEach { rel ->
+            val file = listOf(File("src/main/res/$rel"), File("app/src/main/res/$rel"))
+                .firstOrNull { it.exists() }
+            assertNotNull("Expected $rel to exist", file)
+            val xml = file!!.readText()
+            assertTrue(
+                "$rel <background> must remain unchanged",
+                xml.contains("""<background android:drawable="@drawable/ic_launcher_background" />""")
+            )
+            assertTrue(
+                "$rel <foreground> must remain unchanged",
+                xml.contains("""<foreground android:drawable="@drawable/ic_launcher_foreground" />""")
+            )
+            assertTrue(
+                "$rel <monochrome> must use @drawable/ic_launcher_monochrome",
+                xml.contains("""<monochrome android:drawable="@drawable/ic_launcher_monochrome" />""")
+            )
+        }
+
+        val monoFile = listOf(
+            File("src/main/res/drawable/ic_launcher_monochrome.xml"),
+            File("app/src/main/res/drawable/ic_launcher_monochrome.xml")
+        ).firstOrNull { it.exists() }
+        assertNotNull("Expected ic_launcher_monochrome.xml to exist", monoFile)
+        val monoXml = monoFile!!.readText()
+        assertTrue(monoXml.contains("@drawable/ic_stat_ctecs_nav"))
+        assertFalse(monoXml.contains("app_icon_asset"))
+    }
+
+    @Test
+    fun `brand large icon decodes cleanly as 128x128 ARGB_8888 without black or blank frame`() {
+        val icon = com.example.navigation.CtecsNotificationBranding.getBrandLargeIcon(context)
+        assertNotNull("Expected getBrandLargeIcon to return a valid bitmap", icon)
+        assertEquals(128, icon!!.width)
+        assertEquals(128, icon.height)
+        assertEquals(android.graphics.Bitmap.Config.ARGB_8888, icon.config)
+
+        // Verify white rounded-square center padding is not black/transparent
+        val topPaddingPixel = icon.getPixel(64, 4)
+        assertEquals(0xFFFFFFFF.toInt(), topPaddingPixel)
+
+        // Verify center area contains visible non-white artwork pixels
+        var nonWhiteVisiblePixels = 0
+        for (y in 24 until 104 step 2) {
+            for (x in 24 until 104 step 2) {
+                val p = icon.getPixel(x, y)
+                val a = (p ushr 24) and 0xFF
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                if (a > 200 && (r < 240 || g < 240 || b < 240)) {
+                    nonWhiteVisiblePixels++
+                }
+            }
+        }
+        assertTrue(
+            "Expected visible CTECS brand pixels inside large icon, found $nonWhiteVisiblePixels",
+            nonWhiteVisiblePixels > 100
+        )
     }
 }

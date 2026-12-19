@@ -42,13 +42,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
@@ -58,7 +65,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +107,10 @@ import com.example.update.AppReleaseChannel
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateManager
 import com.example.update.StableReleaseNoteEntry
+import com.example.update.UpdateDownloadHistoryEntry
+import com.example.update.UpdateDownloadStatus
+import com.example.update.UpdateFormatUtils
+import com.example.update.UpdatePreferences
 import com.example.update.UpdateStateKind
 import com.example.update.UpdateUiState
 
@@ -272,6 +286,17 @@ fun AlwaysVisibleAppInfoSection(
     onSelectUpdateChannel: ((AppReleaseChannel) -> Unit)? = null,
     onOpenUpdateDetails: (() -> Unit)? = null,
     onInstallDownloadedApk: (() -> Unit)? = null,
+    updatePreferences: UpdatePreferences = UpdatePreferences(),
+    updateDownloadHistory: List<UpdateDownloadHistoryEntry> = emptyList(),
+    onPauseUpdateDownload: (() -> Unit)? = null,
+    onResumeUpdateDownload: (() -> Unit)? = null,
+    onCancelUpdateDownload: (() -> Unit)? = null,
+    onAutoCheckChange: ((Boolean) -> Unit)? = null,
+    onAutoDownloadChange: ((Boolean) -> Unit)? = null,
+    onWifiOnlyChange: ((Boolean) -> Unit)? = null,
+    onAllowMobileDataChange: ((Boolean) -> Unit)? = null,
+    onBackgroundNotificationsChange: ((Boolean) -> Unit)? = null,
+    onClearDownloadHistory: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -295,6 +320,8 @@ fun AlwaysVisibleAppInfoSection(
 
     var showSharePopup by rememberSaveable { mutableStateOf(false) }
     var showReleaseHistoryDialog by rememberSaveable { mutableStateOf(false) }
+    var showUpdateSettingsExpanded by rememberSaveable { mutableStateOf(false) }
+    var showDownloadHistoryDialog by rememberSaveable { mutableStateOf(false) }
 
     val appIconBitmap = remember(context) {
         try {
@@ -587,11 +614,28 @@ fun AlwaysVisibleAppInfoSection(
                             UpdateStateKind.DOWNLOADING -> {
                                 val pct = (if (isDownloadingUpdate) updateDownloadProgress else updateUiState.downloadProgress)
                                     .coerceIn(0f, 1f)
+                                val isPaused = updateUiState.isDownloadPaused
+                                val displayFile = updateUiState.apkFileName.ifBlank { updateInfo.apkFileName.ifBlank { "Ctecs-${updateInfo.tagName}.apk" } }
+                                val displayTotal = if (updateUiState.totalBytes > 0L) updateUiState.totalBytes else updateInfo.apkSize
+                                val progressLine = UpdateFormatUtils.formatProgressLine(
+                                    downloadedBytes = updateUiState.downloadedBytes,
+                                    totalBytes = displayTotal,
+                                    speedBytesPerSec = if (isPaused) 0L else updateUiState.downloadSpeedBytesPerSec,
+                                    etaSeconds = if (isPaused) null else updateUiState.etaSeconds
+                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Downloading update...", fontSize = 10.5.sp, color = channelColor)
+                                    Text(
+                                        text = if (isPaused) "Paused · $displayFile" else "Downloading $displayFile",
+                                        fontSize = 10.5.sp,
+                                        color = if (isPaused) c.warning else channelColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     Text(
                                         "${(pct * 100).toInt()}%",
                                         fontSize = 10.5.sp,
@@ -601,13 +645,83 @@ fun AlwaysVisibleAppInfoSection(
                                 }
                                 LinearProgressIndicator(
                                     progress = { pct },
-                                    color = channelColor,
+                                    color = if (isPaused) c.warning else channelColor,
                                     trackColor = c.elevatedSurface,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(4.dp)
                                         .clip(CircleShape)
                                 )
+                                if (progressLine.isNotBlank()) {
+                                    Text(
+                                        text = progressLine,
+                                        fontSize = 9.5.sp,
+                                        color = c.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("app_info_download_telemetry")
+                                    )
+                                }
+                                if (onPauseUpdateDownload != null || onResumeUpdateDownload != null || onCancelUpdateDownload != null) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (isPaused) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 32.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(channelColor.copy(alpha = 0.16f))
+                                                    .clickable { onResumeUpdateDownload?.invoke() ?: onDownloadAndInstallUpdate() }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                    .testTag("app_info_download_resume_btn"),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume download", tint = channelColor, modifier = Modifier.size(13.dp))
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text("Resume", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = channelColor)
+                                            }
+                                        } else {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .defaultMinSize(minHeight = 32.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(channelColor.copy(alpha = 0.14f))
+                                                    .clickable { onPauseUpdateDownload?.invoke() }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                    .testTag("app_info_download_pause_btn"),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Rounded.Pause, contentDescription = "Pause download", tint = channelColor, modifier = Modifier.size(13.dp))
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text("Pause", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = channelColor)
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 32.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(c.error.copy(alpha = 0.12f))
+                                                .clickable { onCancelUpdateDownload?.invoke() }
+                                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                .testTag("app_info_download_cancel_btn"),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.Cancel, contentDescription = "Cancel download", tint = c.error, modifier = Modifier.size(13.dp))
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text("Cancel", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = c.error)
+                                        }
+                                    }
+                                }
                             }
                             UpdateStateKind.DOWNLOAD_COMPLETED -> {
                                 Text(
@@ -973,6 +1087,180 @@ fun AlwaysVisibleAppInfoSection(
                 )
             }
         }
+        // Collapsible Minimalist Update Settings (collapsed by default to keep Settings clean)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(softActionSurface)
+                .clickable { showUpdateSettingsExpanded = !showUpdateSettingsExpanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("app_info_update_settings_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Update Settings",
+                    tint = channelColor,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Update Settings",
+                    color = c.textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = if (showUpdateSettingsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (showUpdateSettingsExpanded) "Collapse update settings" else "Expand update settings",
+                tint = c.textMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+
+        AnimatedVisibility(visible = showUpdateSettingsExpanded) {
+            val lastCheckedLabel = remember(updateUiState.lastCheckedAtMs, updatePreferences.lastCheckedAtMs) {
+                val ts = maxOf(updateUiState.lastCheckedAtMs ?: 0L, updatePreferences.lastCheckedAtMs)
+                if (ts <= 0L) "Never" else {
+                    android.text.format.DateUtils.getRelativeTimeSpanString(
+                        ts,
+                        System.currentTimeMillis(),
+                        android.text.format.DateUtils.MINUTE_IN_MILLIS
+                    ).toString()
+                }
+            }
+            val latestLabel = effectiveRelease?.tagName
+                ?: updateUiState.lastKnownValidRelease?.takeIf(allowReleaseForUi)?.tagName
+                ?: "v${BuildConfig.VERSION_NAME}"
+            val statusSummary = when (effectiveStatus) {
+                UpdateStateKind.CHECKING -> "Checking..."
+                UpdateStateKind.UPDATE_AVAILABLE -> "Update available"
+                UpdateStateKind.DOWNLOADING -> if (updateUiState.isDownloadPaused) "Download paused" else "Downloading..."
+                UpdateStateKind.DOWNLOAD_COMPLETED -> "Verifying package..."
+                UpdateStateKind.INSTALLATION_PENDING -> "Ready to install"
+                UpdateStateKind.UP_TO_DATE -> "Up to date"
+                UpdateStateKind.RATE_LIMITED -> "Busy — retry later"
+                UpdateStateKind.APK_UNAVAILABLE -> "Package unavailable"
+                UpdateStateKind.INCOMPATIBLE_UPDATE -> "Verification failed"
+                UpdateStateKind.NETWORK_ERROR -> "Check failed"
+                UpdateStateKind.IDLE -> "Idle"
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.secondarySurface)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("app_info_update_settings_panel"),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                UpdateMetaRow("Current version", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                UpdateMetaRow("Channel", currentChannel.label)
+                UpdateMetaRow("Latest available", latestLabel)
+                UpdateMetaRow("Last checked", lastCheckedLabel)
+                UpdateMetaRow("Status", statusSummary)
+
+                SmartFadeDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                UpdateSettingSwitchRow(
+                    title = "Automatic update checks",
+                    subtitle = "Check on launch and in the background",
+                    checked = updatePreferences.autoCheckEnabled,
+                    enabled = onAutoCheckChange != null,
+                    accent = channelColor,
+                    testTag = "update_setting_auto_check",
+                    onCheckedChange = { onAutoCheckChange?.invoke(it) }
+                )
+                UpdateSettingSwitchRow(
+                    title = "Auto-download updates",
+                    subtitle = "Never installs without your confirmation",
+                    checked = updatePreferences.autoDownloadEnabled,
+                    enabled = onAutoDownloadChange != null,
+                    accent = channelColor,
+                    testTag = "update_setting_auto_download",
+                    onCheckedChange = { onAutoDownloadChange?.invoke(it) }
+                )
+                UpdateSettingSwitchRow(
+                    title = "Wi-Fi only downloads",
+                    subtitle = "Pause background downloads on mobile data",
+                    checked = updatePreferences.wifiOnlyDownload,
+                    enabled = onWifiOnlyChange != null,
+                    accent = channelColor,
+                    testTag = "update_setting_wifi_only",
+                    onCheckedChange = { onWifiOnlyChange?.invoke(it) }
+                )
+                UpdateSettingSwitchRow(
+                    title = "Allow mobile data",
+                    subtitle = "Download updates over cellular networks",
+                    checked = updatePreferences.allowMobileDataDownload,
+                    enabled = onAllowMobileDataChange != null,
+                    accent = channelColor,
+                    testTag = "update_setting_mobile_data",
+                    onCheckedChange = { onAllowMobileDataChange?.invoke(it) }
+                )
+                UpdateSettingSwitchRow(
+                    title = "Update notifications",
+                    subtitle = "Show download progress & ready alerts",
+                    checked = updatePreferences.backgroundNotificationsEnabled,
+                    enabled = onBackgroundNotificationsChange != null,
+                    accent = channelColor,
+                    testTag = "update_setting_notifications",
+                    onCheckedChange = { onBackgroundNotificationsChange?.invoke(it) }
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(channelColor.copy(alpha = 0.14f))
+                            .clickable(onClick = onCheckForUpdate)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("update_settings_check_now_btn"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Check Now", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = channelColor)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.elevatedSurface)
+                            .clickable { showDownloadHistoryDialog = true }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("update_settings_history_btn"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (updateDownloadHistory.isEmpty()) "History" else "History (${updateDownloadHistory.size})",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.textPrimary
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showSharePopup) {
@@ -997,6 +1285,212 @@ fun AlwaysVisibleAppInfoSection(
             onDismiss = { showReleaseHistoryDialog = false },
             isBetaBuild = allowChannelSwitching
         )
+    }
+
+    if (showDownloadHistoryDialog) {
+        UpdateDownloadHistoryDialog(
+            entries = updateDownloadHistory,
+            isStableLocked = isStableLocked,
+            onClear = onClearDownloadHistory,
+            onDismiss = { showDownloadHistoryDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun UpdateMetaRow(label: String, value: String) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, fontSize = 10.5.sp, color = c.textSecondary)
+        Text(
+            text = value,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun UpdateSettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    accent: Color,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = c.textPrimary)
+            Text(text = subtitle, fontSize = 9.5.sp, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier
+                .scale(0.78f)
+                .testTag(testTag),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = accent,
+                uncheckedThumbColor = c.textMuted,
+                uncheckedTrackColor = c.elevatedSurface
+            )
+        )
+    }
+}
+
+@Composable
+private fun UpdateDownloadHistoryDialog(
+    entries: List<UpdateDownloadHistoryEntry>,
+    isStableLocked: Boolean,
+    onClear: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    val visibleEntries = if (isStableLocked) {
+        entries.filter { it.channel.equals("stable", ignoreCase = true) }
+    } else {
+        entries
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .testTag("update_download_history_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Download History",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.textPrimary
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close history", tint = c.textSecondary)
+                    }
+                }
+
+                if (visibleEntries.isEmpty()) {
+                    Text(
+                        text = "No update downloads recorded yet.",
+                        fontSize = 12.sp,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        visibleEntries.take(15).forEach { entry ->
+                            val statusColor = when (entry.status) {
+                                UpdateDownloadStatus.COMPLETED -> c.success
+                                UpdateDownloadStatus.FAILED,
+                                UpdateDownloadStatus.VERIFICATION_FAILED -> c.error
+                                UpdateDownloadStatus.CANCELLED,
+                                UpdateDownloadStatus.PAUSED -> c.warning
+                                else -> c.accent
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.secondarySurface)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = entry.tagName.ifBlank { entry.versionName },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.textPrimary
+                                    )
+                                    Text(
+                                        text = entry.status.label,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor
+                                    )
+                                }
+                                val detail = buildString {
+                                    if (entry.sizeBytes > 0L) append(UpdateFormatUtils.formatBytes(entry.sizeBytes))
+                                    if (entry.signatureVerified) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("Signed")
+                                    }
+                                    if (entry.sha256Verified == true) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("SHA-256 OK")
+                                    }
+                                }
+                                if (detail.isNotBlank()) {
+                                    Text(text = detail, fontSize = 10.sp, color = c.textSecondary)
+                                }
+                                if (!entry.errorMessage.isNullOrBlank()) {
+                                    Text(
+                                        text = entry.errorMessage,
+                                        fontSize = 10.sp,
+                                        color = c.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (visibleEntries.isNotEmpty() && onClear != null) {
+                        TextButton(onClick = onClear) {
+                            Text("Clear", color = c.error, fontSize = 12.sp)
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 

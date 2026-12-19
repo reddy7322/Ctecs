@@ -22,6 +22,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
@@ -212,6 +213,10 @@ class AppUpdateManager(
         private val BODY_VERSION_CODE_REGEX = Regex(
             """(?i)\b(?:version\s*code|versionCode|build\s*(?:number|code)?)\s*[:=#-]?\s*(\d{3,10})\b"""
         )
+        private val SHA256_BODY_REGEX = Regex(
+            """(?i)\bsha-?256(?:\s+checksum|\s+hash|\s+digest)?\s*[:=#-]?\s*`?([0-9a-f]{64})`?"""
+        )
+        private val SHA256_HEX_REGEX = Regex("""(?i)\b([0-9a-f]{64})\b""")
 
         private val ALLOWED_APK_HOSTS = setOf(
             "github.com",
@@ -507,6 +512,62 @@ class AppUpdateManager(
             return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
         }
 
+        fun normalizeSha256(raw: String?): String? {
+            val cleaned = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.trim()
+                ?.lowercase(Locale.ROOT).orEmpty()
+            return cleaned.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+        }
+
+        fun extractSha256FromReleaseBody(body: String?): String? {
+            if (body.isNullOrBlank()) return null
+            return SHA256_BODY_REGEX.find(body)?.groupValues?.getOrNull(1)?.let { normalizeSha256(it) }
+        }
+
+        fun parseSha256FromText(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            return SHA256_HEX_REGEX.find(raw)?.groupValues?.getOrNull(1)?.let { normalizeSha256(it) }
+        }
+
+        fun selectSha256AssetUrl(rel: JSONObject, apkAssetName: String?): String? {
+            val assetsArray = rel.optJSONArray("assets") ?: return null
+            val lowerApk = apkAssetName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            var fallbackUrl: String? = null
+            for (i in 0 until assetsArray.length()) {
+                val asset = assetsArray.optJSONObject(i) ?: continue
+                val name = asset.optString("name", "").trim()
+                val lower = name.lowercase(Locale.ROOT)
+                if (!lower.endsWith(".sha256") && !lower.endsWith(".sha256sum") && !lower.contains("sha256")) continue
+                val url = asset.optString("browser_download_url", "").trim()
+                if (!url.startsWith("https://", ignoreCase = true)) continue
+                val uri = try { Uri.parse(url) } catch (_: Exception) { continue }
+                val host = uri.host?.lowercase(Locale.ROOT) ?: continue
+                if (host !in ALLOWED_APK_HOSTS) continue
+                if (host == "github.com" && !(uri.path ?: "").startsWith("/$GITHUB_REPO/releases/download/", ignoreCase = true)) {
+                    continue
+                }
+                if (lowerApk.isNotBlank() && lower.contains(lowerApk)) return url
+                if (fallbackUrl == null) fallbackUrl = url
+            }
+            return fallbackUrl
+        }
+
+        fun computeFileSha256(file: File): String? {
+            if (!file.exists() || !file.canRead()) return null
+            return try {
+                val md = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(32 * 1024)
+                FileInputStream(file).use { input ->
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        md.update(buffer, 0, read)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         /**
          * Validates that an APK download URL belongs strictly to the official CTECS GitHub repository.
          * Never accepts HTTP URLs or APKs hosted on unrelated repositories or third-party domains.
@@ -526,7 +587,8 @@ class AppUpdateManager(
             return when (host) {
                 "github.com" -> path.startsWith("/$GITHUB_REPO/releases/download/", ignoreCase = true)
                 "api.github.com" -> path.startsWith("/repos/$GITHUB_REPO/releases/assets/", ignoreCase = true)
-                else -> path.contains(".apk", ignoreCase = true)
+                else -> path.contains(".apk", ignoreCase = true) ||
+                    path.contains("github-production-release-asset", ignoreCase = true)
             }
         }
 
@@ -593,6 +655,9 @@ class AppUpdateManager(
                 if (lowerName.contains("debug")) score -= 35
                 if (lowerName.contains("unsigned")) score -= 40
 
+                val rawDigest = if (asset.has("digest") && !asset.isNull("digest")) {
+                    asset.optString("digest", "")
+                } else ""
                 candidates.add(
                     ApkAssetCandidate(
                         name = assetName,
@@ -600,7 +665,8 @@ class AppUpdateManager(
                         sizeBytes = sizeBytes,
                         state = assetState,
                         contentType = contentType,
-                        score = score
+                        score = score,
+                        digestSha256 = normalizeSha256(rawDigest)
                     )
                 )
             }
@@ -955,6 +1021,8 @@ class AppUpdateManager(
                 put("remoteVersionCode", info.remoteVersionCode ?: JSONObject.NULL)
                 put("isPrerelease", info.isPrerelease)
                 put("hasValidApk", info.hasValidApk)
+                put("expectedSha256", info.expectedSha256 ?: JSONObject.NULL)
+                put("sha256AssetUrl", info.sha256AssetUrl ?: JSONObject.NULL)
             }.toString()
         }
 
@@ -964,6 +1032,12 @@ class AppUpdateManager(
                 val o = JSONObject(raw)
                 val url = if (o.isNull("apkDownloadUrl")) null else o.optString("apkDownloadUrl", "").takeIf { it.isNotBlank() }
                 val remoteCode = if (o.isNull("remoteVersionCode")) null else o.optInt("remoteVersionCode", -1).takeIf { it > 0 }
+                val sha = if (o.has("expectedSha256") && !o.isNull("expectedSha256")) {
+                    normalizeSha256(o.optString("expectedSha256", ""))
+                } else null
+                val shaUrl = if (o.has("sha256AssetUrl") && !o.isNull("sha256AssetUrl")) {
+                    o.optString("sha256AssetUrl", "").takeIf { it.isNotBlank() }
+                } else null
                 AppReleaseInfo(
                     tagName = o.optString("tagName", ""),
                     versionName = o.optString("versionName", ""),
@@ -979,7 +1053,9 @@ class AppUpdateManager(
                     apkFileName = o.optString("apkFileName", ""),
                     remoteVersionCode = remoteCode,
                     isPrerelease = o.optBoolean("isPrerelease", o.optBoolean("isBeta", false)),
-                    hasValidApk = o.optBoolean("hasValidApk", !url.isNullOrBlank())
+                    hasValidApk = o.optBoolean("hasValidApk", !url.isNullOrBlank()),
+                    expectedSha256 = sha,
+                    sha256AssetUrl = shaUrl
                 )
             } catch (_: Exception) {
                 null
@@ -993,6 +1069,15 @@ class AppUpdateManager(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS)
+        .build()
+
+    // Dedicated APK download client WITHOUT a 35s total callTimeout so large APKs never abort mid-transfer.
+    private val downloadHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val defaultHttpTransport = UpdateHttpTransport { url, headers ->
@@ -2502,7 +2587,9 @@ class AppUpdateManager(
             apkFileName = apkAsset?.name.orEmpty(),
             remoteVersionCode = remoteVersionCode,
             isPrerelease = isPre,
-            hasValidApk = apkAsset != null
+            hasValidApk = apkAsset != null,
+            expectedSha256 = apkAsset?.digestSha256 ?: extractSha256FromReleaseBody(releaseNotes),
+            sha256AssetUrl = selectSha256AssetUrl(rel, apkAsset?.name)
         )
     }
 
@@ -2611,15 +2698,100 @@ class AppUpdateManager(
         }
     }
 
+    fun getUpdateDownloadDir(): File {
+        val baseDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.cacheDir
+        return File(baseDir, "updates").apply { mkdirs() }
+    }
+
+    fun getSafeApkFileName(rawName: String): String =
+        rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Ctecs-update.apk" }
+
+    fun getPartialApkFile(targetFileName: String): File =
+        File(getUpdateDownloadDir(), "${getSafeApkFileName(targetFileName)}.part")
+
+    fun getCompletedApkFile(targetFileName: String): File =
+        File(getUpdateDownloadDir(), getSafeApkFileName(targetFileName))
+
+    fun cleanupOldDownloadedApks(keepFileName: String? = null) {
+        try {
+            val dir = getUpdateDownloadDir()
+            val keep = keepFileName?.let { getSafeApkFileName(it) }
+            dir.listFiles()?.forEach { file ->
+                if (keep == null || (file.name != keep && file.name != "$keep.part")) {
+                    runCatching { file.delete() }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun hasEnoughStorageForDownload(expectedSizeBytes: Long): Boolean {
+        if (expectedSizeBytes <= 0L) return true
+        return try {
+            val dir = getUpdateDownloadDir()
+            val stat = android.os.StatFs(dir.absolutePath)
+            if (stat.blockCountLong <= 0L) return true
+            val available = stat.availableBytes
+            val required = (expectedSizeBytes * 1.25).toLong() + (16L * 1024L * 1024L)
+            available >= required
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    suspend fun fetchExpectedSha256IfAvailable(releaseInfo: AppReleaseInfo): String? = withContext(Dispatchers.IO) {
+        normalizeSha256(releaseInfo.expectedSha256)?.let { return@withContext it }
+        val shaUrl = releaseInfo.sha256AssetUrl ?: return@withContext null
+        return@withContext try {
+            val resp = transport.get(
+                url = shaUrl,
+                headers = mapOf("User-Agent" to "Ctecs-Android-App")
+            )
+            if (resp.isSuccessful) parseSha256FromText(resp.body) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
-     * Downloads the exact validated APK for the selected release with atomic temp-file replacement,
-     * progress reporting, and size verification.
+     * Backward-compatible wrapper calling the resumable download engine.
      */
     suspend fun downloadApk(
         downloadUrl: String,
         targetFileName: String,
         expectedSizeBytes: Long = 0L,
         onProgress: (Float) -> Unit
+    ): Result<File> {
+        return downloadApkResumable(
+            downloadUrl = downloadUrl,
+            targetFileName = targetFileName,
+            expectedSizeBytes = expectedSizeBytes,
+            onProgress = { progress -> onProgress(progress.progress) }
+        )
+    }
+
+    class DownloadPausedException(val downloadedBytes: Long) : IOException("Download paused")
+    class DownloadCancelledException : IOException("Download cancelled")
+    class InsufficientStorageException(message: String) : IOException(message)
+
+    /**
+     * Resilient resumable APK downloader supporting:
+     * - Dedicated OkHttp client without 35s total call timeout
+     * - HTTP Range resume (`206 Partial Content` append, `200 OK` clean restart, `416` recovery)
+     * - Automatic fresh URL re-resolution when signed GitHub asset URLs expire (HTTP 403/404/410)
+     * - Transient network retry with exponential backoff preserving `.part` progress
+     * - Cooperative Pause (retains `.part`) & Cancel (deletes `.part`)
+     * - Real-time downloaded bytes, total bytes, speed (B/s), and ETA telemetry
+     */
+    suspend fun downloadApkResumable(
+        downloadUrl: String,
+        targetFileName: String,
+        expectedSizeBytes: Long = 0L,
+        maxRetries: Int = 3,
+        shouldPause: () -> Boolean = { false },
+        shouldCancel: () -> Boolean = { false },
+        onRefreshDownloadUrl: (suspend () -> String?)? = null,
+        clientOverride: OkHttpClient? = null,
+        onProgress: (UpdateDownloadProgress) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!isValidOfficialApkDownloadUrl(downloadUrl)) {
             val msg = "Blocked download: unverified CTECS update package source."
@@ -2627,87 +2799,244 @@ class AppUpdateManager(
             return@withContext Result.failure(SecurityException(msg))
         }
 
-        val safeName = targetFileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Ctecs-update.apk" }
-        val baseDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.cacheDir
-        val downloadDir = File(baseDir, "updates").apply { mkdirs() }
-        val tempFile = File(downloadDir, "$safeName.part")
-        val apkFile = File(downloadDir, safeName)
+        val safeName = getSafeApkFileName(targetFileName)
+        val apkFile = getCompletedApkFile(safeName)
+        val tempFile = getPartialApkFile(safeName)
 
-        try {
-            val request = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "Ctecs-Android-App")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val msg = "Unable to download update right now. Please try again."
-                    logWarn("Download failed with status ${response.code}")
-                    return@withContext Result.failure(Exception(msg))
-                }
-
-                val responseBody = response.body ?: return@withContext Result.failure(Exception("Empty download stream"))
-                val totalBytes = responseBody.contentLength().takeIf { it > 0L } ?: expectedSizeBytes
-
-                if (tempFile.exists()) tempFile.delete()
-                var totalRead = 0L
-                responseBody.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var bytesRead: Int
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            output.write(buffer, 0, bytesRead)
-                            totalRead += bytesRead
-                            if (totalBytes > 0L) {
-                                val progress = (totalRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                onProgress(progress)
-                            }
-                        }
-                        output.flush()
-                    }
-                }
-
-                if (totalRead <= 0L) {
-                    tempFile.delete()
-                    return@withContext Result.failure(Exception("Downloaded APK file is empty"))
-                }
-                if (expectedSizeBytes > 0L && totalRead != expectedSizeBytes) {
-                    tempFile.delete()
-                    val msg = "Download incomplete: expected $expectedSizeBytes bytes, received $totalRead bytes"
-                    logWarn(msg)
-                    return@withContext Result.failure(IOException(msg))
-                }
-
-                if (apkFile.exists()) apkFile.delete()
-                if (!tempFile.renameTo(apkFile)) {
-                    tempFile.copyTo(apkFile, overwrite = true)
-                    tempFile.delete()
-                }
-                onProgress(1f)
-                logInfo("Downloaded APK successfully: ${apkFile.name} ($totalRead bytes)")
-                Result.success(apkFile)
-            }
-        } catch (e: Exception) {
-            tempFile.delete()
-            logWarn("APK download error: ${e.message}")
-            Result.failure(e)
+        // Reuse already-complete file if it matches expected size
+        if (expectedSizeBytes > 0L && apkFile.exists() && apkFile.length() == expectedSizeBytes) {
+            onProgress(
+                UpdateDownloadProgress(
+                    downloadedBytes = expectedSizeBytes,
+                    totalBytes = expectedSizeBytes,
+                    progress = 1f
+                )
+            )
+            return@withContext Result.success(apkFile)
         }
+
+        val remainingNeeded = (expectedSizeBytes - tempFile.length()).coerceAtLeast(0L)
+        if (expectedSizeBytes > 0L && !hasEnoughStorageForDownload(remainingNeeded)) {
+            val msg = "Insufficient storage space to download this update."
+            logWarn(msg)
+            return@withContext Result.failure(InsufficientStorageException(msg))
+        }
+
+        val activeClient = clientOverride ?: downloadHttpClient
+        var currentUrl = downloadUrl
+        var attempt = 0
+        var lastError: Exception? = null
+        var refreshedUrlOnce = false
+
+        while (attempt <= maxRetries) {
+            if (shouldCancel()) {
+                runCatching { tempFile.delete() }
+                return@withContext Result.failure(DownloadCancelledException())
+            }
+            if (shouldPause()) {
+                return@withContext Result.failure(DownloadPausedException(tempFile.length()))
+            }
+
+            val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
+            // Guard against corrupt oversized partial file
+            if (expectedSizeBytes > 0L && existingBytes > expectedSizeBytes) {
+                runCatching { tempFile.delete() }
+            }
+            val resumeOffset = if (tempFile.exists() && tempFile.length() > 0L) tempFile.length() else 0L
+
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", "Ctecs-Android-App")
+                if (resumeOffset > 0L) {
+                    reqBuilder.header("Range", "bytes=$resumeOffset-")
+                }
+
+                activeClient.newCall(reqBuilder.build()).execute().use { response ->
+                    // Handle expired signed asset URLs or missing redirect targets by refreshing once
+                    if ((response.code == 403 || response.code == 404 || response.code == 410) &&
+                        !refreshedUrlOnce && onRefreshDownloadUrl != null
+                    ) {
+                        val freshUrl = onRefreshDownloadUrl.invoke()
+                        if (!freshUrl.isNullOrBlank() && isValidOfficialApkDownloadUrl(freshUrl)) {
+                            refreshedUrlOnce = true
+                            currentUrl = freshUrl
+                            logInfo("Refreshed expired APK asset download URL")
+                            return@use
+                        }
+                    }
+
+                    // Handle HTTP 416 Range Not Satisfiable (partial may already be complete or mismatched)
+                    if (response.code == 416) {
+                        if (expectedSizeBytes > 0L && resumeOffset == expectedSizeBytes) {
+                            if (apkFile.exists()) apkFile.delete()
+                            if (!tempFile.renameTo(apkFile)) {
+                                tempFile.copyTo(apkFile, overwrite = true)
+                                tempFile.delete()
+                            }
+                            onProgress(
+                                UpdateDownloadProgress(
+                                    downloadedBytes = expectedSizeBytes,
+                                    totalBytes = expectedSizeBytes,
+                                    progress = 1f,
+                                    resumedFromBytes = resumeOffset
+                                )
+                            )
+                            return@withContext Result.success(apkFile)
+                        }
+                        runCatching { tempFile.delete() }
+                        attempt++
+                        return@use
+                    }
+
+                    if (response.code in 500..599) {
+                        throw IOException("Update server temporarily unavailable (${response.code}).")
+                    }
+
+                    if (!response.isSuccessful) {
+                        val msg = "Unable to download update right now. Please try again."
+                        logWarn("Download failed with status ${response.code}")
+                        return@withContext Result.failure(IOException(msg))
+                    }
+
+                    val body = response.body ?: throw IOException("Empty download stream")
+                    val isResumed = response.code == 206 && resumeOffset > 0L
+                    val effectiveStart = if (isResumed) resumeOffset else 0L
+                    if (!isResumed && tempFile.exists()) {
+                        tempFile.delete()
+                    }
+
+                    val contentRangeTotal = response.header("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                    val serverLength = body.contentLength().takeIf { it > 0L }
+                    val totalBytes = when {
+                        contentRangeTotal != null && contentRangeTotal > 0L -> contentRangeTotal
+                        isResumed && serverLength != null -> effectiveStart + serverLength
+                        serverLength != null -> serverLength
+                        expectedSizeBytes > 0L -> expectedSizeBytes
+                        else -> 0L
+                    }
+
+                    var totalRead = effectiveStart
+                    var lastEmitMs = 0L
+                    val startMs = clockMs()
+                    var bytesSinceStart = 0L
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile, isResumed).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var bytesRead: Int
+                            while (input.read(buffer).also { bytesRead = it } != -1) {
+                                if (shouldCancel()) {
+                                    output.flush()
+                                    runCatching { tempFile.delete() }
+                                    return@withContext Result.failure(DownloadCancelledException())
+                                }
+                                if (shouldPause()) {
+                                    output.flush()
+                                    return@withContext Result.failure(DownloadPausedException(totalRead))
+                                }
+                                output.write(buffer, 0, bytesRead)
+                                totalRead += bytesRead
+                                bytesSinceStart += bytesRead
+
+                                val now = clockMs()
+                                if (now - lastEmitMs >= 150L || (totalBytes > 0L && totalRead >= totalBytes)) {
+                                    lastEmitMs = now
+                                    val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
+                                    val speed = if (elapsedSec >= 0.25) (bytesSinceStart / elapsedSec).toLong() else 0L
+                                    val eta = if (speed > 0L && totalBytes > totalRead) {
+                                        (totalBytes - totalRead) / speed
+                                    } else null
+                                    val pct = if (totalBytes > 0L) {
+                                        (totalRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f
+                                    onProgress(
+                                        UpdateDownloadProgress(
+                                            downloadedBytes = totalRead,
+                                            totalBytes = totalBytes,
+                                            progress = pct,
+                                            speedBytesPerSec = speed,
+                                            etaSeconds = eta,
+                                            resumedFromBytes = effectiveStart
+                                        )
+                                    )
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (totalRead <= 0L) {
+                        runCatching { tempFile.delete() }
+                        throw IOException("Downloaded APK file is empty.")
+                    }
+                    if (expectedSizeBytes > 0L && totalRead != expectedSizeBytes) {
+                        throw IOException("Download incomplete: expected $expectedSizeBytes bytes, received $totalRead bytes.")
+                    }
+
+                    if (apkFile.exists()) apkFile.delete()
+                    if (!tempFile.renameTo(apkFile)) {
+                        tempFile.copyTo(apkFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                    onProgress(
+                        UpdateDownloadProgress(
+                            downloadedBytes = totalRead,
+                            totalBytes = if (totalBytes > 0L) totalBytes else totalRead,
+                            progress = 1f,
+                            speedBytesPerSec = 0L,
+                            etaSeconds = 0L,
+                            resumedFromBytes = effectiveStart
+                        )
+                    )
+                    logInfo("Downloaded APK successfully: ${apkFile.name} ($totalRead bytes, resumedFrom=$effectiveStart)")
+                    return@withContext Result.success(apkFile)
+                }
+
+                // Loop continues immediately after URL refresh or 416 reset
+                if (refreshedUrlOnce) continue
+            } catch (e: DownloadPausedException) {
+                return@withContext Result.failure(e)
+            } catch (e: DownloadCancelledException) {
+                runCatching { tempFile.delete() }
+                return@withContext Result.failure(e)
+            } catch (e: IOException) {
+                lastError = e
+                attempt++
+                if (attempt <= maxRetries) {
+                    logWarn("Resumable download transient error ($attempt/$maxRetries): ${e.message}")
+                    if (retryDelayMs > 0L) delay(retryDelayMs * attempt)
+                }
+            } catch (e: Exception) {
+                lastError = e
+                logWarn("APK download error: ${e.message}")
+                break
+            }
+        }
+
+        // Preserve `.part` file so user can tap Resume / Retry later without losing downloaded bytes!
+        Result.failure(lastError ?: IOException("Unable to download update. Please check your connection and try again."))
     }
 
     /**
      * Validates a downloaded APK file before launching the Android package installer:
      * 1. File integrity & expected byte size check
-     * 2. Package name (`applicationId`) matches the currently installed CTECS app
-     * 3. Signing certificate compatibility check against installed CTECS signing keys
-     * 4. Strict Android versionCode upgrade check (`archiveVersionCode > installedVersionCode`)
-     * 5. Cross-check downloaded APK metadata against the selected release metadata
+     * 2. Optional trusted SHA-256 checksum verification
+     * 3. Package name (`applicationId`) matches the currently installed CTECS app
+     * 4. Signing certificate compatibility check against installed CTECS signing keys
+     * 5. Strict Android versionCode upgrade check (`archiveVersionCode > installedVersionCode`)
+     * 6. Cross-check downloaded APK metadata against the selected release metadata
      */
     fun validateDownloadedApk(
         apkFile: File,
         expectedApkSize: Long = 0L,
         installedVersionCode: Int = installedVersionCodeProvider(),
         expectedVersionCode: Int? = null,
-        expectedVersionName: String? = null
+        expectedVersionName: String? = null,
+        expectedSha256: String? = null
     ): ApkValidationResult {
         apkValidatorOverride?.let {
             return it.validate(apkFile, expectedApkSize, installedVersionCode)
@@ -2724,6 +3053,25 @@ class AppUpdateManager(
                 isCompatible = false,
                 errorReason = "APK file size mismatch (expected $expectedApkSize bytes, got ${apkFile.length()} bytes)."
             )
+        }
+
+        val normalizedExpectedSha = normalizeSha256(expectedSha256)
+        val actualSha256 = computeFileSha256(apkFile)
+        val sha256Verified: Boolean? = if (normalizedExpectedSha != null) {
+            if (actualSha256 == null || !actualSha256.equals(normalizedExpectedSha, ignoreCase = true)) {
+                val msg = "APK integrity check failed: SHA-256 checksum does not match the published release."
+                logWarn("$msg expected=$normalizedExpectedSha actual=$actualSha256")
+                return ApkValidationResult(
+                    isCompatible = false,
+                    signatureVerified = false,
+                    errorReason = msg,
+                    sha256Verified = false,
+                    actualSha256 = actualSha256
+                )
+            }
+            true
+        } else {
+            null
         }
 
         val pm = appContext.packageManager
@@ -2845,14 +3193,16 @@ class AppUpdateManager(
         }
 
         logInfo(
-            "APK validated: pkg=${archiveInfo.packageName}, ver=${archiveInfo.versionName} ($archiveVersionCode), sigVerified=$signatureVerified"
+            "APK validated: pkg=${archiveInfo.packageName}, ver=${archiveInfo.versionName} ($archiveVersionCode), sigVerified=$signatureVerified, sha256Verified=$sha256Verified"
         )
         return ApkValidationResult(
             isCompatible = true,
             packageName = archiveInfo.packageName,
             versionName = archiveInfo.versionName,
             versionCode = archiveVersionCode,
-            signatureVerified = signatureVerified
+            signatureVerified = signatureVerified,
+            sha256Verified = sha256Verified,
+            actualSha256 = actualSha256
         )
     }
 
@@ -2894,12 +3244,24 @@ class AppUpdateManager(
         }.toSet()
     }
 
+    fun canRequestPackageInstalls(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                appContext.packageManager.canRequestPackageInstalls()
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            true
+        }
+    }
+
     /**
-     * Triggers Android package installer intent for a validated APK, respecting Android 8+
+     * Triggers Android package installer intent for a validated APK, respecting Android 8–16
      * Unknown App Sources permission and NEVER installing silently without user confirmation.
      */
     fun installApk(apkFile: File): InstallLaunchResult {
-        if (!apkFile.exists()) {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
             logWarn("Install aborted: APK file not found (${apkFile.name})")
             return InstallLaunchResult.FILE_MISSING
         }

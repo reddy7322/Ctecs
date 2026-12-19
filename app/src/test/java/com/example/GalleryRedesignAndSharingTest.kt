@@ -27,15 +27,19 @@ import com.example.data.PhotoRecordDao
 import com.example.data.PhotoRecordEntity
 import com.example.data.PreferencesManager
 import com.example.ui.MainViewModel
+import com.example.ui.photos.GalleryDateFilter
+import com.example.ui.photos.GalleryDateFilterKind
 import com.example.ui.photos.GalleryDisplayMode
 import com.example.ui.photos.GalleryGroupMode
 import com.example.ui.photos.PhotosScreen
 import com.example.ui.photos.areAllGroupItemsSelected
 import com.example.ui.photos.buildShareIntent
+import com.example.ui.photos.filterGalleryMediaByDate
 import com.example.ui.photos.groupGalleryMedia
 import com.example.ui.photos.resolveShareableUri
 import com.example.ui.photos.shareGalleryMedia
 import com.example.ui.photos.toggleGroupSelection
+import java.util.TimeZone
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -162,21 +166,24 @@ class GalleryRedesignAndSharingTest {
             composeRule.onAllNodesWithTag("photo_card_$photoId").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Default Big Thumbnails mode has minimalist grid (no chainage text cluttered below thumbnails)
-        composeRule.onNodeWithTag("gallery_view_big").assertIsDisplayed()
-        composeRule.onNodeWithTag("gallery_view_medium").assertIsDisplayed()
-        composeRule.onNodeWithTag("gallery_view_details").assertIsDisplayed()
+        // Single dynamic view-selection button replaces the 3 separate toolbar buttons
+        composeRule.onNodeWithTag("gallery_view_cycle_button").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("gallery_view_big").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("gallery_view_medium").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("gallery_view_details").assertCountEquals(0)
         composeRule.onAllNodesWithText("145+200").assertCountEquals(0)
 
-        // Apply Videos tab & search query, then switch between Medium Thumbnails and Details modes cleanly
+        // Apply Videos tab & search query, then cycle Grid -> Compact Grid via single button
         composeRule.onNodeWithTag("tab_videos").performClick()
         composeRule.onNodeWithTag("gallery_search_toggle").performClick()
         composeRule.onNodeWithTag("photo_search_input").performTextInput("146")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("photo_card_$videoId").assertIsDisplayed()
 
-        // Switch to Medium Thumbnails — tab + search filter stay intact
-        composeRule.onNodeWithTag("gallery_view_medium").performClick()
+        // Tap 1: Grid -> Compact Grid (tab + search filter stay intact)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(300L))
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onNodeWithTag("gallery_view_cycle_button").performClick()
         composeRule.waitUntil(5_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             vm.galleryViewMode.value == GalleryDisplayMode.MEDIUM_THUMBNAILS.prefValue
@@ -184,11 +191,13 @@ class GalleryRedesignAndSharingTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("photo_card_$videoId").assertIsDisplayed()
 
-        // Clear search & switch to All + Details View — chainage & metadata shown cleanly
+        // Clear search & switch to All, then Tap 2: Compact Grid -> List View
         composeRule.onNodeWithTag("photo_search_input").performTextReplacement("")
         composeRule.onNodeWithTag("gallery_search_toggle").performClick()
         composeRule.onNodeWithTag("tab_all").performClick()
-        composeRule.onNodeWithTag("gallery_view_details").performClick()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(300L))
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.onNodeWithTag("gallery_view_cycle_button").performClick()
         composeRule.waitUntil(5_000L) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             vm.galleryViewMode.value == GalleryDisplayMode.DETAILS.prefValue
@@ -209,6 +218,68 @@ class GalleryRedesignAndSharingTest {
         PreferencesManager.clearMemoryCacheForProcessRestart()
         val recreatedVm = MainViewModel(app)
         assertEquals(GalleryDisplayMode.DETAILS.prefValue, recreatedVm.galleryViewMode.value)
+
+        // Tap 3: List View -> back to Grid View (helper cycle verification)
+        assertEquals(GalleryDisplayMode.MEDIUM_THUMBNAILS, GalleryDisplayMode.BIG_THUMBNAILS.next())
+        assertEquals(GalleryDisplayMode.DETAILS, GalleryDisplayMode.MEDIUM_THUMBNAILS.next())
+        assertEquals(GalleryDisplayMode.BIG_THUMBNAILS, GalleryDisplayMode.DETAILS.next())
+    }
+
+    @Test
+    fun `gallery date filter quick advanced timezone bounds and persistence work accurately`() {
+        val tz = TimeZone.getTimeZone("Asia/Kolkata")
+        fun at(year: Int, monthZeroBased: Int, day: Int, hour: Int = 12, min: Int = 0): Long {
+            return Calendar.getInstance(tz).apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, monthZeroBased)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, min)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        // Fixed reference: Wednesday, 15 Oct 2025 14:00 IST
+        val nowMs = at(2025, Calendar.OCTOBER, 15, 14, 0)
+
+        val todayItem = createRecord(id = 1L, fileName = "today.jpg", filePath = "/tmp/1.jpg", timestamp = at(2025, Calendar.OCTOBER, 15, 0, 5))
+        val yestItem = createRecord(id = 2L, fileName = "yest.jpg", filePath = "/tmp/2.jpg", timestamp = at(2025, Calendar.OCTOBER, 14, 23, 55))
+        val weekItem = createRecord(id = 3L, fileName = "week.mp4", filePath = "/tmp/3.mp4", timestamp = at(2025, Calendar.OCTOBER, 13, 9, 0))
+        val last7Item = createRecord(id = 4L, fileName = "l7.jpg", filePath = "/tmp/4.jpg", timestamp = at(2025, Calendar.OCTOBER, 9, 10, 0))
+        val last30Item = createRecord(id = 5L, fileName = "l30.jpg", filePath = "/tmp/5.jpg", timestamp = at(2025, Calendar.SEPTEMBER, 20, 10, 0))
+        val last3MItem = createRecord(id = 6L, fileName = "l3m.jpg", filePath = "/tmp/6.jpg", timestamp = at(2025, Calendar.AUGUST, 5, 10, 0))
+        val sameYearOld = createRecord(id = 7L, fileName = "yr.jpg", filePath = "/tmp/7.jpg", timestamp = at(2025, Calendar.FEBRUARY, 1, 10, 0))
+        val lastYearItem = createRecord(id = 8L, fileName = "prevyr.jpg", filePath = "/tmp/8.jpg", timestamp = at(2024, Calendar.DECEMBER, 31, 23, 59))
+        val undatedItem = createRecord(id = 9L, fileName = "undated.jpg", filePath = "/tmp/9.jpg", timestamp = 0L)
+
+        val all = listOf(todayItem, yestItem, weekItem, last7Item, last30Item, last3MItem, sameYearOld, lastYearItem, undatedItem)
+
+        assertEquals(9, filterGalleryMediaByDate(all, GalleryDateFilter.ALL_TIME, nowMs, tz).size)
+        assertEquals(listOf(1L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.TODAY), nowMs, tz).map { it.id })
+        assertEquals(listOf(2L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.YESTERDAY), nowMs, tz).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.THIS_WEEK), nowMs, tz).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L, 4L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.LAST_7_DAYS), nowMs, tz).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.LAST_30_DAYS), nowMs, tz).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L, 4L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.THIS_MONTH), nowMs, tz).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.LAST_3_MONTHS), nowMs, tz).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.THIS_YEAR), nowMs, tz).map { it.id })
+
+        // Advanced: Daily, Weekly, Monthly, Yearly, Custom Range
+        assertEquals(listOf(5L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.CUSTOM_DAY, startDateMs = at(2025, Calendar.SEPTEMBER, 20)), nowMs, tz).map { it.id })
+        assertEquals(listOf(6L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.CUSTOM_MONTH, year = 2025, monthZeroBased = Calendar.AUGUST), nowMs, tz).map { it.id })
+        assertEquals(listOf(8L), filterGalleryMediaByDate(all, GalleryDateFilter(GalleryDateFilterKind.CUSTOM_YEAR, year = 2024), nowMs, tz).map { it.id })
+        val customRange = GalleryDateFilter(
+            kind = GalleryDateFilterKind.CUSTOM_RANGE,
+            startDateMs = at(2025, Calendar.SEPTEMBER, 1),
+            endDateMs = at(2025, Calendar.OCTOBER, 14)
+        )
+        assertEquals(listOf(2L, 3L, 4L, 5L), filterGalleryMediaByDate(all, customRange, nowMs, tz).map { it.id })
+
+        // Persistence round-trip JSON codec
+        val restored = GalleryDateFilter.fromStorageJson(customRange.toStorageJson())
+        assertEquals(customRange, restored)
+        assertEquals(GalleryDateFilter.ALL_TIME, GalleryDateFilter.fromStorageJson("invalid-json"))
     }
 
     @Test

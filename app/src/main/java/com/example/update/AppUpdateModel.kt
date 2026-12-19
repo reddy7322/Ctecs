@@ -29,7 +29,9 @@ data class AppReleaseInfo(
     val remoteVersionCode: Int? = null,
     val isPrerelease: Boolean = isBeta,
     val hasValidApk: Boolean = !apkDownloadUrl.isNullOrBlank(),
-    val compatibilityError: String? = null
+    val compatibilityError: String? = null,
+    val expectedSha256: String? = null,
+    val sha256AssetUrl: String? = null
 )
 
 enum class UpdateStateKind {
@@ -70,7 +72,8 @@ data class ApkAssetCandidate(
     val sizeBytes: Long,
     val state: String = "uploaded",
     val contentType: String = "",
-    val score: Int = 0
+    val score: Int = 0,
+    val digestSha256: String? = null
 )
 
 data class ApkValidationResult(
@@ -80,7 +83,9 @@ data class ApkValidationResult(
     val versionCode: Long? = null,
     val signatureVerified: Boolean = false,
     val errorReason: String? = null,
-    val isDowngradeOrSameVersion: Boolean = false
+    val isDowngradeOrSameVersion: Boolean = false,
+    val sha256Verified: Boolean? = null,
+    val actualSha256: String? = null
 )
 
 sealed class UpdateCheckOutcome {
@@ -142,7 +147,15 @@ data class UpdateUiState(
     val rateLimitResetAtMs: Long? = null,
     val canRetry: Boolean = false,
     val isFromCache: Boolean = false,
-    val diagnostics: UpdateCheckDiagnostics? = null
+    val diagnostics: UpdateCheckDiagnostics? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadSpeedBytesPerSec: Long = 0L,
+    val etaSeconds: Long? = null,
+    val isDownloadPaused: Boolean = false,
+    val apkFileName: String = "",
+    val signatureVerified: Boolean = false,
+    val sha256Verified: Boolean? = null
 )
 
 enum class ReleaseChangeCategory(val key: String, val label: String) {

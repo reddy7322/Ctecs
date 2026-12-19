@@ -357,6 +357,7 @@ class PreferencesManager(context: Context) {
         val KEY_GALLERY_VIEW_MODE = stringPreferencesKey("gallery_view_mode")
         val KEY_GALLERY_SORT_OPTION = stringPreferencesKey("gallery_sort_option")
         val KEY_GALLERY_GROUP_OPTION = stringPreferencesKey("gallery_group_option")
+        val KEY_GALLERY_DATE_FILTER = stringPreferencesKey("gallery_date_filter_json")
 
         // KMZ/KML Manual Reference Calibration & Manual Chainage Override Keys
         val KEY_KMZ_MANUAL_CALIBRATIONS_JSON = stringPreferencesKey("kmz_manual_calibrations_json")
@@ -513,6 +514,7 @@ class PreferencesManager(context: Context) {
     fun getInitialGalleryViewMode(): String = getInitialPreferences()[KEY_GALLERY_VIEW_MODE] ?: "grid"
     fun getInitialGallerySortOption(): String = getInitialPreferences()[KEY_GALLERY_SORT_OPTION] ?: "Newest first"
     fun getInitialGalleryGroupOption(): String = getInitialPreferences()[KEY_GALLERY_GROUP_OPTION] ?: "None"
+    fun getInitialGalleryDateFilter(): String = getInitialPreferences()[KEY_GALLERY_DATE_FILTER].orEmpty()
     fun getInitialThemeMode(): String = getInitialPreferences()[KEY_THEME_MODE] ?: "system"
     fun getInitialMapTheme(): String = getInitialPreferences()[KEY_MAP_THEME] ?: "system"
     fun getInitialMapType(): String = getInitialPreferences()[KEY_MAP_TYPE] ?: "standard"
@@ -686,11 +688,21 @@ class PreferencesManager(context: Context) {
         prefs[KEY_GALLERY_GROUP_OPTION] ?: "None"
     }.distinctUntilChanged()
 
-    suspend fun updateGalleryPreferences(viewMode: String? = null, sortOption: String? = null, groupOption: String? = null) {
+    val galleryDateFilterFlow: Flow<String> = observedDataFlow.map { prefs ->
+        prefs[KEY_GALLERY_DATE_FILTER].orEmpty()
+    }.distinctUntilChanged()
+
+    suspend fun updateGalleryPreferences(
+        viewMode: String? = null,
+        sortOption: String? = null,
+        groupOption: String? = null,
+        dateFilter: String? = null
+    ) {
         safeEdit { prefs ->
             if (viewMode != null) prefs[KEY_GALLERY_VIEW_MODE] = viewMode
             if (sortOption != null) prefs[KEY_GALLERY_SORT_OPTION] = sortOption
             if (groupOption != null) prefs[KEY_GALLERY_GROUP_OPTION] = groupOption
+            if (dateFilter != null) prefs[KEY_GALLERY_DATE_FILTER] = dateFilter
         }
     }
 

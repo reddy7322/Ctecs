@@ -24,6 +24,8 @@ import com.example.model.ChainageAlarmDirectionFilter
 import com.example.model.ChainageAlarmItem
 import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageAlarmSideFilter
+import com.example.model.ChainageAlarmSoundSource
+import com.example.navigation.ChainageAlarmSoundManager
 import com.example.model.ChainageMatchResult
 import com.example.model.ChainageSource
 import com.example.model.GeoBounds
@@ -135,10 +137,12 @@ class ChainageAlarmTest {
         assertEquals(ChainageAlarmDirectionFilter.FWD, saved.directionFilter)
         composeRule.onNodeWithText("145+000").assertIsDisplayed()
 
-        // 3. Test alarm triggers notification + updates banner with exact TTS speech string
+        // 3. Test alarm triggers notification + updates banner with exact TTS speech string (via compact menu)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancelAll()
-        composeRule.onNodeWithTag("chainage_alarm_test_${saved.id}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chainage_alarm_test_${saved.id}").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chainage_alarm_last_event_banner").assertIsDisplayed()
         assertFalse(Shadows.shadowOf(nm).allNotifications.isEmpty())
@@ -152,13 +156,54 @@ class ChainageAlarmTest {
         assertEquals(ChainageAlarmAlertMode.VOICE_ONLY, reloadedVm.chainageAlarmSettings.value.alertMode)
         assertEquals(1, reloadedVm.chainageAlarmSettings.value.alarms.size)
 
-        // 5. Toggle and delete alarm
+        // 5. Toggle and delete alarm via compact overflow menu
         composeRule.onNodeWithTag("chainage_alarm_toggle_${saved.id}").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertFalse(vm.chainageAlarmSettings.value.alarms.first().enabled)
-        composeRule.onNodeWithTag("chainage_alarm_delete_${saved.id}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chainage_alarm_delete_${saved.id}").performClick()
         composeRule.waitForIdle()
         assertTrue(vm.chainageAlarmSettings.value.alarms.isEmpty())
+    }
+
+    @Test
+    fun `sound source persistence distance presets and missing custom audio fallback work cleanly`() {
+        // Legacy JSON missing new fields defaults gracefully
+        val legacy = ChainageAlarmSettings.fromJsonString("""{"masterEnabled":true,"alertMode":"SOUND_ONLY","alarms":[]}""")
+        assertEquals(ChainageAlarmSoundSource.DEFAULT_SYSTEM_ALARM, legacy.soundSource)
+        assertEquals(500, legacy.defaultAnnouncementDistanceMetres)
+        assertEquals(ChainageAlarmAlertMode.SOUND_ONLY, legacy.alertMode)
+
+        // Custom audio & 2 km announcement distance round-trip
+        val customSettings = ChainageAlarmSettings(
+            soundSource = ChainageAlarmSoundSource.CUSTOM_AUDIO,
+            soundUri = "content://com.android.providers.downloads.documents/document/999999",
+            soundTitle = "SiteHorn",
+            defaultAnnouncementDistanceMetres = 2000
+        )
+        val restored = ChainageAlarmSettings.fromJsonString(customSettings.toJsonString())
+        assertEquals(ChainageAlarmSoundSource.CUSTOM_AUDIO, restored.soundSource)
+        assertEquals("SiteHorn", restored.resolvedSoundDisplayName)
+        assertEquals(2000, restored.defaultAnnouncementDistanceMetres)
+        assertEquals("2 km", ChainageAlarmItem.formatStageLabel(2000))
+        assertEquals("1 km", ChainageAlarmItem.formatStageLabel(1000))
+        assertEquals("250 m", ChainageAlarmItem.formatStageLabel(250))
+
+        // Silent mode resolves without fallback
+        val silentResolved = ChainageAlarmSoundManager.resolveEffectiveAlarmSound(
+            context,
+            customSettings.copy(soundSource = ChainageAlarmSoundSource.SILENT)
+        )
+        assertEquals("Silent", silentResolved.displayTitle)
+        assertFalse(silentResolved.usedFallback)
+
+        // Unavailable custom URI falls back safely to default system alarm
+        val missingResolved = ChainageAlarmSoundManager.resolveEffectiveAlarmSound(
+            context,
+            customSettings
+        )
+        assertTrue(missingResolved.usedFallback)
     }
 
     @Test

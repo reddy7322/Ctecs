@@ -6,20 +6,60 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,28 +68,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.model.Chainage
 import com.example.model.ChainageAlarmAlertMode
-import com.example.model.ChainageAlarmDirectionFilter
 import com.example.model.ChainageAlarmItem
-import com.example.model.ChainageAlarmSideFilter
-import com.example.model.KmAlertSoundOption
+import com.example.model.ChainageAlarmSoundSource
+import com.example.navigation.ChainageAlarmEngine
 import com.example.navigation.ChainageAlarmLivePhase
 import com.example.navigation.ChainageAlarmLiveStatus
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CtecsTheme
-import kotlin.math.roundToInt
+
+private val AlarmBg = Color(0xFF0B0D12)
+private val AlarmCardBg = Color(0xFF131822)
+private val AlarmBorder = Color(0x1EFFFFFF)
+private val AlarmAmber = Color(0xFFF59E0B)
 
 /**
- * Chainage Alarm screen accessible from Tools -> Quick Access -> Chainage Alarm.
- * Configures single/multi-stage distance alerts (sound, vibration, voice TTS) for target highway chainages.
+ * Ultra-minimalist, dark glass-inspired Chainage Alarm screen.
+ * Preserves 100% of existing GPS/KMZ chainage engine, background monitoring service,
+ * notifications, TTS voice announcements, and duplicate-trigger prevention.
  */
 @Composable
 fun ChainageAlarmScreen(viewModel: MainViewModel) {
@@ -73,9 +115,24 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
         viewModel.computeChainageAlarmStatuses()
     }
 
+    val upcomingAlarmPair = remember(settings.alarms, liveStatuses) {
+        settings.alarms
+            .filter { it.enabled }
+            .mapNotNull { alarm ->
+                val status = liveStatuses[alarm.id] ?: return@mapNotNull null
+                if (status.phase == ChainageAlarmLivePhase.APPROACHING ||
+                    status.phase == ChainageAlarmLivePhase.ARRIVED
+                ) {
+                    alarm to status
+                } else null
+            }
+            .minByOrNull { it.second.distanceMetres ?: Long.MAX_VALUE }
+    }
+
     var editingAlarm by remember { mutableStateOf<ChainageAlarmItem?>(null) }
     var showEditorDialog by remember { mutableStateOf(false) }
-    var showAudioSettings by remember { mutableStateOf(false) }
+    var showSoundPickerSheet by remember { mutableStateOf(false) }
+    var showCustomDistanceDialog by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -111,20 +168,21 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(AlarmBg)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag("chainage_alarm_screen"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Live Chainage & Alert Status Strip
+        // 1. Live Chainage Hero + Master ON/OFF + Compact Actions
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = c.surface,
-            border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.65f)),
+            shape = RoundedCornerShape(16.dp),
+            color = AlarmCardBg,
+            border = BorderStroke(1.dp, AlarmBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -133,38 +191,51 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (activeRoute != null) "LIVE CHAINAGE" else "NO ROUTE LOADED",
-                            color = if (activeRoute != null) c.accent else c.warning,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.7.sp
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(
+                                        color = when {
+                                            !settings.masterEnabled -> Color(0xFF475569)
+                                            activeRoute != null -> c.accent
+                                            else -> AlarmAmber
+                                        },
+                                        shape = CircleShape
+                                    )
+                            )
+                            Text(
+                                text = if (activeRoute != null) "LIVE" else "NO ROUTE",
+                                color = if (activeRoute != null) Color(0xFF94A3B8) else AlarmAmber,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = currentChText,
-                                color = c.textPrimary,
-                                fontSize = 22.sp,
+                                color = Color.White,
+                                fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.testTag("chainage_alarm_live_chainage")
+                                modifier = Modifier
+                                    .alignByBaseline()
+                                    .testTag("chainage_alarm_live_chainage")
                             )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = c.secondarySurface
-                            ) {
-                                Text(
-                                    text = "$sideText · $dirLabel",
-                                    color = c.textSecondary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
+                            Text(
+                                text = "$sideText · $dirLabel",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.alignByBaseline()
+                            )
                         }
                     }
 
@@ -177,66 +248,121 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                     )
                 }
 
-                // Quick actions row: + Add Alarm & Test Alarm
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = {
                             editingAlarm = null
                             showEditorDialog = true
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = c.accent,
                             contentColor = Color.White
                         ),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.15f)
                             .heightIn(min = 48.dp)
                             .testTag("chainage_alarm_add_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.AddAlarm,
-                            contentDescription = "Add Chainage Alarm",
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Alarm",
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Alarm", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Add Alarm", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
 
                     OutlinedButton(
                         onClick = { viewModel.triggerTestChainageAlarm() },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, c.subtleSeparator),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0x2AFFFFFF)),
                         modifier = Modifier
-                            .weight(0.85f)
+                            .weight(0.75f)
                             .heightIn(min = 48.dp)
                             .testTag("chainage_alarm_test_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.VolumeUp,
                             contentDescription = "Test Alarm",
-                            tint = c.textPrimary,
-                            modifier = Modifier.size(18.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Test Alarm", color = c.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Test", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                     }
                 }
             }
         }
 
-        // Last Triggered / Test Preview Banner
+        // 2. Smart Upcoming Alarm Compact Amber Card (live distance updates)
+        AnimatedVisibility(visible = upcomingAlarmPair != null) {
+            upcomingAlarmPair?.let { (alarm, status) ->
+                val isArrived = status.phase == ChainageAlarmLivePhase.ARRIVED
+                val badgeColor = if (isArrived) c.success else AlarmAmber
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = badgeColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.42f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chainage_alarm_upcoming_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .background(badgeColor.copy(alpha = 0.2f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = "Upcoming alarm",
+                                tint = badgeColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            val remainLabel = status.distanceMetres?.let {
+                                if (isArrived) "Target reached" else "${ChainageAlarmEngine.formatDistanceShort(it)} remaining"
+                            } ?: status.statusDetail
+                            Text(
+                                text = "$remainLabel · ${alarm.formattedTargetChainage}",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${alarm.formattedTargetChainage} | ${alarm.sideFilter.label} | ${alarm.directionFilter.label}",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Last Triggered / Test Event Banner
         lastEvent?.let { evt ->
+            val evtColor = if (evt.isArrival) c.success else AlarmAmber
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = (if (evt.isArrival) c.success else c.warning).copy(alpha = 0.14f),
-                border = BorderStroke(
-                    1.dp,
-                    (if (evt.isArrival) c.success else c.warning).copy(alpha = 0.45f)
-                ),
+                shape = RoundedCornerShape(14.dp),
+                color = evtColor.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, evtColor.copy(alpha = 0.38f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("chainage_alarm_last_event_banner")
@@ -244,110 +370,227 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.NotificationsActive,
                         contentDescription = null,
-                        tint = if (evt.isArrival) c.success else c.warning,
-                        modifier = Modifier.size(22.dp)
+                        tint = evtColor,
+                        modifier = Modifier.size(18.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = evt.voiceAnnouncementText,
-                            color = c.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${evt.alarm.formattedTargetChainage} · ${evt.directionSide} · ${evt.travelDirectionLabel}",
-                            color = c.textSecondary,
-                            fontSize = 11.5.sp
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.5.sp
                         )
                     }
                 }
             }
         }
 
-        // Voice & Background Preferences Card
+        // 3. Smart Alert Mode + Alarm Sound + Announcement Distance + Background Monitoring
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = c.surface,
-            border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.65f)),
+            shape = RoundedCornerShape(16.dp),
+            color = AlarmCardBg,
+            border = BorderStroke(1.dp, AlarmBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Compact 3-option animated Alert Mode selector: Sound | Voice | Both
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Alert Delivery",
-                        color = c.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(
-                        onClick = { showAudioSettings = !showAudioSettings },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("chainage_alarm_audio_expand_button")
-                    ) {
-                        Text(
-                            text = if (showAudioSettings) "Hide Sound Options" else "Sound & Vibration",
-                            color = c.accent,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                // Alert Mode Selector: Sound only | Voice only | Sound + Voice
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0C1018))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     ChainageAlarmAlertMode.entries.forEach { mode ->
                         val selected = settings.alertMode == mode
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) c.accent.copy(alpha = 0.18f) else c.secondarySurface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) c.accent else c.subtleSeparator.copy(alpha = 0.6f)
-                            ),
+                        val bgColor by animateColorAsState(
+                            targetValue = if (selected) c.accent.copy(alpha = 0.22f) else Color.Transparent,
+                            animationSpec = tween(160),
+                            label = "alert_mode_bg"
+                        )
+                        val shortLabel = when (mode) {
+                            ChainageAlarmAlertMode.SOUND_ONLY -> "Sound"
+                            ChainageAlarmAlertMode.VOICE_ONLY -> "Voice"
+                            ChainageAlarmAlertMode.SOUND_AND_VOICE -> "Both"
+                        }
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(bgColor)
                                 .clickable {
                                     viewModel.updateChainageAlarmSettings { it.copy(alertMode = mode) }
                                 }
-                                .testTag("chainage_alarm_mode_${mode.storageKey}")
+                                .testTag("chainage_alarm_mode_${mode.storageKey}"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
-                            ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = mode.label,
-                                    color = if (selected) c.accent else c.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = shortLabel,
+                                    color = if (selected) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = if (selected) 16.dp else 0.dp, height = 2.dp)
+                                        .background(c.accent, RoundedCornerShape(1.dp))
                                 )
                             }
                         }
                     }
                 }
 
+                HorizontalDivider(color = Color(0xFF1D2432))
+
+                // Compact Alarm Sound selector row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showSoundPickerSheet = true }
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .testTag("chainage_alarm_sound_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .background(c.accent.copy(alpha = 0.16f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (settings.soundSource == ChainageAlarmSoundSource.SILENT) {
+                                    Icons.Default.VolumeOff
+                                } else {
+                                    Icons.Default.MusicNote
+                                },
+                                contentDescription = "Alarm Sound",
+                                tint = c.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Alarm Sound",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Selected: ${settings.resolvedSoundDisplayName}",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Change",
+                            color = c.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF1D2432))
+
+                // Compact Announcement Distance Selector: 100 m, 250 m, 500 m, 1 km, 2 km, Custom
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Alert Distance",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = ChainageAlarmItem.formatStageLabel(settings.defaultAnnouncementDistanceMetres),
+                            color = c.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ChainageAlarmItem.ANNOUNCEMENT_PRESET_DISTANCES_METRES.forEach { dist ->
+                            val selected = settings.defaultAnnouncementDistanceMetres == dist
+                            CompactDistanceChip(
+                                label = ChainageAlarmItem.formatStageLabel(dist),
+                                selected = selected,
+                                accent = c.accent,
+                                onClick = {
+                                    viewModel.updateChainageAlarmSettings {
+                                        it.withDefaultAnnouncementDistance(dist)
+                                    }
+                                },
+                                modifier = Modifier.testTag("alarm_distance_preset_$dist")
+                            )
+                        }
+                        val isCustom = settings.defaultAnnouncementDistanceMetres !in
+                            ChainageAlarmItem.ANNOUNCEMENT_PRESET_DISTANCES_METRES
+                        CompactDistanceChip(
+                            label = if (isCustom) {
+                                "${settings.defaultAnnouncementDistanceMetres} m"
+                            } else {
+                                "Custom"
+                            },
+                            selected = isCustom,
+                            accent = c.accent,
+                            onClick = { showCustomDistanceDialog = true },
+                            modifier = Modifier.testTag("alarm_distance_preset_custom")
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF1D2432))
+
+                // Background Monitoring switch
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -358,14 +601,14 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Background Monitoring",
-                            color = c.textPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Keep monitoring when screen is off or app is minimized",
-                            color = c.textSecondary,
-                            fontSize = 11.5.sp
+                            text = "Screen-off & minimized alerts",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
                         )
                     }
                     Switch(
@@ -374,120 +617,38 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                         modifier = Modifier.testTag("chainage_alarm_background_switch")
                     )
                 }
-
-                AnimatedVisibility(visible = showAudioSettings) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) {
-                        HorizontalDivider(color = c.subtleSeparator.copy(alpha = 0.5f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Vibration Alert",
-                                color = c.textPrimary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Switch(
-                                checked = settings.vibrateEnabled,
-                                onCheckedChange = { enabled ->
-                                    viewModel.updateChainageAlarmSettings { it.copy(vibrateEnabled = enabled) }
-                                },
-                                modifier = Modifier.testTag("chainage_alarm_vibrate_switch")
-                            )
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Chime Volume",
-                                    color = c.textSecondary,
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = "${settings.volumePercent}%",
-                                    color = c.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Slider(
-                                value = settings.volumePercent.toFloat(),
-                                onValueChange = { value ->
-                                    viewModel.updateChainageAlarmSettings {
-                                        it.copy(volumePercent = value.roundToInt().coerceIn(0, 100))
-                                    }
-                                },
-                                valueRange = 10f..100f
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                KmAlertSoundOption.DEFAULT_BEEP,
-                                KmAlertSoundOption.DOUBLE_BEEP,
-                                KmAlertSoundOption.DIGITAL_CHIME,
-                                KmAlertSoundOption.SOFT_ALERT
-                            ).forEach { sound ->
-                                val selected = settings.soundOption == sound
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        viewModel.updateChainageAlarmSettings { it.copy(soundOption = sound) }
-                                    },
-                                    label = {
-                                        Text(sound.label, fontSize = 11.5.sp)
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
 
-        // Saved Alarms Header
+        // 4. Saved Alarms Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Saved Chainage Alarms (${settings.alarms.size})",
-                color = c.textPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
+                text = "Saved Alarms (${settings.alarms.size})",
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
             )
             if (settings.alarms.isNotEmpty()) {
                 TextButton(
                     onClick = { viewModel.resetChainageAlarmTriggers() },
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
-                    Text("Re-arm All", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Re-arm", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
 
         if (settings.alarms.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = c.surface,
-                border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(16.dp),
+                color = AlarmCardBg,
+                border = BorderStroke(1.dp, AlarmBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("chainage_alarm_empty_state")
@@ -495,40 +656,27 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 28.dp),
+                        .padding(horizontal = 16.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(c.accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Alarm,
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Text(
-                        text = "No chainage alarms set",
-                        color = c.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                    Icon(
+                        imageVector = Icons.Default.Alarm,
+                        contentDescription = null,
+                        tint = Color(0xFF475569),
+                        modifier = Modifier.size(26.dp)
                     )
                     Text(
-                        text = "Tap Add Alarm to get notified before reaching target highway chainages.",
-                        color = c.textSecondary,
-                        fontSize = 12.5.sp
+                        text = "No alarms yet",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
         } else {
             settings.alarms.forEach { alarm ->
-                ChainageAlarmCard(
+                ChainageAlarmRowCard(
                     alarm = alarm,
                     status = liveStatuses[alarm.id],
                     onToggleEnabled = { enabled ->
@@ -551,6 +699,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
         ChainageAlarmEditorDialog(
             initialAlarm = editingAlarm,
             suggestedChainageMetres = matchResult.chainage?.metres ?: 145_000L,
+            defaultAnnouncementDistanceMetres = settings.defaultAnnouncementDistanceMetres,
             onDismiss = { showEditorDialog = false },
             onSave = { savedAlarm ->
                 viewModel.saveChainageAlarm(savedAlarm)
@@ -558,10 +707,68 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
             }
         )
     }
+
+    if (showSoundPickerSheet) {
+        ChainageAlarmSoundPickerSheet(
+            settings = settings,
+            onUpdateSettings = { transform ->
+                viewModel.updateChainageAlarmSettings(transform)
+            },
+            onDismiss = { showSoundPickerSheet = false }
+        )
+    }
+
+    if (showCustomDistanceDialog) {
+        CustomAnnouncementDistanceDialog(
+            initialDistanceMetres = settings.defaultAnnouncementDistanceMetres,
+            onDismiss = { showCustomDistanceDialog = false },
+            onApply = { metres ->
+                viewModel.updateChainageAlarmSettings {
+                    it.withDefaultAnnouncementDistance(metres)
+                }
+                showCustomDistanceDialog = false
+            }
+        )
+    }
 }
 
 @Composable
-private fun ChainageAlarmCard(
+private fun CompactDistanceChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) accent.copy(alpha = 0.2f) else Color(0xFF1A202D),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) accent else Color(0x16FFFFFF)
+        ),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (selected) Color.White else Color(0xFFCBD5E1),
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChainageAlarmRowCard(
     alarm: ChainageAlarmItem,
     status: ChainageAlarmLiveStatus?,
     onToggleEnabled: (Boolean) -> Unit,
@@ -570,143 +777,131 @@ private fun ChainageAlarmCard(
     onDelete: () -> Unit
 ) {
     val c = CtecsTheme.colors
+    var showMenu by remember { mutableStateOf(false) }
     val phaseColor = when (status?.phase) {
         ChainageAlarmLivePhase.ARRIVED -> c.success
-        ChainageAlarmLivePhase.APPROACHING -> c.accent
+        ChainageAlarmLivePhase.APPROACHING -> AlarmAmber
         ChainageAlarmLivePhase.SIDE_MISMATCH,
         ChainageAlarmLivePhase.DIRECTION_MISMATCH,
-        ChainageAlarmLivePhase.GPS_WEAK -> c.warning
-        else -> c.textSecondary
+        ChainageAlarmLivePhase.GPS_WEAK -> AlarmAmber
+        else -> Color(0xFF64748B)
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = c.surface,
+        shape = RoundedCornerShape(14.dp),
+        color = AlarmCardBg,
         border = BorderStroke(
             1.dp,
-            if (alarm.enabled) c.subtleSeparator.copy(alpha = 0.8f) else c.subtleSeparator.copy(alpha = 0.4f)
+            if (alarm.enabled) AlarmBorder else Color(0x10FFFFFF)
         ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("chainage_alarm_card_${alarm.id}")
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = alarm.formattedTargetChainage,
-                            color = if (alarm.enabled) c.textPrimary else c.textSecondary,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        if (alarm.label.isNotBlank()) {
-                            Text(
-                                text = alarm.label,
-                                color = c.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    val sideBadge = alarm.sideFilter.label
-                    val dirBadge = alarm.directionFilter.label
-                    val stageText = alarm.normalizedStagesDescending.joinToString(", ") { dist ->
-                        if (dist == 0) "Arrival" else "${dist} m"
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = "$sideBadge · $dirBadge · Alert: $stageText",
-                        color = c.textSecondary,
-                        fontSize = 12.sp
+                        text = alarm.formattedTargetChainage,
+                        color = if (alarm.enabled) Color.White else Color(0xFF64748B),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
                     )
-
-                    if (status != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
+                    if (alarm.label.isNotBlank()) {
                         Text(
-                            text = status.statusDetail,
-                            color = phaseColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = alarm.label,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
-                Switch(
-                    checked = alarm.enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
+                val stageText = alarm.normalizedStagesDescending.joinToString(", ") {
+                    ChainageAlarmItem.formatStageLabel(it)
+                }
+                Text(
+                    text = "${alarm.sideFilter.label} · ${alarm.directionFilter.label} · $stageText",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (status != null && alarm.enabled) {
+                    Text(
+                        text = status.statusDetail,
+                        color = phaseColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            HorizontalDivider(color = c.subtleSeparator.copy(alpha = 0.45f))
+            Switch(
+                checked = alarm.enabled,
+                onCheckedChange = onToggleEnabled,
+                modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
+            )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onTest,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("chainage_alarm_test_${alarm.id}")
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.testTag("chainage_alarm_menu_${alarm.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.VolumeUp,
-                        contentDescription = "Test ${alarm.formattedTargetChainage}",
-                        tint = c.accent,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Alarm options",
+                        tint = Color(0xFF94A3B8),
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Test", color = c.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 }
-
-                TextButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("chainage_alarm_edit_${alarm.id}")
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false }
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Edit ${alarm.formattedTargetChainage}",
-                        tint = c.textPrimary,
-                        modifier = Modifier.size(16.dp)
+                    DropdownMenuItem(
+                        text = { Text("Test", fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.VolumeUp, contentDescription = null) },
+                        onClick = {
+                            showMenu = false
+                            onTest()
+                        },
+                        modifier = Modifier.testTag("chainage_alarm_test_${alarm.id}")
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Edit", color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                TextButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("chainage_alarm_delete_${alarm.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete ${alarm.formattedTargetChainage}",
-                        tint = c.error,
-                        modifier = Modifier.size(16.dp)
+                    DropdownMenuItem(
+                        text = { Text("Edit", fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                        onClick = {
+                            showMenu = false
+                            onEdit()
+                        },
+                        modifier = Modifier.testTag("chainage_alarm_edit_${alarm.id}")
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Delete", color = c.error, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    DropdownMenuItem(
+                        text = { Text("Delete", fontSize = 13.sp, color = c.error) },
+                        leadingIcon = {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = c.error)
+                        },
+                        onClick = {
+                            showMenu = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("chainage_alarm_delete_${alarm.id}")
+                    )
                 }
             }
         }
@@ -714,312 +909,56 @@ private fun ChainageAlarmCard(
 }
 
 @Composable
-private fun ChainageAlarmEditorDialog(
-    initialAlarm: ChainageAlarmItem?,
-    suggestedChainageMetres: Long,
+private fun CustomAnnouncementDistanceDialog(
+    initialDistanceMetres: Int,
     onDismiss: () -> Unit,
-    onSave: (ChainageAlarmItem) -> Unit
+    onApply: (Int) -> Unit
 ) {
     val c = CtecsTheme.colors
-    var chainageInput by remember(initialAlarm) {
-        mutableStateOf(
-            initialAlarm?.formattedTargetChainage
-                ?: Chainage(suggestedChainageMetres.coerceAtLeast(0L)).format()
-        )
-    }
-    var labelInput by remember(initialAlarm) { mutableStateOf(initialAlarm?.label.orEmpty()) }
-    var sideFilter by remember(initialAlarm) {
-        mutableStateOf(initialAlarm?.sideFilter ?: ChainageAlarmSideFilter.ANY)
-    }
-    var directionFilter by remember(initialAlarm) {
-        mutableStateOf(initialAlarm?.directionFilter ?: ChainageAlarmDirectionFilter.ANY)
-    }
-    var selectedStages by remember(initialAlarm) {
-        mutableStateOf(
-            initialAlarm?.normalizedStagesDescending?.toSet() ?: setOf(500, 100, 0)
-        )
-    }
-    var customStageInput by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var input by remember { mutableStateOf(initialDistanceMetres.toString()) }
+    var error by remember { mutableStateOf<String?>(null) }
 
-    androidx.compose.ui.window.Dialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(onClick = onDismiss)
-                .padding(horizontal = 20.dp, vertical = 24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = c.surface,
-                border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.8f)),
-                modifier = Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = 720.dp)
-                    .clickable(enabled = false) {}
-                    .testTag("chainage_alarm_dialog")
+        containerColor = Color(0xFF131822),
+        title = {
+            Text("Custom Distance", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { ch ->
+                    input = ch.filter { it.isDigit() }.take(5)
+                    error = null
+                },
+                label = { Text("Metres (50–10000)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = error != null,
+                supportingText = error?.let { { Text(it, color = c.error) } },
+                modifier = Modifier.testTag("custom_distance_input")
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val value = input.toIntOrNull()
+                    if (value == null || value !in 50..10_000) {
+                        error = "Enter 50 to 10000 m"
+                    } else {
+                        onApply(value)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent),
+                modifier = Modifier.testTag("custom_distance_apply_button")
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                Text(
-                    text = if (initialAlarm == null) "New Chainage Alarm" else "Edit Chainage Alarm",
-                    color = c.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-
-                OutlinedTextField(
-                    value = chainageInput,
-                    onValueChange = {
-                        chainageInput = it
-                        errorMessage = null
-                    },
-                    label = { Text("Target Chainage (e.g. 145+000)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Ascii,
-                        imeAction = ImeAction.Next
-                    ),
-                    isError = errorMessage != null,
-                    supportingText = errorMessage?.let { msg ->
-                        { Text(msg, color = c.error) }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("chainage_alarm_target_input")
-                )
-
-                OutlinedTextField(
-                    value = labelInput,
-                    onValueChange = { labelInput = it },
-                    label = { Text("Label (Optional)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("chainage_alarm_label_input")
-                )
-
-                // Road Side Selector
-                Text("Side", color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChainageAlarmSideFilter.entries.forEach { option ->
-                        val active = sideFilter == option
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) c.accent.copy(alpha = 0.2f) else c.secondarySurface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) c.accent else c.subtleSeparator.copy(alpha = 0.6f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { sideFilter = option }
-                                .testTag("chainage_alarm_side_${option.storageKey}")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-                                Text(
-                                    text = option.label,
-                                    color = if (active) c.accent else c.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Travel Direction Selector
-                Text("Travel Direction", color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ChainageAlarmDirectionFilter.entries.forEach { option ->
-                        val active = directionFilter == option
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) c.accent.copy(alpha = 0.2f) else c.secondarySurface,
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) c.accent else c.subtleSeparator.copy(alpha = 0.6f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { directionFilter = option }
-                                .testTag("chainage_alarm_dir_${option.storageKey}")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-                                Text(
-                                    text = option.label,
-                                    color = if (active) c.accent else c.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Alert Distances Before Target
-                Text("Alert Before Target", color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                val allStagesToShow = remember(selectedStages) {
-                    (ChainageAlarmItem.PRESET_STAGE_DISTANCES_METRES + selectedStages)
-                        .distinct()
-                        .sortedDescending()
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    allStagesToShow.chunked(3).forEach { stageRow ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            stageRow.forEach { stageM ->
-                                val active = stageM in selectedStages
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (active) c.accent.copy(alpha = 0.2f) else c.secondarySurface,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (active) c.accent else c.subtleSeparator.copy(alpha = 0.6f)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            val next = if (active) selectedStages - stageM else selectedStages + stageM
-                                            if (next.isNotEmpty()) selectedStages = next
-                                        }
-                                        .testTag("chainage_alarm_stage_$stageM")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-                                        Text(
-                                            text = if (stageM == 0) "Arrival" else "$stageM m",
-                                            color = if (active) c.accent else c.textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                            repeat(3 - stageRow.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = customStageInput,
-                        onValueChange = { ch -> customStageInput = ch.filter { it.isDigit() }.take(5) },
-                        label = { Text("Custom (m)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chainage_alarm_custom_stage_input")
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            val parsed = customStageInput.toIntOrNull()
-                            if (parsed != null && parsed in 0..10_000) {
-                                selectedStages = selectedStages + parsed
-                                customStageInput = ""
-                            }
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("chainage_alarm_add_custom_stage_button")
-                    ) {
-                        Text("Add")
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("chainage_alarm_cancel_button")
-                    ) {
-                        Text("Cancel")
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            val parsedChainage = parseForgivingChainage(chainageInput)
-                            if (parsedChainage == null) {
-                                errorMessage = "Enter a valid chainage such as 145+000"
-                                return@Button
-                            }
-                            val item = ChainageAlarmItem(
-                                id = initialAlarm?.id ?: java.util.UUID.randomUUID().toString(),
-                                label = labelInput.trim(),
-                                targetChainageMetres = parsedChainage.metres,
-                                sideFilter = sideFilter,
-                                directionFilter = directionFilter,
-                                stageDistancesMetres = selectedStages.toList().sortedDescending(),
-                                enabled = initialAlarm?.enabled ?: true,
-                                createdAtMs = initialAlarm?.createdAtMs ?: System.currentTimeMillis()
-                            )
-                            onSave(item)
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("chainage_alarm_save_button")
-                    ) {
-                        Text("Save Alarm")
-                    }
-                    }
-                }
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = Color(0xFF94A3B8))
             }
         }
-    }
-}
-
-internal fun parseForgivingChainage(rawInput: String): Chainage? {
-    val trimmed = rawInput.trim()
-    if (trimmed.isEmpty()) return null
-    Chainage.parse(trimmed)?.let { return it }
-    val normalized = trimmed.replace(",", "").replace("CH", "", ignoreCase = true).trim()
-    if (normalized.all { it.isDigit() }) {
-        val metres = normalized.toLongOrNull() ?: return null
-        return if (metres >= 0L) Chainage(metres) else null
-    }
-    normalized.toDoubleOrNull()?.let { kmDecimal ->
-        if (kmDecimal >= 0.0) {
-            return Chainage((kmDecimal * 1000.0).toLong())
-        }
-    }
-    return null
+    )
 }
