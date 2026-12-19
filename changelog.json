@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T11:59:03Z",
+  "last_updated": "2026-12-19T13:17:31Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.2",
-    "latest_build": "100454",
+    "latest_version": "1.0.44-beta.3",
+    "latest_build": "100455",
     "releases": [
+      {
+        "version": "1.0.44-beta.3",
+        "build": "100455",
+        "previous_version": "1.0.44-beta.2",
+        "previous_build": "100454",
+        "date": "2026-12-19",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Remove large icons from system notifications."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.2",
         "build": "100454",
