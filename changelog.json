@@ -1,10 +1,26 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T07:27:50Z",
+  "last_updated": "2026-12-19T07:30:05Z",
   "stable": {
-    "latest_version": "1.0.41",
-    "latest_build": "100410",
+    "latest_version": "1.0.42",
+    "latest_build": "100420",
     "releases": [
+      {
+        "version": "1.0.42",
+        "build": "100420",
+        "previous_version": "1.0.41",
+        "previous_build": "100410",
+        "date": "2026-12-19",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Implement core highway timestamp camera and tools."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.41",
         "build": "100410",
