@@ -215,7 +215,10 @@ jobs:
           STABLE_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
           BETA_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)-beta\.(\d+)$", re.IGNORECASE)
           VC_RE = re.compile(
-              r"(?i)\b(?:version\s*code|versionCode|build\s*(?:number|code)?)\s*[:=#-]?\s*(\d{3,10})\b"
+              r"(?im)^[ \t]*(?:[-*][ \t]*)?\*{0,2}(?:version[ \t]*code|versionCode|build[ \t]*(?:number|code)?)\*{0,2}[ \t]*[:=][ \t]*\*{0,2}`?(\d{3,10})`?\*{0,2}[ \t]*$"
+          )
+          CH_META_RE = re.compile(
+              r"(?im)^[ \t]*(?:[-*][ \t]*)?\*{0,2}channel\*{0,2}[ \t]*[:=][ \t]*\*{0,2}`?(stable|beta)`?\*{0,2}[ \t]*$"
           )
 
           def fail(msg):
@@ -408,21 +411,23 @@ jobs:
                               continue
                           tag = str(rel.get("tag_name") or "").strip()
                           is_pre = bool(rel.get("prerelease"))
-                          body = f"{rel.get('name') or ''}\n{rel.get('body') or ''}"
+                          body = str(rel.get("body") or "")
                           m = VC_RE.search(body)
                           explicit_vc = int(m.group(1)) if m else None
+                          ch_m = CH_META_RE.search(body)
+                          body_channel = ch_m.group(1).lower() if ch_m else ""
                           pb = parse_beta(tag)
                           ps = parse_stable(tag)
                           if pb is not None:
                               beta_versions.add(pb)
                               code = explicit_vc if explicit_vc is not None else beta_code(pb)
                               record_code("beta", code, f"github-release:{tag}")
-                          elif ps is not None and not is_pre:
+                          elif ps is not None and not is_pre and body_channel != "beta":
                               stable_versions.add(ps)
                               code = explicit_vc if explicit_vc is not None else stable_code(ps)
                               record_code("stable", code, f"github-release:{tag}")
                           elif tag:
-                              warn(f"Ignoring GitHub release with invalid/mismatched tag '{tag}' (prerelease={is_pre})")
+                              warn(f"Ignoring GitHub release with invalid/mismatched tag '{tag}' (prerelease={is_pre}, body_channel={body_channel or 'unspecified'})")
                       if len(releases) < 100:
                           break
               except Exception as exc:
@@ -534,8 +539,8 @@ jobs:
               fail("app/build.gradle.kts not found!")
           with open(gradle_file, "r", encoding="utf-8") as fh:
               gradle_text = fh.read()
-          gradle_text, vc_subs = re.subn(r"versionCode = [0-9]+", f"versionCode = {new_code}", gradle_text)
-          gradle_text, vn_subs = re.subn(r'versionName = "[^"]*"', f'versionName = "{new_version}"', gradle_text)
+          gradle_text, vc_subs = re.subn(r"\bversionCode\s*=\s*\d+", f"versionCode = {new_code}", gradle_text)
+          gradle_text, vn_subs = re.subn(r'\bversionName\s*=\s*"[^"]*"', f'versionName = "{new_version}"', gradle_text)
           if vc_subs == 0 or vn_subs == 0:
               fail(f"Failed to update versionCode/versionName in {gradle_file} (vc_subs={vc_subs}, vn_subs={vn_subs}).")
           with open(gradle_file, "w", encoding="utf-8") as fh:
