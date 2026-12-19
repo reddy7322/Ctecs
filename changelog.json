@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-19T06:28:03Z",
+  "last_updated": "2026-12-19T07:27:50Z",
   "stable": {
     "latest_version": "1.0.41",
     "latest_build": "100410",
@@ -176,8 +176,8 @@
       {
         "version": "1.0.35",
         "build": "100350",
-        "previous_version": "",
-        "previous_build": "",
+        "previous_version": "1.0.1",
+        "previous_build": "100010",
         "date": "2026-12-06",
         "channel": "stable",
         "changes": [
@@ -191,6 +191,22 @@
             "category": "Performance Improvements",
             "items": [
               "Optimized streaming KML/KMZ parsing for complex highway alignments."
+            ]
+          }
+        ]
+      },
+      {
+        "version": "1.0.1",
+        "build": "100010",
+        "previous_version": "1.0.41",
+        "previous_build": "100410",
+        "date": "2026-12-19",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Implement core highway timestamp camera and tools."
             ]
           }
         ]
