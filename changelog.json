@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-20T20:42:48Z",
+  "last_updated": "2026-12-20T21:15:56Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.7",
-    "latest_build": "100459",
+    "latest_version": "1.0.44-beta.8",
+    "latest_build": "100460",
     "releases": [
+      {
+        "version": "1.0.44-beta.8",
+        "build": "100460",
+        "previous_version": "1.0.44-beta.7",
+        "previous_build": "100459",
+        "date": "2026-12-20",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Introduce SharedHttpClient and enable release minification."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.7",
         "build": "100459",
