@@ -209,7 +209,22 @@ object ChainageMatcher {
         val rawMapped = ArrayList<CandidateMarkerProj>(allMarkers.size)
         val wideMapped = ArrayList<CandidateMarkerProj>(allMarkers.size)
         val seenMarkerSegments = HashSet<Int>(32)
+        val alignSide = alignment.carriagewayType.trim().uppercase(java.util.Locale.ROOT)
+        val isDedicatedLhs = alignSide == "LHS"
+        val isDedicatedRhs = alignSide == "RHS"
+        val lhsTagRegex = Regex("""\bLHS\b""", RegexOption.IGNORE_CASE)
+        val rhsTagRegex = Regex("""\bRHS\b""", RegexOption.IGNORE_CASE)
+
         for (m in allMarkers) {
+            if (isDedicatedLhs || isDedicatedRhs) {
+                val meta = "${m.folderName} ${m.label}"
+                val hasLhs = lhsTagRegex.containsMatchIn(meta)
+                val hasRhs = rhsTagRegex.containsMatchIn(meta)
+                // Strictly prevent explicit RHS stones from mapping onto LHS alignment (and vice versa)
+                if ((isDedicatedLhs && hasRhs && !hasLhs) || (isDedicatedRhs && hasLhs && !hasRhs)) {
+                    continue
+                }
+            }
             val mLat = m.point.latitude
             val mLng = m.point.longitude
             val cLat = latToCell(mLat)

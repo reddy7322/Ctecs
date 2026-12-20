@@ -373,4 +373,274 @@ class ChainageNavigationCorrectionTest {
         assertTrue("Expected first span (~750m), got ${nearFirst.distanceAlongAlignmentMetres}", nearFirst.distanceAlongAlignmentMetres < 900.0)
         assertTrue("Expected second span (~1251m), got ${nearSecond.distanceAlongAlignmentMetres}", nearSecond.distanceAlongAlignmentMetres > 1100.0)
     }
+
+    @Test
+    fun exact141500To143525ContinuousRouteShows2025KmAndHidesCenterlineName() {
+        val latPerM = 1.0 / 111_195.0
+        val pts = (0..5).map { km -> GeoPoint(19.0 + km * 1000.0 * latPerM, 72.8) }
+        val markers = (0..5).map { km ->
+            RouteMarker("m_$km", "${140 + km}+000", Chainage.fromMetres((140 + km) * 1000L), pts[km])
+        }
+        val route = RouteData(
+            id = "route_141",
+            name = "NH-48 Corridor",
+            fileName = "nh48.kmz",
+            markers = markers,
+            alignments = listOf(
+                RouteAlignment("a_cl", "NH-48 Centerline", pts, direction = "INCREASING", carriagewayType = "MAIN")
+            ),
+            bounds = GeoBounds(pts.first().latitude, pts.last().latitude, 72.8, 72.8),
+            startChainage = Chainage.fromMetres(140_000L),
+            endChainage = Chainage.fromMetres(145_000L)
+        )
+        val match = ChainageMatchResult(
+            chainage = Chainage.fromMetres(141_500L),
+            confidence = MatchConfidence.HIGH,
+            gpsAccuracy = 4f,
+            detectedSide = "LHS",
+            matchedAlignmentId = "a_cl",
+            matchedAlignmentName = "NH-48 Centerline",
+            matchedSegmentIndex = 1,
+            projectedPoint = GeoPoint(19.0 + 1500.0 * latPerM, 72.8),
+            distanceAlongAlignmentMetres = 1500.0
+        )
+        val calc = ChainageNavigationResolver.calculateAndResolveDestination(
+            rawDestinationInput = "143+525",
+            matchResult = match,
+            activeRoute = route,
+            projectRoadSide = RoadSide.LHS
+        )
+        assertTrue(calc.canStartNavigation)
+        assertEquals(2025L, calc.chainageDifferenceMetres)
+        assertEquals("2.025 km", calc.formattedChainageDifference)
+        assertTrue(
+            "Physical route distance should be ~2025m, was ${calc.alignmentTravelDistanceMetres}",
+            abs((calc.alignmentTravelDistanceMetres ?: 0L) - 2025L) <= 10L
+        )
+        assertEquals("Route: Valid", calc.routeStatusLabel)
+        assertTrue(calc.directionStatusLabel.startsWith("↑"))
+        assertFalse(
+            "Main navigation display name must never contain Centerline, got '${calc.alignmentName}'",
+            calc.alignmentName.contains("centerline", ignoreCase = true)
+        )
+        assertFalse(
+            "locationDetailsText must not contain Centerline or raw lat/lng",
+            calc.locationDetailsText.contains("centerline", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun shortestPathRouterPicksShortestConnectedPathAndBlocksOppositeCarriagewayShortcut() {
+        val latPerM = 1.0 / 111_195.0
+        val lngPerM = 1.0 / (111_195.0 * kotlin.math.cos(Math.toRadians(20.0)))
+        val pStart = GeoPoint(20.0, 73.0)
+        val pEnd = GeoPoint(20.0 + 2000.0 * latPerM, 73.0)
+
+        // Direct valid route: 2000m
+        val directAlign = RouteAlignment(
+            id = "direct_main",
+            name = "Direct Main",
+            points = listOf(pStart, pEnd),
+            carriagewayType = "MAIN"
+        )
+        // Longer connected detour: 2000m + ~600m lateral excursion
+        val detourMid = GeoPoint(20.0 + 1000.0 * latPerM, 73.0 + 600.0 * lngPerM)
+        val detourAlign = RouteAlignment(
+            id = "detour_main",
+            name = "Detour Branch",
+            points = listOf(pStart, detourMid, pEnd),
+            carriagewayType = "MAIN"
+        )
+        // Separate opposite carriageway alignment (must NEVER be used as shortcut)
+        val rhsAlign = RouteAlignment(
+            id = "opp_rhs",
+            name = "RHS Opposite",
+            points = listOf(pStart, pEnd),
+            carriagewayType = "RHS"
+        )
+        val lhsAlign = RouteAlignment(
+            id = "own_lhs",
+            name = "LHS Own",
+            points = listOf(GeoPoint(20.0, 73.0005), GeoPoint(20.0 + 2000.0 * latPerM, 73.0005)),
+            carriagewayType = "LHS"
+        )
+
+        val route = RouteData(
+            id = "route_sp",
+            name = "Shortest Path Test",
+            fileName = "sp.kmz",
+            markers = listOf(
+                RouteMarker("s", "10+000", Chainage.fromMetres(10_000L), pStart),
+                RouteMarker("e", "12+000", Chainage.fromMetres(12_000L), pEnd)
+            ),
+            alignments = listOf(directAlign, detourAlign, lhsAlign, rhsAlign),
+            bounds = GeoBounds(20.0, 20.02, 73.0, 73.01),
+            startChainage = Chainage.fromMetres(10_000L),
+            endChainage = Chainage.fromMetres(12_000L)
+        )
+
+        val best = com.example.navigation.ChainageShortestPathRouter.findShortestValidRoute(
+            routeData = route,
+            startAlignment = detourAlign,
+            startDistAlongM = 0.0,
+            destAlignment = detourAlign,
+            destDistAlongM = detourAlign.totalLengthMetres,
+            preferredSide = null,
+            nominalChainageDiffMetres = 2000L
+        )
+        assertTrue(best.isValid)
+        assertTrue("Expected shortest route (~2000m via direct_main), got ${best.totalPhysicalDistanceMetres}", best.totalPhysicalDistanceMetres < 2050.0)
+        assertTrue("Expected path to switch to direct_main", best.pathAlignmentIds.contains("direct_main"))
+
+        val crossSide = com.example.navigation.ChainageShortestPathRouter.findShortestValidRoute(
+            routeData = route,
+            startAlignment = lhsAlign,
+            startDistAlongM = 0.0,
+            destAlignment = rhsAlign,
+            destDistAlongM = 1000.0,
+            preferredSide = "LHS",
+            nominalChainageDiffMetres = 1000L
+        )
+        assertFalse("Opposite carriageway shortcut LHS->RHS must be rejected", crossSide.isValid)
+    }
+
+    @Test
+    fun parallelCarriagewayMarkerIsolationPreventsCrossSideContamination() {
+        val latPerM = 1.0 / 111_195.0
+        val lhsPts = listOf(GeoPoint(20.0, 73.0), GeoPoint(20.0 + 1000.0 * latPerM, 73.0))
+        val rhsPts = listOf(GeoPoint(20.0, 73.0002), GeoPoint(20.0 + 1000.0 * latPerM, 73.0002))
+        val mixedMarkers = listOf(
+            RouteMarker("l0", "LHS 100+000", Chainage.fromMetres(100_000L), lhsPts[0], folderName = "LHS"),
+            RouteMarker("l1", "LHS 101+000", Chainage.fromMetres(101_000L), lhsPts[1], folderName = "LHS"),
+            // Intentionally offset RHS stone values close to LHS (< 30m away!)
+            RouteMarker("r0", "RHS 105+000", Chainage.fromMetres(105_000L), rhsPts[0], folderName = "RHS"),
+            RouteMarker("r1", "RHS 104+000", Chainage.fromMetres(104_000L), rhsPts[1], folderName = "RHS")
+        )
+        val cachedLhs = ChainageMatcher.getOrCreateCachedGeometry(
+            RouteAlignment("lhs_only", "LHS Carriageway", lhsPts, carriagewayType = "LHS"),
+            mixedMarkers
+        )
+        val cachedRhs = ChainageMatcher.getOrCreateCachedGeometry(
+            RouteAlignment("rhs_only", "RHS Carriageway", rhsPts, carriagewayType = "RHS"),
+            mixedMarkers
+        )
+        assertTrue(cachedLhs.mappedMarkers.all { it.chainageMetres in 100_000L..101_000L })
+        assertTrue(cachedRhs.mappedMarkers.all { it.chainageMetres in 104_000L..105_000L })
+    }
+
+    @Test
+    fun temporaryGpsLossHoldsDirectionAndOffRouteRecoversCleanly() {
+        val latPerM = 1.0 / 111_195.0
+        val destPt = GeoPoint(19.0 + 1000.0 * latPerM, 72.0)
+        val target = ActiveChainageNavigationTarget(
+            destinationChainage = Chainage.fromMetres(101_000L),
+            destinationPoint = destPt,
+            alignmentName = "Main",
+            routeId = "r_hold",
+            travelDirection = ChainageTravelDirection.INCREASING,
+            initialDistanceMetres = 1000L,
+            alignmentId = "a_hold",
+            destinationAlignmentDistanceMetres = 1000.0
+        )
+        val tracker = ChainageLiveNavigationTracker()
+        tracker.startNavigation(target)
+
+        // Confirmed navigating fix
+        val nav1 = tracker.update(
+            matchResult = ChainageMatchResult(
+                chainage = Chainage.fromMetres(100_300L),
+                confidence = MatchConfidence.HIGH,
+                gpsAccuracy = 5f,
+                offsetMetres = 2.0,
+                matchedAlignmentId = "a_hold",
+                matchedSegmentIndex = 0,
+                distanceAlongAlignmentMetres = 300.0,
+                timestamp = 10L
+            ),
+            gpsPoint = GeoPoint(19.0 + 300.0 * latPerM, 72.0),
+            gpsAccuracy = 5f,
+            routeData = null
+        )
+        assertEquals(LiveNavStatus.NAVIGATING, nav1?.status)
+        val heldDir = nav1?.travelDirectionLabel
+        val heldDist = nav1?.remainingAlignmentDistanceMetres
+
+        // Temporary GPS signal loss must HOLD previous chainage, distance & direction
+        val lost = tracker.update(
+            matchResult = ChainageMatchResult(confidence = MatchConfidence.NO_MATCH, gpsAccuracy = 999f, isUncertain = true, timestamp = 11L),
+            gpsPoint = null,
+            gpsAccuracy = 999f,
+            routeData = null
+        )
+        assertEquals(LiveNavStatus.GPS_UNCERTAIN, lost?.status)
+        assertEquals(heldDir, lost?.travelDirectionLabel)
+        assertEquals(heldDist, lost?.remainingAlignmentDistanceMetres)
+        assertEquals(Chainage.fromMetres(100_300L), lost?.currentChainage)
+
+        // Off-route excursion (> 100m)
+        val off = tracker.update(
+            matchResult = ChainageMatchResult(
+                chainage = Chainage.fromMetres(100_400L),
+                confidence = MatchConfidence.HIGH,
+                gpsAccuracy = 5f,
+                offsetMetres = 160.0,
+                timestamp = 12L
+            ),
+            gpsPoint = GeoPoint(19.0 + 400.0 * latPerM, 72.002),
+            gpsAccuracy = 5f,
+            routeData = null
+        )
+        assertEquals(LiveNavStatus.OFF_ROUTE, off?.status)
+        assertEquals("Route: Off Route", off?.routeStatusLabel)
+
+        // Return to route -> recovers cleanly to NAVIGATING with updated remaining distance
+        val recovered = tracker.update(
+            matchResult = ChainageMatchResult(
+                chainage = Chainage.fromMetres(100_550L),
+                confidence = MatchConfidence.HIGH,
+                gpsAccuracy = 4f,
+                offsetMetres = 3.0,
+                matchedAlignmentId = "a_hold",
+                matchedSegmentIndex = 0,
+                distanceAlongAlignmentMetres = 550.0,
+                timestamp = 13L
+            ),
+            gpsPoint = GeoPoint(19.0 + 550.0 * latPerM, 72.0),
+            gpsAccuracy = 4f,
+            routeData = null
+        )
+        assertEquals(LiveNavStatus.NAVIGATING, recovered?.status)
+        assertEquals("Route: Valid", recovered?.routeStatusLabel)
+        assertEquals(450L, recovered?.remainingAlignmentDistanceMetres)
+    }
+
+    @Test
+    fun largeAlignmentWith1000VerticesResolvesFastAndAccurately() {
+        val latPerM = 1.0 / 111_195.0
+        val pts = (0..1000).map { i -> GeoPoint(19.0 + i * 10.0 * latPerM, 72.5) }
+        val markers = (0..10).map { km ->
+            RouteMarker("lm_$km", "${50 + km}+000", Chainage.fromMetres((50 + km) * 1000L), pts[km * 100])
+        }
+        val route = RouteData(
+            id = "route_large_1000",
+            name = "Large 10km Route",
+            fileName = "large.kmz",
+            markers = markers,
+            alignments = listOf(RouteAlignment("a_large", "Large Line", pts, direction = "INCREASING")),
+            bounds = GeoBounds(pts.first().latitude, pts.last().latitude, 72.5, 72.5),
+            startChainage = Chainage.fromMetres(50_000L),
+            endChainage = Chainage.fromMetres(60_000L)
+        )
+        val match = ChainageMatcher.match(pts[250], 4f, routeData = route)
+        val startMs = System.nanoTime()
+        val calc = ChainageNavigationResolver.calculateAndResolveDestination(
+            rawDestinationInput = "57+500",
+            matchResult = match,
+            activeRoute = route
+        )
+        val elapsedMs = (System.nanoTime() - startMs) / 1_000_000L
+        assertTrue(calc.canStartNavigation)
+        assertTrue("Large alignment resolution took too long: ${elapsedMs}ms", elapsedMs < 2000L)
+        assertTrue(abs((calc.alignmentTravelDistanceMetres ?: 0L) - 5000L) <= 20L)
+    }
 }

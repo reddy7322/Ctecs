@@ -91,6 +91,7 @@ import com.example.model.Chainage
 import com.example.model.ChainageMatchResult
 import com.example.model.GeoPoint
 import com.example.model.KmzManualCalibration
+import com.example.model.MatchConfidence
 import com.example.model.RoadSide
 import com.example.model.RouteData
 import com.example.navigation.ActiveChainageNavigationTarget
@@ -106,7 +107,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Sanitizes live typing while supporting KM+MMM, decimal km (`196.494`), slash (`196/400`),
+ * Sanitizes live typing while supporting KM+MMM, decimal km (`143.525`), slash (`143/525`),
  * and raw numeric entries up to 5 km digits.
  */
 private fun sanitizeChainageTypingInput(raw: String): String {
@@ -226,9 +227,13 @@ fun NavigateToChainageQuickButton(
 }
 
 /**
- * Clean, ultra-minimalist Navigate to Chainage popup.
- * Uses flat surfaces, subtle hairlines, crisp blue accents, compact two-column telemetry,
- * real curved alignment route preview, and a single bottom action bar with integrated provider choice.
+ * Minimalist, driving-ready Navigate to Chainage popup.
+ * Displays ONLY:
+ * 1. Large remaining shortest KMZ/KML route distance.
+ * 2. Destination chainage.
+ * 3. Current dynamically matched parallel chainage (never centerline chainage).
+ * 4. Dynamic direction arrow & label (with stationary/GPS-loss hold).
+ * 5. Compact route status (`Route: Valid` / `Off Route` / `Disconnected`).
  */
 @Composable
 fun NavigateToChainageDialog(
@@ -253,14 +258,14 @@ fun NavigateToChainageDialog(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    // Minimalist flat palette (dark-first with clean light-mode support)
-    val surfaceBg = if (isDark) Color(0xFF0E131B) else Color(0xFFFFFFFF)
+    val c = CtecsTheme.colors
+    val surfaceBg = if (isDark) Color(0xFF0E131B) else c.surface
     val fieldBg = if (isDark) Color(0xFF161C26) else Color(0xFFF3F6FA)
     val dividerColor = if (isDark) Color(0x1EFFFFFF) else Color(0x16000000)
     val textPrimary = if (isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
     val textSecondary = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
-    val accentBlue = Color(0xFF3B82F6)
-    val successGreen = if (isDark) Color(0xFF22C55E) else Color(0xFF15803D)
+    val accentBlue = c.accent
+    val successGreen = c.success
     val warningAmber = if (isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
     val errorRed = if (isDark) Color(0xFFEF4444) else Color(0xFFDC2626)
 
@@ -271,7 +276,6 @@ fun NavigateToChainageDialog(
         mutableStateOf(ExternalNavApp.fromId(preferredExternalAppId) ?: ExternalNavApp.GOOGLE_MAPS)
     }
     var showEquationDetails by remember { mutableStateOf(false) }
-    var showRoutePreview by remember { mutableStateOf(true) }
     var inlineFeedback by remember { mutableStateOf<String?>(null) }
 
     val calculation: ChainageDestinationCalculation? = remember(
@@ -285,6 +289,7 @@ fun NavigateToChainageDialog(
         matchResult.isUncertain,
         matchResult.smartDirectionState?.detectionState,
         matchResult.smartDirectionState?.isIncreasingChainage,
+        matchResult.smartDirectionState?.travelDirectionRelativeToRoute,
         activeRoute?.id,
         activeRoute?.selectedAlignmentId,
         activeCalibration?.id,
@@ -369,43 +374,74 @@ fun NavigateToChainageDialog(
         onFeedbackMessage(launchResult.message)
     }
 
-    val headerAlignmentName = calculation?.alignmentName?.takeIf { it.isNotBlank() }
-        ?: activeRoute?.activeAlignment?.name
-        ?: activeRoute?.name
-        ?: "No KMZ Alignment"
+    // Never expose internal "Centerline" labels anywhere in the navigation UI
+    val headerRouteName = calculation?.alignmentName?.takeIf { it.isNotBlank() }
+        ?: ChainageNavigationResolver.sanitizeDisplayAlignmentName(
+            rawAlignmentName = activeRoute?.activeAlignment?.name,
+            fallbackRouteName = activeRoute?.name ?: "No KMZ Route",
+            sideLabel = detectedSideLabel
+        )
 
     val isInputValid = calculation?.isValidChainageInput == true
     val canNavigate = calculation?.canStartNavigation == true
-    val statusBadgeColor = when {
-        calculation == null -> textSecondary
-        !calculation.isValidChainageInput || !calculation.isRouteContinuous -> errorRed
-        !calculation.isLocationResolved -> errorRed
-        calculation.isAlignmentVerified -> successGreen
-        else -> warningAmber
-    }
-    val statusBadgeLabel = when {
-        calculation == null -> ""
-        !calculation.isRouteContinuous -> "Gap Warning"
-        !calculation.isLocationResolved -> "Unavailable"
-        calculation.isAlignmentVerified -> "Verified"
-        else -> "Uncertain"
-    }
 
-    val currentFormatted = matchResult.chainage?.format()?.takeIf {
-        matchResult.confidence != com.example.model.MatchConfidence.NO_MATCH
-    } ?: "--+---"
-    val destinationFormatted = calculation?.formattedDestinationChainage ?: "--+---"
-    val primaryRemainingText = when {
+    // Dynamic parallel chainage & live values (prefer liveNavState when actively navigating)
+    val isLiveMatchingTarget = liveNavState != null &&
+        activeTarget != null &&
+        (calculation?.destinationChainage == null || calculation.destinationChainage.metres == activeTarget.destinationChainage.metres)
+
+    val currentParallelFormatted = when {
+        isLiveMatchingTarget && liveNavState?.currentChainage != null ->
+            liveNavState.currentChainage.format()
+        matchResult.chainage != null && matchResult.confidence != MatchConfidence.NO_MATCH ->
+            matchResult.chainage.format()
+        else -> "--+---"
+    }
+    val destinationFormatted = calculation?.formattedDestinationChainage
+        ?: activeTarget?.destinationChainage?.format()
+        ?: "--+---"
+
+    val remainingDistanceText = when {
+        isLiveMatchingTarget && liveNavState?.remainingAlignmentDistanceMetres != null ->
+            ChainageNavigationResolver.formatChainageDifference(liveNavState.remainingAlignmentDistanceMetres)
         calculation == null -> "--"
+        !calculation.isRouteContinuous -> "Unavailable"
         calculation.hasChainageEquationOnSpan && calculation.alignmentTravelDistanceMetres != null ->
             ChainageNavigationResolver.formatChainageDifference(calculation.alignmentTravelDistanceMetres)
         else -> calculation.formattedChainageDifference
     }
+
     val directionDisplayText = when {
+        isLiveMatchingTarget && !liveNavState?.travelDirectionLabel.isNullOrBlank() -> {
+            val arrow = liveNavState?.directionArrow.orEmpty()
+            if (arrow.isNotBlank() && !liveNavState!!.travelDirectionLabel.startsWith(arrow)) {
+                "$arrow ${liveNavState.travelDirectionLabel}"
+            } else {
+                liveNavState!!.travelDirectionLabel
+            }
+        }
         calculation == null -> "--"
         calculation.directionStatusLabel.isNotBlank() -> calculation.directionStatusLabel
-        calculation.travelDirection != null -> calculation.travelDirection.label
+        calculation.travelDirection != null ->
+            "${calculation.travelDirection.shortArrow} ${calculation.travelDirection.label}"
         else -> "Direction Uncertain"
+    }
+
+    val routeStatusText = when {
+        isLiveMatchingTarget && !liveNavState?.routeStatusLabel.isNullOrBlank() -> liveNavState!!.routeStatusLabel
+        calculation == null -> if (activeRoute != null) "Route: Ready" else "Route: Unavailable"
+        calculation.routeStatusLabel.isNotBlank() -> calculation.routeStatusLabel
+        !calculation.isRouteContinuous -> "Route: Disconnected"
+        !calculation.isLocationResolved -> "Route: Unavailable"
+        calculation.isAlignmentVerified -> "Route: Valid"
+        else -> "Route: Uncertain"
+    }
+    val routeStatusColor = when {
+        routeStatusText.contains("Valid", true) || routeStatusText.contains("Arrived", true) -> successGreen
+        routeStatusText.contains("Disconnected", true) ||
+            routeStatusText.contains("Off Route", true) ||
+            routeStatusText.contains("Unavailable", true) -> errorRed
+        else -> warningAmber
     }
 
     Dialog(
@@ -423,7 +459,7 @@ fun NavigateToChainageDialog(
             contentAlignment = Alignment.Center
         ) {
             val isLandscape = maxWidth > maxHeight && maxWidth >= 560.dp
-            val dialogMaxWidth = if (isLandscape) 720.dp else 440.dp
+            val dialogMaxWidth = if (isLandscape) 700.dp else 420.dp
 
             Surface(
                 modifier = Modifier
@@ -445,14 +481,14 @@ fun NavigateToChainageDialog(
                             else "navigate_chainage_portrait_layout"
                         )
                 ) {
-                    // 1. Minimalist Header: small nav icon, title, single-line alignment, 48dp close button
+                    // Header: small icon, title, clean non-centerline route name, 48dp close
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(28.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(accentBlue.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
@@ -475,7 +511,7 @@ fun NavigateToChainageDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = headerAlignmentName,
+                                text = headerRouteName,
                                 color = textSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -495,7 +531,7 @@ fun NavigateToChainageDialog(
                         }
                     }
 
-                    // Active live navigation status strip (when target exists)
+                    // Active session progress strip
                     if (activeTarget != null || liveNavState != null) {
                         Spacer(modifier = Modifier.height(6.dp))
                         val status = liveNavState?.status ?: LiveNavStatus.READY
@@ -505,24 +541,12 @@ fun NavigateToChainageDialog(
                             LiveNavStatus.GPS_UNCERTAIN -> warningAmber
                             LiveNavStatus.NAVIGATING, LiveNavStatus.READY -> accentBlue
                         }
-                        val statusHeadline = when (status) {
-                            LiveNavStatus.DESTINATION_REACHED ->
-                                "Destination Reached • ${activeTarget?.destinationChainage?.format() ?: liveNavState?.target?.destinationChainage?.format()}"
-                            LiveNavStatus.OFF_ROUTE ->
-                                liveNavState?.statusMessage ?: "Off Route"
-                            LiveNavStatus.GPS_UNCERTAIN ->
-                                liveNavState?.statusMessage ?: "GPS Uncertain"
-                            LiveNavStatus.NAVIGATING ->
-                                "Navigating • ${liveNavState?.remainingAlignmentDistanceMetres?.let { ChainageNavigationResolver.formatChainageDifference(it) } ?: "--"} left"
-                            LiveNavStatus.READY ->
-                                "Ready • Target ${activeTarget?.destinationChainage?.format().orEmpty()}"
-                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(bannerColor.copy(alpha = 0.12f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .background(bannerColor.copy(alpha = 0.10f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                                 .testTag("navigate_chainage_status_banner")
                         ) {
                             Row(
@@ -530,7 +554,8 @@ fun NavigateToChainageDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = statusHeadline,
+                                    text = liveNavState?.statusMessage?.takeIf { it.isNotBlank() }
+                                        ?: status.label,
                                     color = bannerColor,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -572,11 +597,10 @@ fun NavigateToChainageDialog(
 
                     val inputSection: @Composable () -> Unit = {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // 2. Prominent Destination Chainage Input
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
+                                    .heightIn(min = 50.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(fieldBg)
                                     .padding(start = 14.dp, end = 2.dp),
@@ -585,13 +609,11 @@ fun NavigateToChainageDialog(
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (chainageInput.isEmpty()) {
                                         Text(
-                                            text = nextKmStoneSuggestion?.let { "Destination (e.g. $it)" }
-                                                ?: "Destination (e.g. 201+500)",
-                                            color = textSecondary.copy(alpha = 0.72f),
-                                            fontSize = 16.sp,
+                                            text = nextKmStoneSuggestion?.let { "e.g. $it" } ?: "143+525",
+                                            color = textSecondary.copy(alpha = 0.65f),
+                                            fontSize = 18.sp,
                                             fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            maxLines = 1
                                         )
                                     }
                                     BasicTextField(
@@ -617,7 +639,7 @@ fun NavigateToChainageDialog(
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 10.dp)
+                                            .padding(vertical = 8.dp)
                                             .testTag("navigate_chainage_input")
                                     )
                                 }
@@ -639,7 +661,6 @@ fun NavigateToChainageDialog(
                                 }
                             }
 
-                            // 3. Compact inline actions: Validate, +1 km, -1 km
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -671,19 +692,10 @@ fun NavigateToChainageDialog(
                                     color = fieldBg,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
-                                        .widthIn(min = 66.dp)
+                                        .widthIn(min = 64.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 10.dp)
-                                    ) {
-                                        Text(
-                                            text = "-1 km",
-                                            color = textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1
-                                        )
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        Text(text = "-1 km", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                                 Surface(
@@ -692,24 +704,14 @@ fun NavigateToChainageDialog(
                                     color = fieldBg,
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
-                                        .widthIn(min = 66.dp)
+                                        .widthIn(min = 64.dp)
                                 ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 10.dp)
-                                    ) {
-                                        Text(
-                                            text = "+1 km",
-                                            color = textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1
-                                        )
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                        Text(text = "+1 km", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
 
-                            // Inline validation error (if any)
                             if (calculation != null && !calculation.isValidChainageInput && !calculation.inputValidationError.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
@@ -722,120 +724,118 @@ fun NavigateToChainageDialog(
                         }
                     }
 
-                    val infoSection: @Composable () -> Unit = {
+                    val drivingReadoutSection: @Composable () -> Unit = {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             HorizontalDivider(color = dividerColor, thickness = 0.8.dp)
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            // 4. Compact two-column telemetry layout
+                            // 1. LARGE Remaining Route Distance (easy to read while driving)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "REMAINING",
+                                        color = textSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.7.sp
+                                    )
+                                    Text(
+                                        text = remainingDistanceText,
+                                        color = if (remainingDistanceText == "Unavailable") errorRed else textPrimary,
+                                        fontSize = 30.sp,
+                                        lineHeight = 34.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("navigate_chainage_distance_value")
+                                    )
+                                }
+
+                                // 5. Compact Route Status Badge (`Route: Valid`)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .padding(bottom = 4.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(routeStatusColor.copy(alpha = 0.14f))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (routeStatusColor == successGreen) {
+                                            Icons.Default.CheckCircle
+                                        } else {
+                                            Icons.Default.WarningAmber
+                                        },
+                                        contentDescription = null,
+                                        tint = routeStatusColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = routeStatusText,
+                                        color = routeStatusColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.testTag("navigate_chainage_location_value")
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // 2 & 3. Destination & Current Dynamically Matched Parallel Chainage (no centerline!)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                CompactTelemetryItem(
+                                MinimalMetricCell(
+                                    label = "DESTINATION",
+                                    value = destinationFormatted,
+                                    valueColor = if (isInputValid || activeTarget != null) accentBlue else textSecondary,
+                                    labelColor = textSecondary,
+                                    isMono = true,
+                                    modifier = Modifier.weight(1f),
+                                    valueModifier = Modifier.testTag("navigate_chainage_destination_value")
+                                )
+                                MinimalMetricCell(
                                     label = "CURRENT",
-                                    value = currentFormatted,
+                                    value = currentParallelFormatted,
                                     valueColor = textPrimary,
                                     labelColor = textSecondary,
                                     isMono = true,
                                     modifier = Modifier.weight(1f),
                                     valueModifier = Modifier.testTag("navigate_chainage_current_value")
                                 )
-                                CompactTelemetryItem(
-                                    label = "DESTINATION",
-                                    value = destinationFormatted,
-                                    valueColor = if (isInputValid) accentBlue else textSecondary,
-                                    labelColor = textSecondary,
-                                    isMono = true,
-                                    modifier = Modifier.weight(1f),
-                                    valueModifier = Modifier.testTag("navigate_chainage_destination_value")
-                                )
                             }
 
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CompactTelemetryItem(
-                                    label = "REMAINING",
-                                    value = primaryRemainingText,
-                                    valueColor = textPrimary,
-                                    labelColor = textSecondary,
-                                    isMono = true,
-                                    modifier = Modifier.weight(1f),
-                                    valueModifier = Modifier.testTag("navigate_chainage_distance_value")
-                                )
-                                CompactTelemetryItem(
-                                    label = "DIRECTION",
-                                    value = directionDisplayText,
-                                    valueColor = if (directionDisplayText == "Direction Uncertain") warningAmber else textPrimary,
-                                    labelColor = textSecondary,
-                                    isMono = false,
-                                    modifier = Modifier.weight(1f),
-                                    valueModifier = Modifier.testTag("navigate_chainage_direction_value")
-                                )
-                            }
-
-                            // Alignment row + Verified / Uncertain badge
-                            Spacer(modifier = Modifier.height(10.dp))
+                            // 4. Dynamic Direction Arrow & Label
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "ALIGNMENT",
-                                    color = textSecondary,
-                                    fontSize = 10.sp,
+                                    text = directionDisplayText,
+                                    color = if (directionDisplayText.contains("Uncertain", true)) warningAmber else textPrimary,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.6.sp
-                                )
-                                Text(
-                                    text = calculation?.locationDetailsText?.takeIf { it.isNotBlank() }
-                                        ?: headerAlignmentName,
-                                    color = textPrimary,
-                                    fontSize = 11.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("navigate_chainage_location_value")
+                                    modifier = Modifier.testTag("navigate_chainage_direction_value")
                                 )
-                                if (statusBadgeLabel.isNotEmpty()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(statusBadgeColor.copy(alpha = 0.14f))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (calculation?.isAlignmentVerified == true) {
-                                                Icons.Default.CheckCircle
-                                            } else {
-                                                Icons.Default.WarningAmber
-                                            },
-                                            contentDescription = null,
-                                            tint = statusBadgeColor,
-                                            modifier = Modifier.size(11.dp)
-                                        )
-                                        Text(
-                                            text = statusBadgeLabel,
-                                            color = statusBadgeColor,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
                             }
 
-                            // Distinct nominal Δ vs physical alignment distance + expandable equation note ONLY when they differ
-                            if (calculation != null && calculation.hasChainageEquationOnSpan && calculation.chainageDifferenceMetres != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
+                            // Expandable equation note ONLY when physical route differs from nominal chainage
+                            if (calculation != null && calculation.hasChainageEquationOnSpan && calculation.isRouteContinuous) {
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -843,28 +843,19 @@ fun NavigateToChainageDialog(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(warningAmber.copy(alpha = 0.10f))
                                         .clickable { showEquationDetails = !showEquationDetails }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.WarningAmber,
-                                        contentDescription = null,
-                                        tint = warningAmber,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Nominal Δ ${calculation.formattedChainageDifference} • Align ${calculation.alignmentTravelDistanceMetres?.let { ChainageNavigationResolver.formatChainageDifference(it) } ?: "--"}",
+                                        text = "Equation adjusted route distance",
                                         color = warningAmber,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Icon(
                                         imageVector = if (showEquationDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = "Toggle equation note",
+                                        contentDescription = "Details",
                                         tint = warningAmber,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -879,7 +870,7 @@ fun NavigateToChainageDialog(
                                 }
                             }
 
-                            // Unavailable / out-of-range / discontinuity banner
+                            // Unavailable / out-of-range / disconnected route notice
                             if (calculation != null && calculation.isValidChainageInput && !calculation.unavailableReason.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(
@@ -887,7 +878,7 @@ fun NavigateToChainageDialog(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(errorRed.copy(alpha = 0.10f))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
                                         .testTag("navigate_chainage_unavailable_banner"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -907,25 +898,18 @@ fun NavigateToChainageDialog(
                                 }
                             }
 
-                            // Optional compact real-alignment route preview (curved KMZ slice, NOT straight line)
+                            // Slim curved route preview along actual shortest valid KMZ/KML slice
                             val previewPoints = calculation?.routeSlice?.points.orEmpty()
                             if (previewPoints.size >= 2 && calculation?.isRouteContinuous == true) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                AnimatedVisibility(visible = showRoutePreview, enter = fadeIn(), exit = fadeOut()) {
-                                    AlignmentSliceRouteMiniPreview(
-                                        routePoints = previewPoints,
-                                        alignmentName = calculation.alignmentName,
-                                        currentLabel = currentFormatted,
-                                        destinationLabel = destinationFormatted,
-                                        accentColor = accentBlue,
-                                        textSecondary = textSecondary,
-                                        trackBg = fieldBg,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { showRoutePreview = !showRoutePreview }
-                                            .testTag("navigate_chainage_route_mini_preview")
-                                    )
-                                }
+                                CompactCurvedRoutePreview(
+                                    routePoints = previewPoints,
+                                    accentColor = accentBlue,
+                                    trackBg = fieldBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("navigate_chainage_route_mini_preview")
+                                )
                             }
                         }
                     }
@@ -937,16 +921,16 @@ fun NavigateToChainageDialog(
                             verticalAlignment = Alignment.Top
                         ) {
                             Box(modifier = Modifier.weight(0.95f)) { inputSection() }
-                            Box(modifier = Modifier.weight(1.15f)) { infoSection() }
+                            Box(modifier = Modifier.weight(1.15f)) { drivingReadoutSection() }
                         }
                     } else {
                         inputSection()
                         Spacer(modifier = Modifier.height(10.dp))
-                        infoSection()
+                        drivingReadoutSection()
                     }
 
                     if (!inlineFeedback.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = inlineFeedback.orEmpty(),
                             color = textSecondary,
@@ -956,22 +940,16 @@ fun NavigateToChainageDialog(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = dividerColor, thickness = 0.8.dp)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                    // 5. Compact Provider Selector (inside bottom action area — no oversized external buttons)
+                    // Compact provider toggle (Google Maps / Mappls)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "Provider",
-                            color = textSecondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
                         ExternalNavApp.entries.forEach { app ->
                             val selected = selectedProvider == app
                             val tag = if (app == ExternalNavApp.GOOGLE_MAPS) {
@@ -985,7 +963,7 @@ fun NavigateToChainageDialog(
                                     onSavePreferredExternalAppId(app.id)
                                 },
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (selected) accentBlue.copy(alpha = 0.16f) else Color.Transparent,
+                                color = if (selected) accentBlue.copy(alpha = 0.14f) else Color.Transparent,
                                 border = BorderStroke(
                                     width = 1.dp,
                                     color = if (selected) accentBlue.copy(alpha = 0.55f) else dividerColor
@@ -995,7 +973,7 @@ fun NavigateToChainageDialog(
                                     .testTag(tag)
                             ) {
                                 Text(
-                                    text = if (app == ExternalNavApp.GOOGLE_MAPS) "Google Maps" else "Mappls",
+                                    text = app.displayName,
                                     color = if (selected) accentBlue else textSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -1005,9 +983,9 @@ fun NavigateToChainageDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                    // 6. Single Simple Bottom Action Bar: Cancel, Direction, Start Navigation
+                    // Single compact bottom action bar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1100,7 +1078,7 @@ fun NavigateToChainageDialog(
 }
 
 @Composable
-private fun CompactTelemetryItem(
+private fun MinimalMetricCell(
     label: String,
     value: String,
     valueColor: Color,
@@ -1122,7 +1100,7 @@ private fun CompactTelemetryItem(
         Text(
             text = value,
             color = valueColor,
-            fontSize = if (isMono) 15.sp else 13.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = if (isMono) FontFamily.Monospace else FontFamily.Default,
             maxLines = 1,
@@ -1133,30 +1111,25 @@ private fun CompactTelemetryItem(
 }
 
 /**
- * Compact route preview rendering the ACTUAL curved KMZ/KML alignment slice points
- * (never a straight line between endpoints), with start dot, destination dot, and direction arrow.
+ * Slim curved route indicator rendering the actual shortest valid KMZ/KML route slice points.
  */
 @Composable
-private fun AlignmentSliceRouteMiniPreview(
+private fun CompactCurvedRoutePreview(
     routePoints: List<GeoPoint>,
-    alignmentName: String,
-    currentLabel: String,
-    destinationLabel: String,
     accentColor: Color,
-    textSecondary: Color,
     trackBg: Color,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(trackBg)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(42.dp)
+                .height(34.dp)
         ) {
             if (routePoints.size < 2) return@Canvas
             val minLat = routePoints.minOf { it.latitude }
@@ -1165,26 +1138,11 @@ private fun AlignmentSliceRouteMiniPreview(
             val maxLng = routePoints.maxOf { it.longitude }
             val latSpan = (maxLat - minLat).coerceAtLeast(1e-6)
             val lngSpan = (maxLng - minLng).coerceAtLeast(1e-6)
-            val padX = 12.dp.toPx()
-            val padY = 8.dp.toPx()
+            val padX = 10.dp.toPx()
+            val padY = 6.dp.toPx()
             val w = (size.width - 2f * padX).coerceAtLeast(1f)
             val h = (size.height - 2f * padY).coerceAtLeast(1f)
 
-            fun mapPt(pt: GeoPoint): Offset {
-                val nx = if (lngSpan > latSpan * 0.2) {
-                    ((pt.longitude - minLng) / lngSpan).toFloat()
-                } else {
-                    0.5f
-                }
-                val ny = if (latSpan > lngSpan * 0.2) {
-                    (1.0 - (pt.latitude - minLat) / latSpan).toFloat()
-                } else {
-                    0.5f
-                }
-                return Offset(padX + nx * w, padY + ny * h)
-            }
-
-            // If route is nearly perfectly vertical (N-S) or horizontal (E-W), spread nicely along X axis
             val isNearlyStraightVertical = lngSpan < latSpan * 0.05
             val mapped = if (isNearlyStraightVertical) {
                 routePoints.mapIndexed { idx, _ ->
@@ -1192,7 +1150,11 @@ private fun AlignmentSliceRouteMiniPreview(
                     Offset(padX + frac * w, size.height * 0.5f)
                 }
             } else {
-                routePoints.map(::mapPt)
+                routePoints.map { pt ->
+                    val nx = if (lngSpan > latSpan * 0.2) ((pt.longitude - minLng) / lngSpan).toFloat() else 0.5f
+                    val ny = if (latSpan > lngSpan * 0.2) (1.0 - (pt.latitude - minLat) / latSpan).toFloat() else 0.5f
+                    Offset(padX + nx * w, padY + ny * h)
+                }
             }
 
             val path = Path().apply {
@@ -1207,12 +1169,11 @@ private fun AlignmentSliceRouteMiniPreview(
                 style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
 
-            // Direction arrowhead near midpoint
             val midIdx = (mapped.size / 2).coerceIn(1, mapped.lastIndex)
             val a = mapped[midIdx - 1]
             val b = mapped[midIdx]
             val angle = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
-            val arrowLen = 6.dp.toPx()
+            val arrowLen = 5.5.dp.toPx()
             val pLeft = Offset(
                 (b.x - arrowLen * cos(angle - 0.55)).toFloat(),
                 (b.y - arrowLen * sin(angle - 0.55)).toFloat()
@@ -1224,38 +1185,9 @@ private fun AlignmentSliceRouteMiniPreview(
             drawLine(accentColor, b, pLeft, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
             drawLine(accentColor, b, pRight, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
 
-            // Current position dot (green) & Destination dot (blue ring)
-            drawCircle(color = Color(0xFF22C55E), radius = 4.dp.toPx(), center = mapped.first())
-            drawCircle(color = accentColor, radius = 4.5.dp.toPx(), center = mapped.last())
-            drawCircle(color = Color.White, radius = 2.dp.toPx(), center = mapped.last())
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = currentLabel,
-                color = textSecondary,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1
-            )
-            Text(
-                text = alignmentName,
-                color = textSecondary.copy(alpha = 0.7f),
-                fontSize = 9.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 6.dp)
-            )
-            Text(
-                text = destinationLabel,
-                color = accentColor,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
+            drawCircle(color = Color(0xFF22C55E), radius = 3.5.dp.toPx(), center = mapped.first())
+            drawCircle(color = accentColor, radius = 4.dp.toPx(), center = mapped.last())
+            drawCircle(color = Color.White, radius = 1.8.dp.toPx(), center = mapped.last())
         }
     }
 }

@@ -96,6 +96,7 @@ data class ChainageDestinationCalculation(
     val equationSpans: List<KmzCalibrationEngine.SpanEquationInfo> = emptyList(),
     val travelDirection: ChainageTravelDirection? = null,
     val directionStatusLabel: String = "",
+    val routeStatusLabel: String = "",
     val carriagewayCompatibilityNote: String? = null,
     // Destination location resolution on active KMZ/KML alignment
     val resolutionStatus: DestinationResolutionStatus = DestinationResolutionStatus.INVALID_INPUT,
@@ -334,11 +335,16 @@ object ChainageNavigationResolver {
         }
 
         val smartDir = matchResult?.smartDirectionState
+        val relFwdRev = smartDir?.travelDirectionRelativeToRoute?.uppercase(Locale.ROOT)
+            ?.takeIf { it == "FORWARD" || it == "REVERSE" }
+            ?.let { if (it == "FORWARD") "FWD" else "REV" }
         val directionStatusLabel = when {
-            travelDirection == ChainageTravelDirection.AT_DESTINATION -> "At Destination"
+            travelDirection == ChainageTravelDirection.AT_DESTINATION -> "• At Destination"
             smartDir != null && !smartDir.hasConfirmedDirection -> "Direction Uncertain"
-            travelDirection == ChainageTravelDirection.INCREASING -> "Increasing"
-            travelDirection == ChainageTravelDirection.DECREASING -> "Decreasing"
+            travelDirection == ChainageTravelDirection.INCREASING ->
+                if (relFwdRev != null) "↑ Increasing • $relFwdRev" else "↑ Increasing"
+            travelDirection == ChainageTravelDirection.DECREASING ->
+                if (relFwdRev != null) "↓ Decreasing • $relFwdRev" else "↓ Decreasing"
             else -> "Direction Uncertain"
         }
 
@@ -620,13 +626,36 @@ object ChainageNavigationResolver {
             )
         }
 
-        // 6. Compute true physical alignment distance & detect ALL genuine chainage equations on span
-        // (no hidden percentage threshold that masks a 200 m equation on a 5 km route!)
-        val alignmentTravelMetres: Long? = if (currentDistAlongM != null && cachedGeometry != null) {
-            abs(destDistAlongM - currentDistAlongM).roundToLong()
-        } else null
+        // 6. Compute shortest valid connected KMZ/KML route from current matched GPS position to destination
+        val preferredSide = currentSide.takeIf { it == "LHS" || it == "RHS" }
+        val startAlignForRouting = if (matchedTargetAlignment && targetAlignment != null) {
+            targetAlignment
+        } else {
+            val matchedAlign = matchResult?.matchedAlignmentId?.takeIf { it.isNotBlank() }?.let { id ->
+                activeRoute.alignments.firstOrNull { it.id == id }
+            }
+            val isOppositeOfTarget = matchedAlign != null && targetAlignment != null && run {
+                val sA = matchedAlign.carriagewayType.trim().uppercase(Locale.ROOT)
+                val sB = targetAlignment.carriagewayType.trim().uppercase(Locale.ROOT)
+                (sA == "LHS" && sB == "RHS") || (sA == "RHS" && sB == "LHS")
+            }
+            // If GPS was already re-projected onto targetAlignment (e.g. stale match from opposite carriageway),
+            // route cleanly along targetAlignment instead of triggering a false opposite-carriageway rejection.
+            if (isOppositeOfTarget || matchedAlign == null) targetAlignment else matchedAlign
+        }
+        val startDistForRouting = if (startAlignForRouting != null &&
+            targetAlignment != null &&
+            startAlignForRouting.id != targetAlignment.id &&
+            matchResult != null &&
+            matchResult.matchedSegmentIndex >= 0 &&
+            matchResult.distanceAlongAlignmentMetres.isFinite()
+        ) {
+            matchResult.distanceAlongAlignmentMetres
+        } else {
+            currentDistAlongM
+        }
 
-        val equationSpans = if (cachedGeometry != null && currentDistAlongM != null) {
+        val primaryEquationSpans = if (cachedGeometry != null && currentDistAlongM != null) {
             KmzCalibrationEngine.detectSpanEquations(
                 cached = cachedGeometry,
                 startDistAlongM = currentDistAlongM,
@@ -635,6 +664,41 @@ object ChainageNavigationResolver {
             )
         } else emptyList()
 
+        // Evaluate shortest valid connected path (Dijkstra over genuine alignment joints; no straight-line or opposite-carriageway shortcuts)
+        val routeSlice = if (startAlignForRouting != null && targetAlignment != null && startDistForRouting != null) {
+            ChainageShortestPathRouter.findShortestValidRoute(
+                routeData = activeRoute,
+                startAlignment = startAlignForRouting,
+                startDistAlongM = startDistForRouting,
+                destAlignment = targetAlignment,
+                destDistAlongM = destDistAlongM,
+                preferredSide = preferredSide,
+                nominalChainageDiffMetres = diffMetres,
+                equationSpansOnPrimary = primaryEquationSpans
+            )
+        } else if (cachedGeometry != null && currentDistAlongM != null) {
+            ChainageNavigationRouteBuilder.buildRouteSlice(
+                cached = cachedGeometry,
+                startDistAlongM = currentDistAlongM,
+                endDistAlongM = destDistAlongM,
+                nominalChainageDiffMetres = diffMetres,
+                equationSpans = primaryEquationSpans
+            )
+        } else null
+
+        val isRouteContinuous = routeSlice?.isContinuous ?: (cachedGeometry != null)
+        val isRouteValid = routeSlice?.isValid ?: (cachedGeometry != null)
+        val discontinuityWarning = routeSlice?.discontinuityNote
+
+        // Physical route distance comes strictly from the shortest valid KML/KMZ route geometry
+        val alignmentTravelMetres: Long? = when {
+            routeSlice != null && routeSlice.isValid -> routeSlice.totalPhysicalDistanceMetres.roundToLong()
+            routeSlice != null && !routeSlice.isValid -> null // Never show misleading distance when disconnected
+            currentDistAlongM != null && cachedGeometry != null -> abs(destDistAlongM - currentDistAlongM).roundToLong()
+            else -> null
+        }
+
+        val equationSpans = routeSlice?.equationSpans ?: primaryEquationSpans
         val equationDiscrepancyMetres = if (diffMetres != null && alignmentTravelMetres != null) {
             abs(alignmentTravelMetres - diffMetres)
         } else 0L
@@ -644,43 +708,38 @@ object ChainageNavigationResolver {
         val equationNote = if (hasEquationOnSpan && alignmentTravelMetres != null) {
             val detail = equationSpans.firstOrNull()?.summary
             if (detail != null) {
-                "Physical alignment distance is ${formatChainageDifference(alignmentTravelMetres)} vs nominal Δ $formattedDiff ($detail)."
+                "Physical route distance is ${formatChainageDifference(alignmentTravelMetres)} vs nominal Δ $formattedDiff ($detail)."
             } else {
-                "Physical alignment distance is ${formatChainageDifference(alignmentTravelMetres)} vs nominal Δ $formattedDiff (difference ${formatChainageDifference(equationDiscrepancyMetres)})."
+                "Physical route distance is ${formatChainageDifference(alignmentTravelMetres)} vs nominal Δ $formattedDiff (difference ${formatChainageDifference(equationDiscrepancyMetres)})."
             }
         } else null
 
-        // 7. Build & validate internal route slice along the selected KMZ/KML alignment
-        val routeSlice = if (cachedGeometry != null && currentDistAlongM != null) {
-            ChainageNavigationRouteBuilder.buildRouteSlice(
-                cached = cachedGeometry,
-                startDistAlongM = currentDistAlongM,
-                endDistAlongM = destDistAlongM,
-                nominalChainageDiffMetres = diffMetres,
-                equationSpans = equationSpans
-            )
-        } else null
-
-        val isRouteContinuous = routeSlice?.isContinuous ?: true
-        val discontinuityWarning = routeSlice?.discontinuityNote
+        val displayAlignName = sanitizeDisplayAlignmentName(
+            rawAlignmentName = targetAlignment?.name,
+            fallbackRouteName = activeRoute.name,
+            sideLabel = currentSide
+        )
 
         val nearestMarkerDescription = buildNearestMarkerDescription(
             activeRoute = activeRoute,
             origKmzMetres = origKmzMetres,
             destFormatted = destFormatted,
-            alignmentName = targetAlignment?.name ?: activeRoute.name
+            alignmentName = displayAlignName
         )
 
-        val coordFormatted = String.format(
-            Locale.US,
-            "%.6f, %.6f",
-            resolvedPoint.latitude,
-            resolvedPoint.longitude
-        )
+        val isOffRoute = matchResult != null && matchResult.offsetMetres.isFinite() && matchResult.offsetMetres > 100.0
+        val isGpsWeak = matchResult != null && (matchResult.isUncertain || matchResult.confidence == MatchConfidence.NO_MATCH)
+        val routeStatusLabel = when {
+            !isRouteContinuous || !isRouteValid -> "Route: Disconnected"
+            isOffRoute -> "Route: Off Route"
+            isGpsWeak -> "Route: Uncertain"
+            else -> "Route: Valid"
+        }
 
         val isVerified = isRouteContinuous &&
-            (matchResult == null || (!matchResult.isUncertain && matchResult.confidence != MatchConfidence.NO_MATCH)) &&
-            (routeSlice == null || routeSlice.isValid)
+            isRouteValid &&
+            !isOffRoute &&
+            !isGpsWeak
 
         return ChainageDestinationCalculation(
             rawInput = rawDestinationInput,
@@ -700,28 +759,53 @@ object ChainageNavigationResolver {
             equationSpans = equationSpans,
             travelDirection = travelDirection,
             directionStatusLabel = directionStatusLabel,
+            routeStatusLabel = routeStatusLabel,
             carriagewayCompatibilityNote = carriagewayNote,
             resolutionStatus = when {
-                !isRouteContinuous -> DestinationResolutionStatus.UNAVAILABLE_NO_GEOMETRY
+                !isRouteContinuous || !isRouteValid -> DestinationResolutionStatus.UNAVAILABLE_NO_GEOMETRY
                 exactMarker != null -> DestinationResolutionStatus.RESOLVED_EXACT_MARKER
                 else -> DestinationResolutionStatus.RESOLVED_INTERPOLATED
             },
             isLocationResolved = true,
             isAlignmentVerified = isVerified,
-            isRouteContinuous = isRouteContinuous,
+            isRouteContinuous = isRouteContinuous && isRouteValid,
             discontinuityWarning = discontinuityWarning,
             routeSlice = routeSlice,
             destinationPoint = resolvedPoint,
             destinationAlignmentDistanceMetres = destDistAlongM,
             currentAlignmentDistanceMetres = currentDistAlongM,
             alignmentId = targetAlignment?.id.orEmpty(),
-            alignmentName = targetAlignment?.name ?: activeRoute.name,
-            locationDetailsText = "${targetAlignment?.name ?: activeRoute.name} ($coordFormatted)",
+            alignmentName = displayAlignName,
+            locationDetailsText = routeStatusLabel,
             nearestMarkerInfo = nearestMarkerDescription,
-            unavailableReason = if (!isRouteContinuous) {
-                routeSlice?.validationMessage ?: discontinuityWarning ?: "Alignment discontinuity prevents generating a safe route."
+            unavailableReason = if (!isRouteContinuous || !isRouteValid) {
+                routeSlice?.validationMessage ?: discontinuityWarning ?: "No valid connected route exists on the active alignment."
             } else null
         )
+    }
+
+    /**
+     * Never exposes internal "Centerline" / "Centreline" labels in user-facing navigation UI.
+     */
+    fun sanitizeDisplayAlignmentName(
+        rawAlignmentName: String?,
+        fallbackRouteName: String,
+        sideLabel: String = ""
+    ): String {
+        val raw = rawAlignmentName?.trim().orEmpty()
+        val containsCenterline = raw.contains("centerline", ignoreCase = true) ||
+            raw.contains("centreline", ignoreCase = true) ||
+            raw.contains("center line", ignoreCase = true) ||
+            raw.contains("centre line", ignoreCase = true)
+        return if (raw.isEmpty() || containsCenterline) {
+            val cleaned = raw
+                .replace(Regex("(?i)\\bcent(?:er|re)\\s*line\\b"), "")
+                .trim(' ', '-', '_', '•', '/')
+            val base = cleaned.ifBlank { fallbackRouteName.ifBlank { "Highway Route" } }
+            if (sideLabel == "LHS" || sideLabel == "RHS") "$base • $sideLabel" else base
+        } else {
+            raw
+        }
     }
 
     private fun resolveEffectiveSideLabel(
