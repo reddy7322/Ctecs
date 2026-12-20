@@ -2092,7 +2092,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resolveActiveProjectIdForCalibration(): String? {
-        return _projectProfile.value.projectId.takeIf { it.isNotBlank() }
+        return activeManagedProject.value?.id?.takeIf { it.isNotBlank() }
+            ?: _projectProfile.value.projectId.takeIf { it.isNotBlank() }
             ?: _projectProfile.value.highwayId.takeIf { it.isNotBlank() }
     }
 
@@ -6953,6 +6954,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (data != null) {
                         activeManagedProject.value?.let { proj ->
                             centralizedProjectRepository.attachRouteToProject(proj.id, data.id, setAsPrimary = true)
+                            recalibrateProjectAsync(proj.id)
                         }
                     }
                     selectedAlignmentId.value = null
@@ -7027,6 +7029,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 setAsPrimary = true,
                                 sourceUrl = trimmedUrl
                             )
+                            recalibrateProjectAsync(proj.id)
                         }
                     }
                     selectedAlignmentId.value = null
@@ -7073,6 +7076,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeRepository.setActiveRoute(id)
             activeManagedProject.value?.let { proj ->
                 centralizedProjectRepository.attachRouteToProject(proj.id, id, setAsPrimary = true)
+                recalibrateProjectAsync(proj.id)
             }
             _uiMessages.emit(UiMessage.Info("Active route updated"))
         }
@@ -7084,6 +7088,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesManager.updateSelectedAlignmentId(null)
             lastCalculatedMatchResult = null
             progressionTracker.resetChainageFilter()
+            val activeProjId = activeManagedProject.value?.id
             activeManagedProject.value?.let { proj ->
                 centralizedProjectRepository.removeRouteFromProject(proj.id, id)
             }
@@ -7094,6 +7099,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else if (activeRouteData.value?.id == id) {
                 val nextPrimary = activeManagedProject.value?.primaryRouteId
                 if (nextPrimary != null) routeRepository.setActiveRoute(nextPrimary) else routeRepository.clearActiveRoute()
+            }
+            if (activeProjId != null) {
+                recalibrateProjectAsync(activeProjId)
             }
             _routeImportStatus.value = null
             _routeImportError.value = null
@@ -8279,10 +8287,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .sortedWith(compareByDescending<RouteEntity> { it.id == project.primaryRouteId }.thenByDescending { it.importedAt })
     }
 
+    private val projectRecalibrationMutex = kotlinx.coroutines.sync.Mutex()
+
     private fun syncActiveProjectCalibrations(calibrations: Map<String, KmzManualCalibration>) {
         val active = activeManagedProject.value ?: return
         centralizedProjectRepository.updateCalibrations(active.id, calibrations)
+        recalibrateProjectAsync(active.id)
     }
+
+    /**
+     * Triggers an automatic background rebuild of consolidated project-wide calibration data
+     * across ALL KMZ/KML files attached to [projectId].
+     */
+    fun recalibrateProjectAsync(projectId: String) {
+        viewModelScope.launch {
+            recalibrateProject(projectId)
+        }
+    }
+
+    /**
+     * Rebuilds and persists the consolidated project-wide calibration dataset from ALL
+     * KMZ/KML files attached to [projectId] (Primary, Centreline, Secondary, and Parallel).
+     * Never modifies original KMZ/KML files or mixes calibration data across projects.
+     */
+    suspend fun recalibrateProject(projectId: String): com.example.model.ProjectCalibrationSnapshot? =
+        projectRecalibrationMutex.withLock {
+            val initialProject = centralizedProjectRepository.getProjectById(projectId) ?: return@withLock null
+            // Surface Updating status immediately while collecting across project files
+            val updatingSnapshot = (initialProject.projectCalibration ?: com.example.model.ProjectCalibrationSnapshot(
+                projectId = initialProject.id,
+                fileCount = initialProject.associatedRouteIds.size
+            )).copy(
+                status = com.example.model.ProjectCalibrationStatus.UPDATING,
+                fileCount = initialProject.associatedRouteIds.size
+            )
+            centralizedProjectRepository.updateProjectCalibration(projectId, updatingSnapshot)
+
+            val loadedRoutes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val currentActive = activeRouteData.value
+                initialProject.associatedRouteIds.distinct().mapNotNull { routeId ->
+                    if (currentActive != null && currentActive.id == routeId) {
+                        currentActive
+                    } else {
+                        routeRepository.loadRouteDataPreview(routeId)
+                    }
+                }
+            }
+
+            // Re-read latest project state after IO parse in case metadata changed concurrently
+            val latestProject = centralizedProjectRepository.getProjectById(projectId) ?: initialProject
+            val snapshot = com.example.geo.ProjectCalibrationConsolidator.consolidate(
+                project = latestProject,
+                attachedRoutes = loadedRoutes,
+                existingCalibrations = latestProject.calibrations
+            )
+
+            // Preserve original source records (including any conflicted entries) inside project.calibrations
+            // while ensuring stale records from deleted/replaced files are dropped and zero duplicates remain.
+            val allowedRouteIds = latestProject.associatedRouteIds.toSet()
+            val preservedCalibrations = linkedMapOf<String, KmzManualCalibration>()
+            latestProject.calibrations.forEach { (k, v) ->
+                if (v.routeId in allowedRouteIds && v.id in snapshot.conflictingCalibrationIds) {
+                    preservedCalibrations[k] = v
+                }
+            }
+            snapshot.consolidatedCalibrations.forEach { (k, v) ->
+                preservedCalibrations[k] = v
+            }
+            // Keep any conflicted embedded entries visible for verification without applying them
+            latestProject.calibrations.values.forEach { v ->
+                if (v.routeId in allowedRouteIds && v.id in snapshot.conflictingCalibrationIds) {
+                    val key = KmzCalibrationEngine.recordStorageKey(v)
+                    preservedCalibrations.putIfAbsent(key, v)
+                }
+            }
+            snapshot.conflicts.flatMap { it.records }.forEach { entry ->
+                if (entry.sourceRouteId in allowedRouteIds &&
+                    preservedCalibrations.values.none { it.id == entry.calibrationId }
+                ) {
+                    val sourceRoute = loadedRoutes.firstOrNull { it.id == entry.sourceRouteId }
+                    val embedded = sourceRoute?.embeddedCalibrations?.firstOrNull {
+                        it.id == entry.calibrationId ||
+                            (it.originalKmzMetres == entry.originalKmzMetres && it.manualReferenceMetres == entry.manualReferenceMetres)
+                    }
+                    if (embedded != null) {
+                        val key = KmzCalibrationEngine.recordStorageKey(embedded)
+                        preservedCalibrations.putIfAbsent(
+                            key,
+                            embedded.copy(projectId = latestProject.id, routeId = entry.sourceRouteId, routeFileName = entry.sourceFileName)
+                        )
+                    }
+                }
+            }
+
+            val updatedProject = centralizedProjectRepository.updateProjectCalibration(
+                projectId = projectId,
+                snapshot = snapshot,
+                mergedCalibrations = preservedCalibrations
+            )
+
+            if (activeManagedProject.value?.id == projectId && updatedProject != null) {
+                val runtimeCalibrations = updatedProject.effectiveRuntimeCalibrations()
+                _kmzCalibrationsMap.value = runtimeCalibrations
+                preferencesManager.executeSafeEdit {
+                    preferencesManager.saveAllKmzCalibrations(runtimeCalibrations)
+                }
+                val effRoute = activeRouteData.value?.let { r ->
+                    updatedProject.selectedAlignmentId?.takeIf { it.isNotBlank() }?.let { r.copy(selectedAlignmentId = it) } ?: r
+                }
+                val seq = nextAlignmentMatchSequence()
+                val refreshedMatch = computeAutoMatchForState(
+                    loc = locationTracker.locationState.value,
+                    route = effRoute,
+                    calibrations = runtimeCalibrations
+                )
+                commitAutoMatchIfLatest(
+                    sequence = seq,
+                    result = refreshedMatch,
+                    route = effRoute,
+                    calibrations = runtimeCalibrations
+                )
+                CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
+            }
+            snapshot
+        }
 
     private fun captureLiveStateIntoActiveProject() {
         val current = activeManagedProject.value ?: return
@@ -8393,16 +8521,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             routeRepository.clearActiveRoute()
         }
 
-        // 3. Project-isolated manual KMZ calibrations (zero cross-project bleed!)
-        _kmzCalibrationsMap.value = project.calibrations
+        // 3. Project-isolated manual KMZ calibrations (zero cross-project bleed & zero conflicting application!)
+        val runtimeCals = project.effectiveRuntimeCalibrations()
+        _kmzCalibrationsMap.value = runtimeCals
         preferencesManager.executeSafeEdit {
-            preferencesManager.saveAllKmzCalibrations(project.calibrations)
+            preferencesManager.saveAllKmzCalibrations(runtimeCals)
         }
         syncKmzCalibrationDerivedState(
             route = activeRouteData.value,
-            calibrations = project.calibrations,
+            calibrations = runtimeCals,
             match = _autoMatchStateFlow.value
         )
+        // Rebuild consolidated project calibration if missing or out-of-sync with attached file list
+        val existingSnap = project.projectCalibration
+        if (project.associatedRouteIds.isNotEmpty() &&
+            (existingSnap == null || existingSnap.fileCount != project.associatedRouteIds.distinct().size)
+        ) {
+            recalibrateProjectAsync(project.id)
+        }
 
         // 4. Project-specific GPS & Direction configuration
         val gpsCfg = project.gpsDirectionConfig
@@ -8452,13 +8588,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val refreshedMatch = computeAutoMatchForState(
             loc = locationTracker.locationState.value,
             route = activeRoute,
-            calibrations = project.calibrations
+            calibrations = runtimeCals
         )
         commitAutoMatchIfLatest(
             sequence = seq,
             result = refreshedMatch,
             route = activeRoute,
-            calibrations = project.calibrations
+            calibrations = runtimeCals
         )
         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
     }
@@ -8980,6 +9116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         routeId = data.id,
                         setAsPrimary = true
                     )
+                    recalibrateProjectAsync(projectId)
                     if (isTargetActive) {
                         selectedAlignmentId.value = null
                         preferencesManager.updateSelectedAlignmentId(null)
@@ -9038,6 +9175,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         setAsPrimary = true,
                         sourceUrl = trimmedUrl
                     )
+                    recalibrateProjectAsync(projectId)
                     if (isTargetActive) {
                         selectedAlignmentId.value = null
                         preferencesManager.updateSelectedAlignmentId(null)
@@ -9108,6 +9246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (isTargetActive && updatedProj != null) {
                         applyManagedProjectToRuntime(updatedProj)
                     }
+                    recalibrateProjectAsync(projectId)
                     val msg = "Replaced alignment with '${newData.fileName}' (${newData.markers.size} markers)"
                     _routeImportStatus.value = msg
                     showToast(msg, ToastType.SUCCESS)
@@ -9139,8 +9278,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lastCalculatedMatchResult = null
                 progressionTracker.resetChainageFilter()
                 routeRepository.setActiveRoute(routeId)
+                recalibrateProjectAsync(projectId)
                 showToast("Primary alignment updated", ToastType.SUCCESS)
             } else if (updated != null) {
+                recalibrateProjectAsync(projectId)
                 showToast("Primary alignment set for '${updated.name}'", ToastType.INFO)
             }
         }
@@ -9158,6 +9299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (updated != null && activeManagedProject.value?.id == projectId) {
                 applyManagedProjectToRuntime(updated)
             }
+            recalibrateProjectAsync(projectId)
             showToast("Alignment removed from project", ToastType.INFO)
         }
     }

@@ -325,7 +325,8 @@ data class KmzManualCalibration(
     val appendedToKmlKmz: Boolean = false,
     val sourceOrigin: CalibrationSourceOrigin = CalibrationSourceOrigin.LOCAL,
     val originalKmzMillimetres: Long = originalKmzMetres * Chainage.MILLIMETRES_PER_METRE,
-    val manualReferenceMillimetres: Long = manualReferenceMetres * Chainage.MILLIMETRES_PER_METRE
+    val manualReferenceMillimetres: Long = manualReferenceMetres * Chainage.MILLIMETRES_PER_METRE,
+    val isFromProjectConsolidation: Boolean = false
 ) {
     val displayCode: String
         get() = calibrationCode.trim().ifEmpty { "CAL-01" }
@@ -545,6 +546,7 @@ data class KmzManualCalibration(
         put("units", units)
         put("appendedToKmlKmz", appendedToKmlKmz)
         put("sourceOrigin", sourceOrigin.name)
+        if (isFromProjectConsolidation) put("isFromProjectConsolidation", true)
         put("updatedAtMs", updatedAtMs)
         put("createdAtMs", createdAtMs)
         put("gpsAccuracyAtCalibrationMetres", gpsAccuracyAtCalibrationMetres.toDouble())
@@ -732,7 +734,8 @@ data class KmzManualCalibration(
                 appendedToKmlKmz = obj.optBoolean("appendedToKmlKmz", false),
                 sourceOrigin = resolvedOrigin,
                 originalKmzMillimetres = origMillimetres,
-                manualReferenceMillimetres = manualRefMillimetres
+                manualReferenceMillimetres = manualRefMillimetres,
+                isFromProjectConsolidation = obj.optBoolean("isFromProjectConsolidation", false)
             )
         }
     }

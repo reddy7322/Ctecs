@@ -506,6 +506,22 @@ class CentralizedProjectRepository(private val storageFile: File) {
         }
     }
 
+    fun updateProjectCalibration(
+        projectId: String,
+        snapshot: com.example.model.ProjectCalibrationSnapshot,
+        mergedCalibrations: Map<String, KmzManualCalibration>? = null
+    ): ManagedProject? {
+        synchronized(lock) {
+            val target = getProjectById(projectId) ?: return null
+            return updateProject(
+                target.copy(
+                    calibrations = mergedCalibrations ?: target.calibrations,
+                    projectCalibration = snapshot
+                )
+            )
+        }
+    }
+
     fun upsertProjectRoute(projectId: String, route: ProjectRouteRecord): ManagedProject? {
         synchronized(lock) {
             val target = getProjectById(projectId) ?: return null

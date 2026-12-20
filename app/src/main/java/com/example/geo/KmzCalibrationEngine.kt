@@ -1201,48 +1201,75 @@ object KmzCalibrationEngine {
         if (!calibration.isVerified) {
             return CalibrationEligibilityResult(false, CalibrationEligibilityReason.UNVERIFIED)
         }
-        if (routeData == null || calibration.routeId != routeData.id) {
+        if (routeData == null) {
             return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ROUTE_MISMATCH)
         }
-
         val activeAlign = resolveEffectiveAlignment(
             routeData = routeData,
             alignmentId = activeAlignmentId?.takeIf { it.isNotBlank() },
             alignmentName = activeAlignmentName?.takeIf { it.isNotBlank() }
         )
-        val effectiveActiveAlignId = activeAlign?.id?.takeIf { it.isNotBlank() }
-            ?: activeAlignmentId?.takeIf { it.isNotBlank() }
-            ?: routeData.selectedAlignmentId?.takeIf { it.isNotBlank() }
-            ?: routeData.activeAlignment?.id?.takeIf { it.isNotBlank() }
-            ?: routeData.id
+        val isCrossFileProjectCal = calibration.isFromProjectConsolidation && calibration.routeId != routeData.id
+        if (isCrossFileProjectCal) {
+            if (!isCrossFileProjectCalibrationCompatible(
+                    calibration = calibration,
+                    routeData = routeData,
+                    targetAlignment = activeAlign,
+                    activeProjectId = activeProjectId,
+                    activeLaneOrDirection = activeLaneOrDirection,
+                    enforceLaneCompatibility = enforceLaneCompatibility
+                )
+            ) {
+                return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ROUTE_MISMATCH)
+            }
+        } else {
+            if (calibration.routeId != routeData.id) {
+                return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ROUTE_MISMATCH)
+            }
 
-        val calAlignId = calibration.alignmentId.ifBlank { calibration.routeId }
-        val isOnSelectedAlignment = calAlignId == effectiveActiveAlignId ||
-            (!activeAlignmentName.isNullOrBlank() && calibration.alignmentName == activeAlignmentName) ||
-            (routeData.alignments.size <= 1 && (calAlignId == routeData.id || calibration.alignmentId.isBlank()))
-        if (!isOnSelectedAlignment) {
-            return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ALIGNMENT_MISMATCH)
+            val effectiveActiveAlignId = activeAlign?.id?.takeIf { it.isNotBlank() }
+                ?: activeAlignmentId?.takeIf { it.isNotBlank() }
+                ?: routeData.selectedAlignmentId?.takeIf { it.isNotBlank() }
+                ?: routeData.activeAlignment?.id?.takeIf { it.isNotBlank() }
+                ?: routeData.id
+
+            val calAlignId = calibration.alignmentId.ifBlank { calibration.routeId }
+            val isOnSelectedAlignment = calAlignId == effectiveActiveAlignId ||
+                (!activeAlignmentName.isNullOrBlank() && calibration.alignmentName == activeAlignmentName) ||
+                (routeData.alignments.size <= 1 && (calAlignId == routeData.id || calibration.alignmentId.isBlank()))
+            if (!isOnSelectedAlignment) {
+                return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ALIGNMENT_MISMATCH)
+            }
+
+            val targetAlign = resolveEffectiveAlignment(
+                routeData = routeData,
+                alignmentId = calibration.alignmentId.takeIf { it.isNotBlank() },
+                alignmentName = calibration.alignmentName.takeIf { it.isNotBlank() }
+            ) ?: activeAlign
+
+            val currentFingerprint = computeAlignmentFingerprint(routeData, targetAlign)
+            if (calibration.alignmentFingerprint.isNotBlank() &&
+                calibration.alignmentFingerprint != currentFingerprint
+            ) {
+                return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ALIGNMENT_FINGERPRINT_MISMATCH)
+            }
+
+            if (!isProjectCompatible(calibration, activeProjectId)) {
+                return CalibrationEligibilityResult(false, CalibrationEligibilityReason.PROJECT_MISMATCH)
+            }
+
+            if (enforceLaneCompatibility && !isLaneEligibleForAlignment(calibration, targetAlign, activeLaneOrDirection)) {
+                return CalibrationEligibilityResult(false, CalibrationEligibilityReason.LANE_MISMATCH)
+            }
         }
-
-        val targetAlign = resolveEffectiveAlignment(
-            routeData = routeData,
-            alignmentId = calibration.alignmentId.takeIf { it.isNotBlank() },
-            alignmentName = calibration.alignmentName.takeIf { it.isNotBlank() }
-        ) ?: activeAlign
-
-        val currentFingerprint = computeAlignmentFingerprint(routeData, targetAlign)
-        if (calibration.alignmentFingerprint.isNotBlank() &&
-            calibration.alignmentFingerprint != currentFingerprint
-        ) {
-            return CalibrationEligibilityResult(false, CalibrationEligibilityReason.ALIGNMENT_FINGERPRINT_MISMATCH)
-        }
-
-        if (!isProjectCompatible(calibration, activeProjectId)) {
-            return CalibrationEligibilityResult(false, CalibrationEligibilityReason.PROJECT_MISMATCH)
-        }
-
-        if (enforceLaneCompatibility && !isLaneEligibleForAlignment(calibration, targetAlign, activeLaneOrDirection)) {
-            return CalibrationEligibilityResult(false, CalibrationEligibilityReason.LANE_MISMATCH)
+        val targetAlign = if (isCrossFileProjectCal) {
+            activeAlign
+        } else {
+            resolveEffectiveAlignment(
+                routeData = routeData,
+                alignmentId = calibration.alignmentId.takeIf { it.isNotBlank() },
+                alignmentName = calibration.alignmentName.takeIf { it.isNotBlank() }
+            ) ?: activeAlign
         }
 
         if (originalChainageMillimetres != null) {
@@ -1448,8 +1475,9 @@ object KmzCalibrationEngine {
         val totalLen = cached.totalLengthM
 
         var resolved = stored
+        val isCrossFile = calibration.isFromProjectConsolidation && calibration.routeId != routeData.id
         val isStoredInBounds = stored.isFinite() && stored >= 0.0 && stored <= (totalLen + 5.0)
-        var needsRepair = !isStoredInBounds
+        var needsRepair = isCrossFile || !isStoredInBounds
 
         if (!needsRepair && totalLen > 50.0 && cached.mappedMarkers.isNotEmpty()) {
             val expectedOrigAtStored = interpolateOriginalMetresAtDistance(cached, stored.coerceIn(0.0, totalLen))
@@ -1619,6 +1647,44 @@ object KmzCalibrationEngine {
         else -> 0.0
     }
 
+    /**
+     * Checks whether a consolidated calibration record originating from a different KMZ/KML file
+     * in the same project can safely apply to [routeData] / [targetAlignment].
+     * Strictly requires: matching non-blank project scope, compatible carriageway/side, and
+     * geometric anchor proximity (<= 60 m) when anchor coordinates are present.
+     */
+    fun isCrossFileProjectCalibrationCompatible(
+        calibration: KmzManualCalibration,
+        routeData: RouteData,
+        targetAlignment: RouteAlignment?,
+        activeProjectId: String?,
+        activeLaneOrDirection: String?,
+        enforceLaneCompatibility: Boolean = true
+    ): Boolean {
+        if (!calibration.isFromProjectConsolidation) return false
+        if (!calibration.isEnabled || !calibration.isVerified) return false
+        val calProj = calibration.projectId.trim()
+        val actProj = activeProjectId?.trim().orEmpty()
+        if (calProj.isEmpty() || actProj.isEmpty()) return false
+        if (!isProjectCompatible(calibration, activeProjectId)) return false
+        if (enforceLaneCompatibility && !isLaneEligibleForAlignment(calibration, targetAlignment, activeLaneOrDirection)) {
+            return false
+        }
+        val anchorLat = calibration.anchorLatitude
+        val anchorLng = calibration.anchorLongitude
+        if (anchorLat != null && anchorLng != null && targetAlignment != null && targetAlignment.points.size >= 2) {
+            val projected = resolveAlignmentPositionFromGps(
+                routeData = routeData,
+                alignment = targetAlignment,
+                gpsPoint = GeoPoint(anchorLat, anchorLng),
+                gpsAccuracy = calibration.gpsAccuracyAtCalibrationMetres
+            ) ?: return false
+            val perpDist = projected.parallelOffset?.perpendicularDistanceMetres ?: Double.MAX_VALUE
+            if (perpDist > IMPORTED_ANCHOR_MAX_OFFSET_METRES) return false
+        }
+        return true
+    }
+
     private fun collectEligibleAlignmentCandidates(
         calibrations: Map<String, KmzManualCalibration>,
         routeData: RouteData,
@@ -1633,16 +1699,24 @@ object KmzCalibrationEngine {
         )
     ): List<KmzManualCalibration> {
         return calibrations.values.filter { cal ->
-            cal.isEnabled &&
-                cal.isVerified &&
-                cal.routeId == routeData.id &&
+            if (!cal.isEnabled || !cal.isVerified) return@filter false
+            if (cal.routeId == routeData.id) {
                 isProjectCompatible(cal, activeProjectId) &&
-                isLaneEligibleForAlignment(cal, targetAlignment, activeLaneOrDirection) &&
-                (
-                    cal.alignmentId == effectiveAlignId ||
-                        (matchedAlignmentName.isNotBlank() && cal.alignmentName == matchedAlignmentName) ||
-                        (routeData.alignments.size <= 1 && (cal.alignmentId == routeData.id || cal.alignmentId.isBlank()))
-                    )
+                    isLaneEligibleForAlignment(cal, targetAlignment, activeLaneOrDirection) &&
+                    (
+                        cal.alignmentId == effectiveAlignId ||
+                            (matchedAlignmentName.isNotBlank() && cal.alignmentName == matchedAlignmentName) ||
+                            (routeData.alignments.size <= 1 && (cal.alignmentId == routeData.id || cal.alignmentId.isBlank()))
+                        )
+            } else {
+                isCrossFileProjectCalibrationCompatible(
+                    calibration = cal,
+                    routeData = routeData,
+                    targetAlignment = targetAlignment,
+                    activeProjectId = activeProjectId,
+                    activeLaneOrDirection = activeLaneOrDirection
+                )
+            }
         }.distinctBy { it.id }
     }
 
@@ -1716,9 +1790,12 @@ object KmzCalibrationEngine {
             targetAlignment = targetAlign
         )
 
-        // Always prioritize calibrations with matching (or blank) alignment fingerprint so stale entries never block valid ones
+        // Always prioritize calibrations with matching (or blank) alignment fingerprint OR validated
+        // consolidated cross-file project calibrations so stale entries never block valid ones.
         val validFingerprintCandidates = allCandidates.filter { cal ->
-            cal.alignmentFingerprint.isBlank() || cal.alignmentFingerprint == currentFingerprint
+            (cal.isFromProjectConsolidation && cal.routeId != routeData.id) ||
+                cal.alignmentFingerprint.isBlank() ||
+                cal.alignmentFingerprint == currentFingerprint
         }
         val candidates = if (validFingerprintCandidates.isNotEmpty()) {
             validFingerprintCandidates
@@ -1787,6 +1864,7 @@ object KmzCalibrationEngine {
                 if (withinCoverage.isNotEmpty()) {
                     val best = withinCoverage.minWithOrNull(
                         compareBy<CandidateAnchor> { lanePriorityTier(it.calibration) }
+                            .thenBy { if (it.calibration.routeId == routeData.id) 0 else 1 }
                             .thenBy { proximityToAnchor(it) }
                             .thenByDescending { it.calibration.updatedAtMs }
                             .thenBy { it.calibration.id }
@@ -1825,7 +1903,9 @@ object KmzCalibrationEngine {
             )?.calibration
         } ?: return null to null
 
-        if (candidate.alignmentFingerprint.isNotBlank() &&
+        val isCrossFileMatch = candidate.isFromProjectConsolidation && candidate.routeId != routeData.id
+        if (!isCrossFileMatch &&
+            candidate.alignmentFingerprint.isNotBlank() &&
             candidate.alignmentFingerprint != currentFingerprint
         ) {
             return candidate to KmzCalibrationCoverageStatus.ALIGNMENT_MISMATCH

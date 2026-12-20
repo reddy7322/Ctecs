@@ -229,7 +229,7 @@ fun ProjectDashboardScreen(
                     ProjectDashboardCategoryIndex(
                         project = project,
                         alignmentsCount = projectKmzRoutes.size,
-                        calibrationsCount = project.calibrations.size,
+                        calibrationsCount = project.projectCalibration?.totalValidCalibrationCount ?: project.calibrations.size,
                         routesCount = project.savedRoutes.size,
                         documentsCount = project.relatedLinks.size,
                         expandedCategories = expandedCategories,

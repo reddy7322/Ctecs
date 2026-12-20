@@ -289,6 +289,7 @@ data class ManagedProject(
     val selectedAlignmentId: String? = null,
     val alignmentUrls: List<String> = emptyList(),
     val calibrations: Map<String, KmzManualCalibration> = emptyMap(),
+    val projectCalibration: ProjectCalibrationSnapshot? = null,
     val savedRoutes: List<ProjectRouteRecord> = emptyList(),
     val gpsDirectionConfig: ProjectGpsDirectionConfig = ProjectGpsDirectionConfig(),
     val cameraConfig: ProjectCameraConfig = ProjectCameraConfig(),
@@ -298,6 +299,19 @@ data class ManagedProject(
     val lastExportedAtMs: Long? = null,
     val lastImportedAtMs: Long? = null
 ) {
+    /**
+     * Returns verified, non-conflicting calibration records safe for runtime application.
+     * Conflicting records remain preserved in [calibrations] / [projectCalibration.conflicts] for verification
+     * and are never applied together.
+     */
+    fun effectiveRuntimeCalibrations(): Map<String, KmzManualCalibration> {
+        val snapshot = projectCalibration ?: return calibrations
+        val blockedIds = snapshot.conflictingCalibrationIds
+        if (snapshot.consolidatedCalibrations.isNotEmpty()) {
+            return snapshot.toRuntimeCalibrationMap()
+        }
+        return if (blockedIds.isEmpty()) calibrations else calibrations.filterValues { it.id !in blockedIds }
+    }
     /**
      * Converts this centralized project into the [ProjectProfile] model used by
      * camera overlay, EXIF metadata, DPR headers, tools, and home display.
@@ -358,6 +372,7 @@ data class ManagedProject(
             calObj.put(key, cal.toJson())
         }
         put("calibrations", calObj)
+        if (projectCalibration != null) put("projectCalibration", projectCalibration.toJson())
         val routesArr = JSONArray()
         savedRoutes.forEach { routesArr.put(it.toJson()) }
         put("savedRoutes", routesArr)
@@ -533,6 +548,7 @@ data class ManagedProject(
                 selectedAlignmentId = obj.optString("selectedAlignmentId", "").ifBlank { null },
                 alignmentUrls = urls,
                 calibrations = calMap,
+                projectCalibration = ProjectCalibrationSnapshot.fromJson(obj.optJSONObject("projectCalibration")),
                 savedRoutes = savedRoutes,
                 gpsDirectionConfig = ProjectGpsDirectionConfig.fromJson(obj.optJSONObject("gpsDirectionConfig")),
                 cameraConfig = cameraCfg,

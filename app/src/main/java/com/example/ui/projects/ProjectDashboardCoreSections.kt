@@ -504,11 +504,42 @@ fun KmzKmlManagementSection(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Upload or Import KMZ / KML", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
-                    Text(
-                        text = "Files imported here are attached exclusively to '${project.name}' (${project.projectCode.ifBlank { project.id }}) and their original KMZ/KML source is preserved for offline matching & export.",
-                        fontSize = 12.sp,
-                        color = c.textSecondary
-                    )
+                    val calSnapshot = project.projectCalibration
+                    val fileCount = projectRoutes.size
+                    val calCount = calSnapshot?.totalValidCalibrationCount
+                        ?: project.effectiveRuntimeCalibrations().size
+                    val calStatus = calSnapshot?.status ?: com.example.model.ProjectCalibrationStatus.ACTIVE
+                    val statusColor = when (calStatus) {
+                        com.example.model.ProjectCalibrationStatus.ACTIVE -> c.success
+                        com.example.model.ProjectCalibrationStatus.UPDATING -> c.accent
+                        com.example.model.ProjectCalibrationStatus.CONFLICT -> c.error
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("project_calibration_summary")
+                    ) {
+                        Text(
+                            text = "Project Calibration",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            text = "$fileCount ${if (fileCount == 1) "File" else "Files"} • $calCount ${if (calCount == 1) "Calibration" else "Calibrations"}",
+                            fontSize = 12.sp,
+                            color = c.textSecondary,
+                            modifier = Modifier.testTag("project_calibration_counts")
+                        )
+                        Text(
+                            text = "Status: ${calStatus.label}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = statusColor,
+                            modifier = Modifier.testTag("project_calibration_status")
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { uploadLauncher.launch(arrayOf("*/*")) },
@@ -580,7 +611,11 @@ fun KmzKmlManagementSection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(route.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = c.textPrimary)
                                 Text(
-                                    text = "${route.fileName} • ${route.markerCount} markers • ${if (fileExists) "Validated & preserved" else "Missing source file"}",
+                                    text = if (fileExists) {
+                                        "${route.fileName} • ${route.markerCount} markers"
+                                    } else {
+                                        "${route.fileName} • Missing source file"
+                                    },
                                     fontSize = 11.5.sp,
                                     color = if (fileExists) c.textSecondary else c.error
                                 )
