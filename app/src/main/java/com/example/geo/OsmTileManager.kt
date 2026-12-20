@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -100,13 +99,7 @@ object OsmTileManager {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val fetchSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = 12
-                maxRequestsPerHost = MAX_CONCURRENT_DOWNLOADS
-            }
-        )
+    private val okHttpClient: OkHttpClient = com.example.network.SharedHttpClient.newClientBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)

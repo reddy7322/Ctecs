@@ -1065,14 +1065,14 @@ class AppUpdateManager(
 
     private val appContext = context.applicationContext
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.network.SharedHttpClient.newClientBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
     // Dedicated APK download client WITHOUT a 35s total callTimeout so large APKs never abort mid-transfer.
-    private val downloadHttpClient = OkHttpClient.Builder()
+    private val downloadHttpClient = com.example.network.SharedHttpClient.newClientBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)

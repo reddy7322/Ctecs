@@ -102,7 +102,13 @@ import java.util.Date
 import java.util.Locale
 
 object VideoThumbnailCache {
-    private val cache = LruCache<String, Bitmap>(32)
+    private val maxCacheBytes: Int = (Runtime.getRuntime().maxMemory() / 16L)
+        .coerceIn(4L * 1024L * 1024L, 12L * 1024L * 1024L)
+        .toInt()
+
+    private val cache = object : LruCache<String, Bitmap>(maxCacheBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    }
 
     fun get(path: String): Bitmap? {
         val bmp = cache.get(path)

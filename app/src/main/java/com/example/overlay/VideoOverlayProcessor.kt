@@ -44,6 +44,7 @@ data class VideoValidationResult(
 object VideoOverlayProcessor {
 
     private const val TAG = "VideoOverlayProcessor"
+    private val CARDINAL_DIRECTIONS = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
     /**
      * Validates that [inputFile] exists, is non-empty, and contains a real playable video track
@@ -821,9 +822,8 @@ object VideoOverlayProcessor {
     }
 
     private fun formatHeading(azimuthDegrees: Float): String {
-        val directions = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
         val index = ((azimuthDegrees + 22.5f) % 360f / 45f).toInt().coerceIn(0, 7)
-        return "${azimuthDegrees.toInt()}° ${directions[index]}"
+        return "${azimuthDegrees.toInt()}° ${CARDINAL_DIRECTIONS[index]}"
     }
 
 

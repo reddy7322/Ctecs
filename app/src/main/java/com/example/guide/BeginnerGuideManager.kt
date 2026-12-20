@@ -237,7 +237,7 @@ class BeginnerGuideManager(
   }
 
   private val httpClient by lazy {
-    OkHttpClient.Builder()
+    com.example.network.SharedHttpClient.newClientBuilder()
       .connectTimeout(8, TimeUnit.SECONDS)
       .readTimeout(10, TimeUnit.SECONDS)
       .build()
