@@ -36,8 +36,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
@@ -114,8 +116,8 @@ fun HomePullToRefreshContainer(
     val scope = rememberCoroutineScope()
 
     val triggerThresholdPx = remember(density) { with(density) { 78.dp.toPx() } }
-    val maxVisualOffsetPx = remember(density) { with(density) { 112.dp.toPx() } }
-    val settledRefreshingOffsetPx = remember(density) { with(density) { 58.dp.toPx() } }
+    val maxVisualOffsetPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val settledRefreshingOffsetPx = remember(density) { with(density) { 40.dp.toPx() } }
 
     var isActivelyDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(0f) }
@@ -169,7 +171,7 @@ fun HomePullToRefreshContainer(
     }
 
     val currentOffsetPx = pullOffsetAnimatable.value
-    val contentShiftPx = (currentOffsetPx * 0.56f).coerceAtLeast(0f)
+    val contentShiftPx = (currentOffsetPx * 0.25f).coerceAtLeast(0f)
     val showIndicator = currentOffsetPx > 2.5f ||
         isActivelyDragging ||
         refreshState.phase != HomeGlobalRefreshPhase.IDLE
@@ -303,15 +305,17 @@ fun HomePullToRefreshContainer(
         // Underlying Home Page dashboard shifted gently downward via GPU layer
         content(contentShiftPx)
 
-        // Floating Top Animated Glass Pull-to-Refresh Capsule
+        // Floating Top Minimalist Glass Status Pill
         AnimatedVisibility(
             visible = showIndicator,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 2 },
-            exit = fadeOut(tween(200)) + slideOutVertically(tween(220)) { -it / 2 },
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(200, easing = FastOutSlowInEasing)) { -it / 3 },
+            exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { -it / 3 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 6.dp)
+                .padding(top = 4.dp)
         ) {
             HomeGlobalRefreshCapsuleIndicator(
                 refreshState = refreshState,
@@ -353,37 +357,37 @@ private fun HomeGlobalRefreshCapsuleIndicator(
     )
 
     val capsuleBg = if (isDark) {
-        c.surface.copy(alpha = 0.94f)
+        c.surface.copy(alpha = 0.88f)
     } else {
-        c.surface.copy(alpha = 0.97f)
+        c.surface.copy(alpha = 0.94f)
     }
-    val borderColor = accentColor.copy(alpha = if (phase != HomeGlobalRefreshPhase.IDLE || isArmed) 0.48f else 0.24f)
+    val borderColor = accentColor.copy(alpha = if (phase != HomeGlobalRefreshPhase.IDLE || isArmed) 0.36f else 0.18f)
 
     val visualFraction = when {
         phase != HomeGlobalRefreshPhase.IDLE -> 1f
-        settledOffsetPx > 0f -> (pullOffsetPx / settledOffsetPx).coerceIn(0f, 1.15f)
+        settledOffsetPx > 0f -> (pullOffsetPx / settledOffsetPx).coerceIn(0f, 1.1f)
         else -> 0f
     }
     val targetScale = when {
-        phase == HomeGlobalRefreshPhase.COMPLETED -> 1.03f
-        isDragging && isArmed -> 1.04f
+        phase == HomeGlobalRefreshPhase.COMPLETED -> 1.0f
+        isDragging && isArmed -> 1.02f
         phase != HomeGlobalRefreshPhase.IDLE -> 1f
-        else -> (0.82f + 0.18f * visualFraction.coerceIn(0f, 1f))
+        else -> (0.90f + 0.10f * visualFraction.coerceIn(0f, 1f))
     }
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
         label = "home_pull_refresh_scale"
     )
     val animatedAlpha by animateFloatAsState(
-        targetValue = if (phase != HomeGlobalRefreshPhase.IDLE) 1f else (visualFraction * 1.15f).coerceIn(0.15f, 1f),
-        animationSpec = tween(120),
+        targetValue = if (phase != HomeGlobalRefreshPhase.IDLE) 1f else (visualFraction * 1.15f).coerceIn(0.2f, 1f),
+        animationSpec = tween(140),
         label = "home_pull_refresh_alpha"
     )
     val dropY = if (isDragging) {
-        (pullOffsetPx * 0.28f).coerceIn(0f, 28f)
+        (pullOffsetPx * 0.18f).coerceIn(0f, 14f)
     } else {
-        4f
+        2f
     }
 
     val titleText = when (phase) {
@@ -391,7 +395,7 @@ private fun HomeGlobalRefreshCapsuleIndicator(
         HomeGlobalRefreshPhase.COMPLETED -> refreshState.statusLabel.ifBlank { "Updated" }
         HomeGlobalRefreshPhase.PARTIAL_FAILURE -> refreshState.statusLabel.ifBlank { "Partially updated" }
         HomeGlobalRefreshPhase.FAILED -> refreshState.statusLabel.ifBlank { "Refresh failed" }
-        HomeGlobalRefreshPhase.IDLE -> if (isArmed) "Release to refresh" else "Swipe down to refresh"
+        HomeGlobalRefreshPhase.IDLE -> if (isArmed) "Release to refresh" else "Pull to refresh"
     }
     val subtitleText = when (phase) {
         HomeGlobalRefreshPhase.REFRESHING -> refreshState.detailLabel.ifBlank { "GPS, Chainage & Weather" }
@@ -401,28 +405,37 @@ private fun HomeGlobalRefreshCapsuleIndicator(
         HomeGlobalRefreshPhase.IDLE -> if (isArmed) "GPS, Chainage & Weather" else ""
     }
 
+    val pillShape = RoundedCornerShape(999.dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
+            .widthIn(max = 264.dp)
             .graphicsLayer {
                 translationY = dropY
                 scaleX = animatedScale
                 scaleY = animatedScale
                 alpha = animatedAlpha
             }
-            .clip(RoundedCornerShape(999.dp))
+            .shadow(
+                elevation = 4.dp,
+                shape = pillShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.14f)
+            )
+            .clip(pillShape)
             .background(
                 Brush.horizontalGradient(
                     colors = listOf(
                         capsuleBg,
-                        accentColor.copy(alpha = if (isDark) 0.12f else 0.08f),
+                        accentColor.copy(alpha = if (isDark) 0.10f else 0.06f),
                         capsuleBg
                     )
                 )
             )
-            .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(999.dp))
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .border(width = 0.75.dp, color = borderColor, shape = pillShape)
+            .padding(horizontal = 10.dp, vertical = 4.5.dp)
             .testTag("home_global_pull_refresh_indicator")
     ) {
         AnimatedContent(
@@ -460,16 +473,16 @@ private fun HomeGlobalRefreshCapsuleIndicator(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(16.dp)
                             .clip(CircleShape)
-                            .background(accentColor.copy(alpha = 0.18f))
+                            .background(accentColor.copy(alpha = 0.16f))
                             .testTag("home_global_refresh_warning_icon")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.WarningAmber,
                             contentDescription = "Refresh status warning",
                             tint = accentColor,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                 }
@@ -480,8 +493,9 @@ private fun HomeGlobalRefreshCapsuleIndicator(
             Text(
                 text = titleText,
                 color = c.textPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 10.5.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("home_global_refresh_status_text")
@@ -490,11 +504,12 @@ private fun HomeGlobalRefreshCapsuleIndicator(
                 Text(
                     text = subtitleText,
                     color = if (phase == HomeGlobalRefreshPhase.PARTIAL_FAILURE || phase == HomeGlobalRefreshPhase.FAILED) {
-                        accentColor
+                        accentColor.copy(alpha = 0.92f)
                     } else {
                         c.textSecondary
                     },
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -515,7 +530,7 @@ private fun HomePullProgressRing(
     val sweepFraction = progress.coerceIn(0f, 1f)
     Canvas(
         modifier = Modifier
-            .size(22.dp)
+            .size(16.dp)
             .testTag("home_global_refresh_pull_ring")
     ) {
         val strokePx = 2.4.dp.toPx()
@@ -590,7 +605,7 @@ private fun HomeRefreshOrbitalSpinner(
 
     Canvas(
         modifier = Modifier
-            .size(22.dp)
+            .size(16.dp)
             .testTag("home_global_refresh_spinner")
     ) {
         val angle = primaryRotation?.value ?: 45f
@@ -667,7 +682,7 @@ private fun HomeRefreshCompletedCheckmark(
 
     Canvas(
         modifier = Modifier
-            .size(22.dp)
+            .size(16.dp)
             .testTag("home_global_refresh_success_icon")
     ) {
         val f = drawFraction.value

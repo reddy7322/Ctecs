@@ -556,9 +556,11 @@ class KmStoneMonitoringForegroundService : Service() {
             NotificationCompat.VISIBILITY_PRIVATE
         }
 
-        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(CtecsNotificationBranding.BRAND_ACCENT_COLOR)
+        return CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID),
+            this,
+            CtecsNotificationBranding.BRAND_ACCENT_COLOR
+        )
             .setContentTitle(content.title)
             .setContentText(content.contentText)
             .setSubText(content.subText)

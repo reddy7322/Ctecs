@@ -8,13 +8,17 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import androidx.core.app.NotificationCompat
 import com.example.R
 import java.lang.ref.SoftReference
+import kotlin.math.hypot
 
 /**
  * Shared visual branding helpers for all CTECS Android system notifications.
- * Keeps monochrome small status-bar icons compliant with Android's white+alpha mask rule
- * while providing a crisp aspect-preserved brand large-icon for notification cards where supported.
+ *
+ * - Keeps the status-bar small icon (`ic_stat_ctecs_nav`) strictly monochrome white + alpha.
+ * - Renders the complete original full-color CTECS app logo (`app_logo.png`) on a clean solid
+ *   white plate sized for circular and rounded-square notification masks with zero cropping.
  */
 object CtecsNotificationBranding {
     const val BRAND_ACCENT_COLOR: Int = 0xFF0EA5E9.toInt()
@@ -22,39 +26,75 @@ object CtecsNotificationBranding {
     const val ALERT_ARRIVAL_COLOR: Int = 0xFF10B981.toInt()
     const val ALERT_ERROR_COLOR: Int = 0xFFEF4444.toInt()
 
-    private const val LARGE_ICON_SIZE_PX = 128
-    private const val PADDING_FRACTION = 0.12f
-    private const val CORNER_RADIUS_FRACTION = 0.22f
+    private const val MIN_LARGE_ICON_SIZE_PX = 128
+    private const val MAX_LARGE_ICON_SIZE_PX = 256
+    private const val SQUARE_SAFE_FRACTION = 0.78f
+    private const val CIRCLE_DIAGONAL_SAFE_FRACTION = 0.86f
 
     @Volatile
     private var cachedLargeIconRef: SoftReference<Bitmap>? = null
 
+    @Volatile
+    private var cachedLargeIconSizePx: Int = 0
+
+    /**
+     * Applies consistent CTECS branding to any [NotificationCompat.Builder]:
+     * monochrome status-bar small icon, semantic accent tint, and complete full-color
+     * app logo large icon where supported by Android's notification shade.
+     */
+    fun applyBranding(
+        builder: NotificationCompat.Builder,
+        context: Context,
+        accentColor: Int = BRAND_ACCENT_COLOR
+    ): NotificationCompat.Builder {
+        builder
+            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
+            .setColor(accentColor)
+        getBrandLargeIcon(context)?.let { builder.setLargeIcon(it) }
+        return builder
+    }
+
     fun getBrandLargeIcon(context: Context): Bitmap? {
-        cachedLargeIconRef?.get()?.takeIf { !it.isRecycled }?.let { return it }
+        val targetPx = resolveTargetLargeIconSizePx(context)
+        cachedLargeIconRef?.get()?.takeIf { !it.isRecycled && cachedLargeIconSizePx == targetPx }?.let {
+            return it
+        }
         return synchronized(this) {
-            cachedLargeIconRef?.get()?.takeIf { !it.isRecycled }?.let { return@synchronized it }
+            cachedLargeIconRef?.get()?.takeIf { !it.isRecycled && cachedLargeIconSizePx == targetPx }?.let {
+                return@synchronized it
+            }
             val fallbackResIds = intArrayOf(
                 R.drawable.app_logo,
-                R.drawable.app_icon_asset,
                 R.drawable.ctecs_logo_light,
+                R.drawable.app_icon_asset,
                 R.mipmap.ic_launcher
             )
             var decoded: Bitmap? = null
             for (resId in fallbackResIds) {
-                decoded = decodeSampledBitmap(context, resId, LARGE_ICON_SIZE_PX * 2)
+                decoded = decodeSampledBitmap(context, resId, targetPx * 2)
                 if (decoded != null) break
             }
             if (decoded == null) return@synchronized null
 
             val finalBmp = try {
-                renderBrandedSquare(decoded, LARGE_ICON_SIZE_PX).also {
+                renderBrandedPlate(decoded, targetPx).also {
                     if (it !== decoded) decoded.recycle()
                 }
             } catch (_: Throwable) {
                 decoded
             }
+            cachedLargeIconSizePx = targetPx
             cachedLargeIconRef = SoftReference(finalBmp)
             finalBmp
+        }
+    }
+
+    private fun resolveTargetLargeIconSizePx(context: Context): Int {
+        return try {
+            val systemWidth = context.resources.getDimensionPixelSize(android.R.dimen.notification_large_icon_width)
+            systemWidth.coerceIn(MIN_LARGE_ICON_SIZE_PX, MAX_LARGE_ICON_SIZE_PX)
+        } catch (_: Throwable) {
+            MIN_LARGE_ICON_SIZE_PX
         }
     }
 
@@ -85,26 +125,23 @@ object CtecsNotificationBranding {
         }
     }
 
-    private fun renderBrandedSquare(source: Bitmap, targetPx: Int): Bitmap {
+    /**
+     * Draws the full original logo onto a solid full-bleed white plate with circular-inscribed
+     * padding so Android's circular, squircle, and rounded-square notification masks never crop
+     * any corner or detail of the CTECS logo on dark or light themes.
+     */
+    private fun renderBrandedPlate(source: Bitmap, targetPx: Int): Bitmap {
         val output = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
-        val cornerRadius = targetPx * CORNER_RADIUS_FRACTION
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
-        }
-        canvas.drawRoundRect(
-            RectF(0f, 0f, targetPx.toFloat(), targetPx.toFloat()),
-            cornerRadius,
-            cornerRadius,
-            bgPaint
-        )
+        canvas.drawColor(Color.WHITE)
 
         val srcBounds = findContentBounds(source)
         val srcW = srcBounds.width().coerceAtLeast(1).toFloat()
         val srcH = srcBounds.height().coerceAtLeast(1).toFloat()
-        val maxContentPx = targetPx * (1f - PADDING_FRACTION * 2f)
-        val scale = minOf(maxContentPx / srcW, maxContentPx / srcH)
+        val maxContentPx = targetPx * SQUARE_SAFE_FRACTION
+        val maxDiagonalPx = targetPx * CIRCLE_DIAGONAL_SAFE_FRACTION
+        val srcDiagonal = hypot(srcW.toDouble(), srcH.toDouble()).toFloat().coerceAtLeast(1f)
+        val scale = minOf(maxContentPx / srcW, maxContentPx / srcH, maxDiagonalPx / srcDiagonal)
         val drawW = srcW * scale
         val drawH = srcH * scale
         val left = (targetPx - drawW) / 2f
@@ -130,7 +167,8 @@ object CtecsNotificationBranding {
         for (y in 0 until h) {
             val rowOffset = y * w
             for (x in 0 until w) {
-                val alpha = (pixels[rowOffset + x] ushr 24) and 0xFF
+                val pixel = pixels[rowOffset + x]
+                val alpha = (pixel ushr 24) and 0xFF
                 if (alpha > 16) {
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x

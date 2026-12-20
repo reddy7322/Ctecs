@@ -1037,7 +1037,7 @@ class ChainageLiveNavigationTracker {
 
 /**
  * Posts a single clean notification when Destination Reached is confirmed.
- * Strictly uses the single monochrome notification icon `R.drawable.ic_stat_ctecs_nav` (NO setLargeIcon).
+ * Uses consistent CTECS branding: monochrome small icon + uncropped full-color large icon.
  */
 object ChainageArrivalNotifier {
 
@@ -1082,8 +1082,11 @@ object ChainageArrivalNotifier {
         )
 
         val destText = target.destinationChainage.format()
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
+        val notification = CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, CHANNEL_ID),
+            context,
+            CtecsNotificationBranding.ALERT_ARRIVAL_COLOR
+        )
             .setContentTitle("Destination Reached: $destText")
             .setContentText("Arrived at target chainage")
             .setPriority(NotificationCompat.PRIORITY_HIGH)

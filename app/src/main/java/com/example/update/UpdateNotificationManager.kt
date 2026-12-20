@@ -191,9 +191,11 @@ object UpdateNotificationManager {
             putExtra(EXTRA_CHANNEL, release.channel)
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(accentForChannel(release.channel))
+        val notification = com.example.navigation.CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, CHANNEL_UPDATES),
+            context,
+            accentForChannel(release.channel)
+        )
             .setContentTitle(title)
             .setContentText(summary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
@@ -254,9 +256,11 @@ object UpdateNotificationManager {
         }
 
         val openSettingsPi = createOpenAppPendingIntent(context, 41201, openDetails = false)
-        val builder = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(accentForChannel(channel))
+        val builder = com.example.navigation.CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, CHANNEL_DOWNLOADS),
+            context,
+            accentForChannel(channel)
+        )
             .setContentTitle(title)
             .setContentText(subtitle)
             .setSubText(apkFileName)
@@ -354,9 +358,11 @@ object UpdateNotificationManager {
             putExtra(EXTRA_CHANNEL, channel)
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(SUCCESS_ACCENT_COLOR)
+        val notification = com.example.navigation.CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, CHANNEL_UPDATES),
+            context,
+            SUCCESS_ACCENT_COLOR
+        )
             .setContentTitle("CTECS $releaseTag ready to install")
             .setContentText(verificationSummary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(verificationSummary))
@@ -390,9 +396,11 @@ object UpdateNotificationManager {
 
         val openSettingsPi = createOpenAppPendingIntent(context, 41401, openDetails = false)
         val safeReason = sanitizeNotificationMessage(reason)
-        val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(ERROR_ACCENT_COLOR)
+        val builder = com.example.navigation.CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, CHANNEL_UPDATES),
+            context,
+            ERROR_ACCENT_COLOR
+        )
             .setContentTitle(if (canRetry) "Update download failed" else "Update verification failed")
             .setContentText(safeReason)
             .setStyle(NotificationCompat.BigTextStyle().bigText(safeReason))

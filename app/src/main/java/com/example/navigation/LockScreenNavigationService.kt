@@ -469,9 +469,11 @@ class LockScreenNavigationService : Service() {
 
         val timestampMs = navState.lastReliableTimestampMs.takeIf { it > 0L } ?: System.currentTimeMillis()
 
-        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(CtecsNotificationBranding.BRAND_ACCENT_COLOR)
+        val builder = CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID),
+            this,
+            CtecsNotificationBranding.BRAND_ACCENT_COLOR
+        )
             .setContentTitle(summary.title)
             .setContentText(summary.contentText)
             .setOngoing(true)

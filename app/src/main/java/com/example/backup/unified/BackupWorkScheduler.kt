@@ -180,9 +180,11 @@ object BackupWorkScheduler {
             } else {
                 com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
             }
-            val notif = NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(com.example.R.drawable.ic_stat_ctecs_nav)
-                .setColor(accent)
+            val notif = com.example.navigation.CtecsNotificationBranding.applyBranding(
+                NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID),
+                context,
+                accent
+            )
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

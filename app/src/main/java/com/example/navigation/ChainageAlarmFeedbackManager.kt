@@ -138,9 +138,11 @@ object ChainageAlarmFeedbackManager {
             CtecsNotificationBranding.ALERT_WARNING_COLOR
         }
 
-        return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(accent)
+        return CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, CHANNEL_ID),
+            context,
+            accent
+        )
             .setContentTitle(title)
             .setContentText(collapsedText)
             .setStyle(

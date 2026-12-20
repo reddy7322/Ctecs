@@ -108,7 +108,8 @@ enum class ToastType {
 data class ToastMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
     val message: String,
-    val type: ToastType = ToastType.INFO
+    val type: ToastType = ToastType.INFO,
+    val subtitle: String? = null
 )
 
 data class PendingMediaDeleteRequest(
@@ -366,8 +367,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<ToastMessage?>(null)
     val toastMessage: StateFlow<ToastMessage?> = _toastMessage.asStateFlow()
 
+    @Volatile
+    private var lastToastSignature: String? = null
+    @Volatile
+    private var lastToastEmittedAtMs: Long = 0L
+
+    @Volatile
+    private var lastAnnouncedGpsTier: String? = null
+    @Volatile
+    private var lastGpsStatusToastAtMs: Long = 0L
+
     fun showToast(message: String, type: ToastType = ToastType.INFO) {
-        _toastMessage.value = ToastMessage(message = message, type = type)
+        showStatusToast(title = message, subtitle = null, type = type)
+    }
+
+    fun showStatusToast(
+        title: String,
+        subtitle: String? = null,
+        type: ToastType = ToastType.INFO
+    ) {
+        val cleanTitle = title.trim()
+        val cleanSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanTitle.isEmpty()) return
+        val signature = "${type.name}|$cleanTitle|${cleanSubtitle.orEmpty()}"
+        val now = System.currentTimeMillis()
+        if (signature == lastToastSignature && (now - lastToastEmittedAtMs) < 2_500L) {
+            return
+        }
+        lastToastSignature = signature
+        lastToastEmittedAtMs = now
+        _toastMessage.value = ToastMessage(
+            message = cleanTitle,
+            type = type,
+            subtitle = cleanSubtitle
+        )
     }
 
     fun showSuccess(message: String) {
@@ -782,8 +815,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         assessments = highwayWorkAssessments.value
                     )
                     weatherAlertNotifier.dispatchSystemNotifications(getApplication(), alerts)
+                    if (isAppForegrounded && !homeGlobalRefreshInFlight.get()) {
+                        val tempAlert = alerts.firstOrNull {
+                            it.category.contains("TEMP", ignoreCase = true) &&
+                                it.severity != com.example.model.WeatherAlertSeverity.ADVISORY
+                        }
+                        if (tempAlert != null) {
+                            showStatusToast(
+                                title = "Temperature alert",
+                                subtitle = tempAlert.title,
+                                type = ToastType.WARNING
+                            )
+                        } else if (updated != null) {
+                            showStatusToast(
+                                title = "Weather updated",
+                                subtitle = "${updated.roundedTempC}°C • ${updated.conditionLabel}",
+                                type = ToastType.INFO
+                            )
+                        }
+                    }
                 } else if (updated != null) {
                     preferencesManager.saveCachedWeatherObservation(updated)
+                    if (isAppForegrounded && !homeGlobalRefreshInFlight.get()) {
+                        showStatusToast(
+                            title = "Weather updated",
+                            subtitle = "${updated.roundedTempC}°C • ${updated.conditionLabel}",
+                            type = ToastType.INFO
+                        )
+                    }
                 }
             }
         }
@@ -3130,6 +3189,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     routeData = activeRouteData.value,
                     timestampMs = loc.lastFixTime.takeIf { it > 0L } ?: System.currentTimeMillis()
                 )
+                // Event-driven Home status pill for meaningful GPS tier transitions (no extra polling)
+                if (isAppForegrounded && !isPageLoading.value && !homeGlobalRefreshInFlight.get()) {
+                    val newTier = when (loc.status) {
+                        LocationStatus.READY -> if (loc.point != null) "CONNECTED" else "LOST"
+                        LocationStatus.POOR_ACCURACY -> "WEAK"
+                        LocationStatus.STALE, LocationStatus.DISABLED, LocationStatus.PERMISSION_DENIED -> "LOST"
+                        LocationStatus.IDLE, LocationStatus.ACQUIRING -> lastAnnouncedGpsTier ?: "INITIAL"
+                    }
+                    val prevTier = lastAnnouncedGpsTier
+                    if (prevTier == null) {
+                        if (newTier != "INITIAL") lastAnnouncedGpsTier = newTier
+                    } else if (newTier != prevTier && newTier != "INITIAL") {
+                        val nowMs = System.currentTimeMillis()
+                        if ((nowMs - lastGpsStatusToastAtMs) >= 12_000L) {
+                            lastAnnouncedGpsTier = newTier
+                            lastGpsStatusToastAtMs = nowMs
+                            val hasRetainedChainage = liveMatchResult.value.chainage != null
+                            when (newTier) {
+                                "CONNECTED" -> showStatusToast(
+                                    title = "GPS connected",
+                                    subtitle = if (hasRetainedChainage) "Chainage updated" else "Signal ready",
+                                    type = ToastType.SUCCESS
+                                )
+                                "WEAK" -> showStatusToast(
+                                    title = "GPS weak",
+                                    subtitle = if (hasRetainedChainage) "Chainage retained" else "Low accuracy",
+                                    type = ToastType.WARNING
+                                )
+                                "LOST" -> showStatusToast(
+                                    title = "GPS signal lost",
+                                    subtitle = if (hasRetainedChainage) "Chainage retained" else "Waiting for fix",
+                                    type = ToastType.WARNING
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -7776,8 +7872,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             chainageOutcome.hasRoute && !chainageOutcome.success -> {
                                 phase = com.example.model.HomeGlobalRefreshPhase.PARTIAL_FAILURE
-                                statusLabel = "GPS signal weak"
-                                detailLabel = "Weather updated · Chainage retained"
+                                statusLabel = "GPS weak"
+                                detailLabel = "Weather updated • Chainage retained"
                             }
                             else -> {
                                 phase = com.example.model.HomeGlobalRefreshPhase.COMPLETED

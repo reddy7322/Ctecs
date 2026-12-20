@@ -60,9 +60,11 @@ class VideoExportForegroundService : Service() {
                     } else {
                         com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
                     }
-                    val resultNotification = NotificationCompat.Builder(context, CHANNEL_ID)
-                        .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-                        .setColor(accentColor)
+                    val resultNotification = com.example.navigation.CtecsNotificationBranding.applyBranding(
+                        NotificationCompat.Builder(context, CHANNEL_ID),
+                        context,
+                        accentColor
+                    )
                         .setContentTitle(title)
                         .setContentText(text)
                         .setAutoCancel(true)
@@ -111,9 +113,11 @@ class VideoExportForegroundService : Service() {
                 "${state.method.displayLabel} • ${state.progressPercent}% • ${state.formatElapsedAndEta()}"
             }
 
-            return NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-                .setColor(com.example.navigation.CtecsNotificationBranding.BRAND_ACCENT_COLOR)
+            return com.example.navigation.CtecsNotificationBranding.applyBranding(
+                NotificationCompat.Builder(context, CHANNEL_ID),
+                context,
+                com.example.navigation.CtecsNotificationBranding.BRAND_ACCENT_COLOR
+            )
                 .setContentTitle("Exporting Highway Video")
                 .setContentText(subText)
                 .setOngoing(true)

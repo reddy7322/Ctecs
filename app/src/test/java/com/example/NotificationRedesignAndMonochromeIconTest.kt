@@ -75,26 +75,25 @@ class NotificationRedesignAndMonochromeIconTest {
 
         // Ensure no notification builder calls setSmallIcon with full-color R.mipmap.ic_launcher
         val mainSourceRoot = listOf(File("src/main/java"), File("app/src/main/java")).first { it.exists() }
+        val badSmallIconRegex = Regex("""setSmallIcon\s*\([^)]*R\.mipmap\.ic_launcher""")
         val offenders = mainSourceRoot.walkTopDown()
             .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
-            .filter { file ->
-                val text = file.readText()
-                text.contains("setSmallIcon(") && text.contains("R.mipmap.ic_launcher")
-            }
+            .filter { file -> badSmallIconRegex.containsMatchIn(file.readText()) }
             .map { it.name }
             .toList()
         assertTrue("Found R.mipmap.ic_launcher used as smallIcon in: $offenders", offenders.isEmpty())
 
-        val duplicateLargeIconOffenders = mainSourceRoot.walkTopDown()
+        // Only CtecsNotificationBranding may call setLargeIcon() so branding stays centralized and consistent
+        val directLargeIconOffenders = mainSourceRoot.walkTopDown()
             .filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
             .filter { file ->
-                file.readText().contains("setLargeIcon(")
+                file.name != "CtecsNotificationBranding.kt" && file.readText().contains("setLargeIcon(")
             }
             .map { it.name }
             .toList()
         assertTrue(
-            "Found duplicate setLargeIcon() usage in: $duplicateLargeIconOffenders",
-            duplicateLargeIconOffenders.isEmpty()
+            "Found direct setLargeIcon() outside CtecsNotificationBranding in: $directLargeIconOffenders",
+            directLargeIconOffenders.isEmpty()
         )
     }
 
@@ -119,7 +118,7 @@ class NotificationRedesignAndMonochromeIconTest {
 
         val navNotif = navService.buildNotification(navState, NavigationNotificationSettings.defaultSettings())
         assertEquals(R.drawable.ic_stat_ctecs_nav, navNotif.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on LockScreenNavigationService", navNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on LockScreenNavigationService", navNotif.getLargeIcon())
         assertTrue((navNotif.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
 
         val kmContent = com.example.navigation.KmStoneMonitoringNotificationFormatter.format(
@@ -132,7 +131,7 @@ class NotificationRedesignAndMonochromeIconTest {
         )
         val kmMonNotif = kmService.buildMonitoringNotification(kmContent, KmStoneAlertSettings.defaultSettings())
         assertEquals(R.drawable.ic_stat_ctecs_nav, kmMonNotif.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on KmStoneMonitoringForegroundService", kmMonNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on KmStoneMonitoringForegroundService", kmMonNotif.getLargeIcon())
         assertTrue((kmMonNotif.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
 
         // KM Stone Arrival / Advance Warning alert notification
@@ -158,7 +157,7 @@ class NotificationRedesignAndMonochromeIconTest {
         val kmAlertNotif = Shadows.shadowOf(nm).allNotifications.lastOrNull()
         assertNotNull(kmAlertNotif)
         assertEquals(R.drawable.ic_stat_ctecs_nav, kmAlertNotif!!.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on KmStoneAlertFeedbackManager", kmAlertNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on KmStoneAlertFeedbackManager", kmAlertNotif.getLargeIcon())
 
         // Video Export Foreground Service progress & completion notifications
         nm.cancelAll()
@@ -175,7 +174,7 @@ class NotificationRedesignAndMonochromeIconTest {
         val exportProgressNotif = Shadows.shadowOf(nm).allNotifications.lastOrNull()
         assertNotNull(exportProgressNotif)
         assertEquals(R.drawable.ic_stat_ctecs_nav, exportProgressNotif!!.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on VideoExport progress", exportProgressNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on VideoExport progress", exportProgressNotif.getLargeIcon())
         assertTrue((exportProgressNotif.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
 
         nm.cancelAll()
@@ -192,7 +191,7 @@ class NotificationRedesignAndMonochromeIconTest {
         val exportDoneNotif = Shadows.shadowOf(nm).allNotifications.lastOrNull()
         assertNotNull(exportDoneNotif)
         assertEquals(R.drawable.ic_stat_ctecs_nav, exportDoneNotif!!.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on VideoExport completion", exportDoneNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on VideoExport completion", exportDoneNotif.getLargeIcon())
 
         // Chainage Alarm alert notification
         val alarmTimestampMs = 1_760_000_000_000L
@@ -217,7 +216,7 @@ class NotificationRedesignAndMonochromeIconTest {
         )
         val alarmNotif = ChainageAlarmFeedbackManager.buildAlarmNotification(context, alarmEvent)
         assertEquals(R.drawable.ic_stat_ctecs_nav, alarmNotif.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on Chainage Alert", alarmNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on Chainage Alert", alarmNotif.getLargeIcon())
         assertEquals(ChainageAlarmFeedbackManager.CHANNEL_ID, alarmNotif.channelId)
         assertEquals(alarmTimestampMs, alarmNotif.`when`)
         assertTrue(alarmNotif.extras.getBoolean(Notification.EXTRA_SHOW_WHEN))
@@ -252,7 +251,7 @@ class NotificationRedesignAndMonochromeIconTest {
         val postedWeather = Shadows.shadowOf(nm).allNotifications.lastOrNull()
         assertNotNull(postedWeather)
         assertEquals(R.drawable.ic_stat_ctecs_nav, postedWeather!!.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on Weather Alert", postedWeather.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on Weather Alert", postedWeather.getLargeIcon())
     }
 
     @Test
@@ -298,8 +297,12 @@ class NotificationRedesignAndMonochromeIconTest {
         assertEquals(128, icon.height)
         assertEquals(android.graphics.Bitmap.Config.ARGB_8888, icon.config)
 
-        // Verify white rounded-square center padding is not black/transparent
-        val topPaddingPixel = icon.getPixel(64, 4)
+        // Verify solid full-bleed white plate corners and top padding are never black/transparent
+        assertEquals(0xFFFFFFFF.toInt(), icon.getPixel(0, 0))
+        assertEquals(0xFFFFFFFF.toInt(), icon.getPixel(icon.width - 1, 0))
+        assertEquals(0xFFFFFFFF.toInt(), icon.getPixel(0, icon.height - 1))
+        assertEquals(0xFFFFFFFF.toInt(), icon.getPixel(icon.width - 1, icon.height - 1))
+        val topPaddingPixel = icon.getPixel(icon.width / 2, 4)
         assertEquals(0xFFFFFFFF.toInt(), topPaddingPixel)
 
         // Verify center area contains visible non-white artwork pixels

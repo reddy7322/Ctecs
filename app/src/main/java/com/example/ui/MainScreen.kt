@@ -37,7 +37,16 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.GpsOff
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -808,10 +817,16 @@ fun MainScreen(
         }
     }
 
-    // Top In-App Glass Toast & Status Notification
+    // Top In-App Minimalist Glass Status Pill (never overlaps the pull-to-refresh pill)
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val homeGlobalRefreshState by viewModel.homeGlobalRefreshState.collectAsStateWithLifecycle()
+    val visibleToast = if (homeGlobalRefreshState.phase != com.example.model.HomeGlobalRefreshPhase.IDLE) {
+        null
+    } else {
+        toastMessage
+    }
     AnimatedGlassToast(
-        toastMessage = toastMessage,
+        toastMessage = visibleToast,
         onDismiss = { viewModel.clearToast() }
     )
 
@@ -1233,13 +1248,16 @@ fun AnimatedGlassToast(
     LaunchedEffect(toastMessage?.id) {
         if (toastMessage != null) {
             activeMessage = toastMessage
-            kotlinx.coroutines.delay(2200L)
+            val durationMs = when (toastMessage.type) {
+                ToastType.WARNING, ToastType.ERROR -> 3_400L
+                ToastType.SUCCESS, ToastType.INFO, ToastType.SETTINGS_SAVED, ToastType.MODE_CHANGE -> 2_200L
+            }
+            kotlinx.coroutines.delay(durationMs)
             onDismiss()
         }
     }
 
     val displayMessage = toastMessage ?: activeMessage
-
     val c = com.example.ui.theme.CtecsTheme.colors
     val accentColor = when (displayMessage?.type) {
         ToastType.SUCCESS -> c.success
@@ -1250,64 +1268,131 @@ fun AnimatedGlassToast(
         ToastType.INFO, null -> c.accent
     }
 
+    val isWarningOrError = displayMessage?.type == ToastType.WARNING || displayMessage?.type == ToastType.ERROR
+    val statusDotAlpha = if (toastMessage != null && isWarningOrError) {
+        val pulse = rememberInfiniteTransition(label = "status_pill_dot")
+        pulse.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "status_pill_dot_alpha"
+        ).value
+    } else {
+        1f
+    }
+
+    // Non-blocking top-center host: touches outside the tiny pill pass straight to Home content.
     Box(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(top = 10.dp),
+            .padding(top = 6.dp),
         contentAlignment = Alignment.TopCenter
     ) {
         androidx.compose.animation.AnimatedVisibility(
             visible = toastMessage != null && displayMessage != null,
             enter = slideInVertically(
-                initialOffsetY = { -it },
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
-                )
-            ) + fadeIn(animationSpec = tween(160)),
+                initialOffsetY = { -it / 3 },
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+            ) + fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)),
             exit = slideOutVertically(
-                targetOffsetY = { -it / 2 },
-                animationSpec = tween(150, easing = FastOutLinearInEasing)
-            ) + fadeOut(animationSpec = tween(130))
+                targetOffsetY = { -it / 3 },
+                animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing)
+            ) + fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing))
         ) {
             displayMessage?.let { msg ->
-                val smartText = remember(msg.message, msg.type) {
-                    formatSmartTinyFeedback(msg.message, msg.type)
+                val hasExplicitSubtitle = !msg.subtitle.isNullOrBlank()
+                val titleText = remember(msg.message, msg.type, hasExplicitSubtitle) {
+                    if (hasExplicitSubtitle) {
+                        msg.message
+                            .removePrefix("✓ ")
+                            .removePrefix("✕ ")
+                            .removePrefix("⚠ ")
+                            .removePrefix("⚡ ")
+                            .removePrefix("ℹ ")
+                            .trim()
+                    } else {
+                        formatSmartTinyFeedback(msg.message, msg.type)
+                    }
                 }
+                val iconVector = remember(titleText, msg.type) {
+                    val lower = titleText.lowercase()
+                    when {
+                        lower.contains("gps lost") || lower.contains("gps offline") || lower.contains("signal lost") -> Icons.Rounded.GpsOff
+                        lower.contains("gps") -> Icons.Rounded.GpsFixed
+                        lower.contains("weather") || lower.contains("temperature") -> Icons.Rounded.WbSunny
+                        lower.contains("calibration") -> Icons.Rounded.Tune
+                        msg.type == ToastType.SUCCESS -> Icons.Rounded.CheckCircle
+                        msg.type == ToastType.WARNING -> Icons.Rounded.WarningAmber
+                        msg.type == ToastType.ERROR -> Icons.Rounded.ErrorOutline
+                        else -> Icons.Rounded.Info
+                    }
+                }
+                val pillShape = RoundedCornerShape(999.dp)
+                val pillBg = if (c.isDark) c.elevatedSurface.copy(alpha = 0.88f) else c.surface.copy(alpha = 0.94f)
 
-                Surface(
-                    shape = CircleShape,
-                    color = if (c.isDark) c.elevatedSurface else c.surface,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
+                Box(
                     modifier = Modifier
-                        .testTag("tiny_glass_toast")
-                        .widthIn(max = 260.dp)
-                        .clip(CircleShape)
-                        .clickable { onDismiss() }
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClickLabel = "Dismiss status") { onDismiss() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
+                    Surface(
+                        shape = pillShape,
+                        color = pillBg,
+                        border = BorderStroke(0.75.dp, accentColor.copy(alpha = if (c.isDark) 0.34f else 0.24f)),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 4.dp,
                         modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            .testTag("tiny_glass_toast")
+                            .widthIn(max = 264.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(accentColor)
-                        )
-                        Text(
-                            text = smartText,
-                            color = c.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor.copy(alpha = 0.14f))
+                            ) {
+                                Icon(
+                                    imageVector = iconVector,
+                                    contentDescription = titleText,
+                                    tint = accentColor.copy(alpha = statusDotAlpha),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.Center) {
+                                Text(
+                                    text = titleText,
+                                    color = c.textPrimary,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.1.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (hasExplicitSubtitle) {
+                                    Text(
+                                        text = msg.subtitle.orEmpty(),
+                                        color = if (isWarningOrError) accentColor.copy(alpha = 0.92f) else c.textSecondary,
+                                        fontSize = 9.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

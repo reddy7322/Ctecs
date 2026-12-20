@@ -224,9 +224,11 @@ class WeatherAlertNotifier {
                     WeatherAlertSeverity.WARNING -> com.example.navigation.CtecsNotificationBranding.ALERT_WARNING_COLOR
                     WeatherAlertSeverity.ADVISORY -> com.example.navigation.CtecsNotificationBranding.BRAND_ACCENT_COLOR
                 }
-                val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(com.example.R.drawable.ic_stat_ctecs_nav)
-                    .setColor(severityColor)
+                val notification = com.example.navigation.CtecsNotificationBranding.applyBranding(
+                    NotificationCompat.Builder(context, CHANNEL_ID),
+                    context,
+                    severityColor
+                )
                     .setContentTitle(alert.title)
                     .setContentText(alert.description)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(alert.description))

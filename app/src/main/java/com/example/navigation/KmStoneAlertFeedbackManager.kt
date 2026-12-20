@@ -444,9 +444,11 @@ object KmStoneAlertFeedbackManager {
             CtecsNotificationBranding.ALERT_WARNING_COLOR
         }
 
-        return NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
-            .setColor(accentColor)
+        return CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(context, ALERT_CHANNEL_ID),
+            context,
+            accentColor
+        )
             .setContentTitle(title)
             .setContentText(collapsedBody)
             .setStyle(

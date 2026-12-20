@@ -423,7 +423,7 @@ class SmartAppUpdaterTest {
             )
         )
         assertEquals(R.drawable.ic_stat_ctecs_nav, progressNotif.smallIcon.resId)
-        assertNull("Expected no duplicate large icon on update progress notification", progressNotif.getLargeIcon())
+        assertNotNull("Expected branded full-color large icon on update progress notification", progressNotif.getLargeIcon())
         assertEquals(2, progressNotif.actions?.size)
         assertEquals("Pause", progressNotif.actions?.get(0)?.title)
         assertEquals("Cancel", progressNotif.actions?.get(1)?.title)
