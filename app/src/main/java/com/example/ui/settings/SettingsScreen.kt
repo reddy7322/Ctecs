@@ -11,12 +11,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,7 +46,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +65,7 @@ import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -129,7 +135,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -137,6 +146,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -145,6 +157,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -160,6 +173,7 @@ import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -178,12 +192,37 @@ fun SettingsScreen(
     var selectedDestination by remember { mutableStateOf<SettingsDestination?>(null) }
     var expandedCategories by remember { mutableStateOf(emptySet<SettingsCategory>()) }
     var showUsageStatisticsInline by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearchExpanded by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val mainListState = rememberLazyListState()
+    val searchListState = rememberLazyListState()
+
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val closeSearch: () -> Unit = {
+        isSearchExpanded = false
+        searchQuery = ""
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(isSearchExpanded, selectedDestination) {
+        if (isSearchExpanded && selectedDestination == null) {
+            delay(90)
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     BackHandler {
         if (showUsageStatisticsInline) {
             showUsageStatisticsInline = false
         } else if (selectedDestination != null) {
             selectedDestination = null
+        } else if (isSearchExpanded || searchQuery.isNotEmpty()) {
+            closeSearch()
         } else {
             onNavigateBack()
         }
@@ -199,8 +238,6 @@ fun SettingsScreen(
     }
 
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val currentProject by viewModel.projectProfile.collectAsStateWithLifecycle()
     val currentOverlay by viewModel.overlayConfig.collectAsStateWithLifecycle()
     val currentLocationName by viewModel.currentLocationName.collectAsStateWithLifecycle()
@@ -242,7 +279,6 @@ fun SettingsScreen(
     // Theme State
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
 
-    var searchQuery by remember { mutableStateOf("") }
     var showRestoreDialog by remember { mutableStateOf(false) }
     var isPreviewLandscape by remember { mutableStateOf(false) }
     var paddingTargetMode by remember { mutableStateOf("photo") }
@@ -414,6 +450,7 @@ fun SettingsScreen(
     ) {
     Scaffold(
         topBar = {
+            val isMainSearchActive = selectedDestination == null && (isSearchExpanded || searchQuery.isNotEmpty())
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -429,43 +466,148 @@ fun SettingsScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            if (selectedDestination != null) {
-                                selectedDestination = null
-                            } else {
-                                onNavigateBack()
+                            when {
+                                selectedDestination != null -> selectedDestination = null
+                                isMainSearchActive -> closeSearch()
+                                else -> onNavigateBack()
                             }
                         },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("settings_back_button")
+                        modifier = Modifier.testTag("settings_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = if (isMainSearchActive) "Close search" else "Back",
                             tint = c.textPrimary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    Text(
-                        text = selectedDestination?.title ?: "Settings",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 4.dp)
-                            .testTag("settings_screen_title")
-                    )
+                            .padding(horizontal = 2.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isMainSearchActive,
+                            enter = fadeIn(animationSpec = tween(durationMillis = 170, delayMillis = 50)),
+                            exit = fadeOut(animationSpec = tween(durationMillis = 110))
+                        ) {
+                            Text(
+                                text = selectedDestination?.title ?: "Settings",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp)
+                                    .testTag("settings_screen_title")
+                            )
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isMainSearchActive,
+                            enter = fadeIn(animationSpec = tween(durationMillis = 180)) +
+                                expandHorizontally(
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                    expandFrom = Alignment.End
+                                ),
+                            exit = fadeOut(animationSpec = tween(durationMillis = 120)) +
+                                shrinkHorizontally(
+                                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                                    shrinkTowards = Alignment.End
+                                )
+                        ) {
+                            val pillBg = if (isDark) {
+                                Color(0xFF141822).copy(alpha = 0.88f)
+                            } else {
+                                Color(0xFFF0F4FA).copy(alpha = 0.94f)
+                            }
+                            val pillBorder = if (isDark) {
+                                Color.White.copy(alpha = 0.11f)
+                            } else {
+                                Color.Black.copy(alpha = 0.08f)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(pillBg)
+                                    .border(0.75.dp, pillBorder, RoundedCornerShape(12.dp))
+                                    .padding(start = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Search",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search settings",
+                                            color = c.textMuted,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = androidx.compose.ui.text.TextStyle(
+                                            color = c.textPrimary,
+                                            fontSize = 13.sp
+                                        ),
+                                        cursorBrush = SolidColor(c.accent),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(
+                                            onSearch = {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus()
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(searchFocusRequester)
+                                            .testTag("settings_search_input")
+                                    )
+                                }
+                                if (searchQuery.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .clickable { searchQuery = "" }
+                                            .padding(6.dp)
+                                            .testTag("settings_search_clear_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear search",
+                                            tint = c.textSecondary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     if (selectedDestination == SettingsDestination.TIMESTAMP_WATERMARK) {
                         IconButton(
                             onClick = { showTimestampPreviewPopup = true },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("top_timestamp_preview_button")
+                            modifier = Modifier.testTag("top_timestamp_preview_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.BrandingWatermark,
@@ -474,16 +616,44 @@ fun SettingsScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                    } else if (selectedDestination == null && onOpenHelp != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.padding(end = 4.dp)
-                        ) {
-                            com.example.ui.guide.ContextualHelpIconButton(
-                                onClick = onOpenHelp,
-                                tag = "settings_help_button"
-                            )
+                    } else if (selectedDestination == null) {
+                        if (isMainSearchActive) {
+                            IconButton(
+                                onClick = closeSearch,
+                                modifier = Modifier.testTag("settings_search_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close search",
+                                    tint = c.textSecondary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { isSearchExpanded = true },
+                                    modifier = Modifier.testTag("settings_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = "Search settings",
+                                        tint = c.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                if (onOpenHelp != null) {
+                                    Box(modifier = Modifier.padding(end = 4.dp)) {
+                                        com.example.ui.guide.ContextualHelpIconButton(
+                                            onClick = onOpenHelp,
+                                            tag = "settings_help_button"
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -512,7 +682,8 @@ fun SettingsScreen(
                 val termsAcceptanceState by viewModel.termsAcceptanceState.collectAsStateWithLifecycle()
                 SettingsCategoryIndex(
                     searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
+                    mainListState = mainListState,
+                    searchListState = searchListState,
                     expandedCategories = expandedCategories,
                     onToggleCategory = { category ->
                         expandedCategories = if (category in expandedCategories) {
@@ -525,10 +696,6 @@ fun SettingsScreen(
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         selectedDestination = dest
-                    },
-                    onSearchDone = {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
                     },
                     termsAcceptanceState = termsAcceptanceState,
                     guideCompletedSteps = guideUiState.completedStepCount,
@@ -3517,11 +3684,11 @@ private fun SignatureDrawPadDialog(
 @Composable
 private fun SettingsCategoryIndex(
     searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
+    mainListState: LazyListState,
+    searchListState: LazyListState,
     expandedCategories: Set<SettingsCategory>,
     onToggleCategory: (SettingsCategory) -> Unit,
     onOpenDestination: (SettingsDestination) -> Unit,
-    onSearchDone: () -> Unit,
     termsAcceptanceState: com.example.legal.TermsAcceptanceState,
     guideCompletedSteps: Int,
     guideTotalSteps: Int,
@@ -3533,13 +3700,29 @@ private fun SettingsCategoryIndex(
     val c = CtecsTheme.colors
     var legalExpanded by remember { mutableStateOf(false) }
     val trimmedQuery = searchQuery.trim()
+    val destinationCategoryMap = remember {
+        buildMap<SettingsDestination, SettingsCategory> {
+            SettingsCategory.entries.forEach { category ->
+                category.destinations.forEach { dest ->
+                    put(dest, category)
+                }
+            }
+        }
+    }
     val filteredDestinations = remember(trimmedQuery) {
         if (trimmedQuery.isEmpty()) {
             emptyList()
         } else {
             SettingsDestination.entries.filter { dest ->
-                matchesSearch("${dest.title} ${dest.searchKeywords}", trimmedQuery)
+                val categoryTitle = destinationCategoryMap[dest]?.title.orEmpty()
+                matchesSearch("${dest.title} $categoryTitle ${dest.searchKeywords}", trimmedQuery)
             }
+        }
+    }
+
+    LaunchedEffect(trimmedQuery) {
+        if (trimmedQuery.isNotEmpty()) {
+            searchListState.scrollToItem(0)
         }
     }
 
@@ -3569,115 +3752,40 @@ private fun SettingsCategoryIndex(
         )
     }
 
-    val searchBarGradient = remember(c.isDark) {
-        if (c.isDark) {
-            Brush.horizontalGradient(
-                0.0f to Color(0xFF141822).copy(alpha = 0.84f),
-                0.5f to Color(0xFF10141D).copy(alpha = 0.78f),
-                1.0f to Color(0xFF0E121A).copy(alpha = 0.74f)
-            )
-        } else {
-            Brush.horizontalGradient(
-                0.0f to Color(0xFFF2F6FB).copy(alpha = 0.90f),
-                1.0f to Color(0xFFEAF0F7).copy(alpha = 0.82f)
-            )
-        }
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Transparent)
-                .testTag("settings_category_index"),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            // 1. Borderless Compact App Information
-            if (trimmedQuery.isEmpty()) {
-                item(key = "settings_app_info_permanent") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 2.dp)
-                    ) {
-                        appInfoContent()
-                    }
-                }
-            }
-
-            // 2. Borderless Compact Settings Search
-            item(key = "settings_search") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 3.dp)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(searchBarGradient)
-                        .padding(horizontal = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = c.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search settings",
-                                color = c.textMuted,
-                                fontSize = 12.5.sp,
-                                maxLines = 1
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = androidx.compose.ui.text.TextStyle(
-                                color = c.textPrimary,
-                                fontSize = 12.5.sp
-                            ),
-                            cursorBrush = SolidColor(c.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSearchDone() }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_search_input")
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Clear,
-                                contentDescription = "Clear search",
-                                tint = c.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (trimmedQuery.isNotEmpty()) {
+        if (trimmedQuery.isNotEmpty()) {
+            LazyColumn(
+                state = searchListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Transparent)
+                    .testTag("settings_category_index"),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
                 if (filteredDestinations.isEmpty() && !matchesLegalSetting && !matchesBottomStripSetting && !matchesUsageStatistics) {
                     item(key = "search_empty") {
-                        Text(
-                            text = "No matching settings",
-                            fontSize = 13.sp,
-                            color = c.textSecondary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 28.dp)
+                                .testTag("settings_search_no_results"),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = c.textMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "No results",
+                                fontSize = 12.5.sp,
+                                color = c.textMuted
+                            )
+                        }
                     }
                 } else {
                     if (matchesUsageStatistics) {
@@ -3691,6 +3799,10 @@ private fun SettingsCategoryIndex(
                         }
                     }
                     items(filteredDestinations, key = { it.name }) { destination ->
+                        val categoryTitle = destinationCategoryMap[destination]?.title
+                        val matchedHint = remember(destination, categoryTitle, trimmedQuery) {
+                            buildSearchMatchHint(destination, categoryTitle, trimmedQuery)
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3704,6 +3816,8 @@ private fun SettingsCategoryIndex(
                             SettingsDestinationRow(
                                 destination = destination,
                                 indented = false,
+                                searchQuery = trimmedQuery,
+                                subtitle = matchedHint,
                                 onClick = { onOpenDestination(destination) }
                             )
                         }
@@ -3738,7 +3852,27 @@ private fun SettingsCategoryIndex(
                         }
                     }
                 }
-            } else {
+            }
+        } else {
+            LazyColumn(
+                state = mainListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Transparent)
+                    .testTag("settings_category_index"),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                // 1. Borderless Compact App Information
+                item(key = "settings_app_info_permanent") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    ) {
+                        appInfoContent()
+                    }
+                }
                 // 3. Borderless Compact Expandable Settings Categories
                 items(SettingsCategory.entries, key = { it.name }) { category ->
                     val isExpanded = category in expandedCategories
@@ -3919,9 +4053,23 @@ private fun SettingsCategoryIndex(
 private fun SettingsDestinationRow(
     destination: SettingsDestination,
     indented: Boolean,
+    searchQuery: String = "",
+    subtitle: String? = null,
     onClick: () -> Unit
 ) {
     val c = CtecsTheme.colors
+    val highlightBg = c.accent.copy(alpha = if (c.isDark) 0.24f else 0.16f)
+    val titleText = remember(destination.title, searchQuery, c.accent, highlightBg) {
+        if (searchQuery.isBlank()) AnnotatedString(destination.title)
+        else buildHighlightedText(destination.title, searchQuery, c.accent, highlightBg)
+    }
+    val subtitleText = remember(subtitle, searchQuery, c.accent, highlightBg) {
+        when {
+            subtitle.isNullOrBlank() -> null
+            searchQuery.isBlank() -> AnnotatedString(subtitle)
+            else -> buildHighlightedText(subtitle, searchQuery, c.accent, highlightBg)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3944,15 +4092,25 @@ private fun SettingsDestinationRow(
             tint = c.accent,
             modifier = Modifier.size(15.dp)
         )
-        Text(
-            text = destination.title,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = c.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = titleText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitleText != null) {
+                Text(
+                    text = subtitleText,
+                    fontSize = 10.5.sp,
+                    color = c.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
@@ -4660,7 +4818,83 @@ private fun UsageStatisticsSettingsButton(
 }
 
 private fun matchesSearch(text: String, query: String): Boolean {
-    if (query.isBlank()) return true
-    return text.contains(query.trim(), ignoreCase = true)
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return true
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return tokens.all { token -> text.contains(token, ignoreCase = true) }
+}
+
+private fun buildSearchMatchHint(
+    destination: SettingsDestination,
+    categoryTitle: String?,
+    query: String
+): String? {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return categoryTitle
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val keywords = destination.searchKeywords.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val matchedKeyword = keywords.firstOrNull { kw ->
+        tokens.any { token -> kw.contains(token, ignoreCase = true) } &&
+            !destination.title.contains(kw, ignoreCase = true) &&
+            (categoryTitle == null || !categoryTitle.contains(kw, ignoreCase = true))
+    }
+    return when {
+        categoryTitle != null && matchedKeyword != null -> "$categoryTitle · $matchedKeyword"
+        categoryTitle != null -> categoryTitle
+        else -> matchedKeyword
+    }
+}
+
+private fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightColor: Color,
+    highlightBgColor: Color
+): AnnotatedString {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() || text.isEmpty()) return AnnotatedString(text)
+    val tokens = trimmed.split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+        .sortedByDescending { it.length }
+    if (tokens.isEmpty()) return AnnotatedString(text)
+
+    val matched = BooleanArray(text.length)
+    val lowerText = text.lowercase()
+    tokens.forEach { token ->
+        val lowerToken = token.lowercase()
+        var startIndex = 0
+        while (startIndex < lowerText.length) {
+            val found = lowerText.indexOf(lowerToken, startIndex)
+            if (found < 0) break
+            for (i in found until (found + lowerToken.length).coerceAtMost(text.length)) {
+                matched[i] = true
+            }
+            startIndex = found + lowerToken.length
+        }
+    }
+
+    return buildAnnotatedString {
+        var i = 0
+        while (i < text.length) {
+            val isMatch = matched[i]
+            var j = i + 1
+            while (j < text.length && matched[j] == isMatch) j++
+            if (isMatch) {
+                withStyle(
+                    SpanStyle(
+                        color = highlightColor,
+                        background = highlightBgColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                ) {
+                    append(text.substring(i, j))
+                }
+            } else {
+                append(text.substring(i, j))
+            }
+            i = j
+        }
+    }
 }
 
