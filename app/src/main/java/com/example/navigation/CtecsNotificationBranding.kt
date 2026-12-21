@@ -39,18 +39,24 @@ object CtecsNotificationBranding {
 
     /**
      * Applies consistent CTECS branding to any [NotificationCompat.Builder]:
-     * monochrome status-bar small icon, semantic accent tint, and complete full-color
-     * app logo large icon where supported by Android's notification shade.
+     * monochrome status-bar small icon and semantic accent tint.
+     *
+     * Does NOT attach a duplicate large icon by default because Android 12+ notification
+     * headers already display the CTECS app icon on the left side. Pass [includeLargeIcon] = true
+     * only when a dedicated presentation genuinely requires the full-color white-backed logo.
      */
     fun applyBranding(
         builder: NotificationCompat.Builder,
         context: Context,
-        accentColor: Int = BRAND_ACCENT_COLOR
+        accentColor: Int = BRAND_ACCENT_COLOR,
+        includeLargeIcon: Boolean = false
     ): NotificationCompat.Builder {
         builder
             .setSmallIcon(R.drawable.ic_stat_ctecs_nav)
             .setColor(accentColor)
-        getBrandLargeIcon(context)?.let { builder.setLargeIcon(it) }
+        if (includeLargeIcon) {
+            getBrandLargeIcon(context)?.let { builder.setLargeIcon(it) }
+        }
         return builder
     }
 

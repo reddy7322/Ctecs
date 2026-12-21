@@ -547,7 +547,7 @@ data class HomeScreensaverSettings(
 
         const val MIN_TIMEOUT_SEC = 5
         const val MAX_TIMEOUT_SEC = 600
-        const val DEFAULT_TIMEOUT_SEC = 20
+        const val DEFAULT_TIMEOUT_SEC = 60
         val TIMEOUT_PRESETS_SEC = listOf(10, 15, 20, 30, 45, 60)
 
         fun defaultSettings(): HomeScreensaverSettings = HomeScreensaverSettings()

@@ -204,7 +204,7 @@ class ScreensaverRedesignAndLockScreenTest {
         assertEquals(0.75f, legacy.hudBrightness, 0.001f)
         assertTrue(legacy.masterEnabled)
         assertTrue(legacy.autoActivateEnabled)
-        assertEquals(20, legacy.inactivityTimeoutSeconds)
+        assertEquals(60, legacy.inactivityTimeoutSeconds)
         assertTrue(legacy.touchToDismiss)
         assertTrue(legacy.autoRestartTimer)
 

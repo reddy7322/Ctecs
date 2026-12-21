@@ -23,6 +23,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.ScreenLockRotation
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -286,7 +288,8 @@ fun AutomotiveChainageScreensaverContent(
     onToggleOrientationLock: ((currentlyLandscape: Boolean) -> Unit)? = null,
     onToggleScreenOff: ((Boolean) -> Unit)? = null,
     onToggleAod: ((Boolean) -> Unit)? = null,
-    onForceBlackScreenOff: (() -> Unit)? = null
+    onForceBlackScreenOff: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
         LocalScreensaverMiniMapViewDistance provides viewDistancePreference
@@ -316,7 +319,8 @@ fun AutomotiveChainageScreensaverContent(
             onToggleOrientationLock = onToggleOrientationLock,
             onToggleScreenOff = onToggleScreenOff,
             onToggleAod = onToggleAod,
-            onForceBlackScreenOff = onForceBlackScreenOff
+            onForceBlackScreenOff = onForceBlackScreenOff,
+            onOpenSettings = onOpenSettings
         )
     }
 }
@@ -351,7 +355,8 @@ private fun AutomotiveChainageScreensaverContentBody(
     onToggleOrientationLock: ((currentlyLandscape: Boolean) -> Unit)? = null,
     onToggleScreenOff: ((Boolean) -> Unit)? = null,
     onToggleAod: ((Boolean) -> Unit)? = null,
-    onForceBlackScreenOff: (() -> Unit)? = null
+    onForceBlackScreenOff: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val effectiveDarkInstrument = when (screensaverSettings.screensaverThemeMode) {
         ScreensaverThemeMode.LIGHT -> false
@@ -490,6 +495,7 @@ private fun AutomotiveChainageScreensaverContentBody(
                                 onToggleMirrorQuickMode != null ||
                                 (showScreenOffBtn && !isScreenOff) ||
                                 showAodQuickBtn ||
+                                onOpenSettings != null ||
                                 isSamplePreview
                             val topStripClearanceDp = if (hasTopControlStrip) {
                                 if (isLandscapeMode) 48.dp else 56.dp
@@ -539,6 +545,7 @@ private fun AutomotiveChainageScreensaverContentBody(
                         onToggleMirrorQuickMode != null ||
                         (showScreenOffBtn && !isScreenOff) ||
                         showAodQuickBtn ||
+                        onOpenSettings != null ||
                         isSamplePreview
 
                     if (hasAnyTopControl) {
@@ -618,6 +625,13 @@ private fun AutomotiveChainageScreensaverContentBody(
                                         onToggle = {
                                             onToggleMirrorQuickMode(!isMirrorMode, isLandscapeMode)
                                         }
+                                    )
+                                }
+                                if (onOpenSettings != null) {
+                                    ScreensaverSettingsQuickButton(
+                                        isDarkPalette = palette.isDark,
+                                        hudAlpha = hudAlpha,
+                                        onClick = onOpenSettings
                                     )
                                 }
                             }
@@ -971,6 +985,85 @@ private fun ScreensaverAodQuickToggle(
                     letterSpacing = 0.3.sp,
                     maxLines = 1,
                     softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreensaverSettingsQuickButton(
+    isDarkPalette: Boolean,
+    hudAlpha: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.86f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "settings_btn_scale"
+    )
+    val iconRotation by animateFloatAsState(
+        targetValue = if (isPressed) 45f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "settings_btn_rotation"
+    )
+    val bgColor = if (isDarkPalette) {
+        Color(0xFF0F172A).copy(alpha = 0.44f)
+    } else {
+        Color(0xFFFFFFFF).copy(alpha = 0.72f)
+    }
+    val borderColor = if (isDarkPalette) {
+        Color(0xFFFFFFFF).copy(alpha = 0.14f)
+    } else {
+        Color(0xFF0F172A).copy(alpha = 0.10f)
+    }
+    val iconColor = if (isDarkPalette) {
+        Color(0xFFE2E8F0).copy(alpha = 0.88f)
+    } else {
+        Color(0xFF1E293B).copy(alpha = 0.86f)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .alpha(hudAlpha.coerceIn(0.60f, 1f))
+            .testTag("screensaver_settings_quick_button")
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = false, radius = 22.dp, color = iconColor),
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = "Open Screensaver settings",
+                onClick = onClick
+            )
+            .semantics {
+                contentDescription = "Screensaver settings"
+            }
+            .padding(2.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = bgColor,
+            border = BorderStroke(0.5.dp, borderColor),
+            modifier = Modifier.graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(26.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .graphicsLayer { rotationZ = iconRotation }
                 )
             }
         }

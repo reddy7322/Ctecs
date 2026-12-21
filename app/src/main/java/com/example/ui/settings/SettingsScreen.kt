@@ -187,9 +187,20 @@ fun SettingsScreen(
     onOpenBeginnerGuide: () -> Unit = {},
     onOpenUsageStatistics: (() -> Unit)? = null,
     onOpenHelp: (() -> Unit)? = null,
+    initialDestination: SettingsDestination? = null,
+    directReturnOnBack: Boolean = false,
+    onInitialDestinationConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedDestination by remember { mutableStateOf<SettingsDestination?>(null) }
+    var selectedDestination by remember { mutableStateOf<SettingsDestination?>(initialDestination) }
+    var shouldDirectReturnOnBack by remember(directReturnOnBack) { mutableStateOf(directReturnOnBack) }
+    LaunchedEffect(initialDestination) {
+        if (initialDestination != null) {
+            selectedDestination = initialDestination
+            shouldDirectReturnOnBack = directReturnOnBack
+            onInitialDestinationConsumed()
+        }
+    }
     var expandedCategories by remember { mutableStateOf(emptySet<SettingsCategory>()) }
     var showUsageStatisticsInline by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -220,7 +231,11 @@ fun SettingsScreen(
         if (showUsageStatisticsInline) {
             showUsageStatisticsInline = false
         } else if (selectedDestination != null) {
-            selectedDestination = null
+            if (shouldDirectReturnOnBack) {
+                onNavigateBack()
+            } else {
+                selectedDestination = null
+            }
         } else if (isSearchExpanded || searchQuery.isNotEmpty()) {
             closeSearch()
         } else {
@@ -467,6 +482,7 @@ fun SettingsScreen(
                     IconButton(
                         onClick = {
                             when {
+                                selectedDestination != null && shouldDirectReturnOnBack -> onNavigateBack()
                                 selectedDestination != null -> selectedDestination = null
                                 isMainSearchActive -> closeSearch()
                                 else -> onNavigateBack()
@@ -695,6 +711,7 @@ fun SettingsScreen(
                     onOpenDestination = { dest ->
                         focusManager.clearFocus()
                         keyboardController?.hide()
+                        shouldDirectReturnOnBack = false
                         selectedDestination = dest
                     },
                     termsAcceptanceState = termsAcceptanceState,

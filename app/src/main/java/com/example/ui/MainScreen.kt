@@ -102,6 +102,7 @@ import com.example.ui.camera.CameraScreen
 import com.example.ui.home.HomeScreen
 import com.example.ui.photos.PhotosScreen
 import com.example.ui.routes.RoutesScreen
+import com.example.ui.settings.SettingsDestination
 import com.example.ui.settings.SettingsScreen
 import com.example.guide.GuideScreenId
 import com.example.ui.guide.BeginnerGuideHubScreen
@@ -154,6 +155,9 @@ fun MainScreen(
     val guideAnchorRegistry = remember { GuideAnchorRegistry() }
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    var pendingSettingsDestination by remember { mutableStateOf<SettingsDestination?>(null) }
+    var returnToScreensaverFromSettings by remember { mutableStateOf(false) }
+    var reopenScreensaverToken by remember { mutableStateOf(0) }
 
     fun hasAnyLocationPermission(): Boolean {
         val fine = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -214,6 +218,10 @@ fun MainScreen(
             currentTab == AppTab.WEATHER
         if (isGpsDependentTab && !hasAnyLocationPermission() && !locationRationaleDismissedThisSession) {
             showLocationPermissionRationale = true
+        }
+        if (currentTab != AppTab.SETTINGS) {
+            pendingSettingsDestination = null
+            returnToScreensaverFromSettings = false
         }
     }
 
@@ -621,6 +629,13 @@ fun MainScreen(
                             }
                         }
                     },
+                    onOpenScreensaverSettings = {
+                        pendingSettingsDestination = SettingsDestination.SCREENSAVER
+                        returnToScreensaverFromSettings = true
+                        viewModel.setTab(AppTab.SETTINGS)
+                    },
+                    reopenScreensaverToken = reopenScreensaverToken,
+                    onReopenScreensaverConsumed = { reopenScreensaverToken = 0 },
                     modifier = if (isHomeObscuredByTools) {
                         Modifier.clearAndSetSemantics {}
                     } else {
@@ -788,13 +803,24 @@ fun MainScreen(
                 }
                 AppTab.SETTINGS -> SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { viewModel.setTab(AppTab.HOME) },
+                    onNavigateBack = {
+                        val shouldReopenScreensaver = returnToScreensaverFromSettings
+                        returnToScreensaverFromSettings = false
+                        pendingSettingsDestination = null
+                        if (shouldReopenScreensaver) {
+                            reopenScreensaverToken += 1
+                        }
+                        viewModel.setTab(AppTab.HOME)
+                    },
                     onOpenBeginnerGuide = {
                         viewModel.recordUsageFeatureVisited(com.example.analytics.CtecsFeatureModule.BEGINNER_GUIDE)
                         viewModel.beginnerGuideController.openGuideHub()
                     },
                     onOpenUsageStatistics = { showUsageStatistics = true },
-                    onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.SETTINGS) }
+                    onOpenHelp = { viewModel.beginnerGuideController.openContextualHelp(GuideScreenId.SETTINGS) },
+                    initialDestination = pendingSettingsDestination,
+                    directReturnOnBack = returnToScreensaverFromSettings,
+                    onInitialDestinationConsumed = { pendingSettingsDestination = null }
                 )
             }
 

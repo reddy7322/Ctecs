@@ -119,50 +119,85 @@ class ChainageAlarmTest {
 
         composeRule.onNodeWithTag("chainage_alarm_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("chainage_alarm_empty_state").assertIsDisplayed()
+        // Settings controls must NOT be shown initially
+        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("chainage_alarm_background_switch").assertDoesNotExist()
 
-        // 2. Add Chainage Alarm for 145+000
+        // 2. Add Chainage Alarm for 145+000 via inline expandable panel
         composeRule.onNodeWithTag("chainage_alarm_add_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("chainage_alarm_target_input").performScrollTo().performTextReplacement("145+000")
         composeRule.onNodeWithTag("chainage_alarm_side_LHS").performScrollTo().performClick()
         composeRule.onNodeWithTag("chainage_alarm_dir_FWD").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_mode_VOICE_ONLY").performScrollTo().performClick()
+        composeRule.onNodeWithTag("alarm_distance_preset_250").performScrollTo().performClick()
         composeRule.onNodeWithTag("chainage_alarm_save_button").performScrollTo().performClick()
         composeRule.waitForIdle()
 
+        // Editor collapses automatically after Save
+        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertDoesNotExist()
         assertEquals(1, vm.chainageAlarmSettings.value.alarms.size)
         val saved = vm.chainageAlarmSettings.value.alarms.first()
         assertEquals(145_000L, saved.targetChainageMetres)
         assertEquals(ChainageAlarmSideFilter.LHS, saved.sideFilter)
         assertEquals(ChainageAlarmDirectionFilter.FWD, saved.directionFilter)
+        assertEquals(250, saved.normalizedStagesDescending.first())
+        assertEquals(ChainageAlarmAlertMode.VOICE_ONLY, vm.chainageAlarmSettings.value.alertMode)
         composeRule.onNodeWithText("145+000").assertIsDisplayed()
 
-        // 3. Test alarm triggers notification + updates banner with exact TTS speech string (via compact menu)
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancelAll()
-        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performScrollTo().performClick()
+        // 3. Edit existing alarm in place without creating duplicates
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_test_${saved.id}").performClick()
+        composeRule.onNodeWithTag("chainage_alarm_edit_${saved.id}").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_last_event_banner").assertIsDisplayed()
-        assertFalse(Shadows.shadowOf(nm).allNotifications.isEmpty())
+        composeRule.onNodeWithTag("chainage_alarm_target_input").performScrollTo().performTextReplacement("146+500")
+        composeRule.onNodeWithTag("chainage_alarm_save_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, vm.chainageAlarmSettings.value.alarms.size)
+        assertEquals(146_500L, vm.chainageAlarmSettings.value.alarms.first().targetChainageMetres)
 
-        // 4. Switch alert mode and confirm cold persistence
-        composeRule.onNodeWithTag("chainage_alarm_mode_VOICE_ONLY").performScrollTo().performClick()
-        composeRule.waitForIdle()
+        // 4. Cold persistence check
         runBlocking { PreferencesManager.awaitPendingWrites() }
         PreferencesManager.clearMemoryCacheForProcessRestart()
         val reloadedVm = MainViewModel(app)
         assertEquals(ChainageAlarmAlertMode.VOICE_ONLY, reloadedVm.chainageAlarmSettings.value.alertMode)
         assertEquals(1, reloadedVm.chainageAlarmSettings.value.alarms.size)
 
-        // 5. Toggle and delete alarm via compact overflow menu
-        composeRule.onNodeWithTag("chainage_alarm_toggle_${saved.id}").performScrollTo().performClick()
+        // 5. Duplicate alarm via three-dot menu creates independent copy
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
         composeRule.waitForIdle()
-        assertFalse(vm.chainageAlarmSettings.value.alarms.first().enabled)
-        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_duplicate_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, vm.chainageAlarmSettings.value.alarms.size)
+        val duplicate = vm.chainageAlarmSettings.value.alarms.first { it.id != saved.id }
+
+        // 6. Pause / Resume via three-dot menu affects only target alarm
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chainage_alarm_pause_resume_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        assertFalse(vm.chainageAlarmSettings.value.alarms.first { it.id == saved.id }.enabled)
+        assertTrue(vm.chainageAlarmSettings.value.alarms.first { it.id == duplicate.id }.enabled)
+
+        // 7. Re-arm via three-dot menu reactivates paused alarm
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chainage_alarm_rearm_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        assertTrue(vm.chainageAlarmSettings.value.alarms.first { it.id == saved.id }.enabled)
+
+        // 8. Switch toggle & delete both alarms
+        composeRule.onNodeWithTag("chainage_alarm_toggle_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        assertFalse(vm.chainageAlarmSettings.value.alarms.first { it.id == saved.id }.enabled)
+        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chainage_alarm_delete_${saved.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chainage_alarm_menu_${duplicate.id}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chainage_alarm_delete_${duplicate.id}").performClick()
         composeRule.waitForIdle()
         assertTrue(vm.chainageAlarmSettings.value.alarms.isEmpty())
     }

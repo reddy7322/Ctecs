@@ -135,7 +135,7 @@ class ChainageAlarmPersistenceAndDismissTest {
         val notif = ChainageAlarmFeedbackManager.buildAlarmNotification(context, event, snoozeMinutes = 7)
 
         assertEquals(R.drawable.ic_stat_ctecs_nav, notif.smallIcon.resId)
-        assertNotNull(notif.getLargeIcon())
+        assertNull(notif.getLargeIcon())
         assertNotNull(notif.contentIntent)
         val titles = notif.actions.map { it.title.toString() }
         assertTrue(titles.any { it.equals("Dismiss", ignoreCase = true) })

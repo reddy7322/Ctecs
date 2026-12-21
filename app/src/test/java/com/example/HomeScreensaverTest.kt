@@ -199,7 +199,7 @@ class HomeScreensaverTest {
     }
 
     @Test
-    fun `screensaver opens after 20s inactivity, closes on touch, preserves scroll, cycles continuously, and blocks during dialogs`() {
+    fun `screensaver opens after 60s inactivity, closes on touch, preserves scroll, cycles continuously, and blocks during dialogs`() {
         val route = sampleRoute()
         val holder = ScreensaverChainageStateHolder()
 
@@ -311,16 +311,16 @@ class HomeScreensaverTest {
         composeTestRule.waitForIdle()
         assertEquals(450, observedScrollValue)
 
-        // Reset timer via touch at 15s -> must NOT trigger at 19.5s after reset
+        // Reset timer via touch at 15s -> must NOT trigger at 59.5s after reset
         composeTestRule.mainClock.advanceTimeBy(15_000L)
         composeTestRule.onNodeWithTag("home_scroll_container").performTouchInput { click() }
         composeTestRule.waitForIdle()
-        composeTestRule.mainClock.advanceTimeBy(19_500L)
+        composeTestRule.mainClock.advanceTimeBy(59_500L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_chainage_screensaver").assertDoesNotExist()
         assertEquals(0, showTriggerCount)
 
-        // Advance past exact 20-second mark -> Screensaver appears!
+        // Advance past exact 60-second mark -> Screensaver appears!
         composeTestRule.mainClock.advanceTimeBy(600L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_chainage_screensaver").assertIsDisplayed()
@@ -400,7 +400,7 @@ class HomeScreensaverTest {
         composeTestRule.onNodeWithTag("home_chainage_screensaver").assertDoesNotExist()
         assertEquals(450, observedScrollValue)
 
-        // Restore GPS & verify continuous second cycle: < 20s stays closed, >= 20s re-opens
+        // Restore GPS & verify continuous second cycle: < 60s stays closed, >= 60s re-opens
         composeTestRule.runOnIdle {
             gpsPointState = GeoPoint(29.504, 77.702)
             gpsSpeedMpsState = 0.0f // Valid stationary reading -> "0 km/h"
@@ -411,7 +411,7 @@ class HomeScreensaverTest {
                 source = ChainageSource.KMZ
             )
         }
-        composeTestRule.mainClock.advanceTimeBy(19_500L)
+        composeTestRule.mainClock.advanceTimeBy(59_500L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_chainage_screensaver").assertDoesNotExist()
 
@@ -420,14 +420,48 @@ class HomeScreensaverTest {
         composeTestRule.onNodeWithTag("home_chainage_screensaver").assertIsDisplayed()
         assertEquals(2, showTriggerCount)
 
-        // Open a blocking modal/dialog -> screensaver closes immediately and stays closed past 20s
+        // Open a blocking modal/dialog -> screensaver closes immediately and stays closed past 60s
         composeTestRule.runOnIdle {
             isBlockingDialogOpen = true
         }
-        composeTestRule.mainClock.advanceTimeBy(25_000L)
+        composeTestRule.mainClock.advanceTimeBy(65_000L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("home_chainage_screensaver").assertDoesNotExist()
         assertEquals(2, showTriggerCount)
+    }
+
+    @Test
+    fun `screensaver quick settings icon renders and triggers direct settings callback`() {
+        var openSettingsCount = 0
+        var dismissCount = 0
+        val sampleState = com.example.ui.home.ScreensaverDisplayState(
+            chainageText = "102+400",
+            reliableSide = "LHS",
+            directionArrow = "↑",
+            isLiveGpsValid = true,
+            isIncreasingTrend = true,
+            locationName = "Haridwar",
+            speedText = "42 km/h",
+            speedKmh = 42
+        )
+
+        composeTestRule.setContent {
+            ChainageScreensaverOverlay(
+                displayState = sampleState,
+                location = GeoPoint(29.5, 77.7),
+                bearing = 0f,
+                compassHeading = 0f,
+                routeData = sampleRoute(),
+                onOpenSettings = { openSettingsCount++ },
+                onDismiss = { dismissCount++ }
+            )
+        }
+
+        composeTestRule.onNodeWithTag("screensaver_settings_quick_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("screensaver_settings_quick_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, openSettingsCount)
+        assertEquals(0, dismissCount)
     }
 
     @Test

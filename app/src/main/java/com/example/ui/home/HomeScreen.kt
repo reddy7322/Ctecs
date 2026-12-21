@@ -260,6 +260,9 @@ fun HomeScreen(
     onSwipeUpToolsProgress: ((Float) -> Unit)? = null,
     onSwipeUpToolsEnd: ((progress: Float, shouldCommit: Boolean) -> Unit)? = null,
     onSwipeUpToolsCancel: (() -> Unit)? = null,
+    onOpenScreensaverSettings: () -> Unit = {},
+    reopenScreensaverToken: Int = 0,
+    onReopenScreensaverConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Normal Home Page obeys the device's system display sleep timeout;
@@ -300,6 +303,15 @@ fun HomeScreen(
     val preferredExternalNavAppId by viewModel.preferredExternalNavAppId.collectAsStateWithLifecycle()
     var isScreensaverVisible by remember { mutableStateOf(false) }
     val screensaverStateHolder = remember { ScreensaverChainageStateHolder() }
+
+    LaunchedEffect(reopenScreensaverToken) {
+        if (reopenScreensaverToken > 0) {
+            if (screensaverSettings.masterEnabled) {
+                isScreensaverVisible = true
+            }
+            onReopenScreensaverConsumed()
+        }
+    }
 
     val activeScreensaverSensorPosture = rememberScreensaverSensorPosture(
         enabled = isScreensaverVisible &&
@@ -541,6 +553,10 @@ fun HomeScreen(
                 },
                 onForceBlackScreenOff = {
                     viewModel.setScreensaverScreenOff(screenOff = true, forcePureBlack = true)
+                },
+                onOpenSettings = {
+                    isScreensaverVisible = false
+                    onOpenScreensaverSettings()
                 },
                 onDismiss = dismissScreensaver
             )
@@ -4621,7 +4637,7 @@ fun ExpandedHomeCalibrationMapDialog(
 // COMPONENT 7: HOME PAGE FULL-SCREEN DYNAMIC CHAINAGE SCREENSAVER
 // -------------------------------------------------------------------
 
-const val HOME_SCREENSAVER_INACTIVITY_TIMEOUT_MS = 20_000L
+const val HOME_SCREENSAVER_INACTIVITY_TIMEOUT_MS = 60_000L
 
 data class ScreensaverDisplayState(
     val chainageText: String,
@@ -5295,6 +5311,7 @@ fun ChainageScreensaverOverlay(
     onToggleScreenOff: ((Boolean) -> Unit)? = null,
     onToggleAod: ((Boolean) -> Unit)? = null,
     onForceBlackScreenOff: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val resolvedSettings = remember(screensaverSettings, mapTypePreference, mapThemePreference) {
@@ -5448,7 +5465,8 @@ fun ChainageScreensaverOverlay(
             onToggleOrientationLock = onToggleOrientationLock,
             onToggleScreenOff = onToggleScreenOff,
             onToggleAod = onToggleAod,
-            onForceBlackScreenOff = onForceBlackScreenOff
+            onForceBlackScreenOff = onForceBlackScreenOff,
+            onOpenSettings = onOpenSettings
         )
     }
 }
