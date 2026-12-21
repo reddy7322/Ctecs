@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-21T05:26:25Z",
+  "last_updated": "2026-12-21T09:16:56Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.10",
-    "latest_build": "100462",
+    "latest_version": "1.0.44-beta.11",
+    "latest_build": "100463",
     "releases": [
+      {
+        "version": "1.0.44-beta.11",
+        "build": "100463",
+        "previous_version": "1.0.44-beta.10",
+        "previous_build": "100462",
+        "date": "2026-12-21",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Improve screensaver configuration and settings integration."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.10",
         "build": "100462",
