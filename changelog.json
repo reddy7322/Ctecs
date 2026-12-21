@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-21T16:37:09Z",
+  "last_updated": "2026-12-21T22:37:19Z",
   "stable": {
     "latest_version": "1.0.44",
     "latest_build": "100465",
@@ -291,9 +291,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.12",
-    "latest_build": "100464",
+    "latest_version": "1.0.45-beta.1",
+    "latest_build": "100466",
     "releases": [
+      {
+        "version": "1.0.45-beta.1",
+        "build": "100466",
+        "previous_version": "1.0.44-beta.12",
+        "previous_build": "100464",
+        "date": "2026-12-21",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add automatic project detection and switching engine."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.12",
         "build": "100464",
