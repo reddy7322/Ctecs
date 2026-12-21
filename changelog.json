@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-20T21:15:56Z",
+  "last_updated": "2026-12-21T02:49:17Z",
   "stable": {
     "latest_version": "1.0.43",
     "latest_build": "100430",
@@ -253,9 +253,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.44-beta.8",
-    "latest_build": "100460",
+    "latest_version": "1.0.44-beta.9",
+    "latest_build": "100461",
     "releases": [
+      {
+        "version": "1.0.44-beta.9",
+        "build": "100461",
+        "previous_version": "1.0.44-beta.8",
+        "previous_build": "100460",
+        "date": "2026-12-21",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add system-wide KMZ/KML external file import support."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44-beta.8",
         "build": "100460",
