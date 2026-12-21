@@ -6583,13 +6583,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         videoChainageCollectorJob?.cancel()
         videoChainageCollectorJob = viewModelScope.launch {
             var lastRecordedChainage: Long? = cameraMatchResult.value.chainage?.metres
+            var lastRecordedSide: String = cameraMatchResult.value.smartDirectionState?.confirmedSide ?: cameraMatchResult.value.detectedSide
+            var lastRecordedSource: com.example.model.ChainageSource = cameraMatchResult.value.source
+            var lastRecordedCorrection: String? = cameraMatchResult.value.correctionPointInfo
             var lastRecordedMs = nowMs
             cameraMatchResult.collect { match ->
                 if (_isRecording.value && !_isRecordingPaused.value) {
                     val m = match.chainage?.metres
+                    val side = match.smartDirectionState?.confirmedSide ?: match.detectedSide
                     val t = System.currentTimeMillis()
-                    if (m != lastRecordedChainage && (t - lastRecordedMs) >= 300L) {
+                    val structuralChange = match.source != lastRecordedSource ||
+                        match.correctionPointInfo != lastRecordedCorrection ||
+                        side != lastRecordedSide
+                    if (structuralChange || (m != lastRecordedChainage && (t - lastRecordedMs) >= 150L)) {
                         lastRecordedChainage = m
+                        lastRecordedSide = side
+                        lastRecordedSource = match.source
+                        lastRecordedCorrection = match.correctionPointInfo
                         lastRecordedMs = t
                         recordVideoTimelineSample(t)
                     }

@@ -1103,6 +1103,7 @@ class PhotoRepository(
                         if (file.isDirectory || file.length() == 0L) continue
                         val path = file.absolutePath
                         val name = file.name
+                        if (name.startsWith(".")) continue
                         if (path in existingPaths || name in existingNames || name in seenKeys) continue
                         if (path in pendingApprovalPaths || name in pendingApprovalNames) continue
 

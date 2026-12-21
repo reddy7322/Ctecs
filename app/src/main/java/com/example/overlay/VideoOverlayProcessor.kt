@@ -712,18 +712,22 @@ object VideoOverlayProcessor {
         val startClock = if (useElapsedClock) timeline[0].videoElapsedMs!! else timeline[0].timestamp
         val targetClock = startClock + msFromStart
 
-        var snapA = timeline[0]
-        var snapB = timeline.last()
+        // Binary search (O(log N)) for long-duration recordings with thousands of timeline samples
+        var lo = 0
+        var hi = timeline.size - 2
         var idxA = 0
-
-        for (i in 0 until timeline.size - 1) {
-            val snapClock = if (useElapsedClock) timeline[i].videoElapsedMs!! else timeline[i].timestamp
-            if (snapClock <= targetClock) {
-                idxA = i
-                snapA = timeline[i]
-                snapB = timeline[i + 1]
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val midClock = if (useElapsedClock) timeline[mid].videoElapsedMs!! else timeline[mid].timestamp
+            if (midClock <= targetClock) {
+                idxA = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
             }
         }
+        val snapA = timeline[idxA]
+        val snapB = timeline[idxA + 1]
 
         val timeA = if (useElapsedClock) snapA.videoElapsedMs!! else snapA.timestamp
         val timeB = if (useElapsedClock) snapB.videoElapsedMs!! else snapB.timestamp
@@ -734,8 +738,8 @@ object VideoOverlayProcessor {
         }
 
         if (targetClock >= timeB && idxA == timeline.size - 2) {
-            val extraMs = targetClock - timeB
-            return extrapolateSingle(snapB, extraMs, snapB.timestamp + extraMs)
+            val extraMs = (targetClock - timeB).coerceIn(0L, VideoChainageSmoother.MAX_EXTRAPOLATION_MS)
+            return extrapolateSingle(snapB, extraMs, snapB.timestamp + (targetClock - timeB))
         }
 
         val t = ((targetClock - timeA).toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0).toFloat()
@@ -770,13 +774,23 @@ object VideoOverlayProcessor {
         val interpAzimuth = lerpAngle(snapA.compassAzimuth, snapB.compassAzimuth, t)
         val interpHeading = formatHeading(interpAzimuth)
 
-        // Interpolate Chainage Millimetres (respects forward, reverse, GPS retention, and manual modes!)
+        // Interpolate Chainage Millimetres ONLY when continuous along the same alignment/equation
+        // and backed by live GPS; snap cleanly across real chainage corrections and equation jumps!
         val cAMm = snapA.matchResult.effectivePreciseMillimetres
         val cBMm = snapB.matchResult.effectivePreciseMillimetres
         val anchorMatch = if (t >= 0.5f) snapB.matchResult else snapA.matchResult
-        val interpMatch = if (cAMm != null && cBMm != null) {
+        val bothReliable = !snapA.isGpsRetained && !snapB.isGpsRetained &&
+            !snapA.matchResult.isUncertain && !snapB.matchResult.isUncertain &&
+            !snapA.matchResult.isGpsStaleOrUnavailable && !snapB.matchResult.isGpsStaleOrUnavailable
+        val isDiscontinuity = bothReliable &&
+            VideoChainageSmoother.isChainageDiscontinuity(snapA.matchResult, snapB.matchResult, durationMs, interpSpeed)
+
+        val interpMatch = if (cAMm != null && cBMm != null && bothReliable && !isDiscontinuity) {
             val mm = Math.round(cAMm + t.toDouble() * (cBMm - cAMm))
             withUpdatedChainage(anchorMatch, mm)
+        } else if (cAMm != null && cBMm != null && isDiscontinuity) {
+            // Preserve authentic equation jump / correction boundary without inventing intermediate chainage
+            anchorMatch
         } else if (cAMm != null &&
             !snapA.isGpsRetained &&
             !snapA.matchResult.isUncertain &&
@@ -789,7 +803,8 @@ object VideoOverlayProcessor {
                 else -> 0L
             }
             if (dirSign != 0L) {
-                val elapsedSec = (targetClock - timeA) / 1000.0
+                val boundedElapsedMs = (targetClock - timeA).coerceIn(0L, VideoChainageSmoother.MAX_EXTRAPOLATION_MS)
+                val elapsedSec = boundedElapsedMs / 1000.0
                 val deltaMm = com.example.model.Chainage.metresToMillimetres(elapsedSec * interpSpeed)
                 withUpdatedChainage(snapA.matchResult, cAMm + dirSign * deltaMm)
             } else {

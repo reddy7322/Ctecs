@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.PorterDuff
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.CameraEffect
 import androidx.camera.effects.Frame
@@ -21,10 +22,15 @@ import com.example.model.CaptureSnapshot
  *
  * Key Optimizations:
  * 1. Offloads all OpenGL surface composition and canvas drawing to a dedicated [HandlerThread].
- * 2. Caches overlay texture; only updates the Canvas when timestamp (second), GPS coordinates,
- *    chainage, road details, or orientation changes. Intermediate frames are composited
- *    directly by the GPU shader with zero CPU/canvas overhead.
- * 3. Supports dynamic 4-way orientation (0°, 90°, 180°, 270°) dynamically during active recording
+ * 2. Decouples GPS/weather/chainage snapshot creation from the GL render thread via
+ *    [pushSnapshot]; when [snapshotProvider] is used as a fallback, refreshes are throttled
+ *    so the video frame loop never blocks on ViewModel state reads.
+ * 3. Uses [VideoChainageSmoother] for bounded, timestamp-based continuous chainage & coordinate
+ *    interpolation between reliable GPS fixes while snapping immediately on real equation jumps
+ *    and holding steady through temporary GPS loss.
+ * 4. Uses allocation-free primitive dirty checks (Long/Int hashes) so idle frames return
+ *    immediately with zero Canvas redraw, zero String.format, and zero list allocations.
+ * 5. Supports dynamic 4-way orientation (0°, 90°, 180°, 270°) during active recording
  *    without restarting the camera or recording session.
  */
 class RealtimeVideoOverlayManager(
@@ -35,33 +41,53 @@ class RealtimeVideoOverlayManager(
 
     companion object {
         private const val TAG = "RealtimeVideoOverlay"
+
+        /** Minimum interval between fallback snapshotProvider() polls on the GL thread. */
+        private const val FALLBACK_PROVIDER_POLL_INTERVAL_MS = 120L
+
+        /** Minimum interval between smooth sub-second chainage redraws during active motion. */
+        private const val MIN_CHAINAGE_REDRAW_INTERVAL_MS = 120L
     }
 
     private var glThread: HandlerThread? = null
     private var glHandler: Handler? = null
     private var currentEffect: OverlayEffect? = null
 
-    // State tracking for dirty-check caching
+    private val chainageSmoother = VideoChainageSmoother()
+
+    // Pre-built snapshot pushed off the GL thread by CameraScreen/ViewModel
+    @Volatile
+    private var pushedBaseSnapshot: CaptureSnapshot? = null
+    @Volatile
+    private var lastProviderSnapshot: CaptureSnapshot? = null
+    @Volatile
+    private var lastProviderPollMs: Long = 0L
+
+    // Primitive state tracking for allocation-free dirty-check caching
     @Volatile
     private var lastRenderedSecond: Long = -1L
     @Volatile
+    private var lastRenderedDrawElapsedMs: Long = -1L
+    @Volatile
     private var lastRenderedRotation: Int = -1
     @Volatile
-    private var lastRenderedChainage: String = ""
+    private var lastRenderedChainageMetres: Long = Long.MIN_VALUE
     @Volatile
-    private var lastRenderedCoords: String = ""
+    private var lastRenderedChainageHash: Int = 0
+    @Volatile
+    private var lastRenderedCoordsE5: Long = Long.MIN_VALUE
     @Volatile
     private var lastRenderedAccuracy: Int = -1
     @Volatile
     private var lastRenderedSpeed: Int = -1
     @Volatile
-    private var lastRenderedHeading: String = ""
+    private var lastRenderedHeadingHash: Int = 0
     @Volatile
-    private var lastRenderedSide: String = ""
+    private var lastRenderedSideHash: Int = 0
     @Volatile
-    private var lastRenderedActivity: String = ""
+    private var lastRenderedActivityHash: Int = 0
     @Volatile
-    private var lastRenderedLane: String = ""
+    private var lastRenderedLaneHash: Int = 0
     @Volatile
     private var lastRenderedWidth: Int = -1
     @Volatile
@@ -69,17 +95,17 @@ class RealtimeVideoOverlayManager(
     @Volatile
     private var lastRenderedBearing: Int = Int.MIN_VALUE
     @Volatile
-    private var lastRenderedRouteKey: String = ""
+    private var lastRenderedRouteHash: Int = 0
     @Volatile
     private var lastRenderedMiniMapSig: Int = 0
     @Volatile
     private var lastRenderedRetained: Boolean = false
     @Volatile
-    private var lastRenderedWeatherSig: String = ""
+    private var lastRenderedWeatherHash: Int = 0
     @Volatile
     private var lastRenderedCropMode: com.example.model.CameraCropMode? = null
     @Volatile
-    private var lastRenderedProjectOverlaySig: String = ""
+    private var lastRenderedProjectOverlayHash: Int = 0
 
     @Volatile
     private var sessionLastValidLocation: com.example.model.GeoPoint? = null
@@ -93,6 +119,37 @@ class RealtimeVideoOverlayManager(
 
     @Volatile
     private var effectInvalidated: Boolean = false
+
+    // Lightweight overlay rendering diagnostics
+    @Volatile
+    var overlayRedrawCount: Long = 0L
+        private set
+    @Volatile
+    var overlaySkippedFrameCount: Long = 0L
+        private set
+    @Volatile
+    var lastOverlayDrawDurationMs: Float = 0f
+        private set
+    @Volatile
+    var maxOverlayDrawDurationMs: Float = 0f
+        private set
+
+    /**
+     * Pushes a fresh pre-built metadata snapshot from a non-GL thread (UI/Coroutine/GPS).
+     * Immediately updates [VideoChainageSmoother] so the GL render thread reads pre-computed
+     * state with zero blocking or heavy StateFlow work.
+     */
+    fun pushSnapshot(snapshot: CaptureSnapshot) {
+        val nowMs = if (snapshot.timestamp > 0L) snapshot.timestamp else System.currentTimeMillis()
+        if (snapshot.location != null) {
+            sessionLastValidLocation = snapshot.location
+        }
+        if (snapshot.bearing != null) {
+            sessionLastValidBearing = snapshot.bearing
+        }
+        pushedBaseSnapshot = snapshot
+        chainageSmoother.ingestSnapshot(snapshot, nowMs)
+    }
 
     private fun isRunningOnEmulator(): Boolean {
         val fp = android.os.Build.FINGERPRINT.lowercase()
@@ -164,63 +221,122 @@ class RealtimeVideoOverlayManager(
     fun notifyRecordingStarted(initialRotation: Int? = null) {
         isRecordingActive = true
         startRecordingRotation = ((initialRotation ?: rotationProvider()) % 360 + 360) % 360
-        // Force full refresh on first frame of a recording session
+        // Reset session smoothing and force crisp full draw on first frame
+        chainageSmoother.reset()
+        sessionLastValidLocation = null
+        sessionLastValidBearing = null
+        lastProviderPollMs = 0L
         lastRenderedSecond = -1L
+        lastRenderedDrawElapsedMs = -1L
         lastRenderedRotation = -1
+        lastRenderedChainageMetres = Long.MIN_VALUE
+        lastRenderedCoordsE5 = Long.MIN_VALUE
+        overlayRedrawCount = 0L
+        overlaySkippedFrameCount = 0L
+        lastOverlayDrawDurationMs = 0f
+        maxOverlayDrawDurationMs = 0f
+
+        pushedBaseSnapshot?.let { snap ->
+            if (snap.location != null) sessionLastValidLocation = snap.location
+            if (snap.bearing != null) sessionLastValidBearing = snap.bearing
+            chainageSmoother.ingestSnapshot(snap, System.currentTimeMillis())
+        }
     }
 
     fun notifyRecordingStopped() {
         isRecordingActive = false
+        Log.i(
+            TAG,
+            "Overlay session stats: redraws=$overlayRedrawCount, skipped=$overlaySkippedFrameCount, " +
+                "lastDraw=${String.format(java.util.Locale.US, "%.2f", lastOverlayDrawDurationMs)}ms, " +
+                "maxDraw=${String.format(java.util.Locale.US, "%.2f", maxOverlayDrawDurationMs)}ms, " +
+                "gpsFixes=${chainageSmoother.totalIngestedFixes}, snaps=${chainageSmoother.totalSnappedCorrections}"
+        )
+    }
+
+    private fun resolveBaseSnapshotNonBlocking(nowMs: Long, elapsedMs: Long): CaptureSnapshot? {
+        val pushed = pushedBaseSnapshot
+        if (pushed != null) return pushed
+
+        // Fallback polling path (when caller did not push snapshots from outside GL thread)
+        val cached = lastProviderSnapshot
+        if (cached != null && (elapsedMs - lastProviderPollMs) < FALLBACK_PROVIDER_POLL_INTERVAL_MS) {
+            return cached
+        }
+        val fresh = snapshotProvider()
+        lastProviderPollMs = elapsedMs
+        if (fresh != null) {
+            lastProviderSnapshot = fresh
+            if (fresh.location != null) sessionLastValidLocation = fresh.location
+            if (fresh.bearing != null) sessionLastValidBearing = fresh.bearing
+            chainageSmoother.ingestSnapshot(fresh, nowMs)
+            return fresh
+        }
+        return cached
     }
 
     private fun processFrame(frame: Frame): Boolean {
         try {
-            val baseSnapshot = snapshotProvider() ?: return true
             val nowMs = System.currentTimeMillis()
+            val elapsedMs = SystemClock.elapsedRealtime()
+            val baseSnapshot = resolveBaseSnapshotNonBlocking(nowMs, elapsedMs) ?: return true
+
             val currentSecond = nowMs / 1000L
             val currentRotation = ((rotationProvider() % 360) + 360) % 360
             val frameRotation = ((frame.rotationDegrees % 360) + 360) % 360
 
-            // Retain last valid location/bearing smoothly if GPS is temporarily lost during recording
-            if (baseSnapshot.location != null) {
-                sessionLastValidLocation = baseSnapshot.location
-            }
-            if (baseSnapshot.bearing != null) {
-                sessionLastValidBearing = baseSnapshot.bearing
-            }
             val effectiveLastLoc = baseSnapshot.lastValidLocation ?: sessionLastValidLocation
             val effectiveLastBearing = baseSnapshot.lastValidBearing ?: sessionLastValidBearing
             val isRetained = baseSnapshot.location == null && effectiveLastLoc != null
             val effectiveBearingVal = baseSnapshot.bearing ?: effectiveLastBearing
 
-            val currentChainage = baseSnapshot.displayChainage
-            val locForCoords = baseSnapshot.location ?: effectiveLastLoc
-            val currentCoords = locForCoords?.let {
-                String.format(java.util.Locale.US, "%.5f_%.5f", it.latitude, it.longitude)
-            } ?: ""
+            // Allocation-free primitive dirty-check values
+            val smoothedChainageMetres = chainageSmoother.peekDisplayChainageMetres(nowMs)
+            val effectiveChainageHash = baseSnapshot.displayChainage.hashCode()
+            val currentCoordsE5 = chainageSmoother.peekLocationE5(nowMs)
             val currentAccuracy = baseSnapshot.gpsAccuracy.toInt()
             val currentSpeed = (baseSnapshot.speedMps ?: -1f).toInt()
-            val currentHeading = baseSnapshot.compassHeading
-            val smartDir = baseSnapshot.matchResult.smartDirectionState
-            val currentSide = if (smartDir != null) {
-                "${smartDir.detectionState.name}_${smartDir.confirmedSide.orEmpty()}_${smartDir.isManualOverride}"
-            } else {
-                baseSnapshot.projectProfile.roadSide.name + "_" + baseSnapshot.matchResult.detectedSide
-            }
-            val currentActivity = baseSnapshot.projectProfile.activity
-            val currentLane = baseSnapshot.projectProfile.lane
-            val currentBearingInt = effectiveBearingVal?.toInt() ?: Int.MIN_VALUE
-            val currentRouteKey = baseSnapshot.activeRoute?.let { "${it.name}_${it.alignments.size}_${it.markers.size}" } ?: ""
-            val currentMiniMapSig = 31 * baseSnapshot.overlayConfig.showMapInset.hashCode() +
-                baseSnapshot.overlayConfig.getEffectiveMiniMapConfig(isVideo = true).hashCode()
-            val wObs = baseSnapshot.weatherObservation
-            val currentWeatherSig = if (baseSnapshot.overlayConfig.showWeatherInfo) {
-                "${baseSnapshot.locationName}|${wObs?.observedAtMs ?: 0L}|${wObs?.roundedTempC ?: "na"}|${wObs?.conditionLabel.orEmpty()}|${wObs?.humidityPercent ?: -1}|${wObs?.windSpeedKmh ?: -1.0}|${wObs?.windDirectionDegrees ?: -1}|${baseSnapshot.overlayConfig.weatherDisplayFormat.name}"
-            } else {
-                ""
-            }
+            val currentHeadingHash = baseSnapshot.compassHeading.hashCode()
 
-            val cropRect = try { frame.cropRect } catch (e: Throwable) { null }
+            val smartDir = baseSnapshot.matchResult.smartDirectionState
+            val currentSideHash = if (smartDir != null) {
+                var h = smartDir.detectionState.ordinal
+                h = 31 * h + (smartDir.confirmedSide?.hashCode() ?: 0)
+                h = 31 * h + if (smartDir.isManualOverride) 1 else 0
+                h
+            } else {
+                31 * baseSnapshot.projectProfile.roadSide.ordinal + baseSnapshot.matchResult.detectedSide.hashCode()
+            }
+            val currentActivityHash = baseSnapshot.projectProfile.activity.hashCode()
+            val currentLaneHash = baseSnapshot.projectProfile.lane.hashCode()
+            val currentBearingInt = effectiveBearingVal?.toInt() ?: Int.MIN_VALUE
+
+            val route = baseSnapshot.activeRoute
+            val currentRouteHash = if (route != null) {
+                var h = route.name.hashCode()
+                h = 31 * h + route.alignments.size
+                h = 31 * h + route.markers.size
+                h
+            } else 0
+
+            val oc = baseSnapshot.overlayConfig
+            val currentMiniMapSig = 31 * (if (oc.showMapInset) 1 else 0) +
+                oc.getEffectiveMiniMapConfig(isVideo = true).hashCode()
+
+            val wObs = baseSnapshot.weatherObservation
+            val currentWeatherHash = if (oc.showWeatherInfo) {
+                var h = baseSnapshot.locationName.hashCode()
+                h = 31 * h + (wObs?.observedAtMs?.hashCode() ?: 0)
+                h = 31 * h + (wObs?.roundedTempC?.hashCode() ?: 0)
+                h = 31 * h + (wObs?.conditionLabel?.hashCode() ?: 0)
+                h = 31 * h + (wObs?.humidityPercent ?: -1)
+                h = 31 * h + (wObs?.windSpeedKmh?.hashCode() ?: 0)
+                h = 31 * h + (wObs?.windDirectionDegrees ?: -1)
+                h = 31 * h + oc.weatherDisplayFormat.ordinal
+                h
+            } else 0
+
+            val cropRect = try { frame.cropRect } catch (_: Throwable) { null }
             val hasCrop = cropRect != null && cropRect.width() > 0 && cropRect.height() > 0
             val renderWidth = if (hasCrop) cropRect.width() else frame.size.width
             val renderHeight = if (hasCrop) cropRect.height() else frame.size.height
@@ -234,97 +350,120 @@ class RealtimeVideoOverlayManager(
             } else 0
             val effectiveCanvasRotation = ((delta - frameRotation) % 360 + 360) % 360
 
-            val p = baseSnapshot.projectProfile
-            val oc = baseSnapshot.overlayConfig
-            val currentProjectOverlaySig = listOf(
-                p.projectId,
-                p.highwayId,
-                p.packageSection,
-                p.workType,
-                p.natureOfWork,
-                p.subActivity,
-                p.customDescription,
-                p.separator,
-                oc.showProjectInfo,
-                oc.showChainage,
-                oc.showTimestampProjectId,
-                oc.showTimestampWorkType,
-                oc.showTimestampStretchName,
-                oc.showTimestampNatureOfWork
-            ).joinToString("|")
+            val currentProjectOverlayHash = computeProjectOverlayHash(baseSnapshot.projectProfile, oc)
+
+            val canRedrawSubSecondChainage = smoothedChainageMetres != lastRenderedChainageMetres &&
+                (lastRenderedDrawElapsedMs < 0L || (elapsedMs - lastRenderedDrawElapsedMs) >= MIN_CHAINAGE_REDRAW_INTERVAL_MS)
 
             val isDirty = (currentSecond != lastRenderedSecond) ||
-                    (effectiveCanvasRotation != lastRenderedRotation) ||
-                    (currentChainage != lastRenderedChainage) ||
-                    (currentCoords != lastRenderedCoords) ||
-                    (currentAccuracy != lastRenderedAccuracy) ||
-                    (currentSpeed != lastRenderedSpeed) ||
-                    (currentHeading != lastRenderedHeading) ||
-                    (currentSide != lastRenderedSide) ||
-                    (currentActivity != lastRenderedActivity) ||
-                    (currentLane != lastRenderedLane) ||
-                    (renderWidth != lastRenderedWidth) ||
-                    (renderHeight != lastRenderedHeight) ||
-                    (currentBearingInt != lastRenderedBearing) ||
-                    (currentRouteKey != lastRenderedRouteKey) ||
-                    (currentMiniMapSig != lastRenderedMiniMapSig) ||
-                    (isRetained != lastRenderedRetained) ||
-                    (currentWeatherSig != lastRenderedWeatherSig) ||
-                    (baseSnapshot.cropMode != lastRenderedCropMode) ||
-                    (currentProjectOverlaySig != lastRenderedProjectOverlaySig)
+                (effectiveCanvasRotation != lastRenderedRotation) ||
+                canRedrawSubSecondChainage ||
+                (effectiveChainageHash != lastRenderedChainageHash && lastRenderedDrawElapsedMs < 0L) ||
+                (effectiveChainageHash != lastRenderedChainageHash && smoothedChainageMetres == Long.MIN_VALUE) ||
+                (currentCoordsE5 != lastRenderedCoordsE5 && (elapsedMs - lastRenderedDrawElapsedMs) >= MIN_CHAINAGE_REDRAW_INTERVAL_MS) ||
+                (currentAccuracy != lastRenderedAccuracy) ||
+                (currentSpeed != lastRenderedSpeed) ||
+                (currentHeadingHash != lastRenderedHeadingHash) ||
+                (currentSideHash != lastRenderedSideHash) ||
+                (currentActivityHash != lastRenderedActivityHash) ||
+                (currentLaneHash != lastRenderedLaneHash) ||
+                (renderWidth != lastRenderedWidth) ||
+                (renderHeight != lastRenderedHeight) ||
+                (currentBearingInt != lastRenderedBearing) ||
+                (currentRouteHash != lastRenderedRouteHash) ||
+                (currentMiniMapSig != lastRenderedMiniMapSig) ||
+                (isRetained != lastRenderedRetained) ||
+                (currentWeatherHash != lastRenderedWeatherHash) ||
+                (baseSnapshot.cropMode != lastRenderedCropMode) ||
+                (currentProjectOverlayHash != lastRenderedProjectOverlayHash)
 
-            if (isDirty) {
-                val canvas = frame.overlayCanvas
-                // 1. Clear previous canvas buffer
-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-
-                // 2. Build updated snapshot with wall-clock millisecond timestamp and retained GPS
-                val liveSnapshot = baseSnapshot.copy(
-                    timestamp = nowMs,
-                    deviceRotationDegrees = currentRotation,
-                    lastValidLocation = effectiveLastLoc,
-                    lastValidBearing = effectiveLastBearing,
-                    isGpsRetained = isRetained,
-                    isVideoCapture = true
-                )
-
-                // 3. Render upright overlay adjusted for current dynamic orientation
-                renderRotatedOverlay(
-                    canvas = canvas,
-                    width = renderWidth,
-                    height = renderHeight,
-                    cropLeft = cropLeft,
-                    cropTop = cropTop,
-                    effectiveCanvasRotation = effectiveCanvasRotation,
-                    snapshot = liveSnapshot
-                )
-
-                // Update cached indicators
-                lastRenderedSecond = currentSecond
-                lastRenderedRotation = effectiveCanvasRotation
-                lastRenderedChainage = currentChainage
-                lastRenderedCoords = currentCoords
-                lastRenderedAccuracy = currentAccuracy
-                lastRenderedSpeed = currentSpeed
-                lastRenderedHeading = currentHeading
-                lastRenderedSide = currentSide
-                lastRenderedActivity = currentActivity
-                lastRenderedLane = currentLane
-                lastRenderedWidth = renderWidth
-                lastRenderedHeight = renderHeight
-                lastRenderedBearing = currentBearingInt
-                lastRenderedRouteKey = currentRouteKey
-                lastRenderedMiniMapSig = currentMiniMapSig
-                lastRenderedRetained = isRetained
-                lastRenderedWeatherSig = currentWeatherSig
-                lastRenderedCropMode = baseSnapshot.cropMode
-                lastRenderedProjectOverlaySig = currentProjectOverlaySig
+            if (!isDirty) {
+                overlaySkippedFrameCount++
+                return true
             }
+
+            val drawStartNs = System.nanoTime()
+            val canvas = frame.overlayCanvas
+            // 1. Clear previous canvas buffer
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+            // 2. Sample smoothly interpolated chainage & location (never fabricates during GPS loss)
+            val smoothedSnapshot = chainageSmoother.sampleForFrame(baseSnapshot, nowMs)
+            val liveSnapshot = smoothedSnapshot.copy(
+                timestamp = nowMs,
+                deviceRotationDegrees = currentRotation,
+                lastValidLocation = smoothedSnapshot.location ?: effectiveLastLoc,
+                lastValidBearing = smoothedSnapshot.bearing ?: effectiveLastBearing,
+                isGpsRetained = smoothedSnapshot.isGpsRetained || isRetained,
+                isVideoCapture = true
+            )
+
+            // 3. Render upright overlay adjusted for current dynamic orientation
+            renderRotatedOverlay(
+                canvas = canvas,
+                width = renderWidth,
+                height = renderHeight,
+                cropLeft = cropLeft,
+                cropTop = cropTop,
+                effectiveCanvasRotation = effectiveCanvasRotation,
+                snapshot = liveSnapshot
+            )
+
+            val drawDurationMs = (System.nanoTime() - drawStartNs) / 1_000_000f
+            lastOverlayDrawDurationMs = drawDurationMs
+            if (drawDurationMs > maxOverlayDrawDurationMs) {
+                maxOverlayDrawDurationMs = drawDurationMs
+            }
+            overlayRedrawCount++
+
+            // Update cached indicators
+            lastRenderedSecond = currentSecond
+            lastRenderedDrawElapsedMs = elapsedMs
+            lastRenderedRotation = effectiveCanvasRotation
+            lastRenderedChainageMetres = smoothedChainageMetres
+            lastRenderedChainageHash = effectiveChainageHash
+            lastRenderedCoordsE5 = currentCoordsE5
+            lastRenderedAccuracy = currentAccuracy
+            lastRenderedSpeed = currentSpeed
+            lastRenderedHeadingHash = currentHeadingHash
+            lastRenderedSideHash = currentSideHash
+            lastRenderedActivityHash = currentActivityHash
+            lastRenderedLaneHash = currentLaneHash
+            lastRenderedWidth = renderWidth
+            lastRenderedHeight = renderHeight
+            lastRenderedBearing = currentBearingInt
+            lastRenderedRouteHash = currentRouteHash
+            lastRenderedMiniMapSig = currentMiniMapSig
+            lastRenderedRetained = isRetained
+            lastRenderedWeatherHash = currentWeatherHash
+            lastRenderedCropMode = baseSnapshot.cropMode
+            lastRenderedProjectOverlayHash = currentProjectOverlayHash
             return true
         } catch (e: Throwable) {
             Log.e(TAG, "Error drawing overlay on frame: ${e.message}", e)
             return true
         }
+    }
+
+    private fun computeProjectOverlayHash(
+        p: com.example.model.ProjectProfile,
+        oc: com.example.model.OverlayConfig
+    ): Int {
+        var h = p.projectId.hashCode()
+        h = 31 * h + p.highwayId.hashCode()
+        h = 31 * h + p.packageSection.hashCode()
+        h = 31 * h + p.workType.hashCode()
+        h = 31 * h + p.natureOfWork.hashCode()
+        h = 31 * h + p.subActivity.hashCode()
+        h = 31 * h + p.customDescription.hashCode()
+        h = 31 * h + p.separator.hashCode()
+        h = 31 * h + if (oc.showProjectInfo) 1 else 0
+        h = 31 * h + if (oc.showChainage) 1 else 0
+        h = 31 * h + if (oc.showTimestampProjectId) 1 else 0
+        h = 31 * h + if (oc.showTimestampWorkType) 1 else 0
+        h = 31 * h + if (oc.showTimestampStretchName) 1 else 0
+        h = 31 * h + if (oc.showTimestampNatureOfWork) 1 else 0
+        return h
     }
 
     /**
@@ -351,19 +490,16 @@ class RealtimeVideoOverlayManager(
                 drawOverlayWithinCropBounds(canvas, width, height, snapshot)
             }
             90 -> {
-                // 90° clockwise: output display width is height, output display height is width
                 canvas.translate(width.toFloat(), 0f)
                 canvas.rotate(90f)
                 drawOverlayWithinCropBounds(canvas, height, width, snapshot)
             }
             180 -> {
-                // 180° reverse
                 canvas.translate(width.toFloat(), height.toFloat())
                 canvas.rotate(180f)
                 drawOverlayWithinCropBounds(canvas, width, height, snapshot)
             }
             270 -> {
-                // 270° clockwise (-90°): output display width is height, output display height is width
                 canvas.translate(0f, height.toFloat())
                 canvas.rotate(270f)
                 drawOverlayWithinCropBounds(canvas, height, width, snapshot)
@@ -421,11 +557,14 @@ class RealtimeVideoOverlayManager(
     fun release() {
         try {
             currentEffect?.close()
-        } catch (ignored: Exception) {}
+        } catch (_: Exception) {}
         currentEffect = null
 
         glThread?.quitSafely()
         glThread = null
         glHandler = null
+        pushedBaseSnapshot = null
+        lastProviderSnapshot = null
+        chainageSmoother.reset()
     }
 }

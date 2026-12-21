@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object VideoExportManager {
 
     private const val TAG = "VideoExportManager"
-    private const val MEDIASTORE_BUFFER_SIZE = 256 * 1024 // 256 KB buffered stream copy
+    private const val MEDIASTORE_BUFFER_SIZE = 1024 * 1024 // 1 MB buffered stream copy fallback
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -94,14 +94,29 @@ object VideoExportManager {
         )
         _exportState.value = startState
 
-        // Launch ForegroundService for reliable background execution when navigating away
-        startForegroundServiceSafe(appCtx, request.fileName)
+        val isSameFilesystemInstantMove = request.deleteSourceAfterSuccess &&
+            request.hasRealtimeOverlay &&
+            !request.requireOverlayBurnIn &&
+            request.cropMode == com.example.model.CameraCropMode.FULL &&
+            request.rotationOverrideDegrees == null &&
+            request.isContainerMp4 &&
+            isLikelySameStorageRoot(request.sourceFile, request.destinationFile)
+
+        // Only spin up ForegroundService for longer remux/transcode/cross-storage jobs;
+        // instant atomic saves avoid binder/notification overhead.
+        var foregroundStarted = false
+        if (!isSameFilesystemInstantMove) {
+            startForegroundServiceSafe(appCtx, request.fileName)
+            foregroundStarted = true
+        }
 
         activeJob = appScope.launch {
             val startClock = SystemClock.elapsedRealtime()
             var finalState = startState
             try {
+                val validationStart = SystemClock.elapsedRealtime()
                 val validation = VideoOverlayProcessor.validateRecordedVideoFile(request.sourceFile)
+                val validateMs = SystemClock.elapsedRealtime() - validationStart
                 if (!validation.isValid) {
                     finalState = failExport(
                         startState,
@@ -109,6 +124,7 @@ object VideoExportManager {
                         validation.errorReason ?: "Source video is missing, empty, or invalid."
                     )
                     cleanupFailedOutput(request)
+                    if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                     onCompleted?.invoke(false, finalState)
                     return@launch
                 }
@@ -126,11 +142,16 @@ object VideoExportManager {
                     sourceHasAudio = validation.hasAudioTrack
                 )
 
+                val sameFsMove = request.deleteSourceAfterSuccess &&
+                    plan.method == VideoExportMethod.DIRECT_STREAM_COPY &&
+                    isLikelySameStorageRoot(request.sourceFile, request.destinationFile)
+
                 val sourceSize = request.sourceFile.length().coerceAtLeast(0L)
                 val requiredBytes = VideoExportStrategySelector.estimateRequiredSpaceBytes(
                     sourceFileSizeBytes = sourceSize,
                     method = plan.method,
-                    publishToMediaStore = request.publishToMediaStore
+                    publishToMediaStore = request.publishToMediaStore,
+                    sameFilesystemMove = sameFsMove
                 )
                 val availableBytes = queryAvailableStorageBytes(request.destinationFile.parentFile ?: appCtx.filesDir)
                 if (availableBytes in 1 until requiredBytes) {
@@ -142,8 +163,14 @@ object VideoExportManager {
                         "Insufficient storage space for video export (need ~${needMb}MB, available ${availMb}MB)."
                     )
                     cleanupFailedOutput(request)
+                    if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                     onCompleted?.invoke(false, finalState)
                     return@launch
+                }
+
+                if (!foregroundStarted && plan.method != VideoExportMethod.DIRECT_STREAM_COPY) {
+                    startForegroundServiceSafe(appCtx, request.fileName)
+                    foregroundStarted = true
                 }
 
                 _exportState.value = startState.copy(
@@ -152,7 +179,9 @@ object VideoExportManager {
                     sourceDurationMs = validation.durationMs,
                     sourceSizeBytes = sourceSize
                 )
-                VideoExportForegroundService.updateNotification(appCtx, _exportState.value)
+                if (foregroundStarted) {
+                    VideoExportForegroundService.updateNotification(appCtx, _exportState.value)
+                }
 
                 val exportWeight = if (request.publishToMediaStore) 0.90f else 1.0f
                 var lastUiNotifyMs = 0L
@@ -168,7 +197,7 @@ object VideoExportManager {
                     )
                     _exportState.value = updated
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastUiNotifyMs >= 350L) {
+                    if (foregroundStarted && now - lastUiNotifyMs >= 350L) {
                         lastUiNotifyMs = now
                         VideoExportForegroundService.updateNotification(appCtx, updated)
                     }
@@ -177,6 +206,7 @@ object VideoExportManager {
                 val isCancelledCheck: () -> Boolean = { cancelRequested.get() }
                 val actualMethod = arrayOf(plan.method)
 
+                val exportStart = SystemClock.elapsedRealtime()
                 val exportedOk = VideoOverlayProcessor.executePlannedExport(
                     context = appCtx,
                     request = request,
@@ -189,6 +219,7 @@ object VideoExportManager {
                     isCancelled = isCancelledCheck,
                     onProgress = progressCallback
                 )
+                val exportMs = SystemClock.elapsedRealtime() - exportStart
 
                 if (cancelRequested.get()) {
                     cleanupFailedOutput(request)
@@ -199,7 +230,7 @@ object VideoExportManager {
                         errorMessage = "Video export cancelled."
                     )
                     _exportState.value = finalState
-                    VideoExportForegroundService.finishAndStop(appCtx, finalState)
+                    if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                     onCompleted?.invoke(false, finalState)
                     return@launch
                 }
@@ -211,13 +242,16 @@ object VideoExportManager {
                         startClock,
                         "Video export failed: unable to finalize playable MP4 output."
                     )
-                    VideoExportForegroundService.finishAndStop(appCtx, finalState)
+                    if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                     onCompleted?.invoke(false, finalState)
                     return@launch
                 }
 
-                // Single fast buffered publish to shared Movies/HighwayCamera MediaStore
+                // Single fast zero-copy / 1MB buffered publish to shared Movies/HighwayCamera MediaStore
+                // Strictly flips IS_PENDING=0 BEFORE reporting COMPLETED.
+                var mediaStoreMs = 0L
                 if (request.publishToMediaStore && !cancelRequested.get()) {
+                    val msStart = SystemClock.elapsedRealtime()
                     publishVideoToMediaStoreFast(
                         context = appCtx,
                         videoFile = request.destinationFile,
@@ -234,6 +268,7 @@ object VideoExportManager {
                             )
                         }
                     )
+                    mediaStoreMs = SystemClock.elapsedRealtime() - msStart
                 }
 
                 if (cancelRequested.get()) {
@@ -245,12 +280,12 @@ object VideoExportManager {
                         errorMessage = "Video export cancelled."
                     )
                     _exportState.value = finalState
-                    VideoExportForegroundService.finishAndStop(appCtx, finalState)
+                    if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                     onCompleted?.invoke(false, finalState)
                     return@launch
                 }
 
-                // Delete ONLY temporary raw camera cache files when explicitly requested (NEVER gallery originals!)
+                // Delete ONLY temporary raw camera cache/staging files when explicitly requested (NEVER gallery originals!)
                 if (request.deleteSourceAfterSuccess &&
                     request.sourceFile.exists() &&
                     request.sourceFile.absolutePath != request.destinationFile.absolutePath
@@ -274,9 +309,10 @@ object VideoExportManager {
                 Log.i(
                     TAG,
                     "Video export completed: method=${finalState.method.name}, duration=${finalState.sourceDurationMs}ms, " +
-                        "src=${finalState.sourceSizeBytes}B, out=${finalState.outputSizeBytes}B, elapsed=${elapsedTotal}ms"
+                        "src=${finalState.sourceSizeBytes}B, out=${finalState.outputSizeBytes}B, " +
+                        "validate=${validateMs}ms, finalize=${exportMs}ms, mediaStore=${mediaStoreMs}ms, total=${elapsedTotal}ms"
                 )
-                VideoExportForegroundService.finishAndStop(appCtx, finalState)
+                if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                 onCompleted?.invoke(true, finalState)
             } catch (e: Throwable) {
                 Log.e(TAG, "Unexpected video export failure: ${e.message}", e)
@@ -286,7 +322,7 @@ object VideoExportManager {
                     startClock,
                     e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Video export failed."
                 )
-                VideoExportForegroundService.finishAndStop(appCtx, finalState)
+                if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)
                 onCompleted?.invoke(false, finalState)
             } finally {
                 synchronized(this@VideoExportManager) {
@@ -365,9 +401,21 @@ object VideoExportManager {
         }
     }
 
+    private fun isLikelySameStorageRoot(source: File, destination: File): Boolean {
+        return try {
+            val srcParent = source.parentFile ?: return false
+            val dstParent = destination.parentFile ?: return false
+            srcParent.canonicalPath == dstParent.canonicalPath ||
+                srcParent.parentFile?.canonicalPath == dstParent.canonicalPath
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /**
-     * Publishes the finalized MP4 once to MediaStore (`Movies/HighwayCamera`) using a 256KB buffer
-     * without duplicating a redundant third public file copy.
+     * Publishes the finalized MP4 once to MediaStore (`Movies/HighwayCamera`) using
+     * zero-copy [java.nio.channels.FileChannel.transferTo] where available, falling back to
+     * a 1 MB buffered stream copy. Strictly flips `IS_PENDING = 0` only after full flush.
      */
     private fun publishVideoToMediaStoreFast(
         context: Context,
@@ -380,11 +428,12 @@ object VideoExportManager {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
+                val nowSec = System.currentTimeMillis() / 1000L
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Video.Media.DATE_ADDED, System.currentTimeMillis() / 1000L)
-                    put(MediaStore.Video.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000L)
+                    put(MediaStore.Video.Media.DATE_ADDED, nowSec)
+                    put(MediaStore.Video.Media.DATE_MODIFIED, nowSec)
                     put(MediaStore.Video.Media.DATE_TAKEN, timestampMs)
                     put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HighwayCamera")
                     put(MediaStore.Video.Media.IS_PENDING, 1)
@@ -392,24 +441,48 @@ object VideoExportManager {
                 val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 val uri = resolver.insert(collection, values) ?: return
                 val totalBytes = videoFile.length().coerceAtLeast(1L)
-                var copied = 0L
 
                 val ok = try {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        BufferedInputStream(FileInputStream(videoFile), MEDIASTORE_BUFFER_SIZE).use { input ->
-                            val buf = ByteArray(MEDIASTORE_BUFFER_SIZE)
-                            while (true) {
-                                if (isCancelled()) return@use false
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                out.write(buf, 0, read)
-                                copied += read
-                                onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                    // Fast path: FileChannel.transferTo directly into the ParcelFileDescriptor
+                    val transferredViaChannel = resolver.openFileDescriptor(uri, "w")?.use { pfd ->
+                        FileInputStream(videoFile).channel.use { srcCh ->
+                            java.io.FileOutputStream(pfd.fileDescriptor).channel.use { dstCh ->
+                                var position = 0L
+                                val chunkSize = 4L * 1024L * 1024L // 4 MB chunks for responsive progress/cancel
+                                while (position < totalBytes) {
+                                    if (isCancelled()) return@use false
+                                    val moved = srcCh.transferTo(position, chunkSize, dstCh)
+                                    if (moved <= 0L) break
+                                    position += moved
+                                    onProgress((position.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                }
+                                position >= totalBytes
                             }
-                            out.flush()
-                            true
                         }
                     } ?: false
+
+                    if (transferredViaChannel) {
+                        true
+                    } else if (!isCancelled()) {
+                        var copied = 0L
+                        resolver.openOutputStream(uri)?.use { out ->
+                            BufferedInputStream(FileInputStream(videoFile), MEDIASTORE_BUFFER_SIZE).use { input ->
+                                val buf = ByteArray(MEDIASTORE_BUFFER_SIZE)
+                                while (true) {
+                                    if (isCancelled()) return@use false
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    out.write(buf, 0, read)
+                                    copied += read
+                                    onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                }
+                                out.flush()
+                                true
+                            }
+                        } ?: false
+                    } else {
+                        false
+                    }
                 } catch (e: Throwable) {
                     Log.w(TAG, "MediaStore stream write failed: ${e.message}")
                     false

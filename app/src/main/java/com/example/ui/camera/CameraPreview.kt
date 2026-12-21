@@ -2682,15 +2682,27 @@ class VideoRecordingManager(
                 return
             }
 
-            val tempDir = File(context.cacheDir, "temp_video").apply { mkdirs() }
-            // Clean up any stale 0-byte temp files from prior aborted attempts
+            val baseMoviesDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+            val stagingDir = File(File(baseMoviesDir, "HighwayCamera"), ".staging").apply {
+                mkdirs()
+                val noMedia = File(this, ".nomedia")
+                if (!noMedia.exists()) {
+                    try { noMedia.createNewFile() } catch (_: Exception) {}
+                }
+            }
+            val tempDir = if (stagingDir.exists() && stagingDir.canWrite()) {
+                stagingDir
+            } else {
+                File(context.cacheDir, "temp_video").apply { mkdirs() }
+            }
+            // Clean up any stale 0-byte staging files from prior aborted attempts
             try {
                 tempDir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.length() == 0L && f.name.startsWith("RAW_")) {
+                    if (f.isFile && f.length() == 0L && (f.name.startsWith(".RAW_") || f.name.startsWith("RAW_"))) {
                         f.delete()
                     }
                 }
-            } catch (ignored: Exception) {}
+            } catch (_: Exception) {}
 
             val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val uniqueSuffix = UUID.randomUUID().toString().replace("-", "").take(6)

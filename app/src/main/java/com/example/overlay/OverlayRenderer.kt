@@ -28,12 +28,58 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 
 object OverlayRenderer {
+
+    private val typefaceCache = ConcurrentHashMap<String, Typeface>()
+    private val colorCache = ConcurrentHashMap<String, Int>()
+
+    private class ReusableOverlayPaints {
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+            isFilterBitmap = true
+            isDither = true
+            hinting = Paint.HINTING_ON
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+            isFilterBitmap = true
+            isDither = true
+            hinting = Paint.HINTING_ON
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            strokeMiter = 4f
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val customTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val customStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeMiter = 4f
+        }
+        val customBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val infoBounds = RectF()
+        val bgRect = RectF()
+        val customBgRect = RectF()
+    }
+
+    private val reusablePaintsLocal = object : ThreadLocal<ReusableOverlayPaints>() {
+        override fun initialValue(): ReusableOverlayPaints = ReusableOverlayPaints()
+    }
+
+    private fun parseColorCached(hex: String, fallback: Int): Int {
+        val cached = colorCache[hex]
+        if (cached != null) return cached
+        val parsed = try { Color.parseColor(hex) } catch (_: Exception) { fallback }
+        if (colorCache.size < 64) {
+            colorCache[hex] = parsed
+        }
+        return parsed
+    }
 
     /**
      * Renders permanent overlay (text block, mini-map, and optional logo) directly onto the bitmap.
@@ -95,7 +141,9 @@ object OverlayRenderer {
         } else null
 
         // 2. Render Information Block (passing 4-side padding and side-by-side map rect hint)
-        val infoBounds = RectF()
+        val paints = reusablePaintsLocal.get() ?: ReusableOverlayPaints()
+        val infoBounds = paints.infoBounds
+        infoBounds.setEmpty()
         val infoBlockTopY = renderInformationBlock(
             canvas = canvas,
             width = width,
@@ -107,7 +155,9 @@ object OverlayRenderer {
             padBottomPx = padBottomPx,
             snapshot = snapshot,
             mapInsetRect = if (miniMapCfg.position == MiniMapPosition.BOTTOM_LEFT) initialMapRect else null,
-            outBounds = infoBounds
+            outBounds = infoBounds,
+            isVideoFrame = isVideoFrame,
+            paints = paints
         )
 
         // 3. Adjust Mini-Map position if a corner preset collides with the rendered text block
@@ -176,7 +226,8 @@ object OverlayRenderer {
                 padTopPx = padTopPx,
                 padBottomPx = padBottomPx,
                 infoBlockTopY = infoBlockTopY,
-                mapInsetRect = mapRect
+                mapInsetRect = mapRect,
+                paints = paints
             )
         }
     }
@@ -252,45 +303,54 @@ object OverlayRenderer {
     }
 
     private fun resolveTypeface(fontFamily: String, fontStyle: String, customFontPath: String? = null): Typeface {
-        if (!customFontPath.isNullOrBlank()) {
-            try {
-                val f = java.io.File(customFontPath)
-                if (f.exists() && f.canRead()) {
-                    val tf = Typeface.createFromFile(f)
-                    if (tf != null) {
-                        val style = when (fontStyle.lowercase()) {
-                            "bold" -> Typeface.BOLD
-                            "italic" -> Typeface.ITALIC
-                            "medium" -> Typeface.BOLD
-                            else -> Typeface.NORMAL
+        val cacheKey = "${fontFamily.lowercase()}|${fontStyle.lowercase()}|${customFontPath.orEmpty()}"
+        typefaceCache[cacheKey]?.let { return it }
+
+        val resolved: Typeface = run {
+            if (!customFontPath.isNullOrBlank()) {
+                try {
+                    val f = java.io.File(customFontPath)
+                    if (f.exists() && f.canRead()) {
+                        val tf = Typeface.createFromFile(f)
+                        if (tf != null) {
+                            val style = when (fontStyle.lowercase()) {
+                                "bold" -> Typeface.BOLD
+                                "italic" -> Typeface.ITALIC
+                                "medium" -> Typeface.BOLD
+                                else -> Typeface.NORMAL
+                            }
+                            return@run Typeface.create(tf, style)
                         }
-                        return Typeface.create(tf, style)
+                    }
+                } catch (_: Exception) {
+                    // fallback
+                }
+            }
+            val style = when (fontStyle.lowercase()) {
+                "bold" -> Typeface.BOLD
+                "italic" -> Typeface.ITALIC
+                "medium" -> Typeface.BOLD
+                else -> Typeface.NORMAL
+            }
+            val family = when (fontFamily.lowercase()) {
+                "monospace" -> Typeface.MONOSPACE
+                "serif" -> Typeface.SERIF
+                "cursive", "script", "dancing script" -> {
+                    try {
+                        Typeface.create("cursive", style)
+                    } catch (_: Exception) {
+                        Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
                     }
                 }
-            } catch (e: Exception) {
-                // fallback
+                "noto sans", "source sans pro", "sans-serif", "roboto" -> Typeface.SANS_SERIF
+                else -> Typeface.DEFAULT
             }
+            Typeface.create(family, style)
         }
-        val style = when (fontStyle.lowercase()) {
-            "bold" -> Typeface.BOLD
-            "italic" -> Typeface.ITALIC
-            "medium" -> Typeface.BOLD
-            else -> Typeface.NORMAL
+        if (typefaceCache.size < 32) {
+            typefaceCache[cacheKey] = resolved
         }
-        val family = when (fontFamily.lowercase()) {
-            "monospace" -> Typeface.MONOSPACE
-            "serif" -> Typeface.SERIF
-            "cursive", "script", "dancing script" -> {
-                try {
-                    Typeface.create("cursive", style)
-                } catch (e: Exception) {
-                    Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
-                }
-            }
-            "noto sans", "source sans pro", "sans-serif", "roboto" -> Typeface.SANS_SERIF
-            else -> Typeface.DEFAULT
-        }
-        return Typeface.create(family, style)
+        return resolved
     }
 
     private fun renderInformationBlock(
@@ -304,7 +364,9 @@ object OverlayRenderer {
         padBottomPx: Float,
         snapshot: CaptureSnapshot,
         mapInsetRect: RectF? = null,
-        outBounds: RectF? = null
+        outBounds: RectF? = null,
+        isVideoFrame: Boolean = false,
+        paints: ReusableOverlayPaints = reusablePaintsLocal.get() ?: ReusableOverlayPaints()
     ): Float {
         val config = snapshot.overlayConfig
         val project = snapshot.projectProfile
@@ -341,38 +403,32 @@ object OverlayRenderer {
             }
         }
 
-        val baseColor = try { Color.parseColor(config.textColorHex) } catch (e: Exception) { Color.WHITE }
+        val baseColor = parseColorCached(config.textColorHex, Color.WHITE)
         val alphaVal = (config.textOpacity.coerceIn(0.1f, 1f) * 255).toInt()
         val textColorWithAlpha = Color.argb(alphaVal, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
 
         var currentFontSize = baseFontSize
 
-        // High-precision anti-aliased subpixel typography paint
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
-            isFilterBitmap = true
-            isDither = true
-            hinting = Paint.HINTING_ON
+        // Tabular numerals prevent horizontal jitter as chainage and clock digits change during video recording
+        val featureSettings = if (isVideoFrame) "tnum" else null
+
+        val textPaint = paints.textPaint.apply {
             color = textColorWithAlpha
             textSize = currentFontSize
             typeface = customTypeface
             textAlign = align
             letterSpacing = 0.012f
+            fontFeatureSettings = featureSettings
         }
 
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
-            isFilterBitmap = true
-            isDither = true
-            hinting = Paint.HINTING_ON
+        val strokePaint = paints.strokePaint.apply {
             color = Color.argb((alphaVal * 0.85f).toInt(), 0, 0, 0)
             textSize = currentFontSize
             typeface = customTypeface
             textAlign = align
             letterSpacing = 0.012f
-            style = Paint.Style.STROKE
+            fontFeatureSettings = featureSettings
             strokeWidth = (currentFontSize * (config.textStrokeWidthDp / 20f)).coerceAtLeast(1.8f * scale)
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-            strokeMiter = 4f
         }
 
         // Calculate available width for text to guarantee no clipping and no map overlap
@@ -488,10 +544,9 @@ object OverlayRenderer {
 
         if (showBgPanel) {
             val bgAlpha = if (config.backgroundStyle == "Solid") 220 else (config.backgroundOpacity.coerceIn(0.1f, 1f) * 255).toInt()
-            val bgColor = try { Color.parseColor(config.backgroundColorHex) } catch (e: Exception) { Color.BLACK }
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val bgColor = parseColorCached(config.backgroundColorHex, Color.BLACK)
+            val bgPaint = paints.bgPaint.apply {
                 color = Color.argb(bgAlpha, Color.red(bgColor), Color.green(bgColor), Color.blue(bgColor))
-                style = Paint.Style.FILL
             }
 
             val bgLeft = when {
@@ -505,8 +560,8 @@ object OverlayRenderer {
                 else -> width - padRightPx + padX
             }
 
-            val bgRect = RectF(bgLeft, blockTopY - padY, bgRight, blockTopY + totalBlockHeight + padY)
-            canvas.drawRoundRect(bgRect, 10f * scale, 10f * scale, bgPaint)
+            paints.bgRect.set(bgLeft, blockTopY - padY, bgRight, blockTopY + totalBlockHeight + padY)
+            canvas.drawRoundRect(paints.bgRect, 10f * scale, 10f * scale, bgPaint)
         }
 
         val blockLeft = when {
@@ -628,7 +683,8 @@ object OverlayRenderer {
         padTopPx: Float,
         padBottomPx: Float,
         infoBlockTopY: Float,
-        mapInsetRect: RectF?
+        mapInsetRect: RectF?,
+        paints: ReusableOverlayPaints = reusablePaintsLocal.get() ?: ReusableOverlayPaints()
     ) {
         try {
             val maxLogoDim = min((width * 0.45f).toInt(), (height * 0.38f).toInt()).coerceAtLeast(60)
@@ -658,11 +714,7 @@ object OverlayRenderer {
 
             val textOpacity = config.logoCustomTextOpacity.coerceIn(0.10f, 1.0f)
             val textAlpha = (textOpacity * 255).toInt().coerceIn(0, 255)
-            val textBaseColor = try {
-                Color.parseColor(config.logoCustomTextColorHex)
-            } catch (_: Exception) {
-                Color.WHITE
-            }
+            val textBaseColor = parseColorCached(config.logoCustomTextColorHex, Color.WHITE)
             val resolvedTypeface = if (customTextLines.isNotEmpty()) {
                 LogoProvider.resolveCustomTextTypeface(
                     fontFamily = config.logoCustomTextFontFamily,
@@ -674,16 +726,12 @@ object OverlayRenderer {
             }
 
             val shadowEnabled = config.logoCustomTextShadowEnabled && config.logoCustomTextShadowBlurDp > 0f
-            val shadowColorInt = try {
-                val base = Color.parseColor(config.logoCustomTextShadowColorHex)
-                val sAlpha = (config.logoCustomTextShadowOpacity.coerceIn(0.05f, 1.0f) * textOpacity * 255f).toInt().coerceIn(0, 255)
-                Color.argb(sAlpha, Color.red(base), Color.green(base), Color.blue(base))
-            } catch (_: Exception) {
-                Color.argb((textAlpha * 0.72f).toInt().coerceIn(0, 255), 0, 0, 0)
-            }
+            val shadowBase = parseColorCached(config.logoCustomTextShadowColorHex, Color.BLACK)
+            val shadowAlpha = (config.logoCustomTextShadowOpacity.coerceIn(0.05f, 1.0f) * textOpacity * 255f).toInt().coerceIn(0, 255)
+            val shadowColorInt = Color.argb(shadowAlpha, Color.red(shadowBase), Color.green(shadowBase), Color.blue(shadowBase))
 
             val customTextPaint = if (customTextLines.isNotEmpty()) {
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                paints.customTextPaint.apply {
                     color = textBaseColor
                     alpha = textAlpha
                     textSize = (config.logoCustomTextSizeSp.coerceIn(10f, 48f) * 2.4f * scale).coerceAtLeast(16f)
@@ -704,14 +752,11 @@ object OverlayRenderer {
 
             val effectiveBorderDp = config.effectiveLogoCustomTextBorderWidthDp()
             val customStrokePaint = if (customTextPaint != null && effectiveBorderDp > 0f) {
-                val borderBase = try {
-                    Color.parseColor(config.logoCustomTextBorderColorHex)
-                } catch (_: Exception) {
-                    Color.BLACK
-                }
+                val borderBase = parseColorCached(config.logoCustomTextBorderColorHex, Color.BLACK)
                 val borderAlpha = (config.logoCustomTextBorderOpacity.coerceIn(0.10f, 1.0f) * textOpacity * 255f).toInt().coerceIn(0, 255)
                 val isSquareJoin = config.logoCustomTextBorderJoinStyle.equals("Square", ignoreCase = true)
-                Paint(customTextPaint).apply {
+                paints.customStrokePaint.apply {
+                    set(customTextPaint)
                     style = Paint.Style.STROKE
                     strokeWidth = (effectiveBorderDp * 2.0f * scale).coerceAtLeast(1.2f)
                     strokeJoin = if (isSquareJoin) Paint.Join.MITER else Paint.Join.ROUND
@@ -858,7 +903,7 @@ object OverlayRenderer {
             }
 
             if (processedLogo != null) {
-                val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val logoPaint = paints.logoPaint.apply {
                     alpha = (config.logoOpacity.coerceIn(0.1f, 1f) * 255).toInt()
                 }
                 val safeLogoX = logoDrawX.coerceIn(padLeftPx, (width - padRightPx - logoWidth).coerceAtLeast(padLeftPx))
@@ -873,24 +918,19 @@ object OverlayRenderer {
 
                 // Optional solid rounded background box
                 if (config.logoCustomTextBgEnabled) {
-                    val bgBase = try {
-                        Color.parseColor(config.logoCustomTextBgColorHex)
-                    } catch (_: Exception) {
-                        Color.BLACK
-                    }
+                    val bgBase = parseColorCached(config.logoCustomTextBgColorHex, Color.BLACK)
                     val bgAlpha = (config.logoCustomTextBgOpacity.coerceIn(0.05f, 1.0f) * 255f).toInt().coerceIn(0, 255)
-                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.FILL
+                    val bgPaint = paints.customBgPaint.apply {
                         color = Color.argb(bgAlpha, Color.red(bgBase), Color.green(bgBase), Color.blue(bgBase))
                     }
                     val cornerPx = config.logoCustomTextBgCornerRadiusDp.coerceIn(0, 24) * 2.0f * scale
-                    val bgRect = RectF(
+                    paints.customBgRect.set(
                         safeBoxLeft,
                         safeBoxTop,
                         safeBoxLeft + textBoxWidth,
                         safeBoxTop + textBoxHeight
                     )
-                    canvas.drawRoundRect(bgRect, cornerPx, cornerPx, bgPaint)
+                    canvas.drawRoundRect(paints.customBgRect, cornerPx, cornerPx, bgPaint)
                 }
 
                 val innerLeft = safeBoxLeft + bgPadH + strokePadPx

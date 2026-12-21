@@ -203,11 +203,17 @@ object VideoExportStrategySelector {
     fun estimateRequiredSpaceBytes(
         sourceFileSizeBytes: Long,
         method: VideoExportMethod,
-        publishToMediaStore: Boolean
+        publishToMediaStore: Boolean,
+        sameFilesystemMove: Boolean = false
     ): Long {
         val base = sourceFileSizeBytes.coerceAtLeast(1L * 1024L * 1024L)
         val workingMultiplier = when (method) {
-            VideoExportMethod.DIRECT_STREAM_COPY -> if (publishToMediaStore) 2.1 else 1.15
+            VideoExportMethod.DIRECT_STREAM_COPY -> when {
+                sameFilesystemMove && publishToMediaStore -> 1.1
+                sameFilesystemMove -> 0.0
+                publishToMediaStore -> 2.1
+                else -> 1.15
+            }
             VideoExportMethod.FAST_REMUX -> if (publishToMediaStore) 2.2 else 1.25
             VideoExportMethod.HARDWARE_GPU_TRANSCODE,
             VideoExportMethod.SOFTWARE_FALLBACK_TRANSCODE -> if (publishToMediaStore) 2.5 else 1.5

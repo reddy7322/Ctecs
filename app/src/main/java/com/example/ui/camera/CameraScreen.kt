@@ -708,6 +708,23 @@ fun CameraScreen(
 
     // Real-time Compass & Device Orientation state
     val rotationDegrees by viewModel.rotationDegrees.collectAsStateWithLifecycle()
+
+    LaunchedEffect(
+        isVideoCaptureMode,
+        isRecording,
+        locationState,
+        matchResult,
+        overlayConfig,
+        smartDirectionState,
+        latestWeatherObservation,
+        rotationDegrees,
+        configuration.orientation
+    ) {
+        if (isVideoCaptureMode || isRecording) {
+            val effRot = if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && (rotationDegrees == 0f || rotationDegrees == 180f)) 90 else rotationDegrees.toInt()
+            overlayManager.pushSnapshot(viewModel.createCurrentSnapshot(effRot))
+        }
+    }
     val compassState by viewModel.compassState.collectAsStateWithLifecycle()
     val animatedRotation by animateFloatAsState(
         targetValue = rotationDegrees.toFloat(),
