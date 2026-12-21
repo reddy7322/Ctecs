@@ -341,18 +341,27 @@ private fun EditorSegmentChip(
 }
 
 internal fun parseForgivingChainage(rawInput: String): Chainage? {
-    val trimmed = rawInput.trim()
-    if (trimmed.isEmpty()) return null
-    Chainage.parse(trimmed)?.let { return it }
-    val normalized = trimmed.replace(",", "").replace("CH", "", ignoreCase = true).trim()
-    if (normalized.all { it.isDigit() }) {
-        val metres = normalized.toLongOrNull() ?: return null
-        return if (metres >= 0L) Chainage(metres) else null
-    }
-    normalized.toDoubleOrNull()?.let { kmDecimal ->
-        if (kmDecimal >= 0.0) {
-            return Chainage((kmDecimal * 1000.0).toLong())
+    return try {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        val maxMetres = com.example.model.ChainageAlarmItem.MAX_CHAINAGE_METRES
+        val normalized = trimmed.replace(",", "").replace("CH", "", ignoreCase = true).trim()
+        if (normalized.isEmpty() || normalized.startsWith("-")) return null
+        Chainage.parse(trimmed)?.takeIf { it.metres in 0L..maxMetres }?.let { return it }
+        if (normalized.all { it.isDigit() }) {
+            val metres = normalized.toLongOrNull() ?: return null
+            return if (metres in 0L..maxMetres) Chainage(metres) else null
         }
+        normalized.toDoubleOrNull()?.let { kmDecimal ->
+            if (kmDecimal.isFinite() && kmDecimal >= 0.0) {
+                val metresDouble = kmDecimal * 1000.0
+                if (metresDouble.isFinite() && metresDouble <= maxMetres.toDouble()) {
+                    return Chainage(kotlin.math.round(metresDouble).toLong())
+                }
+            }
+        }
+        null
+    } catch (_: Exception) {
+        null
     }
-    return null
 }

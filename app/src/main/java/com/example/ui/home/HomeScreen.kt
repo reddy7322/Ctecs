@@ -294,6 +294,7 @@ fun HomeScreen(
     val isPageLoading by viewModel.isPageLoading.collectAsStateWithLifecycle()
 
     val activeManagedProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
+    val autoProjectStatus by viewModel.autoProjectStatus.collectAsStateWithLifecycle()
     var showChainageManagementDialog by remember { mutableStateOf(false) }
     var showNavigateToChainageDialog by remember { mutableStateOf(false) }
     var showExpandedCalibrationMap by remember { mutableStateOf(false) }
@@ -851,6 +852,8 @@ fun HomeScreen(
                 gpsAccuracyMetres = locationState.accuracy.takeIf { locationState.point != null && it > 0f }
                     ?: matchResult.gpsAccuracy.takeIf { it > 0f && !matchResult.isGpsStaleOrUnavailable },
                 hasGpsFix = locationState.point != null && !matchResult.isGpsStaleOrUnavailable,
+                speedKmh = speedKmh.takeIf { locationState.speed != null && locationState.point != null && !matchResult.isGpsStaleOrUnavailable },
+                autoProjectStatusText = autoProjectStatus.compactStatusText.takeIf { it.isNotBlank() },
                 animationsEnabled = isHomeAnimationsActive,
                 onClick = { showChainageManagementDialog = true },
                 onSelectManualSide = { chosenSide ->
@@ -1468,6 +1471,8 @@ fun CentralChainageDisplay(
     showPrecisionIndicator: Boolean = true,
     gpsAccuracyMetres: Float? = null,
     hasGpsFix: Boolean = !isGpsStaleOrUnavailable,
+    speedKmh: Float? = null,
+    autoProjectStatusText: String? = null,
     animationsEnabled: Boolean = true
 ) {
     val c = CtecsTheme.colors
@@ -1827,6 +1832,10 @@ fun CentralChainageDisplay(
                     0.dp
                 }
 
+                val speedDisplayText = speedKmh?.takeIf { it.isFinite() && it >= 0f }?.let {
+                    String.format(Locale.US, "%.0f km/h", it)
+                }
+
                 HomeChainageSingleLineStatusRow(
                     sourceKind = sourceKind,
                     bulbQuality = bulbQuality,
@@ -1839,8 +1848,29 @@ fun CentralChainageDisplay(
                     hasBottomRightPrecision = hasBottomRightPrecision,
                     endPaddingForPrecision = endPaddingForPrecision,
                     centerStatusRow = !hasBottomRightPrecision || containerWidth >= 430.dp,
-                    animationsEnabled = animationsEnabled
+                    animationsEnabled = animationsEnabled,
+                    speedText = speedDisplayText,
+                    isOffsetStale = isGpsStaleOrUnavailable || isAwaitingReliableFix
                 )
+
+                if (!autoProjectStatusText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = autoProjectStatusText,
+                        color = when {
+                            autoProjectStatusText.contains("SWITCHED", ignoreCase = true) -> c.success
+                            autoProjectStatusText.contains("NEARBY", ignoreCase = true) -> c.accent
+                            autoProjectStatusText.contains("NO NEARBY", ignoreCase = true) -> c.warning
+                            else -> subTextColor.copy(alpha = if (isDark) 0.78f else 0.76f)
+                        },
+                        fontSize = if (isCompact) 9.sp else 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home_auto_project_status")
+                    )
+                }
             }
         }
 

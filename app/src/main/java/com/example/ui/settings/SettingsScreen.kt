@@ -271,6 +271,7 @@ fun SettingsScreen(
     val mapThemePreference by viewModel.mapThemePreference.collectAsStateWithLifecycle()
     val mapTypePreference by viewModel.mapTypePreference.collectAsStateWithLifecycle()
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
+    val autoProjectSettings by viewModel.autoProjectSettings.collectAsStateWithLifecycle()
 
     // In-App Update & Dynamic Release Notes States
     val updateUiState by viewModel.updateUiState.collectAsStateWithLifecycle()
@@ -2594,6 +2595,121 @@ fun SettingsScreen(
                         onValueChange = { viewModel.saveOverlayConfigSilent(currentOverlay.copy(coordinatePrecision = it.toInt())) },
                         valueText = "${currentOverlay.coordinatePrecision} Decimals"
                     )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SmartFadeDivider()
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    CompactSwitchRow(
+                        title = "Auto Project Switching",
+                        checked = autoProjectSettings.enabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateAutoProjectSwitchingSettings(autoProjectSettings.copy(enabled = enabled))
+                        },
+                        tag = "switch_auto_project_switching"
+                    )
+
+                    AnimatedVisibility(visible = autoProjectSettings.enabled) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "Detection Radius",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                com.example.model.AutoProjectSwitchingSettings.RADIUS_PRESET_METRES.forEach { radM ->
+                                    val km = (radM / 1000.0).toInt()
+                                    val selected = kotlin.math.abs(autoProjectSettings.sanitizedRadiusMetres - radM) < 1.0
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            viewModel.updateAutoProjectSwitchingSettings(
+                                                autoProjectSettings.copy(detectionRadiusMetres = radM)
+                                            )
+                                        },
+                                        label = { Text("$km km", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                        border = null,
+                                        modifier = Modifier.testTag("auto_project_radius_${km}km"),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = gpsAccent,
+                                            selectedLabelColor = gpsAccentContent,
+                                            containerColor = c.secondarySurface,
+                                            labelColor = c.textSecondary
+                                        )
+                                    )
+                                }
+                            }
+
+                            Text(
+                                "GPS Stability Validation",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                com.example.model.AutoProjectSwitchingSettings.STABILITY_PRESETS.forEach { count ->
+                                    val selected = autoProjectSettings.sanitizedStabilitySamples == count
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            viewModel.updateAutoProjectSwitchingSettings(
+                                                autoProjectSettings.copy(stabilityRequiredSamples = count)
+                                            )
+                                        },
+                                        label = { Text("$count fixes", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                        border = null,
+                                        modifier = Modifier.testTag("auto_project_stability_$count"),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = gpsAccent,
+                                            selectedLabelColor = gpsAccentContent,
+                                            containerColor = c.secondarySurface,
+                                            labelColor = c.textSecondary
+                                        )
+                                    )
+                                }
+                            }
+
+                            Text(
+                                "Switching Margin",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                com.example.model.AutoProjectSwitchingSettings.MARGIN_PRESET_METRES.forEach { marginM ->
+                                    val selected = kotlin.math.abs(autoProjectSettings.sanitizedSwitchingMarginMetres - marginM) < 1.0
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            viewModel.updateAutoProjectSwitchingSettings(
+                                                autoProjectSettings.copy(switchingMarginMetres = marginM)
+                                            )
+                                        },
+                                        label = { Text("${marginM.toInt()} m", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                        border = null,
+                                        modifier = Modifier.testTag("auto_project_margin_${marginM.toInt()}m"),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = gpsAccent,
+                                            selectedLabelColor = gpsAccentContent,
+                                            containerColor = c.secondarySurface,
+                                            labelColor = c.textSecondary
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
                             }
 
                             // ====================================================

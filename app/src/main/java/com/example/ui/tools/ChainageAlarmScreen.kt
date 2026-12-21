@@ -114,34 +114,85 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
 
     val listState = rememberLazyListState()
     var editorTarget by remember { mutableStateOf<AlarmEditorTarget?>(null) }
+    var saveErrorMessage by remember { mutableStateOf<String?>(null) }
     var pendingBgCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val displayAlarms = remember(settings.alarms) { settings.alarms.distinctBy { it.id } }
 
     // Android Back collapses any expanded editor panel before navigating back to Tools
     BackHandler(enabled = editorTarget != null) {
         editorTarget = null
+        saveErrorMessage = null
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        pendingBgCallback?.invoke(granted)
+        val cb = pendingBgCallback
         pendingBgCallback = null
-        if (granted) {
-            viewModel.updateChainageAlarmSettings { it.copy(backgroundMonitoringEnabled = true) }
+        if (!granted) {
+            viewModel.showToast("Notification permission needed for background alerts", com.example.ui.ToastType.ERROR)
+        }
+        cb?.invoke(granted)
+    }
+
+    val requestNotificationOrComplete: ((Boolean) -> Unit) -> Unit = { callback ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingBgCallback = callback
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (e: Exception) {
+                android.util.Log.e("ChainageAlarmScreen", "Unable to launch notification permission request", e)
+                pendingBgCallback = null
+                viewModel.showToast("Unable to request notification permission", com.example.ui.ToastType.ERROR)
+                callback(false)
+            }
+        } else {
+            callback(true)
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (!granted) {
+            val cb = pendingBgCallback
+            pendingBgCallback = null
+            viewModel.showToast("Location permission required for chainage monitoring", com.example.ui.ToastType.ERROR)
+            cb?.invoke(false)
+        } else {
+            val cb = pendingBgCallback
+            pendingBgCallback = null
+            if (cb != null) {
+                requestNotificationOrComplete(cb)
+            }
         }
     }
 
     val requestBackgroundPermission: (Boolean, (Boolean) -> Unit) -> Unit = { desired, callback ->
         if (!desired) {
             callback(false)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        } else if (!com.example.navigation.KmStoneMonitoringForegroundService.hasLocationPermission(context)) {
             pendingBgCallback = callback
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            try {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("ChainageAlarmScreen", "Unable to launch location permission request", e)
+                pendingBgCallback = null
+                viewModel.showToast("Unable to request location permission", com.example.ui.ToastType.ERROR)
+                callback(false)
+            }
         } else {
-            callback(true)
+            requestNotificationOrComplete(callback)
         }
     }
 
@@ -169,21 +220,36 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
     }
 
     val applyDraftSave: (ChainageAlarmDraftResult) -> Unit = { draft ->
-        viewModel.saveChainageAlarm(draft.alarm)
-        viewModel.updateChainageAlarmSettings { current ->
-            current.copy(
-                masterEnabled = true,
-                alertMode = draft.alertMode,
-                soundSource = draft.soundSource,
-                soundUri = draft.soundUri,
-                soundTitle = draft.soundTitle,
-                volumePercent = draft.volumePercent,
-                vibrateEnabled = draft.vibrateEnabled,
-                defaultAnnouncementDistanceMetres = draft.alertDistanceMetres,
-                backgroundMonitoringEnabled = draft.backgroundMonitoringEnabled
-            )
+        val isNew = editorTarget == AlarmEditorTarget.Add
+        val hasLocPerm = com.example.navigation.KmStoneMonitoringForegroundService.hasLocationPermission(context)
+        val hasNotifPerm = com.example.navigation.KmStoneMonitoringForegroundService.hasNotificationPermission(context)
+        val effectiveBg = draft.backgroundMonitoringEnabled && hasLocPerm && hasNotifPerm
+        val err = viewModel.saveChainageAlarmDraft(
+            alarm = draft.alarm,
+            alertMode = draft.alertMode,
+            soundSource = draft.soundSource,
+            soundUri = draft.soundUri,
+            soundTitle = draft.soundTitle,
+            volumePercent = draft.volumePercent,
+            vibrateEnabled = draft.vibrateEnabled,
+            defaultAnnouncementDistanceMetres = draft.alertDistanceMetres,
+            backgroundMonitoringEnabled = effectiveBg,
+            isNewAlarm = isNew
+        )
+        if (err != null) {
+            saveErrorMessage = err
+            viewModel.showToast(err, com.example.ui.ToastType.ERROR)
+        } else {
+            saveErrorMessage = null
+            editorTarget = null
+            if (draft.backgroundMonitoringEnabled && (!hasLocPerm || !hasNotifPerm)) {
+                val needed = when {
+                    !hasLocPerm -> "Alarm saved. Grant Location permission to activate monitoring."
+                    else -> "Alarm saved. Grant Notification permission for background alerts."
+                }
+                viewModel.showToast(needed, com.example.ui.ToastType.INFO)
+            }
         }
-        editorTarget = null
     }
 
     Column(
@@ -241,6 +307,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .clickable {
+                        saveErrorMessage = null
                         editorTarget = if (editorTarget == AlarmEditorTarget.Add) null else AlarmEditorTarget.Add
                     }
                     .testTag("chainage_alarm_add_button")
@@ -287,15 +354,19 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                         initialAlarm = null,
                         currentSettings = settings,
                         suggestedChainageMetres = matchResult.chainage?.metres,
+                        externalErrorMessage = saveErrorMessage,
                         onRequestBackgroundMonitoring = requestBackgroundPermission,
-                        onCancel = { editorTarget = null },
+                        onCancel = {
+                            saveErrorMessage = null
+                            editorTarget = null
+                        },
                         onSave = applyDraftSave,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
             }
 
-            if (settings.alarms.isEmpty() && editorTarget != AlarmEditorTarget.Add) {
+            if (displayAlarms.isEmpty() && editorTarget != AlarmEditorTarget.Add) {
                 item(key = "empty_state") {
                     Text(
                         text = "No alarms",
@@ -309,7 +380,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                 }
             } else {
                 items(
-                    items = settings.alarms,
+                    items = displayAlarms,
                     key = { it.id }
                 ) { alarm ->
                     val isEditingThis = editorTarget == AlarmEditorTarget.Edit(alarm.id)
@@ -322,18 +393,25 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                             accent = c.accent,
                             errorColor = c.error,
                             onRowClick = {
+                                saveErrorMessage = null
                                 editorTarget = if (isEditingThis) null else AlarmEditorTarget.Edit(alarm.id)
                             },
                             onToggleEnabled = { enabled ->
                                 viewModel.toggleChainageAlarmEnabled(alarm.id, enabled)
                             },
-                            onEdit = { editorTarget = AlarmEditorTarget.Edit(alarm.id) },
+                            onEdit = {
+                                saveErrorMessage = null
+                                editorTarget = AlarmEditorTarget.Edit(alarm.id)
+                            },
                             onDuplicate = {
                                 val duplicate = alarm.copy(
                                     id = UUID.randomUUID().toString(),
                                     createdAtMs = System.currentTimeMillis()
                                 ).markReactivated()
-                                viewModel.saveChainageAlarm(duplicate)
+                                val err = viewModel.saveChainageAlarmDraft(duplicate, isNewAlarm = true)
+                                if (err != null) {
+                                    viewModel.showToast(err, com.example.ui.ToastType.ERROR)
+                                }
                             },
                             onRearm = {
                                 viewModel.resetChainageAlarmTriggers(alarm.id)
@@ -341,7 +419,10 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                             onSnooze = { viewModel.snoozeChainageAlarm(alarm.id) },
                             onDismiss = { viewModel.dismissChainageAlarm(alarm.id) },
                             onDelete = {
-                                if (isEditingThis) editorTarget = null
+                                if (isEditingThis) {
+                                    saveErrorMessage = null
+                                    editorTarget = null
+                                }
                                 viewModel.deleteChainageAlarm(alarm.id)
                             }
                         )
@@ -355,8 +436,12 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                                 initialAlarm = alarm,
                                 currentSettings = settings,
                                 suggestedChainageMetres = matchResult.chainage?.metres,
+                                externalErrorMessage = saveErrorMessage,
                                 onRequestBackgroundMonitoring = requestBackgroundPermission,
-                                onCancel = { editorTarget = null },
+                                onCancel = {
+                                    saveErrorMessage = null
+                                    editorTarget = null
+                                },
                                 onSave = applyDraftSave,
                                 modifier = Modifier.padding(bottom = 10.dp)
                             )

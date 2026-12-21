@@ -224,7 +224,7 @@ class KmStoneMonitoringForegroundService : Service() {
                 running = false,
                 note = "Location permission required for KM Stone monitoring"
             )
-            stopSelf()
+            safelyAbortForegroundStart()
             return START_NOT_STICKY
         }
 
@@ -243,34 +243,41 @@ class KmStoneMonitoringForegroundService : Service() {
         }
 
         if (!allowRun) {
-            stopMonitoringService()
+            safelyAbortForegroundStart()
             return START_NOT_STICKY
         }
 
         val tracker = CtecsNavigationTelemetryHub.getOrCreateLocationTracker(applicationContext)
-        val initialNavState = navResolver.resolve(
-            locationState = tracker.locationState.value,
-            matchResult = CtecsNavigationTelemetryHub.matchResult.value,
-            routeData = CtecsNavigationTelemetryHub.activeRoute.value,
-            projectProfile = CtecsNavigationTelemetryHub.projectProfile.value,
-            locationName = CtecsNavigationTelemetryHub.locationName.value,
-            is24HourFormat = CtecsNavigationTelemetryHub.is24HourFormat.value
-        )
-        val powerState = DevicePowerThermalMonitor.snapshot(applicationContext)
-        val chainageAlarmOnly = !settings.shouldRunBackgroundForegroundService(hasRoute) &&
-            alarmSettings.shouldRunBackgroundMonitoring(hasRoute)
-        val initialContent = KmStoneMonitoringNotificationFormatter.format(
-            navState = initialNavState,
-            locationState = tracker.locationState.value,
-            lastEvent = CtecsNavigationTelemetryHub.lastKmStoneEvent.value,
-            conservingPower = powerState.shouldConserveUiResources,
-            chainageAlarmOnly = chainageAlarmOnly
-        )
-        val initialSig = KmStoneMonitoringRenderSignature(
-            content = initialContent,
-            showOnLockScreen = settings.lockScreenNotificationsEnabled
-        )
-        val notification = buildMonitoringNotification(initialContent, settings)
+        val notification = try {
+            val initialNavState = navResolver.resolve(
+                locationState = tracker.locationState.value,
+                matchResult = CtecsNavigationTelemetryHub.matchResult.value,
+                routeData = CtecsNavigationTelemetryHub.activeRoute.value,
+                projectProfile = CtecsNavigationTelemetryHub.projectProfile.value,
+                locationName = CtecsNavigationTelemetryHub.locationName.value,
+                is24HourFormat = CtecsNavigationTelemetryHub.is24HourFormat.value
+            )
+            val powerState = DevicePowerThermalMonitor.snapshot(applicationContext)
+            val chainageAlarmOnly = !settings.shouldRunBackgroundForegroundService(hasRoute) &&
+                alarmSettings.shouldRunBackgroundMonitoring(hasRoute)
+            val initialContent = KmStoneMonitoringNotificationFormatter.format(
+                navState = initialNavState,
+                locationState = tracker.locationState.value,
+                lastEvent = CtecsNavigationTelemetryHub.lastKmStoneEvent.value,
+                conservingPower = powerState.shouldConserveUiResources,
+                chainageAlarmOnly = chainageAlarmOnly
+            )
+            val initialSig = KmStoneMonitoringRenderSignature(
+                content = initialContent,
+                showOnLockScreen = settings.lockScreenNotificationsEnabled
+            )
+            buildMonitoringNotification(initialContent, settings).also {
+                lastSignature = initialSig
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("KmStoneMonitorSvc", "Failed building monitoring notification; using fallback", t)
+            buildMinimalFallbackNotification()
+        }
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -282,9 +289,9 @@ class KmStoneMonitoringForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            lastSignature = initialSig
             lastNotificationPostMs = System.currentTimeMillis()
         } catch (se: SecurityException) {
+            android.util.Log.e("KmStoneMonitorSvc", "SecurityException starting location FGS", se)
             CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
                 running = false,
                 note = "Location foreground service denied: ${se.message ?: "permission required"}"
@@ -292,6 +299,7 @@ class KmStoneMonitoringForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         } catch (e: Exception) {
+            android.util.Log.e("KmStoneMonitorSvc", "Failed starting location FGS", e)
             CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
                 running = false,
                 note = e.message ?: "Unable to start KM Stone foreground service"
@@ -408,27 +416,33 @@ class KmStoneMonitoringForegroundService : Service() {
                 )
                 if (alarmEvents.isNotEmpty()) {
                     alarmEvents.forEach { evt ->
-                        val liveItem = CtecsNavigationTelemetryHub.chainageAlarmSettings.value.alarms
-                            .firstOrNull { it.id == evt.alarm.id }
+                        val latestSettings = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
+                        val liveItem = latestSettings.alarms.firstOrNull { it.id == evt.alarm.id }
                         if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
                             return@forEach
                         }
-                        val optimisticSettings = alarmCfg.withTriggeredAlarm(
+                        val optimisticSettings = latestSettings.withTriggeredAlarm(
                             alarmId = evt.alarm.id,
                             stageMetres = evt.stageMetres,
                             nowMs = evt.timestampMs
                         )
                         CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = optimisticSettings)
                         CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
-                        ChainageAlarmFeedbackManager.dispatchTrigger(
-                            context = applicationContext,
-                            event = evt,
-                            settings = optimisticSettings,
-                            isRecordingActive = isRec
-                        )
+                        runCatching {
+                            ChainageAlarmFeedbackManager.dispatchTrigger(
+                                context = applicationContext,
+                                event = evt,
+                                settings = optimisticSettings,
+                                isRecordingActive = isRec
+                            )
+                        }.onFailure {
+                            android.util.Log.e("KmStoneMonitorSvc", "Chainage alarm dispatch failed", it)
+                        }
                         serviceScope.launch(Dispatchers.IO) {
                             runCatching {
                                 ChainageAlarmFeedbackManager.markAlarmTriggered(applicationContext, evt)
+                            }.onFailure {
+                                android.util.Log.e("KmStoneMonitorSvc", "Failed persisting triggered alarm", it)
                             }
                         }
                     }
@@ -465,7 +479,9 @@ class KmStoneMonitoringForegroundService : Service() {
                 }
 
                 // Keep home-screen widgets synced while monitoring runs
-                com.example.widget.CtecsWidgetUpdater.updateAllWidgets(applicationContext)
+                runCatching {
+                    com.example.widget.CtecsWidgetUpdater.updateAllWidgets(applicationContext)
+                }
 
                 val powerState = DevicePowerThermalMonitor.snapshot(applicationContext)
                 val chainageAlarmOnly = !alertCfg.shouldRunBackgroundForegroundService(hasRoute) &&
@@ -595,6 +611,35 @@ class KmStoneMonitoringForegroundService : Service() {
         } catch (_: Exception) {}
     }
 
+    private fun buildMinimalFallbackNotification(): Notification {
+        ensureNotificationChannel()
+        return CtecsNotificationBranding.applyBranding(
+            NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID),
+            this,
+            CtecsNotificationBranding.BRAND_ACCENT_COLOR
+        )
+            .setContentTitle("CTECS Chainage Monitoring")
+            .setContentText("Updating monitoring state…")
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun safelyAbortForegroundStart() {
+        // Attempt brief promotion only if permitted so Android's startForegroundService()
+        // contract doesn't trigger ForegroundServiceDidNotStartInTimeException.
+        runCatching {
+            val fallback = buildMinimalFallbackNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasLocationPermission(this)) {
+                startForeground(NOTIFICATION_ID, fallback, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, fallback)
+            }
+        }
+        stopMonitoringService()
+    }
+
     private fun stopMonitoringService() {
         collectorJob?.cancel()
         collectorJob = null
@@ -700,13 +745,19 @@ class KmStoneMonitoringForegroundService : Service() {
                 return
             }
 
+            // Avoid duplicate startForegroundService() calls when already running
+            if (CtecsNavigationTelemetryHub.isKmStoneServiceRunning.value) {
+                return
+            }
+
             val startIntent = Intent(appCtx, KmStoneMonitoringForegroundService::class.java).apply {
                 action = ACTION_START_MONITORING
             }
             try {
                 ContextCompat.startForegroundService(appCtx, startIntent)
             } catch (e: Exception) {
-                // Handles Android 12+ ForegroundServiceStartNotAllowedException cleanly without crashing
+                // Handles Android 12+ ForegroundServiceStartNotAllowedException / SecurityException cleanly
+                android.util.Log.e("KmStoneMonitorSvc", "Unable to start monitoring FGS", e)
                 CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
                     running = false,
                     note = e.message ?: "Foreground service unavailable while app is restricted"
@@ -723,6 +774,13 @@ class KmStoneMonitoringForegroundService : Service() {
                 )
                 return
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission(appCtx)) {
+                CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
+                    running = false,
+                    note = "Open CTECS to resume Chainage Alarm monitoring"
+                )
+                return
+            }
             val startIntent = Intent(appCtx, KmStoneMonitoringForegroundService::class.java).apply {
                 action = ACTION_BOOT_RESUME_MONITORING
             }
@@ -730,6 +788,7 @@ class KmStoneMonitoringForegroundService : Service() {
                 ContextCompat.startForegroundService(appCtx, startIntent)
             } catch (e: Exception) {
                 // Respects Android 12-16 background FGS start restrictions without crashing
+                android.util.Log.e("KmStoneMonitorSvc", "Boot recovery FGS blocked", e)
                 CtecsNavigationTelemetryHub.setKmStoneServiceRunning(
                     running = false,
                     note = e.message ?: "Open CTECS to resume Chainage Alarm monitoring"

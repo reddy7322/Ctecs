@@ -211,7 +211,12 @@ object ChainageAlarmSoundManager {
             return true
         }
 
-        val resolved = resolveEffectiveAlarmSound(context, settings)
+        val resolved = try {
+            resolveEffectiveAlarmSound(context, settings)
+        } catch (t: Throwable) {
+            android.util.Log.w("ChainageAlarmSound", "Failed to resolve alarm sound URI", t)
+            return false
+        }
         val uri = resolved.uri ?: return false
 
         stopPlayback()
@@ -238,23 +243,24 @@ object ChainageAlarmSoundManager {
                 activeAudioManager = audioMgr
                 if (isPreview) _isPreviewPlaying.value = true
                 ringtone.play()
-            }
-
-            autoStopJob = scope.launch {
-                delay(maxDurationMs)
-                stopPlayback()
+                autoStopJob?.cancel()
+                autoStopJob = scope.launch {
+                    delay(maxDurationMs)
+                    stopPlayback()
+                }
             }
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("ChainageAlarmSound", "Alarm sound playback failed for $uri", t)
             stopPlayback()
             false
         }
     }
 
     fun stopPlayback() {
-        autoStopJob?.cancel()
-        autoStopJob = null
         synchronized(playbackLock) {
+            autoStopJob?.cancel()
+            autoStopJob = null
             runCatching {
                 activeRingtone?.let {
                     if (it.isPlaying) it.stop()

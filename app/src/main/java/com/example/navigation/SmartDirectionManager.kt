@@ -103,6 +103,16 @@ class SmartDirectionManager {
     private var pendingTravelSignCount: Int = 0
     private var lastTravelBearingDeg: Double? = null
 
+    // Speed >= 10 km/h consecutive GPS-matched chainage progression direction tracking:
+    // Increasing chainage = LHS ↑, Decreasing chainage = RHS ↓.
+    private var lastTrendChainageMetres: Double? = null
+    private var lastTrendFixTimeMs: Long = Long.MIN_VALUE
+    private var confirmedSpeedDirectionSide: String? = null // "LHS" or "RHS"
+    private var confirmedSpeedTrend: ChainageProgressionTrend = ChainageProgressionTrend.UNKNOWN
+    private var pendingSpeedTrend: ChainageProgressionTrend = ChainageProgressionTrend.UNKNOWN
+    private var pendingSpeedTrendCount: Int = 0
+    private var lastSpeedConfirmedTimestampMs: Long = 0L
+
     // Manual override tracking
     private var activeManualKey: String? = null
     private var manualActivityAnchorMs: Long = Long.MIN_VALUE
@@ -149,6 +159,13 @@ class SmartDirectionManager {
         pendingTravelSign = 0
         pendingTravelSignCount = 0
         lastTravelBearingDeg = null
+        lastTrendChainageMetres = null
+        lastTrendFixTimeMs = Long.MIN_VALUE
+        confirmedSpeedDirectionSide = null
+        confirmedSpeedTrend = ChainageProgressionTrend.UNKNOWN
+        pendingSpeedTrend = ChainageProgressionTrend.UNKNOWN
+        pendingSpeedTrendCount = 0
+        lastSpeedConfirmedTimestampMs = 0L
     }
 
     /**
@@ -404,6 +421,32 @@ class SmartDirectionManager {
                 confirmedTravelSign = 0
                 confirmedTravelDirLabel = null
             }
+            if (confirmedSpeedDirectionSide != null && elapsedSinceReliableMs <= MAX_RETAIN_SIDE_ON_WEAK_GPS_MS) {
+                return buildSpeedChainageDirectionState(
+                    side = confirmedSpeedDirectionSide!!,
+                    trend = confirmedSpeedTrend,
+                    routeId = routeId,
+                    alignmentId = alignmentId,
+                    convention = convention,
+                    nowMs = nowMs,
+                    signedOffsetMetres = matchResult?.signedLateralOffsetMetres ?: latestState.signedLateralOffsetMetres,
+                    confidence = 0.55f,
+                    detailReason = formatAutoDetailReason(
+                        base = "Retaining ${confirmedSpeedDirectionSide} (GPS signal weak)",
+                        reactivation = autoReactivatedReason
+                    ),
+                    changedFrom = null,
+                    autoReactivatedReason = autoReactivatedReason,
+                    carriagewayLabel = confirmedCarriagewayLabel
+                )
+            }
+            if (confirmedSpeedDirectionSide != null && elapsedSinceReliableMs > MAX_RETAIN_SIDE_ON_WEAK_GPS_MS) {
+                confirmedSpeedDirectionSide = null
+                confirmedSpeedTrend = ChainageProgressionTrend.UNKNOWN
+                pendingSpeedTrend = ChainageProgressionTrend.UNKNOWN
+                pendingSpeedTrendCount = 0
+                lastTrendChainageMetres = null
+            }
             return SmartDirectionState(
                 detectionState = DirectionDetectionState.GPS_SIGNAL_WEAK,
                 confirmedSide = null,
@@ -428,6 +471,23 @@ class SmartDirectionManager {
         val isNewFix = fixTime <= 0L || fixTime != lastOffsetEvaluatedFixTimeMs
         lastOffsetEvaluatedFixTimeMs = fixTime
         lastReliableFixTimestampMs = nowMs
+
+        // 2b. Speed >= 10 km/h consecutive GPS-matched chainage progression rule:
+        // Increasing chainage = LHS ↑, Decreasing chainage = RHS ↓.
+        // Below 10 km/h or stationary: retain last confirmed speed-based direction without flipping.
+        val speedBasedState = evaluateSpeedChainageDirection(
+            locationState = locationState,
+            matchResult = matchResult,
+            routeId = routeId,
+            alignmentId = alignmentId,
+            convention = convention,
+            isNewFix = isNewFix,
+            nowMs = nowMs,
+            autoReactivatedReason = autoReactivatedReason
+        )
+        if (speedBasedState != null) {
+            return speedBasedState
+        }
 
         // 3. Compute travel-direction-aware KMZ/KML offset, carriageway & lane sample
         val offsetSample = computeKmzOffsetSample(
@@ -1406,12 +1466,244 @@ class SmartDirectionManager {
         }
     }
 
+    /**
+     * Automatic direction detection from consecutive reliable GPS-matched chainage readings:
+     * - Active when speed >= 10 km/h (2.7778 m/s).
+     * - Increasing chainage => LHS ↑.
+     * - Decreasing chainage => RHS ↓.
+     * - Requires [CHAINAGE_TREND_CONFIRM_SAMPLES] consecutive reliable deltas >= [CHAINAGE_TREND_MIN_DELTA_M]
+     *   to confirm or flip direction so GPS fluctuations never cause direction flipping.
+     * - When speed drops below 10 km/h (or stationary), retains the last confirmed speed-based direction
+     *   without changing it.
+     * - Returns null only if no speed-based direction has been confirmed yet (allowing existing KMZ offset
+     *   detection to operate during low-speed / walking scenarios).
+     */
+    private fun evaluateSpeedChainageDirection(
+        locationState: LocationState,
+        matchResult: ChainageMatchResult?,
+        routeId: String?,
+        alignmentId: String?,
+        convention: AlignmentDirectionConvention,
+        isNewFix: Boolean,
+        nowMs: Long,
+        autoReactivatedReason: DirectionAutoReactivationReason?
+    ): SmartDirectionState? {
+        val speedMps = locationState.speed?.takeIf { it.isFinite() && it >= 0f && it <= MAX_SANE_SPEED_MPS }
+        val speedKmh = if (speedMps != null) speedMps * 3.6 else 0.0
+        val hasValidMatch = matchResult != null &&
+            matchResult.chainage != null &&
+            !matchResult.isManual &&
+            matchResult.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+            !matchResult.isGpsStaleOrUnavailable &&
+            !matchResult.isUncertain
+
+        val currentChainageMetres = if (hasValidMatch) {
+            matchResult!!.effectivePreciseMillimetres?.let { it / 1000.0 }
+                ?: matchResult.chainage!!.metres.toDouble()
+        } else {
+            null
+        }
+
+        val currentOffsetSigned = matchResult?.signedLateralOffsetMetres ?: latestState.signedLateralOffsetMetres
+
+        if (speedKmh >= AUTO_DIRECTION_SPEED_THRESHOLD_KMH && currentChainageMetres != null) {
+            val prevChainage = lastTrendChainageMetres
+            val fixTime = locationState.lastFixTime
+            val isFreshTrendFix = isNewFix || fixTime <= 0L || fixTime != lastTrendFixTimeMs
+
+            if (prevChainage != null && isFreshTrendFix) {
+                val deltaM = currentChainageMetres - prevChainage
+                if (abs(deltaM) >= CHAINAGE_TREND_MIN_DELTA_M && abs(deltaM) <= MAX_CHAINAGE_STEP_METRES) {
+                    val candidateTrend = if (deltaM > 0.0) {
+                        ChainageProgressionTrend.INCREASING
+                    } else {
+                        ChainageProgressionTrend.DECREASING
+                    }
+                    if (candidateTrend == confirmedSpeedTrend && confirmedSpeedDirectionSide != null) {
+                        pendingSpeedTrend = ChainageProgressionTrend.UNKNOWN
+                        pendingSpeedTrendCount = 0
+                        lastSpeedConfirmedTimestampMs = nowMs
+                    } else {
+                        if (pendingSpeedTrend == candidateTrend) {
+                            pendingSpeedTrendCount += 1
+                        } else {
+                            pendingSpeedTrend = candidateTrend
+                            pendingSpeedTrendCount = 1
+                        }
+                        if (pendingSpeedTrendCount >= CHAINAGE_TREND_CONFIRM_SAMPLES) {
+                            val newSide = if (candidateTrend == ChainageProgressionTrend.INCREASING) "LHS" else "RHS"
+                            val changedFrom = confirmedSpeedDirectionSide?.takeIf { it != newSide }
+                            confirmedSpeedDirectionSide = newSide
+                            confirmedSpeedTrend = candidateTrend
+                            confirmedAutoSide = newSide
+                            lastConfirmedTimestampMs = nowMs
+                            lastSpeedConfirmedTimestampMs = nowMs
+                            if (changedFrom != null) {
+                                lastDirectionChangeTimestampMs = nowMs
+                            }
+                            pendingSpeedTrend = ChainageProgressionTrend.UNKNOWN
+                            pendingSpeedTrendCount = 0
+                            lastTrendChainageMetres = currentChainageMetres
+                            lastTrendFixTimeMs = fixTime
+                            return buildSpeedChainageDirectionState(
+                                side = newSide,
+                                trend = candidateTrend,
+                                routeId = routeId,
+                                alignmentId = alignmentId,
+                                convention = convention,
+                                nowMs = nowMs,
+                                signedOffsetMetres = currentOffsetSigned,
+                                confidence = 0.94f,
+                                detailReason = formatAutoDetailReason(
+                                    base = String.format(
+                                        Locale.US,
+                                        "AUTO %s %s (%.0f km/h, chainage %s)",
+                                        newSide,
+                                        candidateTrend.arrow,
+                                        speedKmh,
+                                        candidateTrend.label.lowercase(Locale.ROOT)
+                                    ),
+                                    reactivation = autoReactivatedReason
+                                ),
+                                changedFrom = changedFrom,
+                                autoReactivatedReason = autoReactivatedReason,
+                                carriagewayLabel = confirmedCarriagewayLabel
+                            )
+                        }
+                    }
+                    lastTrendChainageMetres = currentChainageMetres
+                    lastTrendFixTimeMs = fixTime
+                } else if (abs(deltaM) > MAX_CHAINAGE_STEP_METRES) {
+                    // Reject sudden chainage jump / teleport spike; re-anchor without flipping
+                    lastTrendChainageMetres = currentChainageMetres
+                    lastTrendFixTimeMs = fixTime
+                    pendingSpeedTrend = ChainageProgressionTrend.UNKNOWN
+                    pendingSpeedTrendCount = 0
+                }
+            } else if (prevChainage == null) {
+                lastTrendChainageMetres = currentChainageMetres
+                lastTrendFixTimeMs = fixTime
+            }
+        } else {
+            // Below 10 km/h or stationary: never flip direction, clear pending reversal noise
+            pendingSpeedTrend = ChainageProgressionTrend.UNKNOWN
+            pendingSpeedTrendCount = 0
+            if (currentChainageMetres != null && lastTrendChainageMetres == null) {
+                lastTrendChainageMetres = currentChainageMetres
+                lastTrendFixTimeMs = locationState.lastFixTime
+            }
+        }
+
+        val retainedSpeedSide = confirmedSpeedDirectionSide ?: return null
+        val retainedTrend = confirmedSpeedTrend
+        val reason = if (speedKmh >= AUTO_DIRECTION_SPEED_THRESHOLD_KMH) {
+            if (pendingSpeedTrend != ChainageProgressionTrend.UNKNOWN && pendingSpeedTrend != retainedTrend) {
+                String.format(
+                    Locale.US,
+                    "AUTO %s %s (%.0f km/h, verifying %s)",
+                    retainedSpeedSide,
+                    retainedTrend.arrow,
+                    speedKmh,
+                    pendingSpeedTrend.label.lowercase(Locale.ROOT)
+                )
+            } else {
+                String.format(
+                    Locale.US,
+                    "AUTO %s %s (%.0f km/h, chainage %s)",
+                    retainedSpeedSide,
+                    retainedTrend.arrow,
+                    speedKmh,
+                    retainedTrend.label.lowercase(Locale.ROOT)
+                )
+            }
+        } else {
+            String.format(
+                Locale.US,
+                "Retaining %s %s (speed %.0f km/h < 10 km/h)",
+                retainedSpeedSide,
+                retainedTrend.arrow,
+                speedKmh
+            )
+        }
+        return buildSpeedChainageDirectionState(
+            side = retainedSpeedSide,
+            trend = retainedTrend,
+            routeId = routeId,
+            alignmentId = alignmentId,
+            convention = convention,
+            nowMs = nowMs,
+            signedOffsetMetres = currentOffsetSigned,
+            confidence = if (speedKmh >= AUTO_DIRECTION_SPEED_THRESHOLD_KMH) 0.90f else 0.78f,
+            detailReason = formatAutoDetailReason(reason, autoReactivatedReason),
+            changedFrom = null,
+            autoReactivatedReason = autoReactivatedReason,
+            carriagewayLabel = confirmedCarriagewayLabel,
+            pendingSide = when (pendingSpeedTrend) {
+                ChainageProgressionTrend.INCREASING -> "LHS"
+                ChainageProgressionTrend.DECREASING -> "RHS"
+                else -> null
+            }
+        )
+    }
+
+    private fun buildSpeedChainageDirectionState(
+        side: String,
+        trend: ChainageProgressionTrend,
+        routeId: String?,
+        alignmentId: String?,
+        convention: AlignmentDirectionConvention,
+        nowMs: Long,
+        signedOffsetMetres: Double?,
+        confidence: Float,
+        detailReason: String,
+        changedFrom: String?,
+        autoReactivatedReason: DirectionAutoReactivationReason?,
+        carriagewayLabel: String?,
+        pendingSide: String? = null
+    ): SmartDirectionState {
+        val isInc = trend == ChainageProgressionTrend.INCREASING
+        val detState = if (side == "LHS") {
+            DirectionDetectionState.LHS_CONFIRMED
+        } else {
+            DirectionDetectionState.RHS_CONFIRMED
+        }
+        val arrow = if (isInc) "↑" else "↓"
+        return SmartDirectionState(
+            detectionState = detState,
+            confirmedSide = side,
+            pendingCandidateSide = pendingSide,
+            chainageTrend = trend,
+            isIncreasingChainage = isInc,
+            directionArrow = arrow,
+            isManualOverride = false,
+            confidenceScore = confidence,
+            routeId = routeId,
+            alignmentId = alignmentId,
+            effectiveConvention = convention,
+            statusLabel = detState.displayLabel,
+            detailReason = detailReason,
+            lastConfirmedTimestampMs = lastSpeedConfirmedTimestampMs.takeIf { it > 0L } ?: nowMs,
+            lastDirectionChangeTimestampMs = lastDirectionChangeTimestampMs,
+            directionChangedFrom = changedFrom,
+            autoReactivatedReason = autoReactivatedReason,
+            signedLateralOffsetMetres = signedOffsetMetres,
+            laneLabel = confirmedLaneLabel,
+            carriagewayLabel = carriagewayLabel,
+            travelDirectionRelativeToRoute = if (isInc) "FORWARD" else "REVERSE"
+        )
+    }
+
     companion object {
         // Preserved constants
         const val MANUAL_INACTIVITY_TIMEOUT_MS = 10L * 60L * 1000L
         const val SPEED_AUTO_TRIGGER_KMH = 5.0
         const val SPEED_AUTO_TRIGGER_MPS = 5.0f / 3.6f
         const val SPEED_CONFIRM_CONSECUTIVE_SAMPLES = 2
+        const val AUTO_DIRECTION_SPEED_THRESHOLD_KMH = 10.0
+        const val AUTO_DIRECTION_SPEED_THRESHOLD_MPS = 10.0f / 3.6f
+        const val CHAINAGE_TREND_MIN_DELTA_M = 1.5
+        const val CHAINAGE_TREND_CONFIRM_SAMPLES = 2
+        private const val MAX_CHAINAGE_STEP_METRES = 250.0
         private const val MAX_SANE_SPEED_MPS = 70.0f // ~252 km/h sanity upper bound
 
         // GPS accuracy, freshness & KMZ/KML offset filtering

@@ -105,7 +105,11 @@ object ChainageMatcher {
         // Segments spanning more than MAX_CELLS_PER_SEGMENT cells checked directly on query
         val longSegmentIndices: IntArray,
         // Cached marker projections along this alignment
-        val mappedMarkers: List<MappedMarkerRef>
+        val mappedMarkers: List<MappedMarkerRef>,
+        val minLat: Double = -90.0,
+        val maxLat: Double = 90.0,
+        val minLng: Double = -180.0,
+        val maxLng: Double = 180.0
     )
 
     data class MappedMarkerRef(
@@ -160,6 +164,10 @@ object ChainageMatcher {
         val segBearings = DoubleArray(segCount)
         val cumDist = DoubleArray(n)
         var totalDist = 0.0
+        var minLat = Double.MAX_VALUE
+        var maxLat = -Double.MAX_VALUE
+        var minLng = Double.MAX_VALUE
+        var maxLng = -Double.MAX_VALUE
 
         val gridBuilder = HashMap<Long, MutableList<Int>>(segCount.coerceAtLeast(16))
         val longSegments = ArrayList<Int>()
@@ -167,6 +175,18 @@ object ChainageMatcher {
         for (i in 0 until segCount) {
             val p1 = pts[i]
             val p2 = pts[i + 1]
+            if (p1.latitude.isFinite() && p1.longitude.isFinite()) {
+                if (p1.latitude < minLat) minLat = p1.latitude
+                if (p1.latitude > maxLat) maxLat = p1.latitude
+                if (p1.longitude < minLng) minLng = p1.longitude
+                if (p1.longitude > maxLng) maxLng = p1.longitude
+            }
+            if (p2.latitude.isFinite() && p2.longitude.isFinite()) {
+                if (p2.latitude < minLat) minLat = p2.latitude
+                if (p2.latitude > maxLat) maxLat = p2.latitude
+                if (p2.longitude < minLng) minLng = p2.longitude
+                if (p2.longitude > maxLng) maxLng = p2.longitude
+            }
             val len = GeoUtils.distanceMetres(p1, p2)
             segLengths[i] = len
             segBearings[i] = GeoUtils.bearingDegrees(p1, p2)
@@ -336,7 +356,11 @@ object ChainageMatcher {
             totalLengthM = totalDist,
             spatialGrid = spatialGrid,
             longSegmentIndices = longSegmentIndices,
-            mappedMarkers = mapped
+            mappedMarkers = mapped,
+            minLat = if (minLat <= maxLat) minLat else -90.0,
+            maxLat = if (minLat <= maxLat) maxLat else 90.0,
+            minLng = if (minLng <= maxLng) minLng else -180.0,
+            maxLng = if (minLng <= maxLng) maxLng else 180.0
         )
 
         geometryCache[cacheKey] = cached
@@ -1437,5 +1461,102 @@ object ChainageMatcher {
     fun clearCache() {
         geometryCache.clear()
         resetJumpValidationState()
+    }
+
+    /**
+     * Computes the shortest perpendicular geodesic distance (in metres) from [gpsPoint]
+     * to the nearest valid alignment segment in [routeData], respecting [selectedAlignmentId]
+     * and optional [preferredCarriagewaySide] / lateral offsets.
+     *
+     * Works accurately both close to the alignment (e.g. 8 m, 45 m) and far away
+     * (e.g. 1.2 km, 2.4 km), never falling back to centroids or unrelated markers.
+     * Returns null when no valid alignment segment exists.
+     */
+    fun computeNearestAlignmentOffsetMetres(
+        gpsPoint: GeoPoint,
+        routeData: RouteData?,
+        selectedAlignmentId: String? = routeData?.selectedAlignmentId,
+        preferredCarriagewaySide: String? = null,
+        configuredLhsOffsetMetres: Double = 0.0,
+        configuredRhsOffsetMetres: Double = 0.0
+    ): Double? {
+        if (routeData == null) return null
+        if (!gpsPoint.latitude.isFinite() || !gpsPoint.longitude.isFinite()) return null
+        if (gpsPoint.latitude !in -90.0..90.0 || gpsPoint.longitude !in -180.0..180.0) return null
+
+        val validAlignments = routeData.alignments.filter { it.points.size >= 2 }
+        if (validAlignments.isEmpty()) return null
+
+        val candidateAlignments = when {
+            !selectedAlignmentId.isNullOrBlank() -> {
+                val selected = validAlignments.filter { it.id == selectedAlignmentId }
+                if (selected.isNotEmpty()) selected else validAlignments
+            }
+            !preferredCarriagewaySide.isNullOrBlank() -> {
+                val sideMatch = validAlignments.filter {
+                    it.carriagewayType.equals(preferredCarriagewaySide, ignoreCase = true)
+                }
+                if (sideMatch.isNotEmpty()) sideMatch else validAlignments
+            }
+            else -> validAlignments
+        }
+
+        val configuredTargetSignedLateralM: Double? = when (preferredCarriagewaySide?.trim()?.uppercase(Locale.ROOT)) {
+            "LHS" -> if (configuredLhsOffsetMetres > 0.0) configuredLhsOffsetMetres else null
+            "RHS" -> if (configuredRhsOffsetMetres > 0.0) -configuredRhsOffsetMetres else null
+            else -> null
+        }
+
+        var bestDist = Double.MAX_VALUE
+        for (align in candidateAlignments) {
+            val cached = getOrCreateCachedGeometry(align, routeData.markers)
+            if (cached.segmentCount <= 0) continue
+
+            // Fast bounding-box lower-bound skip if already far worse than bestDist
+            val boxDist = approxDistanceToBoundsMetres(
+                gpsPoint,
+                cached.minLat,
+                cached.maxLat,
+                cached.minLng,
+                cached.maxLng
+            )
+            if (boxDist > bestDist + 50.0) continue
+
+            val pts = cached.points
+            for (i in 0 until cached.segmentCount) {
+                val p1 = pts[i]
+                val p2 = pts[i + 1]
+                if (!p1.latitude.isFinite() || !p1.longitude.isFinite() ||
+                    !p2.latitude.isFinite() || !p2.longitude.isFinite()
+                ) continue
+                val proj = GeoUtils.projectPointToSegment(gpsPoint, p1, p2)
+                val d = if (configuredTargetSignedLateralM != null &&
+                    cached.carriagewayType != "LHS" && cached.carriagewayType != "RHS"
+                ) {
+                    val rawSigned = calculateSignedLateralOffsetMetres(gpsPoint, p1, p2)
+                    val fwdSigned = if (cached.direction.equals("DECREASING", ignoreCase = true)) -rawSigned else rawSigned
+                    kotlin.math.abs(fwdSigned - configuredTargetSignedLateralM)
+                } else {
+                    proj.perpendicularDistance
+                }
+                if (d.isFinite() && d < bestDist) {
+                    bestDist = d
+                }
+            }
+        }
+        return if (bestDist.isFinite() && bestDist < Double.MAX_VALUE) bestDist else null
+    }
+
+    private fun approxDistanceToBoundsMetres(
+        p: GeoPoint,
+        minLat: Double,
+        maxLat: Double,
+        minLng: Double,
+        maxLng: Double
+    ): Double {
+        val clampedLat = p.latitude.coerceIn(minLat, maxLat)
+        val clampedLng = p.longitude.coerceIn(minLng, maxLng)
+        if (clampedLat == p.latitude && clampedLng == p.longitude) return 0.0
+        return GeoUtils.distanceMetres(p, GeoPoint(clampedLat, clampedLng))
     }
 }

@@ -54,20 +54,24 @@ object ChainageAlarmFeedbackManager {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Chainage Alarm Alerts",
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "Voice & chime alerts when approaching target highway chainages"
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                    setSound(null, null)
-                    enableVibration(false)
-                    setShowBadge(true)
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "Chainage Alarm Alerts",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Voice & chime alerts when approaching target highway chainages"
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        setSound(null, null)
+                        enableVibration(false)
+                        setShowBadge(true)
+                    }
+                    nm.createNotificationChannel(channel)
                 }
-                nm.createNotificationChannel(channel)
+            } catch (t: Throwable) {
+                android.util.Log.w("ChainageAlarmFeedback", "Failed to ensure notification channel", t)
             }
         }
     }
@@ -184,27 +188,35 @@ object ChainageAlarmFeedbackManager {
         if (isRecordingActive && !isTestDispatch) return
 
         if (settings.vibrateEnabled) {
-            KmStoneAlertFeedbackManager.triggerVibrationWaveform(
-                context = context,
-                timings = settings.vibrationPattern.defaultTimingsMs,
-                intensity = com.example.model.KmVibrationIntensity.HIGH
-            )
+            runCatching {
+                KmStoneAlertFeedbackManager.triggerVibrationWaveform(
+                    context = context,
+                    timings = settings.vibrationPattern.defaultTimingsMs,
+                    intensity = com.example.model.KmVibrationIntensity.HIGH
+                )
+            }.onFailure {
+                android.util.Log.w("ChainageAlarmFeedback", "Vibration dispatch failed", it)
+            }
         }
 
         if (settings.alertMode.playsSound && settings.soundSource != ChainageAlarmSoundSource.SILENT) {
-            val handledByDeviceSound = ChainageAlarmSoundManager.playAlarmSound(
-                context = context,
-                settings = settings,
-                isPreview = isTestDispatch
-            )
-            if (!handledByDeviceSound) {
-                KmStoneAlertFeedbackManager.triggerAlertSound(
+            runCatching {
+                val handledByDeviceSound = ChainageAlarmSoundManager.playAlarmSound(
                     context = context,
-                    soundOption = settings.soundOption,
-                    customSoundUri = "",
-                    volumePercent = settings.volumePercent,
-                    bypassSilentCheckForPreview = isTestDispatch
+                    settings = settings,
+                    isPreview = isTestDispatch
                 )
+                if (!handledByDeviceSound) {
+                    KmStoneAlertFeedbackManager.triggerAlertSound(
+                        context = context,
+                        soundOption = settings.soundOption,
+                        customSoundUri = "",
+                        volumePercent = settings.volumePercent,
+                        bypassSilentCheckForPreview = isTestDispatch
+                    )
+                }
+            }.onFailure {
+                android.util.Log.w("ChainageAlarmFeedback", "Sound dispatch failed", it)
             }
         }
 
@@ -333,22 +345,29 @@ object ChainageAlarmFeedbackManager {
             val appCtx = context.applicationContext
             val existing = ttsRef.get()
             if (existing != null && ttsReady) {
-                existing.speak(message, TextToSpeech.QUEUE_FLUSH, null, "ctecs_chainage_alarm")
+                val rc = existing.speak(message, TextToSpeech.QUEUE_FLUSH, null, "ctecs_chainage_alarm")
+                if (rc == TextToSpeech.ERROR) {
+                    android.util.Log.w("ChainageAlarmFeedback", "TTS speak returned ERROR; resetting engine")
+                    resetTtsEngine()
+                }
                 return
             }
             pendingUtterance = message
             if (existing == null) {
                 val created = TextToSpeech(appCtx) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        ttsRef.get()?.let { engine ->
-                            engine.language = Locale.US
+                    try {
+                        if (status == TextToSpeech.SUCCESS) {
+                            val engine = ttsRef.get() ?: return@TextToSpeech
+                            runCatching { engine.language = Locale.US }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                                engine.setAudioAttributes(
-                                    AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build()
-                                )
+                                runCatching {
+                                    engine.setAudioAttributes(
+                                        AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                            .build()
+                                    )
+                                }
                             }
                             ttsReady = true
                             val pending = pendingUtterance
@@ -356,15 +375,33 @@ object ChainageAlarmFeedbackManager {
                             if (!pending.isNullOrBlank()) {
                                 engine.speak(pending, TextToSpeech.QUEUE_FLUSH, null, "ctecs_chainage_alarm")
                             }
+                        } else {
+                            android.util.Log.w("ChainageAlarmFeedback", "TTS init failed with status=$status")
+                            resetTtsEngine()
                         }
+                    } catch (t: Throwable) {
+                        android.util.Log.w("ChainageAlarmFeedback", "TTS onInit callback failed", t)
+                        resetTtsEngine()
                     }
                 }
                 if (!ttsRef.compareAndSet(null, created)) {
-                    created.shutdown()
+                    runCatching { created.shutdown() }
                 }
             }
-        } catch (_: Throwable) {
-            // Safe no-op in headless/Robolectric environments without TTS service
+        } catch (t: Throwable) {
+            android.util.Log.w("ChainageAlarmFeedback", "TTS unavailable", t)
+            resetTtsEngine()
+        }
+    }
+
+    private fun resetTtsEngine() {
+        runCatching {
+            ttsReady = false
+            pendingUtterance = null
+            ttsRef.getAndSet(null)?.let {
+                runCatching { it.stop() }
+                runCatching { it.shutdown() }
+            }
         }
     }
 

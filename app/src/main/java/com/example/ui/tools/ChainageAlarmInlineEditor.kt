@@ -114,6 +114,7 @@ internal fun ChainageAlarmInlineEditor(
     initialAlarm: ChainageAlarmItem?,
     currentSettings: ChainageAlarmSettings,
     suggestedChainageMetres: Long?,
+    externalErrorMessage: String? = null,
     onRequestBackgroundMonitoring: (Boolean, (Boolean) -> Unit) -> Unit,
     onCancel: () -> Unit,
     onSave: (ChainageAlarmDraftResult) -> Unit,
@@ -155,15 +156,23 @@ internal fun ChainageAlarmInlineEditor(
     var customDistanceInput by remember(initialAlarm?.id) {
         mutableStateOf(if (showCustomDistanceInput) seedDistance.toString() else "")
     }
+    val hasMonitoringPermissions = remember(context) {
+        com.example.navigation.KmStoneMonitoringForegroundService.hasLocationPermission(context) &&
+            com.example.navigation.KmStoneMonitoringForegroundService.hasNotificationPermission(context)
+    }
     var backgroundMonitoring by remember(initialAlarm?.id) {
         mutableStateOf(
-            if (initialAlarm == null) currentSettings.backgroundMonitoringEnabled || true
-            else currentSettings.backgroundMonitoringEnabled
+            if (initialAlarm == null) {
+                currentSettings.backgroundMonitoringEnabled || hasMonitoringPermissions
+            } else {
+                currentSettings.backgroundMonitoringEnabled
+            }
         )
     }
     var showSoundDropdown by remember { mutableStateOf(false) }
     var pendingToneSource by remember { mutableStateOf<ChainageAlarmSoundSource?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val visibleErrorMessage = errorMessage ?: externalErrorMessage
 
     DisposableEffect(Unit) {
         onDispose { ChainageAlarmSoundManager.stopPlayback() }
@@ -262,7 +271,7 @@ internal fun ChainageAlarmInlineEditor(
                     label = { Text("Chainage", fontSize = 11.sp) },
                     placeholder = { Text("145+000", fontSize = 12.sp, color = Color(0xFF475569)) },
                     singleLine = true,
-                    isError = errorMessage != null,
+                    isError = visibleErrorMessage != null,
                     textStyle = androidx.compose.ui.text.TextStyle(
                         fontSize = 13.5.sp,
                         fontFamily = FontFamily.Monospace,
@@ -303,12 +312,14 @@ internal fun ChainageAlarmInlineEditor(
                         .testTag("chainage_alarm_label_input")
                 )
             }
-            if (errorMessage != null) {
+            if (visibleErrorMessage != null) {
                 Text(
-                    text = errorMessage.orEmpty(),
+                    text = visibleErrorMessage,
                     color = c.error,
                     fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 2.dp)
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .testTag("chainage_alarm_error_text")
                 )
             }
 
@@ -505,39 +516,62 @@ internal fun ChainageAlarmInlineEditor(
                                     showSoundDropdown = false
                                     ChainageAlarmSoundManager.stopPlayback()
                                     pendingToneSource = ChainageAlarmSoundSource.DEVICE_ALARM
-                                    ringtonePickerLauncher.launch(
-                                        ChainageAlarmSoundManager.buildSystemTonePickerIntent(
-                                            source = ChainageAlarmSoundSource.DEVICE_ALARM,
-                                            existingUriString = soundUri
+                                    try {
+                                        ringtonePickerLauncher.launch(
+                                            ChainageAlarmSoundManager.buildSystemTonePickerIntent(
+                                                source = ChainageAlarmSoundSource.DEVICE_ALARM,
+                                                existingUriString = soundUri
+                                            )
                                         )
-                                    )
+                                    } catch (e: Exception) {
+                                        android.util.Log.w("ChainageAlarmEditor", "Ringtone picker unavailable", e)
+                                        pendingToneSource = null
+                                        errorMessage = "Device alarm tone picker unavailable"
+                                    }
                                 }
                                 SoundDropdownItem("Notification Tones", "chainage_alarm_sound_notification") {
                                     showSoundDropdown = false
                                     ChainageAlarmSoundManager.stopPlayback()
                                     pendingToneSource = ChainageAlarmSoundSource.NOTIFICATION_TONE
-                                    ringtonePickerLauncher.launch(
-                                        ChainageAlarmSoundManager.buildSystemTonePickerIntent(
-                                            source = ChainageAlarmSoundSource.NOTIFICATION_TONE,
-                                            existingUriString = soundUri
+                                    try {
+                                        ringtonePickerLauncher.launch(
+                                            ChainageAlarmSoundManager.buildSystemTonePickerIntent(
+                                                source = ChainageAlarmSoundSource.NOTIFICATION_TONE,
+                                                existingUriString = soundUri
+                                            )
                                         )
-                                    )
+                                    } catch (e: Exception) {
+                                        android.util.Log.w("ChainageAlarmEditor", "Notification tone picker unavailable", e)
+                                        pendingToneSource = null
+                                        errorMessage = "Notification tone picker unavailable"
+                                    }
                                 }
                                 SoundDropdownItem("Ringtones", "chainage_alarm_sound_ringtone") {
                                     showSoundDropdown = false
                                     ChainageAlarmSoundManager.stopPlayback()
                                     pendingToneSource = ChainageAlarmSoundSource.RINGTONE
-                                    ringtonePickerLauncher.launch(
-                                        ChainageAlarmSoundManager.buildSystemTonePickerIntent(
-                                            source = ChainageAlarmSoundSource.RINGTONE,
-                                            existingUriString = soundUri
+                                    try {
+                                        ringtonePickerLauncher.launch(
+                                            ChainageAlarmSoundManager.buildSystemTonePickerIntent(
+                                                source = ChainageAlarmSoundSource.RINGTONE,
+                                                existingUriString = soundUri
+                                            )
                                         )
-                                    )
+                                    } catch (e: Exception) {
+                                        android.util.Log.w("ChainageAlarmEditor", "Ringtone picker unavailable", e)
+                                        pendingToneSource = null
+                                        errorMessage = "Ringtone picker unavailable"
+                                    }
                                 }
                                 SoundDropdownItem("Custom Audio…", "chainage_alarm_sound_custom") {
                                     showSoundDropdown = false
                                     ChainageAlarmSoundManager.stopPlayback()
-                                    customAudioLauncher.launch(arrayOf("audio/*"))
+                                    try {
+                                        customAudioLauncher.launch(arrayOf("audio/*"))
+                                    } catch (e: Exception) {
+                                        android.util.Log.w("ChainageAlarmEditor", "Audio document picker unavailable", e)
+                                        errorMessage = "Audio file picker unavailable on this device"
+                                    }
                                 }
                                 SoundDropdownItem("Silent", "chainage_alarm_sound_silent") {
                                     showSoundDropdown = false
@@ -691,46 +725,55 @@ internal fun ChainageAlarmInlineEditor(
             ) {
                 Button(
                     onClick = {
-                        val parsed = parseForgivingChainage(chainageInput)
-                        if (parsed == null) {
-                            errorMessage = "Invalid chainage (e.g. 145+000)"
-                            return@Button
-                        }
-                        if (showCustomDistanceInput) {
-                            val parsedDist = customDistanceInput.toIntOrNull()
-                            if (parsedDist == null || parsedDist !in 50..10_000) {
-                                errorMessage = "Distance must be 50–10000 m"
+                        try {
+                            val parsed = parseForgivingChainage(chainageInput)
+                            if (parsed == null) {
+                                errorMessage = "Invalid chainage (e.g. 145+000)"
                                 return@Button
                             }
-                            alertDistanceMetres = parsedDist
-                        }
-                        val stages = listOf(alertDistanceMetres, 0).distinct().sortedDescending()
-                        val alarm = ChainageAlarmItem(
-                            id = initialAlarm?.id ?: UUID.randomUUID().toString(),
-                            label = labelInput.trim(),
-                            targetChainageMetres = parsed.metres,
-                            sideFilter = sideFilter,
-                            directionFilter = directionFilter,
-                            stageDistancesMetres = stages,
-                            enabled = initialAlarm?.enabled ?: true,
-                            rearmDistanceMetres = initialAlarm?.rearmDistanceMetres
-                                ?: ChainageAlarmItem.DEFAULT_REARM_DISTANCE_METRES,
-                            createdAtMs = initialAlarm?.createdAtMs ?: System.currentTimeMillis()
-                        )
-                        ChainageAlarmSoundManager.stopPlayback()
-                        onSave(
-                            ChainageAlarmDraftResult(
-                                alarm = alarm,
-                                alertMode = alertMode,
-                                soundSource = soundSource,
-                                soundUri = soundUri,
-                                soundTitle = soundTitle,
-                                volumePercent = volumePercent,
-                                vibrateEnabled = vibrateEnabled,
-                                alertDistanceMetres = alertDistanceMetres,
-                                backgroundMonitoringEnabled = backgroundMonitoring
+                            val effectiveDistance = if (showCustomDistanceInput) {
+                                val parsedDist = customDistanceInput.trim().toIntOrNull()
+                                if (parsedDist == null || parsedDist !in 50..10_000) {
+                                    errorMessage = "Distance must be 50–10000 m"
+                                    return@Button
+                                }
+                                parsedDist
+                            } else {
+                                alertDistanceMetres.coerceIn(50, 10_000)
+                            }
+                            alertDistanceMetres = effectiveDistance
+                            errorMessage = null
+                            val stages = listOf(effectiveDistance, 0).distinct().sortedDescending()
+                            val alarm = ChainageAlarmItem(
+                                id = initialAlarm?.id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                                label = labelInput.trim(),
+                                targetChainageMetres = parsed.metres,
+                                sideFilter = sideFilter,
+                                directionFilter = directionFilter,
+                                stageDistancesMetres = stages,
+                                enabled = initialAlarm?.enabled ?: true,
+                                rearmDistanceMetres = initialAlarm?.rearmDistanceMetres
+                                    ?: ChainageAlarmItem.DEFAULT_REARM_DISTANCE_METRES,
+                                createdAtMs = initialAlarm?.createdAtMs ?: System.currentTimeMillis()
                             )
-                        )
+                            ChainageAlarmSoundManager.stopPlayback()
+                            onSave(
+                                ChainageAlarmDraftResult(
+                                    alarm = alarm,
+                                    alertMode = alertMode,
+                                    soundSource = soundSource,
+                                    soundUri = soundUri,
+                                    soundTitle = soundTitle,
+                                    volumePercent = volumePercent.coerceIn(10, 100),
+                                    vibrateEnabled = vibrateEnabled,
+                                    alertDistanceMetres = effectiveDistance,
+                                    backgroundMonitoringEnabled = backgroundMonitoring
+                                )
+                            )
+                        } catch (t: Throwable) {
+                            android.util.Log.e("ChainageAlarmEditor", "Failed saving alarm from inline editor", t)
+                            errorMessage = "Could not save alarm. Please check inputs."
+                        }
                     },
                     shape = RoundedCornerShape(9.dp),
                     colors = ButtonDefaults.buttonColors(

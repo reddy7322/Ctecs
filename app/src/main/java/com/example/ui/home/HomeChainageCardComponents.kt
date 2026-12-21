@@ -240,6 +240,8 @@ internal fun HomeChainageSingleLineStatusRow(
     endPaddingForPrecision: Dp,
     centerStatusRow: Boolean,
     animationsEnabled: Boolean,
+    speedText: String? = null,
+    isOffsetStale: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
@@ -315,26 +317,51 @@ internal fun HomeChainageSingleLineStatusRow(
 
         Spacer(modifier = Modifier.width(horizontalGap))
 
-        // 2. Animated Status Bulb immediately before Offset Value
+        // 2. Animated Status Bulb immediately before Offset Value ("↔ 12 m" / "↔ 1.2 km" / "↔ --")
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isCompactLayout) 3.5.dp else 4.5.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isCompactLayout) 3.dp else 4.dp)
         ) {
             HomeChainageStatusBulb(
                 quality = bulbQuality,
                 isDark = isDark,
                 animationsEnabled = animationsEnabled,
-                bulbSize = if (isCompactLayout) 13.dp else 14.dp
+                bulbSize = if (isCompactLayout) 12.dp else 13.dp
             )
             Text(
                 text = offsetText,
-                color = mainTextColor,
+                color = if (isOffsetStale) {
+                    subTextColor.copy(alpha = if (isDark) 0.72f else 0.70f)
+                } else {
+                    mainTextColor
+                },
                 fontSize = textSize,
                 fontWeight = FontWeight.SemiBold,
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.testTag("home_chainage_offset_text")
+            )
+        }
+
+        if (!speedText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(if (isCompactLayout) 4.dp else 6.dp))
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(10.dp)
+                    .background(dividerColor)
+            )
+            Spacer(modifier = Modifier.width(if (isCompactLayout) 4.dp else 6.dp))
+            Text(
+                text = speedText,
+                color = subTextColor.copy(alpha = if (isDark) 0.90f else 0.88f),
+                fontSize = textSize,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.testTag("home_chainage_speed_text")
             )
         }
 
@@ -411,20 +438,36 @@ internal fun resolveHeroChainageFontSizeSp(
     }
 }
 
+/**
+ * Formats the perpendicular geodesic offset from the nearest valid KMZ/KML alignment segment.
+ * - Below 1,000 m: integer metres (e.g. `↔ 8 m`, `↔ 45 m`, `↔ 850 m`).
+ * - At or above 1,000 m: kilometres with 1 decimal (e.g. `↔ 1.2 km`, `↔ 2.4 km`).
+ * - Unavailable / invalid alignment: `↔ --` (never `0`).
+ */
 internal fun formatHomeChainageOffset(
-    offsetMetres: Double,
+    offsetMetres: Double?,
     hasActiveRoute: Boolean,
     confidence: MatchConfidence,
     source: ChainageSource
 ): String {
-    return if (hasActiveRoute &&
-        confidence != MatchConfidence.NO_MATCH &&
-        source != ChainageSource.MANUAL
-    ) {
-        String.format(Locale.US, "%.1fm", offsetMetres)
-    } else {
-        "--m"
+    val validOffset = offsetMetres?.takeIf { it.isFinite() && it >= 0.0 }
+    if (!hasActiveRoute || source == ChainageSource.MANUAL || validOffset == null) {
+        return "↔ --"
     }
+    return formatAlignmentOffsetDistance(validOffset, includeSymbol = true)
+}
+
+internal fun formatAlignmentOffsetDistance(
+    distanceMetres: Double?,
+    includeSymbol: Boolean = false
+): String {
+    val valid = distanceMetres?.takeIf { it.isFinite() && it >= 0.0 }
+    val body = when {
+        valid == null -> "--"
+        valid < 1000.0 -> "${kotlin.math.round(valid).toInt()} m"
+        else -> String.format(Locale.US, "%.1f km", valid / 1000.0)
+    }
+    return if (includeSymbol) "↔ $body" else body
 }
 
 internal fun formatHomeGpsAccuracyText(

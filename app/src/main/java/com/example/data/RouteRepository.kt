@@ -43,6 +43,16 @@ class RouteRepository(
     @Volatile
     private var loadedSourceLastModified: Long = -1L
 
+    private data class CachedRouteFileEntry(
+        val filePath: String,
+        val length: Long,
+        val lastModified: Long,
+        val version: Long,
+        val route: RouteData
+    )
+    private val multiProjectRouteCache = java.util.concurrent.ConcurrentHashMap<String, CachedRouteFileEntry>()
+    private val routeGeometryVersionCounter = java.util.concurrent.atomic.AtomicLong(1L)
+
     data class RouteRefreshOutcome(
         val route: RouteData?,
         val reparsedFromFile: Boolean,
@@ -570,6 +580,51 @@ class RouteRepository(
         }.getOrNull()
     }
 
+    suspend fun loadCachedRouteForDetection(routeId: String): Pair<RouteData, Long>? = withContext(Dispatchers.IO) {
+        val active = _activeRouteData.value
+        val entity = routeDao.getRouteById(routeId) ?: return@withContext null
+        val filePath = entity.localFilePath ?: return@withContext null
+        val file = File(filePath)
+        if (!file.exists() || file.length() <= 0L) return@withContext null
+        val len = file.length()
+        val mod = file.lastModified()
+        val cached = multiProjectRouteCache[routeId]
+        if (cached != null &&
+            cached.filePath == file.absolutePath &&
+            cached.length == len &&
+            cached.lastModified == mod
+        ) {
+            return@withContext cached.route to cached.version
+        }
+        val routeData = if (active != null &&
+            active.id == routeId &&
+            loadedSourcePath == file.absolutePath &&
+            loadedSourceLength == len &&
+            loadedSourceLastModified == mod
+        ) {
+            active
+        } else {
+            runCatching {
+                val parsed = KmzParser.parse(file, entity.fileName)
+                parsed.copy(
+                    id = entity.id,
+                    name = entity.name.ifBlank { parsed.name },
+                    fileName = entity.fileName.ifBlank { parsed.fileName }
+                )
+            }.getOrNull()
+        } ?: return@withContext null
+
+        val ver = routeGeometryVersionCounter.getAndIncrement()
+        multiProjectRouteCache[routeId] = CachedRouteFileEntry(
+            filePath = file.absolutePath,
+            length = len,
+            lastModified = mod,
+            version = ver,
+            route = routeData
+        )
+        routeData to ver
+    }
+
     suspend fun deleteRoute(routeId: String) = withContext(Dispatchers.IO) {
         val entity = routeDao.getRouteById(routeId)
         if (entity?.localFilePath != null) {
@@ -578,6 +633,7 @@ class RouteRepository(
             } catch (_: Exception) {}
         }
         routeDao.deleteRouteById(routeId)
+        multiProjectRouteCache.remove(routeId)
         ChainageMatcher.clearCache()
         if (_activeRouteData.value?.id == routeId) {
             loadedSourcePath = null

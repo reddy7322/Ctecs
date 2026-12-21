@@ -1612,20 +1612,15 @@ fun CameraScreen(
             }
             }
 
-            // 2. LEFT CORNER: HIGHWAY FUNCTIONS — REVEALED ON DOUBLE-TAP & AUTO-HIDDEN AFTER 10s
-            AnimatedVisibility(
-                visible = areCameraControlsVisible,
-                enter = fadeIn(tween(220)) + slideInHorizontally(tween(220)) { -it / 3 },
-                exit = fadeOut(tween(200)) + slideOutHorizontally(tween(200)) { -it / 3 },
-                modifier = Modifier.align(Alignment.TopStart)
-            ) {
+            // 2. LEFT CORNER: HIGHWAY FUNCTIONS — ALWAYS VISIBLE IN LANDSCAPE
             BoxWithConstraints(
                 modifier = Modifier
+                    .align(Alignment.TopStart)
                     .background(Color.Transparent)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = 52.dp, start = 14.dp, bottom = 12.dp)
+                    .padding(top = 52.dp, start = 14.dp, bottom = maxOf(52.dp, vpBottomDp + 44.dp))
                     .resetControlsTimerOnInteraction { recordControlsInteraction() }
             ) {
                 val isUltraShortHeight = maxHeight < 180.dp
@@ -1966,7 +1961,6 @@ fun CameraScreen(
                     }
                 }
             }
-            }
 
             // 3. EXPOSURE COMPENSATION SLIDER (Minimalist Full Transparent Glass)
             AnimatedVisibility(
@@ -2039,21 +2033,29 @@ fun CameraScreen(
                 )
             }
 
-            // 3c. LANDSCAPE MODE SELECTOR PILL (PHOTO | VIDEO | SCAN — revealed inside expanded controls)
-            AnimatedVisibility(
-                visible = areCameraControlsVisible && !isRecording,
-                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 },
+            // 3c. LANDSCAPE MODE SELECTOR PILL (PHOTO | VIDEO | SCAN — ALWAYS VISIBLE)
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = maxOf(10.dp, vpBottomDp + 6.dp))
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(
+                        start = 12.dp,
+                        end = 92.dp,
+                        bottom = maxOf(10.dp, vpBottomDp + 6.dp)
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 CameraCaptureModeSelectorPill(
                     selectedMode = captureMode,
+                    enabled = !isRecording,
                     onSelectMode = { mode ->
                         recordControlsInteraction()
                         viewModel.setCaptureMode(mode)
+                    },
+                    onDisabledClick = {
+                        viewModel.showToast("Stop recording to switch mode", ToastType.INFO)
                     },
                     modifier = Modifier.resetControlsTimerOnInteraction { recordControlsInteraction() }
                 )
@@ -3109,23 +3111,12 @@ fun CameraScreen(
                     .padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Secondary Bottom Controls: Highway Functions, Zoom Bar, PHOTO/VIDEO Switcher (hidden in minimal mode)
-                AnimatedVisibility(
-                    visible = areCameraControlsVisible,
-                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
-                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 }
-                ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .resetControlsTimerOnInteraction { recordControlsInteraction() },
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                // Responsive Highway Functions Bar (Side, Lane, Activity, Chainage, Custom Comments)
+                // Responsive Highway Functions Bar (ALWAYS VISIBLE: Side, Lane, Activity, Chainage, Custom Comments)
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .resetControlsTimerOnInteraction { recordControlsInteraction() }
                 ) {
                     val isNarrowPortrait = maxWidth < 360.dp
                     val hGap = if (isNarrowPortrait) 5.dp else 6.dp
@@ -3382,31 +3373,42 @@ fun CameraScreen(
                     }
                 }
 
-                // Tiny Sleek Zoom Controller Bar
-                CameraZoomControlBar(
-                    currentZoomRatio = currentZoomRatio,
-                    minZoomRatio = minZoomRatio,
-                    maxZoomRatio = maxZoomRatio,
-                    onZoomChanged = { newZoom -> viewModel.setZoomRatio(newZoom) },
-                    onResetZoom = { viewModel.setZoomRatio(1.0f) },
-                    isLandscape = false,
-                    zoomCapabilities = zoomCapabilities,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 1.dp)
-                )
+                // Tiny Sleek Zoom Controller Bar (auto-hidden in minimal mode)
+                AnimatedVisibility(
+                    visible = areCameraControlsVisible,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 3 }
+                ) {
+                    CameraZoomControlBar(
+                        currentZoomRatio = currentZoomRatio,
+                        minZoomRatio = minZoomRatio,
+                        maxZoomRatio = maxZoomRatio,
+                        onZoomChanged = { newZoom -> viewModel.setZoomRatio(newZoom) },
+                        onResetZoom = { viewModel.setZoomRatio(1.0f) },
+                        isLandscape = false,
+                        zoomCapabilities = zoomCapabilities,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 1.dp)
+                            .resetControlsTimerOnInteraction { recordControlsInteraction() }
+                    )
+                }
 
-                // Clean Mode Selector Pill: PHOTO | VIDEO | SCAN (revealed on middle-screen swipe-up)
+                // Clean Mode Selector Pill: PHOTO | VIDEO | SCAN (ALWAYS VISIBLE)
                 CameraCaptureModeSelectorPill(
                     selectedMode = captureMode,
+                    enabled = !isRecording,
                     onSelectMode = { mode ->
                         recordControlsInteraction()
                         viewModel.setCaptureMode(mode)
                     },
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    onDisabledClick = {
+                        viewModel.showToast("Stop recording to switch mode", ToastType.INFO)
+                    },
+                    modifier = Modifier
+                        .padding(vertical = 4.dp)
+                        .resetControlsTimerOnInteraction { recordControlsInteraction() }
                 )
-                }
-                }
 
                 // Capture Bar (Minimal: Always-visible Gallery + Shutter/Record; Expanded: Gallery + Shutter/Record + GPS)
                 if (isRecording) {

@@ -3,11 +3,14 @@ package com.example.navigation
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.example.data.PreferencesManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+
+private const val TAG_RECEIVER = "ChainageAlarmReceiver"
 
 /**
  * Handles Dismiss and Snooze notification actions for individual Chainage Alarms even when
@@ -37,6 +40,8 @@ class ChainageAlarmActionReceiver : BroadcastReceiver() {
                         ChainageAlarmFeedbackManager.snoozeAlarm(appCtx, alarmId)
                     }
                 }
+            } catch (e: Exception) {
+                Log.e(TAG_RECEIVER, "Failed handling alarm action $action for $alarmId", e)
             } finally {
                 runCatching { pendingResult.finish() }
             }
@@ -75,6 +80,8 @@ class ChainageAlarmBootReceiver : BroadcastReceiver() {
                 if (shouldResumeAfterBoot(hasEligibleAlarm, hasKmMonitoring)) {
                     KmStoneMonitoringForegroundService.syncBootRecovery(appCtx)
                 }
+            } catch (e: Exception) {
+                Log.e(TAG_RECEIVER, "Failed boot recovery for Chainage Alarms ($action)", e)
             } finally {
                 runCatching { pendingResult.finish() }
             }

@@ -217,9 +217,18 @@ class LockScreenNavigationService : Service() {
             lastPostedSignature = initialSignature
             lastMinorNotificationPostMs = System.currentTimeMillis()
         } catch (se: SecurityException) {
+            android.util.Log.e("LockScreenNavSvc", "SecurityException starting navigation FGS", se)
             CtecsNavigationTelemetryHub.setServiceRunning(
                 running = false,
                 note = "Unable to start location foreground service: ${se.message ?: "permission denied"}"
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        } catch (e: Exception) {
+            android.util.Log.e("LockScreenNavSvc", "Failed starting navigation FGS", e)
+            CtecsNavigationTelemetryHub.setServiceRunning(
+                running = false,
+                note = e.message ?: "Foreground service unavailable on this device state."
             )
             stopSelf()
             return START_NOT_STICKY
@@ -324,27 +333,33 @@ class LockScreenNavigationService : Service() {
                         )
                         if (alarmEvents.isNotEmpty()) {
                             alarmEvents.forEach { evt ->
-                                val liveItem = CtecsNavigationTelemetryHub.chainageAlarmSettings.value.alarms
-                                    .firstOrNull { it.id == evt.alarm.id }
+                                val latestSettings = CtecsNavigationTelemetryHub.chainageAlarmSettings.value
+                                val liveItem = latestSettings.alarms.firstOrNull { it.id == evt.alarm.id }
                                 if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
                                     return@forEach
                                 }
-                                val optimistic = alarmCfg.withTriggeredAlarm(
+                                val optimistic = latestSettings.withTriggeredAlarm(
                                     alarmId = evt.alarm.id,
                                     stageMetres = evt.stageMetres,
                                     nowMs = evt.timestampMs
                                 )
                                 CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = optimistic)
                                 CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
-                                ChainageAlarmFeedbackManager.dispatchTrigger(
-                                    context = applicationContext,
-                                    event = evt,
-                                    settings = optimistic,
-                                    isRecordingActive = isRec
-                                )
+                                runCatching {
+                                    ChainageAlarmFeedbackManager.dispatchTrigger(
+                                        context = applicationContext,
+                                        event = evt,
+                                        settings = optimistic,
+                                        isRecordingActive = isRec
+                                    )
+                                }.onFailure {
+                                    android.util.Log.e("LockScreenNavSvc", "Chainage alarm dispatch failed", it)
+                                }
                                 serviceScope.launch(Dispatchers.IO) {
                                     runCatching {
                                         ChainageAlarmFeedbackManager.markAlarmTriggered(applicationContext, evt)
+                                    }.onFailure {
+                                        android.util.Log.e("LockScreenNavSvc", "Failed persisting triggered alarm", it)
                                     }
                                 }
                             }

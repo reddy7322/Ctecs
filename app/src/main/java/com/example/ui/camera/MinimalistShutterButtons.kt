@@ -413,7 +413,9 @@ fun MinimalistScanActionButton(
 fun CameraCaptureModeSelectorPill(
     selectedMode: CaptureMode,
     onSelectMode: (CaptureMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onDisabledClick: (() -> Unit)? = null
 ) {
     val activeYellow = Color(0xFFFFB52E)
     val activeRed = Color(0xFFFF5263)
@@ -447,7 +449,11 @@ fun CameraCaptureModeSelectorPill(
                     mode == CaptureMode.VIDEO -> Color(0x38FF5263)
                     else -> Color(0x3860A5FA)
                 }
-                val fg = if (isSelected) activeColor else Color.White.copy(alpha = 0.82f)
+                val fg = when {
+                    isSelected -> activeColor
+                    enabled -> Color.White.copy(alpha = 0.82f)
+                    else -> Color.White.copy(alpha = 0.42f)
+                }
                 val icon = when (mode) {
                     CaptureMode.PHOTO -> Icons.Default.CameraAlt
                     CaptureMode.VIDEO -> Icons.Default.Videocam
@@ -457,7 +463,13 @@ fun CameraCaptureModeSelectorPill(
                     modifier = Modifier
                         .clip(RoundedCornerShape(13.dp))
                         .background(bg)
-                        .clickable { onSelectMode(mode) }
+                        .clickable {
+                            if (enabled) {
+                                onSelectMode(mode)
+                            } else {
+                                onDisabledClick?.invoke()
+                            }
+                        }
                         .padding(horizontal = 12.dp, vertical = 5.dp)
                         .testTag(tag)
                 ) {

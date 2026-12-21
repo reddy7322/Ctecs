@@ -372,6 +372,7 @@ class PreferencesManager(context: Context) {
         val KEY_KM_STONE_ALERT_JSON = stringPreferencesKey("km_stone_alert_settings_json")
         val KEY_CHAINAGE_ALARM_JSON = stringPreferencesKey("chainage_alarm_settings_json")
         val KEY_SMART_DIRECTION_PREFS_JSON = stringPreferencesKey("smart_direction_preferences_json")
+        val KEY_AUTO_PROJECT_SETTINGS_JSON = stringPreferencesKey("auto_project_switching_settings_json")
         val KEY_CHAINAGE_INTEGRITY_HISTORY_JSON = stringPreferencesKey("chainage_integrity_history_json")
 
         // Navigation & Survey persistent user preferences
@@ -896,6 +897,17 @@ class PreferencesManager(context: Context) {
     suspend fun updateSmartDirectionPreferences(preferences: SmartDirectionPreferences) {
         safeEdit { prefs ->
             prefs[KEY_SMART_DIRECTION_PREFS_JSON] = preferences.toJsonString()
+        }
+    }
+
+    val autoProjectSwitchingSettingsFlow: Flow<com.example.model.AutoProjectSwitchingSettings> =
+        observedDataFlow.map { prefs ->
+            com.example.model.AutoProjectSwitchingSettings.fromJsonString(prefs[KEY_AUTO_PROJECT_SETTINGS_JSON])
+        }.distinctUntilChanged()
+
+    suspend fun updateAutoProjectSwitchingSettings(settings: com.example.model.AutoProjectSwitchingSettings) {
+        safeEdit { prefs ->
+            prefs[KEY_AUTO_PROJECT_SETTINGS_JSON] = settings.toJsonString()
         }
     }
 

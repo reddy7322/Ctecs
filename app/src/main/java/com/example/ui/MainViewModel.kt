@@ -180,6 +180,89 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val activeManagedProject: StateFlow<com.example.model.ManagedProject?> =
         centralizedProjectRepository.activeProject
 
+    // Automatic Project Detection & 10 KM Switching Engine (reuses existing LocationTracker & RouteRepository)
+    private val autoProjectDetector = com.example.geo.AutoProjectDetector()
+    private val _autoProjectSettings = MutableStateFlow(com.example.model.AutoProjectSwitchingSettings())
+    val autoProjectSettings: StateFlow<com.example.model.AutoProjectSwitchingSettings> =
+        _autoProjectSettings.asStateFlow()
+    private val _autoProjectStatus = MutableStateFlow(com.example.model.AutoProjectEvaluationState())
+    val autoProjectStatus: StateFlow<com.example.model.AutoProjectEvaluationState> =
+        _autoProjectStatus.asStateFlow()
+    private val autoProjectSwitchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun updateAutoProjectSwitchingSettings(settings: com.example.model.AutoProjectSwitchingSettings) {
+        _autoProjectSettings.value = settings
+        if (!settings.enabled) {
+            autoProjectDetector.clearManualOverride()
+        }
+        viewModelScope.launch {
+            preferencesManager.updateAutoProjectSwitchingSettings(settings)
+            evaluateAutoProjectForLocation(locationTracker.locationState.value)
+        }
+    }
+
+    private suspend fun evaluateAutoProjectForLocation(loc: LocationState) {
+        if (!autoProjectSwitchInFlight.compareAndSet(false, true)) return
+        try {
+            val settings = _autoProjectSettings.value
+            val activeProject = activeManagedProject.value
+            val projects = managedProjects.value.filterNot { it.isArchived }
+            val candidates = withContext(Dispatchers.IO) {
+                projects.map { proj ->
+                    val routeIds = buildList {
+                        proj.primaryRouteId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        proj.associatedRouteIds.forEach { rid ->
+                            if (rid.isNotBlank() && rid !in this) add(rid)
+                        }
+                    }
+                    val loadedRoutes = mutableListOf<RouteData>()
+                    var versionHash = (proj.lastImportedAtMs ?: proj.createdAtMs) * 31L + (proj.selectedAlignmentId?.hashCode()?.toLong() ?: 0L)
+                    for (rid in routeIds) {
+                        val loaded = routeRepository.loadCachedRouteForDetection(rid) ?: continue
+                        val route = loaded.first.let { r ->
+                            proj.selectedAlignmentId?.takeIf { it.isNotBlank() }?.let { sel ->
+                                r.copy(selectedAlignmentId = sel)
+                            } ?: r
+                        }
+                        loadedRoutes.add(route)
+                        versionHash = versionHash * 31L + loaded.second
+                    }
+                    com.example.geo.AutoProjectCandidate(
+                        projectId = proj.id,
+                        projectName = proj.name,
+                        projectCode = proj.projectCode,
+                        routes = loadedRoutes,
+                        geometryVersion = versionHash
+                    )
+                }
+            }
+            val result = autoProjectDetector.evaluate(
+                locationState = loc,
+                candidates = candidates,
+                activeProjectId = activeProject?.id,
+                settings = settings,
+                nowMs = System.currentTimeMillis()
+            )
+            _autoProjectStatus.value = result
+            val targetId = result.shouldSwitchToProjectId
+            if (!targetId.isNullOrBlank() && targetId != activeProject?.id) {
+                val switched = activateManagedProjectSync(targetId, fromAutoSwitch = true)
+                if (switched != null) {
+                    val label = switched.projectCode.ifBlank { switched.name }
+                    showStatusToast(
+                        title = "Project switched",
+                        subtitle = "$label · Active (within ${settings.detectionRadiusKmLabel})",
+                        type = ToastType.INFO
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("MainViewModel", "Auto project evaluation failed", e)
+        } finally {
+            autoProjectSwitchInFlight.set(false)
+        }
+    }
+
     private val _selectedProjectDashboardId = MutableStateFlow<String?>(null)
     val selectedProjectDashboardId: StateFlow<String?> = _selectedProjectDashboardId.asStateFlow()
 
@@ -1350,7 +1433,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateChainageAlarmState(
         transform: (com.example.model.ChainageAlarmSettings) -> com.example.model.ChainageAlarmSettings
-    ) {
+    ): com.example.model.ChainageAlarmSettings {
         val snapshot = synchronized(chainageAlarmMutationLock) {
             chainageAlarmWriteVersion += 1L
             val updated = transform(_chainageAlarmSettings.value)
@@ -1376,32 +1459,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        return snapshot
     }
 
     fun updateChainageAlarmSettings(
         transform: (com.example.model.ChainageAlarmSettings) -> com.example.model.ChainageAlarmSettings
     ) {
-        updateChainageAlarmState(transform)
-        val updated = _chainageAlarmSettings.value
-        if (updated.hasActiveEnabledAlarms && activeRouteData.value != null) {
-            startLocation()
+        try {
+            val updated = updateChainageAlarmState(transform)
+            if (updated.hasActiveEnabledAlarms && activeRouteData.value != null &&
+                com.example.navigation.KmStoneMonitoringForegroundService.hasLocationPermission(getApplication())
+            ) {
+                isAppForegrounded = true
+                runCatching { locationTracker.startTracking() }
+                    .onFailure { android.util.Log.e("MainViewModel", "Failed starting GPS tracker for Chainage Alarm", it) }
+            }
+            syncBackgroundNavigationService()
+        } catch (t: Throwable) {
+            android.util.Log.e("MainViewModel", "Failed updating Chainage Alarm settings", t)
+            showToast("Unable to update alarm settings. Please try again.", ToastType.ERROR)
         }
-        syncBackgroundNavigationService()
     }
 
     fun saveChainageAlarm(alarm: com.example.model.ChainageAlarmItem) {
-        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarm.id)
-        val normalized = if (alarm.enabled) {
-            alarm.markReactivated()
-        } else {
-            com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
-                getApplication(),
-                alarm.id
+        saveChainageAlarmDraft(alarm = alarm)
+    }
+
+    /**
+     * Atomically validates and saves a Chainage Alarm (and optional alert/sound/background preferences)
+     * in a single state transition with a single monitoring service sync.
+     * Returns null on success, or a user-facing error message on failure without crashing.
+     */
+    fun saveChainageAlarmDraft(
+        alarm: com.example.model.ChainageAlarmItem,
+        alertMode: com.example.model.ChainageAlarmAlertMode? = null,
+        soundSource: com.example.model.ChainageAlarmSoundSource? = null,
+        soundUri: String? = null,
+        soundTitle: String? = null,
+        volumePercent: Int? = null,
+        vibrateEnabled: Boolean? = null,
+        defaultAnnouncementDistanceMetres: Int? = null,
+        backgroundMonitoringEnabled: Boolean? = null,
+        isNewAlarm: Boolean = false
+    ): String? {
+        return try {
+            val maxChainage = com.example.model.ChainageAlarmItem.MAX_CHAINAGE_METRES
+            if (alarm.targetChainageMetres < 0L || alarm.targetChainageMetres > maxChainage) {
+                return "Invalid chainage value (0 to 100000+000)"
+            }
+            val safeStages = alarm.stageDistancesMetres
+                .map { it.coerceIn(0, 10_000) }
+                .distinct()
+                .sortedDescending()
+                .ifEmpty { listOf(500, 0) }
+            val existingIds = _chainageAlarmSettings.value.alarms.mapTo(HashSet()) { it.id }
+            val safeId = when {
+                alarm.id.isBlank() -> java.util.UUID.randomUUID().toString()
+                isNewAlarm && alarm.id in existingIds -> java.util.UUID.randomUUID().toString()
+                else -> alarm.id
+            }
+            val sanitizedAlarm = alarm.copy(
+                id = safeId,
+                label = alarm.label.trim(),
+                stageDistancesMetres = safeStages,
+                rearmDistanceMetres = alarm.rearmDistanceMetres.coerceIn(50, 2000)
             )
-            alarm.markDisabled()
-        }
-        updateChainageAlarmSettings { current ->
-            current.withAddedOrUpdatedAlarm(normalized)
+            CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(sanitizedAlarm.id)
+            val normalized = if (sanitizedAlarm.enabled) {
+                sanitizedAlarm.markReactivated()
+            } else {
+                com.example.navigation.ChainageAlarmFeedbackManager.cancelAlarmNotification(
+                    getApplication(),
+                    sanitizedAlarm.id
+                )
+                sanitizedAlarm.markDisabled()
+            }
+            val appCtx = getApplication<Application>()
+            val hasLocPerm = com.example.navigation.KmStoneMonitoringForegroundService.hasLocationPermission(appCtx)
+
+            updateChainageAlarmSettings { current ->
+                val withAlarm = current.withAddedOrUpdatedAlarm(normalized)
+                val requestedBg = backgroundMonitoringEnabled ?: withAlarm.backgroundMonitoringEnabled
+                withAlarm.copy(
+                    masterEnabled = if (normalized.enabled) true else current.masterEnabled,
+                    alertMode = alertMode ?: current.alertMode,
+                    soundSource = soundSource ?: current.soundSource,
+                    soundUri = soundUri ?: current.soundUri,
+                    soundTitle = soundTitle ?: current.soundTitle,
+                    volumePercent = (volumePercent ?: current.volumePercent).coerceIn(0, 100),
+                    vibrateEnabled = vibrateEnabled ?: current.vibrateEnabled,
+                    defaultAnnouncementDistanceMetres = (defaultAnnouncementDistanceMetres
+                        ?: current.defaultAnnouncementDistanceMetres).coerceIn(50, 10_000),
+                    backgroundMonitoringEnabled = requestedBg && withAlarm.alarms.any { it.isEligibleForMonitoring() } &&
+                        (hasLocPerm || backgroundMonitoringEnabled == true)
+                )
+            }
+            null
+        } catch (t: Throwable) {
+            android.util.Log.e("MainViewModel", "Failed saving Chainage Alarm draft", t)
+            "Could not save alarm. Please verify values and retry."
         }
     }
 
@@ -1787,16 +1943,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val navCfg = _navigationNotificationSettings.value
 
         // Dedicated KM Stone & Chainage Alarm Monitoring Foreground Service
-        val monitoringServiceActive = com.example.navigation.KmStoneMonitoringForegroundService
-            .shouldServiceStayActive(alertCfg, alarmCfg, hasRoute)
-        com.example.navigation.KmStoneMonitoringForegroundService.syncServiceState(
-            getApplication(),
-            monitoringServiceActive
-        )
+        runCatching {
+            val monitoringServiceActive = com.example.navigation.KmStoneMonitoringForegroundService
+                .shouldServiceStayActive(alertCfg, alarmCfg, hasRoute)
+            com.example.navigation.KmStoneMonitoringForegroundService.syncServiceState(
+                getApplication(),
+                monitoringServiceActive
+            )
+        }.onFailure {
+            android.util.Log.e("MainViewModel", "Failed syncing monitoring service", it)
+        }
 
         // Navigation Notification Foreground Service (only runs when Navigation Notification itself is enabled,
         // preventing redundant dual monitoring services when KM Stone Monitoring service is active or disabled)
-        LockScreenNavigationService.syncServiceState(getApplication(), navCfg.enabled)
+        runCatching {
+            LockScreenNavigationService.syncServiceState(getApplication(), navCfg.enabled)
+        }.onFailure {
+            android.util.Log.e("MainViewModel", "Failed syncing navigation notification service", it)
+        }
     }
 
     fun setNavigationNotificationEnabled(enabled: Boolean) {
@@ -2502,8 +2666,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (kmzMatch.confidence == com.example.model.MatchConfidence.NO_MATCH || rawKmzChainage == null) {
             val stabilized = progressionTracker.processResult(kmzMatch, route.id, speedMps = loc.speed)
+            val exactAlignmentOffset = ChainageMatcher.computeNearestAlignmentOffsetMetres(
+                gpsPoint = loc.point!!,
+                routeData = route,
+                selectedAlignmentId = route.selectedAlignmentId,
+                preferredCarriagewaySide = activePreferredSide,
+                configuredLhsOffsetMetres = configuredLhsOffsetM,
+                configuredRhsOffsetMetres = configuredRhsOffsetM
+            )
             val dirState = evaluateAndPublishSmartDirection(loc, stabilized, route)
             val enrichedNoMatch = stabilized.copy(
+                offsetMetres = exactAlignmentOffset ?: stabilized.offsetMetres,
                 detectedSide = dirState.confirmedSide ?: "Unknown",
                 smartDirectionState = dirState,
                 source = ChainageSource.GPS,
@@ -3133,14 +3306,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    val alarmEvents = CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
-                        locationState = loc,
-                        matchResult = match,
-                        routeData = route,
-                        projectRoadSide = profile.roadSide,
-                        settings = chainageAlarmCfg,
-                        smartDirectionState = match.smartDirectionState
-                    )
+                    val alarmEvents = runCatching {
+                        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.evaluate(
+                            locationState = loc,
+                            matchResult = match,
+                            routeData = route,
+                            projectRoadSide = profile.roadSide,
+                            settings = chainageAlarmCfg,
+                            smartDirectionState = match.smartDirectionState
+                        )
+                    }.onFailure {
+                        android.util.Log.e("MainViewModel", "Chainage alarm evaluation failed", it)
+                    }.getOrDefault(emptyList())
                     if (alarmEvents.isNotEmpty()) {
                         alarmEvents.forEach { evt ->
                             val liveItem = _chainageAlarmSettings.value.alarms
@@ -3148,21 +3325,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
                                 return@forEach
                             }
-                            updateChainageAlarmState { current ->
-                                current.withTriggeredAlarm(
-                                    alarmId = evt.alarm.id,
-                                    stageMetres = evt.stageMetres,
-                                    nowMs = evt.timestampMs
+                            runCatching {
+                                updateChainageAlarmState { current ->
+                                    current.withTriggeredAlarm(
+                                        alarmId = evt.alarm.id,
+                                        stageMetres = evt.stageMetres,
+                                        nowMs = evt.timestampMs
+                                    )
+                                }
+                                _lastChainageAlarmEvent.value = evt
+                                CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
+                                com.example.navigation.ChainageAlarmFeedbackManager.dispatchTrigger(
+                                    context = getApplication(),
+                                    event = evt,
+                                    settings = _chainageAlarmSettings.value,
+                                    isRecordingActive = isRec
                                 )
+                            }.onFailure {
+                                android.util.Log.e("MainViewModel", "Failed dispatching Chainage Alarm trigger", it)
                             }
-                            _lastChainageAlarmEvent.value = evt
-                            CtecsNavigationTelemetryHub.recordChainageAlarmEvent(evt)
-                            com.example.navigation.ChainageAlarmFeedbackManager.dispatchTrigger(
-                                context = getApplication(),
-                                event = evt,
-                                settings = _chainageAlarmSettings.value,
-                                isRecordingActive = isRec
-                            )
                         }
                     }
                 }
@@ -3226,6 +3407,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                // Reuse existing single GPS stream to evaluate 10 KM automatic project switching
+                evaluateAutoProjectForLocation(loc)
+            }
+        }
+
+        // Load persisted Auto Project Switching settings
+        viewModelScope.launch {
+            preferencesManager.autoProjectSwitchingSettingsFlow.collect { settings ->
+                _autoProjectSettings.value = settings
             }
         }
 
@@ -7985,7 +8175,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             CtecsNavigationTelemetryHub.isKmStoneServiceRunning.value ||
             _navigationNotificationSettings.value.enabled ||
             com.example.navigation.KmStoneMonitoringForegroundService.shouldServiceStayActive(
-                settings = _kmStoneAlertSettings.value,
+                kmStoneSettings = _kmStoneAlertSettings.value,
+                chainageAlarmSettings = _chainageAlarmSettings.value,
                 hasActiveRoute = hasRoute
             )
         if (!bgServiceActive) {
@@ -8814,18 +9005,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun activateManagedProjectSync(projectId: String): com.example.model.ManagedProject? {
+    suspend fun activateManagedProjectSync(
+        projectId: String,
+        fromAutoSwitch: Boolean = false
+    ): com.example.model.ManagedProject? {
         if (activeManagedProject.value?.id != projectId) {
             captureLiveStateIntoActiveProject()
         }
         val activated = centralizedProjectRepository.activateProject(projectId) ?: return null
+        if (!fromAutoSwitch) {
+            autoProjectDetector.onManualProjectSelected(
+                projectId = projectId,
+                currentPoint = locationTracker.locationState.value.point
+            )
+            val label = activated.projectCode.ifBlank { activated.name }.uppercase(java.util.Locale.ROOT)
+            _autoProjectStatus.value = _autoProjectStatus.value.copy(
+                status = com.example.model.AutoProjectMatchStatus.MANUAL_OVERRIDE,
+                activeProjectId = activated.id,
+                activeProjectName = activated.name,
+                compactStatusText = "$label · ACTIVE"
+            )
+        }
         applyManagedProjectToRuntime(activated)
         return activated
     }
 
     fun activateManagedProject(projectId: String) {
         viewModelScope.launch {
-            val activated = activateManagedProjectSync(projectId)
+            val activated = activateManagedProjectSync(projectId, fromAutoSwitch = false)
             if (activated != null) {
                 showToast("Active project: ${activated.name}", ToastType.SUCCESS)
                 _uiMessages.emit(UiMessage.Success("Activated project '${activated.name}'"))

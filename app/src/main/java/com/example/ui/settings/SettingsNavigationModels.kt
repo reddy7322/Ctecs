@@ -87,7 +87,7 @@ enum class SettingsDestination(
         id = "gps_coordinates",
         title = "GPS & Coordinates",
         sectionKey = "gps",
-        searchKeywords = "gps location coordinates dms utm decimal precision latitude longitude"
+        searchKeywords = "gps location coordinates dms utm decimal precision latitude longitude auto project switching 10 km radius stability margin corridor"
     ),
     MINI_MAP(
         id = "mini_map",

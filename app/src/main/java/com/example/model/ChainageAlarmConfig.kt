@@ -228,6 +228,7 @@ data class ChainageAlarmItem(
 
     companion object {
         const val DEFAULT_REARM_DISTANCE_METRES = 250
+        const val MAX_CHAINAGE_METRES = 100_000_000L
         val ANNOUNCEMENT_PRESET_DISTANCES_METRES = listOf(100, 250, 500, 1000, 2000)
         val PRESET_STAGE_DISTANCES_METRES = listOf(2000, 1000, 500, 250, 100, 0)
 
@@ -239,50 +240,59 @@ data class ChainageAlarmItem(
 
         fun fromJson(obj: JSONObject?): ChainageAlarmItem? {
             if (obj == null) return null
-            val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
-            val targetMetres = obj.optLong("targetChainageMetres", -1L)
-            if (targetMetres < 0L) return null
-            val stagesArray = obj.optJSONArray("stages")
-            val parsedStages = mutableListOf<Int>()
-            if (stagesArray != null) {
-                for (i in 0 until stagesArray.length()) {
-                    val v = stagesArray.optInt(i, -1)
-                    if (v >= 0) parsedStages.add(v)
+            return try {
+                val id = obj.optString("id", "").trim().ifBlank { UUID.randomUUID().toString() }
+                val rawTarget = obj.opt("targetChainageMetres")
+                val targetMetres = when (rawTarget) {
+                    is Number -> rawTarget.toDouble().takeIf { it.isFinite() }?.toLong() ?: -1L
+                    is String -> rawTarget.trim().toLongOrNull() ?: -1L
+                    else -> obj.optLong("targetChainageMetres", -1L)
                 }
-            }
-            val enabledFlag = obj.optBoolean("enabled", true)
-            val parsedState = ChainageAlarmLifecycleState.fromStorageKey(
-                raw = if (obj.has("lifecycleState")) obj.optString("lifecycleState", "") else null,
-                fallbackEnabled = enabledFlag
-            )
-            // Guarantee invariant: terminal/inactive states are never armed on cold load
-            val normalizedEnabled = if (parsedState.isTerminalOrInactive) false else enabledFlag
-            val normalizedLastStage = if (obj.has("lastTriggeredStageMetres") && !obj.isNull("lastTriggeredStageMetres")) {
-                obj.optInt("lastTriggeredStageMetres", -1).takeIf { it >= 0 }
-            } else {
+                if (targetMetres < 0L || targetMetres > MAX_CHAINAGE_METRES) return null
+                val stagesArray = obj.optJSONArray("stages")
+                val parsedStages = mutableListOf<Int>()
+                if (stagesArray != null) {
+                    for (i in 0 until stagesArray.length()) {
+                        val v = stagesArray.optInt(i, -1)
+                        if (v in 0..10_000) parsedStages.add(v)
+                    }
+                }
+                val enabledFlag = obj.optBoolean("enabled", true)
+                val parsedState = ChainageAlarmLifecycleState.fromStorageKey(
+                    raw = if (obj.has("lifecycleState")) obj.optString("lifecycleState", "") else null,
+                    fallbackEnabled = enabledFlag
+                )
+                // Guarantee invariant: terminal/inactive states are never armed on cold load
+                val normalizedEnabled = if (parsedState.isTerminalOrInactive) false else enabledFlag
+                val normalizedLastStage = if (obj.has("lastTriggeredStageMetres") && !obj.isNull("lastTriggeredStageMetres")) {
+                    obj.optInt("lastTriggeredStageMetres", -1).takeIf { it >= 0 }
+                } else {
+                    null
+                }
+                ChainageAlarmItem(
+                    id = id,
+                    label = obj.optString("label", "").trim(),
+                    targetChainageMetres = targetMetres,
+                    sideFilter = ChainageAlarmSideFilter.fromStorageKey(obj.optString("sideFilter", "")),
+                    directionFilter = ChainageAlarmDirectionFilter.fromStorageKey(obj.optString("directionFilter", "")),
+                    stageDistancesMetres = parsedStages.ifEmpty { listOf(500, 0) },
+                    enabled = normalizedEnabled,
+                    rearmDistanceMetres = obj.optInt("rearmDistanceMetres", DEFAULT_REARM_DISTANCE_METRES)
+                        .coerceIn(50, 2000),
+                    createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()).coerceAtLeast(0L),
+                    lifecycleState = if (!normalizedEnabled && !parsedState.isTerminalOrInactive) {
+                        ChainageAlarmLifecycleState.DISABLED
+                    } else {
+                        parsedState
+                    },
+                    snoozedUntilMs = obj.optLong("snoozedUntilMs", 0L).coerceAtLeast(0L),
+                    dismissedAtMs = obj.optLong("dismissedAtMs", 0L).coerceAtLeast(0L),
+                    triggeredAtMs = obj.optLong("triggeredAtMs", 0L).coerceAtLeast(0L),
+                    lastTriggeredStageMetres = normalizedLastStage
+                )
+            } catch (_: Exception) {
                 null
             }
-            return ChainageAlarmItem(
-                id = id,
-                label = obj.optString("label", ""),
-                targetChainageMetres = targetMetres,
-                sideFilter = ChainageAlarmSideFilter.fromStorageKey(obj.optString("sideFilter", "")),
-                directionFilter = ChainageAlarmDirectionFilter.fromStorageKey(obj.optString("directionFilter", "")),
-                stageDistancesMetres = parsedStages.ifEmpty { listOf(500, 0) },
-                enabled = normalizedEnabled,
-                rearmDistanceMetres = obj.optInt("rearmDistanceMetres", DEFAULT_REARM_DISTANCE_METRES)
-                    .coerceIn(50, 2000),
-                createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
-                lifecycleState = if (!normalizedEnabled && !parsedState.isTerminalOrInactive) {
-                    ChainageAlarmLifecycleState.DISABLED
-                } else {
-                    parsedState
-                },
-                snoozedUntilMs = obj.optLong("snoozedUntilMs", 0L).coerceAtLeast(0L),
-                dismissedAtMs = obj.optLong("dismissedAtMs", 0L).coerceAtLeast(0L),
-                triggeredAtMs = obj.optLong("triggeredAtMs", 0L).coerceAtLeast(0L),
-                lastTriggeredStageMetres = normalizedLastStage
-            )
         }
     }
 }
@@ -318,11 +328,12 @@ data class ChainageAlarmSettings(
     }
 
     fun withAddedOrUpdatedAlarm(item: ChainageAlarmItem): ChainageAlarmSettings {
-        val index = alarms.indexOfFirst { it.id == item.id }
+        val deduplicated = alarms.distinctBy { it.id }
+        val index = deduplicated.indexOfFirst { it.id == item.id }
         val updatedList = if (index >= 0) {
-            alarms.toMutableList().apply { set(index, item) }
+            deduplicated.toMutableList().apply { set(index, item) }
         } else {
-            listOf(item) + alarms
+            listOf(item) + deduplicated
         }
         val anyEligible = masterEnabled && updatedList.any { it.isEligibleForMonitoring() }
         return copy(
@@ -432,6 +443,11 @@ data class ChainageAlarmSettings(
     }
 
     fun toJsonString(): String {
+        val safeAccuracy = if (maxGpsAccuracyMetres.isFinite()) {
+            maxGpsAccuracyMetres.coerceIn(5f, 100f)
+        } else {
+            35f
+        }
         val root = JSONObject().apply {
             put("masterEnabled", masterEnabled)
             put("backgroundMonitoringEnabled", backgroundMonitoringEnabled)
@@ -445,9 +461,9 @@ data class ChainageAlarmSettings(
             put("volumePercent", volumePercent.coerceIn(0, 100))
             put("vibrateEnabled", vibrateEnabled)
             put("vibrationPattern", vibrationPattern.name)
-            put("maxGpsAccuracyMetres", maxGpsAccuracyMetres.toDouble())
+            put("maxGpsAccuracyMetres", safeAccuracy.toDouble())
             put("alarms", JSONArray().apply {
-                alarms.forEach { put(it.toJson()) }
+                alarms.distinctBy { it.id }.forEach { put(it.toJson()) }
             })
         }
         return root.toString()
@@ -464,14 +480,33 @@ data class ChainageAlarmSettings(
                 val obj = JSONObject(raw)
                 val alarmsArray = obj.optJSONArray("alarms")
                 val parsedAlarms = mutableListOf<ChainageAlarmItem>()
+                val seenIds = mutableSetOf<String>()
                 if (alarmsArray != null) {
                     for (i in 0 until alarmsArray.length()) {
-                        ChainageAlarmItem.fromJson(alarmsArray.optJSONObject(i))?.let {
-                            parsedAlarms.add(it)
+                        val item = runCatching {
+                            ChainageAlarmItem.fromJson(alarmsArray.optJSONObject(i))
+                        }.getOrNull() ?: continue
+                        // Never allow duplicate alarm IDs into Compose LazyColumn or state maps
+                        val uniqueItem = if (seenIds.add(item.id)) {
+                            item
+                        } else {
+                            val freshId = UUID.randomUUID().toString()
+                            seenIds.add(freshId)
+                            item.copy(id = freshId)
                         }
+                        parsedAlarms.add(uniqueItem)
                     }
                 }
                 val defaults = defaultSettings()
+                val rawAccuracy = obj.optDouble(
+                    "maxGpsAccuracyMetres",
+                    defaults.maxGpsAccuracyMetres.toDouble()
+                )
+                val safeAccuracy = if (rawAccuracy.isFinite()) {
+                    rawAccuracy.toFloat().coerceIn(5f, 100f)
+                } else {
+                    defaults.maxGpsAccuracyMetres
+                }
                 ChainageAlarmSettings(
                     masterEnabled = obj.optBoolean("masterEnabled", defaults.masterEnabled),
                     backgroundMonitoringEnabled = obj.optBoolean(
@@ -496,10 +531,7 @@ data class ChainageAlarmSettings(
                     volumePercent = obj.optInt("volumePercent", defaults.volumePercent).coerceIn(0, 100),
                     vibrateEnabled = obj.optBoolean("vibrateEnabled", defaults.vibrateEnabled),
                     vibrationPattern = KmVibrationPattern.fromString(obj.optString("vibrationPattern", "")),
-                    maxGpsAccuracyMetres = obj.optDouble(
-                        "maxGpsAccuracyMetres",
-                        defaults.maxGpsAccuracyMetres.toDouble()
-                    ).toFloat().coerceIn(5f, 100f),
+                    maxGpsAccuracyMetres = safeAccuracy,
                     alarms = parsedAlarms
                 )
             } catch (_: Exception) {
