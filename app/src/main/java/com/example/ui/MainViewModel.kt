@@ -9237,6 +9237,286 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // System-Wide External KMZ/KML File Detection & Import Integration
+    // -------------------------------------------------------------------------
+    private val _externalImportState = MutableStateFlow<com.example.parser.ExternalImportUiState?>(null)
+    val externalImportState: StateFlow<com.example.parser.ExternalImportUiState?> =
+        _externalImportState.asStateFlow()
+
+    fun onExternalKmzUrisReceived(uris: List<Uri>, intentMimeType: String? = null) {
+        if (uris.isEmpty()) return
+        if (_externalImportState.value?.step == com.example.parser.ExternalImportStep.IMPORTING) {
+            showToast("Import already in progress", ToastType.INFO)
+            return
+        }
+        viewModelScope.launch {
+            val previousFiles = _externalImportState.value?.files.orEmpty()
+            val staged = withContext(Dispatchers.IO) {
+                if (previousFiles.isNotEmpty()) {
+                    com.example.parser.ExternalKmzKmlImportHandler.cleanupStagedFiles(previousFiles)
+                }
+                com.example.parser.ExternalKmzKmlImportHandler.stageAndValidateUris(
+                    context = getApplication(),
+                    uris = uris,
+                    intentMimeType = intentMimeType
+                )
+            }
+            if (staged.isEmpty()) return@launch
+            val suggested = com.example.parser.ExternalKmzKmlImportHandler.suggestProjectName(staged)
+            _externalImportState.value = com.example.parser.ExternalImportUiState(
+                files = staged,
+                step = com.example.parser.ExternalImportStep.CHOICE,
+                suggestedProjectName = suggested
+            )
+        }
+    }
+
+    fun openExternalImportCreateProject() {
+        val current = _externalImportState.value ?: return
+        if (current.importableFiles.isEmpty()) return
+        _externalImportState.value = current.copy(
+            step = com.example.parser.ExternalImportStep.CREATE_PROJECT,
+            errorMessage = null
+        )
+    }
+
+    fun openExternalImportSelectProject() {
+        val current = _externalImportState.value ?: return
+        if (current.importableFiles.isEmpty()) return
+        _externalImportState.value = current.copy(
+            step = com.example.parser.ExternalImportStep.SELECT_PROJECT,
+            errorMessage = null
+        )
+    }
+
+    fun backToExternalImportChoice() {
+        val current = _externalImportState.value ?: return
+        if (current.step == com.example.parser.ExternalImportStep.IMPORTING) return
+        _externalImportState.value = current.copy(
+            step = com.example.parser.ExternalImportStep.CHOICE,
+            errorMessage = null
+        )
+    }
+
+    fun dismissExternalImport() {
+        val current = _externalImportState.value ?: return
+        if (current.step == com.example.parser.ExternalImportStep.IMPORTING) return
+        _externalImportState.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.parser.ExternalKmzKmlImportHandler.cleanupStagedFiles(current.files)
+        }
+    }
+
+    fun importExternalFilesIntoNewProject(rawProjectName: String) {
+        val current = _externalImportState.value ?: return
+        if (current.step == com.example.parser.ExternalImportStep.IMPORTING) return
+        val projectName = rawProjectName.trim()
+        if (projectName.isEmpty()) {
+            _externalImportState.value = current.copy(errorMessage = "Enter a project name")
+            return
+        }
+        val importable = current.importableFiles
+        if (importable.isEmpty()) {
+            _externalImportState.value = current.copy(errorMessage = "No valid KMZ/KML files")
+            return
+        }
+
+        viewModelScope.launch {
+            _externalImportState.value = current.copy(
+                step = com.example.parser.ExternalImportStep.IMPORTING,
+                errorMessage = null,
+                currentFileIndex = 0,
+                totalToImport = importable.size,
+                progressText = "Creating '$projectName'..."
+            )
+
+            var createdProject: com.example.model.ManagedProject? = null
+            var importedCount = 0
+            var failedCount = 0
+            var firstError: String? = null
+
+            try {
+                createdProject = createManagedProjectSync(
+                    project = com.example.model.ManagedProject(name = projectName),
+                    activateImmediately = true
+                )
+                val targetProjectId = createdProject.id
+
+                importable.forEachIndexed { index, item ->
+                    val stagedFile = item.stagedFile ?: return@forEachIndexed
+                    _externalImportState.value = _externalImportState.value?.copy(
+                        currentFileIndex = index + 1,
+                        progressText = "${index + 1}/${importable.size}: ${item.displayName}"
+                    )
+                    val isPrimary = index == 0
+                    val result = routeRepository.importRouteFromUri(
+                        uri = Uri.fromFile(stagedFile),
+                        displayName = item.displayName,
+                        activateImmediately = isPrimary,
+                        forceNewId = true
+                    )
+                    if (result.isSuccess) {
+                        val route = result.getOrThrow()
+                        centralizedProjectRepository.attachRouteToProject(
+                            projectId = targetProjectId,
+                            routeId = route.id,
+                            setAsPrimary = isPrimary
+                        )
+                        importedCount++
+                    } else {
+                        failedCount++
+                        if (firstError == null) {
+                            firstError = result.exceptionOrNull()?.message
+                        }
+                    }
+                }
+
+                if (importedCount > 0) {
+                    recalibrateProjectAsync(targetProjectId)
+                    openProjectManagement(
+                        projectId = targetProjectId,
+                        section = com.example.model.ProjectDashboardSection.KMZ_KML_MANAGEMENT
+                    )
+                }
+
+                val skippedBatch = current.files.count {
+                    it.status == com.example.parser.ExternalImportFileStatus.DUPLICATE_IN_BATCH
+                }
+                val message = when {
+                    importedCount > 0 && failedCount == 0 && skippedBatch == 0 ->
+                        if (importedCount == 1) "Import completed" else "Imported $importedCount files"
+                    importedCount > 0 ->
+                        "Imported $importedCount" +
+                            (if (skippedBatch > 0) ", $skippedBatch duplicate" else "") +
+                            (if (failedCount > 0) ", $failedCount failed" else "")
+                    else -> firstError ?: "Invalid KMZ/KML"
+                }
+                showToast(
+                    message,
+                    if (importedCount > 0) ToastType.SUCCESS else ToastType.ERROR
+                )
+            } finally {
+                val filesToClean = current.files
+                _externalImportState.value = null
+                withContext(Dispatchers.IO) {
+                    com.example.parser.ExternalKmzKmlImportHandler.cleanupStagedFiles(filesToClean)
+                }
+            }
+        }
+    }
+
+    fun importExternalFilesIntoExistingProject(projectId: String) {
+        val current = _externalImportState.value ?: return
+        if (current.step == com.example.parser.ExternalImportStep.IMPORTING) return
+        val targetProject = centralizedProjectRepository.getProjectById(projectId) ?: run {
+            _externalImportState.value = current.copy(errorMessage = "Project not found")
+            return
+        }
+        val importable = current.importableFiles
+        if (importable.isEmpty()) {
+            _externalImportState.value = current.copy(errorMessage = "No valid KMZ/KML files")
+            return
+        }
+
+        viewModelScope.launch {
+            _externalImportState.value = current.copy(
+                step = com.example.parser.ExternalImportStep.IMPORTING,
+                errorMessage = null,
+                currentFileIndex = 0,
+                totalToImport = importable.size,
+                progressText = "Checking '${targetProject.name}'..."
+            )
+
+            val existingRoutes = getRoutesForProject(targetProject)
+            val targetHasPrimary = !targetProject.primaryRouteId.isNullOrBlank()
+            val isTargetActive = activeManagedProject.value?.id == projectId
+
+            var importedCount = 0
+            var duplicateCount = current.files.count {
+                it.status == com.example.parser.ExternalImportFileStatus.DUPLICATE_IN_BATCH
+            }
+            var failedCount = 0
+            var firstError: String? = null
+
+            try {
+                importable.forEachIndexed { index, item ->
+                    val stagedFile = item.stagedFile ?: return@forEachIndexed
+                    val isDuplicate = withContext(Dispatchers.IO) {
+                        com.example.parser.ExternalKmzKmlImportHandler.detectDuplicateInProject(
+                            stagedFile = item,
+                            projectRoutes = existingRoutes
+                        )
+                    }
+                    if (isDuplicate) {
+                        duplicateCount++
+                        return@forEachIndexed
+                    }
+
+                    _externalImportState.value = _externalImportState.value?.copy(
+                        currentFileIndex = index + 1,
+                        progressText = "${index + 1}/${importable.size}: ${item.displayName}"
+                    )
+
+                    val activateThis = isTargetActive && !targetHasPrimary && importedCount == 0
+                    val result = routeRepository.importRouteFromUri(
+                        uri = Uri.fromFile(stagedFile),
+                        displayName = item.displayName,
+                        activateImmediately = activateThis,
+                        forceNewId = true
+                    )
+                    if (result.isSuccess) {
+                        val route = result.getOrThrow()
+                        // Preserve existing Primary alignment; attachRouteToProject sets primary only if project had none.
+                        centralizedProjectRepository.attachRouteToProject(
+                            projectId = projectId,
+                            routeId = route.id,
+                            setAsPrimary = false
+                        )
+                        importedCount++
+                    } else {
+                        failedCount++
+                        if (firstError == null) {
+                            firstError = result.exceptionOrNull()?.message
+                        }
+                    }
+                }
+
+                if (importedCount > 0) {
+                    recalibrateProjectAsync(projectId)
+                    openProjectManagement(
+                        projectId = projectId,
+                        section = com.example.model.ProjectDashboardSection.KMZ_KML_MANAGEMENT
+                    )
+                }
+
+                val message = when {
+                    importedCount > 0 && failedCount == 0 && duplicateCount == 0 ->
+                        if (importedCount == 1) "Import completed" else "Imported $importedCount files"
+                    importedCount > 0 ->
+                        "Imported $importedCount" +
+                            (if (duplicateCount > 0) ", $duplicateCount duplicate" else "") +
+                            (if (failedCount > 0) ", $failedCount failed" else "")
+                    duplicateCount > 0 && failedCount == 0 -> "Duplicate file"
+                    else -> firstError ?: "Invalid KMZ/KML"
+                }
+                val toastType = when {
+                    importedCount > 0 -> ToastType.SUCCESS
+                    duplicateCount > 0 && failedCount == 0 -> ToastType.WARNING
+                    else -> ToastType.ERROR
+                }
+                showToast(message, toastType)
+            } finally {
+                val filesToClean = current.files
+                _externalImportState.value = null
+                withContext(Dispatchers.IO) {
+                    com.example.parser.ExternalKmzKmlImportHandler.cleanupStagedFiles(filesToClean)
+                }
+            }
+        }
+    }
+
+
     fun importAlignmentUrlForProject(
         projectId: String,
         rawUrl: String,

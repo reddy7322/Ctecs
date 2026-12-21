@@ -1,8 +1,11 @@
 package com.example.ui.photos
 
 import android.graphics.Bitmap
+import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.ThumbnailUtils
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import android.util.LruCache
@@ -15,33 +18,42 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Forward5
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
@@ -50,6 +62,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +72,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,6 +93,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +102,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.example.data.PhotoRecordEntity
 import com.example.model.GeoPoint
@@ -727,6 +747,47 @@ fun FullScreenPhotoViewer(
     }
 }
 
+private val VIDEO_SPEED_OPTIONS = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+private fun formatVideoSpeedLabel(speed: Float): String = when (speed) {
+    0.5f -> "0.5x"
+    0.75f -> "0.75x"
+    1.0f -> "1x"
+    1.25f -> "1.25x"
+    1.5f -> "1.5x"
+    2.0f -> "2x"
+    else -> "${speed}x"
+}
+
+private fun formatVideoTime(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val hours = totalSec / 3600
+    val minutes = (totalSec % 3600) / 60
+    val seconds = totalSec % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(Locale.US, hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(Locale.US, minutes, seconds)
+    }
+}
+
+private fun applyPlaybackSpeed(mp: MediaPlayer?, speed: Float, isCurrentlyPlaying: Boolean) {
+    if (mp == null) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        try {
+            val params = runCatching { mp.playbackParams }.getOrElse { PlaybackParams() }
+            params.speed = speed
+            mp.playbackParams = params
+            if (!isCurrentlyPlaying && mp.isPlaying) {
+                mp.pause()
+            }
+        } catch (e: Exception) {
+            Log.w("FullScreenVideoPlayer", "Unable to set playback speed $speed", e)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullScreenVideoPlayer(
     video: PhotoRecordEntity,
@@ -739,22 +800,56 @@ fun FullScreenVideoPlayer(
     var isPlaying by remember { mutableStateOf(true) }
     var currentPositionMs by remember { mutableIntStateOf(0) }
     var durationMs by remember { mutableIntStateOf(0) }
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
     var showControls by remember { mutableStateOf(true) }
     var showInfoSheet by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var isFillMode by remember { mutableStateOf(false) }
+    var playbackSpeedIndex by remember { mutableIntStateOf(2) } // 1.0x default
+    var interactionTick by remember { mutableIntStateOf(0) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableFloatStateOf(0f) }
     var isCompleted by remember { mutableStateOf(false) }
 
+    val playbackSpeed = VIDEO_SPEED_OPTIONS[playbackSpeedIndex]
     val resolvedFile = remember(video.filePath) { resolveExistingMediaFile(context, video) }
     val fileSizeMb = remember(video.filePath) {
         formatMediaFileSize(resolveMediaFileSizeBytes(context, video))
     }
-    val sdf = remember { SimpleDateFormat("dd MMMM yyyy, hh:mm:ss a", Locale.US) }
+    val sdf = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US) }
 
-    fun formatTime(ms: Int): String {
-        val totalSec = (ms / 1000).coerceAtLeast(0)
-        return "%02d:%02d".format(Locale.US, totalSec / 60, totalSec % 60)
+    val togglePlayPause: () -> Unit = {
+        interactionTick++
+        videoViewRef?.let { vv ->
+            if (isCompleted) {
+                vv.seekTo(0)
+                vv.start()
+                applyPlaybackSpeed(mediaPlayerRef, playbackSpeed, isCurrentlyPlaying = true)
+                isPlaying = true
+                isCompleted = false
+            } else if (isPlaying) {
+                vv.pause()
+                isPlaying = false
+            } else {
+                vv.start()
+                applyPlaybackSpeed(mediaPlayerRef, playbackSpeed, isCurrentlyPlaying = true)
+                isPlaying = true
+            }
+        }
+    }
+
+    val seekByMs: (Int) -> Unit = { deltaMs ->
+        interactionTick++
+        videoViewRef?.let { vv ->
+            val maxDur = durationMs.coerceAtLeast(vv.duration.coerceAtLeast(0))
+            val newPos = (vv.currentPosition + deltaMs).coerceIn(0, maxDur)
+            vv.seekTo(newPos)
+            currentPositionMs = newPos
+            if (isCompleted && newPos < maxDur) isCompleted = false
+        }
     }
 
     LaunchedEffect(video.filePath, isPlaying) {
@@ -769,294 +864,518 @@ fun FullScreenVideoPlayer(
         }
     }
 
-    LaunchedEffect(showControls, isPlaying) {
-        if (showControls && isPlaying) {
-            delay(3500L)
+    LaunchedEffect(showControls, isPlaying, showInfoSheet, isDraggingSlider, interactionTick) {
+        if (showControls && isPlaying && !showInfoSheet && !isDraggingSlider) {
+            delay(3000L)
             showControls = false
         }
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val view = LocalView.current
+        DisposableEffect(isFullscreen, view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            if (window != null && controller != null) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (isFullscreen) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+            onDispose {
+                if (isFullscreen && controller != null) {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+
+        val tapInteraction = remember { MutableInteractionSource() }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = Color.Black
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable { showControls = !showControls }
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            when {
-                                resolvedFile != null -> setVideoPath(resolvedFile.absolutePath)
-                                video.filePath.startsWith("content://") -> setVideoURI(Uri.parse(video.filePath))
-                                else -> setVideoPath(video.filePath)
-                            }
-                            setOnPreparedListener { mp ->
-                                durationMs = mp.duration
-                                mp.isLooping = false
-                                start()
-                                isPlaying = true
-                                isCompleted = false
-                            }
-                            setOnCompletionListener {
-                                isPlaying = false
-                                isCompleted = true
-                                showControls = true
-                            }
-                            setOnErrorListener { _, what, extra ->
-                                Log.e("FullScreenVideoPlayer", "Video error: $what, extra: $extra")
-                                true
-                            }
-                        }.also { videoViewRef = it }
-                    },
-                    update = { vv -> videoViewRef = vv },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                AnimatedVisibility(
-                    visible = showControls || !isPlaying,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(200)),
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(68.dp)
-                            .background(Color(0x99000000), CircleShape)
-                            .clickable {
-                                videoViewRef?.let { vv ->
-                                    if (isCompleted) {
-                                        vv.seekTo(0)
-                                        vv.start()
-                                        isPlaying = true
-                                        isCompleted = false
-                                    } else if (isPlaying) {
-                                        vv.pause()
-                                        isPlaying = false
-                                    } else {
-                                        vv.start()
-                                        isPlaying = true
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = tapInteraction,
+                        indication = null
                     ) {
-                        Icon(
-                            imageVector = when {
-                                isCompleted -> Icons.Default.Replay
-                                isPlaying -> Icons.Default.Pause
-                                else -> Icons.Default.PlayArrow
-                            },
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(38.dp)
-                        )
+                        if (showInfoSheet) {
+                            showInfoSheet = false
+                        } else {
+                            showControls = !showControls
+                            if (showControls) interactionTick++
+                        }
+                    }
+                    .testTag("video_player_root")
+            ) {
+                val containerW = maxWidth
+                val containerH = maxHeight
+                val videoModifier = remember(containerW, containerH, videoWidth, videoHeight, isFillMode) {
+                    if (videoWidth > 0 && videoHeight > 0 && containerW.value > 0f && containerH.value > 0f) {
+                        val vRatio = videoWidth.toFloat() / videoHeight.toFloat()
+                        val cRatio = containerW.value / containerH.value
+                        val useFill = isFillMode
+                        if ((!useFill && vRatio > cRatio) || (useFill && vRatio < cRatio)) {
+                            Modifier
+                                .width(containerW)
+                                .height(containerW / vRatio)
+                        } else {
+                            Modifier
+                                .height(containerH)
+                                .width(containerH * vRatio)
+                        }
+                    } else {
+                        Modifier.fillMaxSize()
                     }
                 }
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(0.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                when {
+                                    resolvedFile != null -> setVideoPath(resolvedFile.absolutePath)
+                                    video.filePath.startsWith("content://") -> setVideoURI(Uri.parse(video.filePath))
+                                    else -> setVideoPath(video.filePath)
+                                }
+                                setOnPreparedListener { mp ->
+                                    mediaPlayerRef = mp
+                                    durationMs = mp.duration
+                                    if (mp.videoWidth > 0 && mp.videoHeight > 0) {
+                                        videoWidth = mp.videoWidth
+                                        videoHeight = mp.videoHeight
+                                    }
+                                    mp.setOnVideoSizeChangedListener { _, w, h ->
+                                        if (w > 0 && h > 0) {
+                                            videoWidth = w
+                                            videoHeight = h
+                                        }
+                                    }
+                                    mp.isLooping = false
+                                    start()
+                                    applyPlaybackSpeed(mp, playbackSpeed, isCurrentlyPlaying = true)
+                                    isPlaying = true
+                                    isCompleted = false
+                                }
+                                setOnCompletionListener {
+                                    isPlaying = false
+                                    isCompleted = true
+                                    showControls = true
+                                }
+                                setOnErrorListener { _, what, extra ->
+                                    Log.e("FullScreenVideoPlayer", "Video error: $what, extra: $extra")
+                                    true
+                                }
+                            }.also { videoViewRef = it }
+                        },
+                        update = { vv -> videoViewRef = vv },
+                        modifier = videoModifier
+                    )
+                }
+
+                // Minimalist transparent top overlay bar
                 AnimatedVisibility(
                     visible = showControls,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(180)),
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xD0000000))
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.72f),
+                                    0.7f to Color.Black.copy(alpha = 0.36f),
+                                    1.0f to Color.Transparent
+                                )
+                            )
+                            .statusBarsPadding()
+                            .padding(start = 2.dp, end = 4.dp, top = 4.dp, bottom = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onDismiss) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                        }
-
-                        Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                            Text(
-                                text = video.fileName,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("video_player_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
-                            val videoSummary = listOfNotNull(
-                                video.displayHighwaySummary().takeIf { it.isNotBlank() },
-                                video.chainageLabel?.takeIf { it.isNotBlank() }
-                            ).joinToString(" • ")
-                            if (videoSummary.isNotBlank()) {
-                                Text(
-                                    text = videoSummary,
-                                    color = Color(0xFF38BDF8),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
 
-                        Row {
-                            IconButton(onClick = { showInfoSheet = !showInfoSheet }) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = "Toggle Video Info",
-                                    tint = if (showInfoSheet) MaterialTheme.colorScheme.primary else Color.White
-                                )
-                            }
-                            IconButton(
-                                onClick = onExport,
-                                modifier = Modifier.testTag("export_gallery_video_button")
-                            ) {
-                                Icon(imageVector = Icons.Default.FileDownload, contentDescription = "Export Video", tint = Color.White)
-                            }
-                            IconButton(onClick = onShare) {
-                                Icon(imageVector = Icons.Default.Share, contentDescription = "Share Video", tint = Color.White)
-                            }
-                            IconButton(onClick = onDelete) {
-                                Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete Video", tint = Color(0xFFEF4444))
-                            }
+                        Text(
+                            text = video.fileName,
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                                .testTag("video_player_filename")
+                        )
+
+                        IconButton(
+                            onClick = {
+                                interactionTick++
+                                showInfoSheet = !showInfoSheet
+                            },
+                            modifier = Modifier.testTag("video_info_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "Video info",
+                                tint = if (showInfoSheet) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                interactionTick++
+                                onExport()
+                            },
+                            modifier = Modifier.testTag("export_gallery_video_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FileDownload,
+                                contentDescription = "Download video",
+                                tint = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                interactionTick++
+                                onShare()
+                            },
+                            modifier = Modifier.testTag("video_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share video",
+                                tint = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                interactionTick++
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("video_delete_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete video",
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                 }
 
+                // Compact floating metadata panel (shown only when Info icon is tapped)
                 AnimatedVisibility(
-                    visible = showControls,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    visible = showControls && showInfoSheet,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(140)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 54.dp, start = 16.dp, end = 12.dp)
                 ) {
                     Column(
                         modifier = Modifier
+                            .fillMaxWidth(0.86f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xD9101520))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("video_info_panel"),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = video.fileName,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val metaParts = buildList {
+                            if (durationMs > 0) add(formatVideoTime(durationMs))
+                            if (videoWidth > 0 && videoHeight > 0) add("${videoWidth}×${videoHeight}")
+                            add(fileSizeMb)
+                        }
+                        Text(
+                            text = metaParts.joinToString(" · "),
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = sdf.format(Date(video.timestamp)),
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                        val summary = listOfNotNull(
+                            video.displayHighwaySummary().takeIf { it.isNotBlank() },
+                            video.chainageLabel?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                        if (summary.isNotBlank()) {
+                            Text(
+                                text = summary,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (video.latitude != 0.0 || video.longitude != 0.0) {
+                            Text(
+                                text = "%.5f, %.5f (±%.1fm)".format(Locale.US, video.latitude, video.longitude, video.accuracy),
+                                color = Color(0xFF38BDF8),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                // Minimalist transparent bottom playback controls
+                AnimatedVisibility(
+                    visible = showControls,
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    val safeMax = durationMs.toFloat().coerceAtLeast(1f)
+                    val activePos = if (isDraggingSlider) {
+                        sliderValue
+                    } else {
+                        currentPositionMs.toFloat().coerceIn(0f, safeMax)
+                    }
+                    val sliderFraction = (activePos / safeMax).coerceIn(0f, 1f)
+                    val accentColor = MaterialTheme.colorScheme.primary
+
+                    Column(
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xD0000000))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.3f to Color.Black.copy(alpha = 0.42f),
+                                    1.0f to Color.Black.copy(alpha = 0.78f)
+                                )
+                            )
+                            .navigationBarsPadding()
+                            .padding(start = 12.dp, end = 8.dp, top = 16.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = formatTime(if (isDraggingSlider) sliderValue.toInt() else currentPositionMs),
+                                text = formatVideoTime(activePos.toInt()),
                                 color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(end = 6.dp)
                             )
                             Slider(
-                                value = if (isDraggingSlider) sliderValue else currentPositionMs.toFloat().coerceIn(0f, durationMs.toFloat().coerceAtLeast(1f)),
+                                value = activePos,
                                 onValueChange = {
+                                    interactionTick++
                                     isDraggingSlider = true
                                     sliderValue = it
                                 },
                                 onValueChangeFinished = {
                                     isDraggingSlider = false
-                                    videoViewRef?.seekTo(sliderValue.toInt())
-                                    currentPositionMs = sliderValue.toInt()
+                                    val target = sliderValue.toInt()
+                                    videoViewRef?.seekTo(target)
+                                    currentPositionMs = target
+                                    if (isCompleted && target < durationMs) isCompleted = false
+                                    interactionTick++
                                 },
-                                valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                                valueRange = 0f..safeMax,
+                                thumb = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                    )
+                                },
+                                track = {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.28f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(sliderFraction)
+                                                .height(3.dp)
+                                                .clip(CircleShape)
+                                                .background(accentColor)
+                                        )
+                                    }
+                                },
                                 colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                )
+                                    thumbColor = Color.White,
+                                    activeTrackColor = accentColor,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(28.dp)
+                                    .testTag("video_seek_bar")
                             )
                             Text(
-                                text = formatTime(durationMs),
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = formatVideoTime(durationMs),
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 6.dp, end = 6.dp)
                             )
                         }
 
                         Row(
-                            horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            IconButton(onClick = {
-                                videoViewRef?.let { vv ->
-                                    val newPos = (vv.currentPosition - 5000).coerceAtLeast(0)
-                                    vv.seekTo(newPos)
-                                    currentPositionMs = newPos
-                                }
-                            }) {
-                                Icon(Icons.Default.Replay5, contentDescription = "Replay 5s", tint = Color.White)
-                            }
-                            Spacer(modifier = Modifier.width(16.dp))
-                            IconButton(
-                                onClick = {
-                                    videoViewRef?.let { vv ->
-                                        if (isCompleted) {
-                                            vv.seekTo(0)
-                                            vv.start()
-                                            isPlaying = true
-                                            isCompleted = false
-                                        } else if (isPlaying) {
-                                            vv.pause()
-                                            isPlaying = false
-                                        } else {
-                                            vv.start()
-                                            isPlaying = true
-                                        }
-                                    }
-                                },
+                            // Compact playback speed toggle pill
+                            Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(16.dp))
-                            IconButton(onClick = {
-                                videoViewRef?.let { vv ->
-                                    val newPos = (vv.currentPosition + 5000).coerceAtMost(durationMs)
-                                    vv.seekTo(newPos)
-                                    currentPositionMs = newPos
-                                }
-                            }) {
-                                Icon(Icons.Default.Forward5, contentDescription = "Forward 5s", tint = Color.White)
-                            }
-                        }
-
-                        if (showInfoSheet) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Surface(
-                                color = Color(0xFF141821),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = video.formattedOverlayText.ifBlank { "${video.highwayId} ${video.chainageLabel ?: ""}" },
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text("Recorded: ${sdf.format(Date(video.timestamp))}", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                                    Text("File Size: $fileSizeMb", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                                    if (video.latitude != 0.0 || video.longitude != 0.0) {
-                                        Text(
-                                            "GPS: %.5f, %.5f (±%.1fm)".format(Locale.US, video.latitude, video.longitude, video.accuracy),
-                                            color = Color(0xFF38BDF8),
-                                            fontSize = 11.sp
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .clickable {
+                                        interactionTick++
+                                        playbackSpeedIndex = (playbackSpeedIndex + 1) % VIDEO_SPEED_OPTIONS.size
+                                        applyPlaybackSpeed(
+                                            mediaPlayerRef,
+                                            VIDEO_SPEED_OPTIONS[playbackSpeedIndex],
+                                            isCurrentlyPlaying = isPlaying
                                         )
                                     }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    .testTag("video_speed_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = formatVideoSpeedLabel(playbackSpeed),
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            IconButton(
+                                onClick = { seekByMs(-5000) },
+                                modifier = Modifier.testTag("video_seek_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay5,
+                                    contentDescription = "Back 5 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = togglePlayPause,
+                                modifier = Modifier.testTag("video_play_pause_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            isCompleted -> Icons.Default.Replay
+                                            isPlaying -> Icons.Default.Pause
+                                            else -> Icons.Default.PlayArrow
+                                        },
+                                        contentDescription = when {
+                                            isCompleted -> "Replay"
+                                            isPlaying -> "Pause"
+                                            else -> "Play"
+                                        },
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
+                            }
+
+                            IconButton(
+                                onClick = { seekByMs(5000) },
+                                modifier = Modifier.testTag("video_seek_forward_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Forward5,
+                                    contentDescription = "Forward 5 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            IconButton(
+                                onClick = {
+                                    interactionTick++
+                                    isFillMode = !isFillMode
+                                },
+                                modifier = Modifier.testTag("video_fit_mode_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AspectRatio,
+                                    contentDescription = if (isFillMode) "Fit to screen" else "Fill screen",
+                                    tint = if (isFillMode) accentColor else Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    interactionTick++
+                                    isFullscreen = !isFullscreen
+                                },
+                                modifier = Modifier.testTag("video_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                                    tint = Color.White.copy(alpha = 0.92f),
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
                         }
                     }

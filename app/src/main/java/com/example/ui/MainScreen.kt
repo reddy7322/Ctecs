@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -282,6 +283,10 @@ fun MainScreen(
     var previousTabBeforeTools by remember { mutableStateOf<AppTab?>(null) }
     var previousTabBeforePhotos by remember { mutableStateOf<AppTab?>(null) }
     var previousTabBeforeQuickTarget by remember { mutableStateOf<AppTab?>(null) }
+    var toolsBackStack by remember { mutableStateOf<List<String>>(emptyList()) }
+    var toolsSearchQuery by remember { mutableStateOf("") }
+    var toolsSearchExpanded by remember { mutableStateOf(false) }
+    val toolsScrollState = rememberScrollState()
     var showDocumentScanner by remember { mutableStateOf(false) }
     var showUsageStatistics by remember { mutableStateOf(false) }
 
@@ -340,20 +345,36 @@ fun MainScreen(
                         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
                     )
                     shouldAnimateToolsFromHome = false
+                    previousTabBeforeTools = null
                     viewModel.setTab(AppTab.HOME)
                     isClosingToolsToHome = false
                 }
             }
         } else {
             shouldAnimateToolsFromHome = false
+            previousTabBeforeTools = null
             viewModel.setTab(target)
         }
     }
 
-    // BackHandler to return to Home or previous tab if on another tab
+    // Single deterministic BackHandler so Tools always returns:
+    // Selected Tool -> previous Tool / Tools root (preserving scroll/search) -> previous Tab / Home
     if (currentTab != AppTab.HOME && !showDocumentScanner && !showUsageStatistics) {
         BackHandler {
             when {
+                currentTab == AppTab.HIGHWAY_TOOLS && toolsBackStack.isNotEmpty() -> {
+                    val closingTop = toolsBackStack.last()
+                    toolsBackStack = toolsBackStack.dropLast(1)
+                    if (closingTop == "kmz_kml_converter") {
+                        val pending = viewModel.pendingConverterHandoff.value
+                        viewModel.consumePendingConverterHandoff()
+                        viewModel.cleanupConverterHandoffFile(pending?.file)
+                    }
+                }
+                currentTab == AppTab.HIGHWAY_TOOLS && toolsSearchExpanded -> {
+                    toolsSearchExpanded = false
+                    toolsSearchQuery = ""
+                }
                 currentTab == AppTab.HIGHWAY_TOOLS -> closeToolsWithBackNavigation()
                 (currentTab == AppTab.SURVEY || currentTab == AppTab.SMART_NOTES) &&
                     previousTabBeforeQuickTarget == AppTab.HIGHWAY_TOOLS -> {
@@ -454,7 +475,7 @@ fun MainScreen(
                                         if (tab == AppTab.HOME && currentTab == AppTab.HIGHWAY_TOOLS && shouldAnimateToolsFromHome) {
                                             closeToolsWithBackNavigation()
                                         } else {
-                                            if (tab == AppTab.HIGHWAY_TOOLS) {
+                                            if (tab == AppTab.HIGHWAY_TOOLS && currentTab != AppTab.HIGHWAY_TOOLS) {
                                                 previousTabBeforeTools = currentTab
                                                 shouldAnimateToolsFromHome = currentTab == AppTab.HOME
                                             }
@@ -810,7 +831,14 @@ fun MainScreen(
                         onNavigateToNotes = {
                             previousTabBeforeQuickTarget = AppTab.HIGHWAY_TOOLS
                             viewModel.setTab(AppTab.SMART_NOTES)
-                        }
+                        },
+                        externalToolBackStack = toolsBackStack,
+                        onExternalToolBackStackChange = { toolsBackStack = it },
+                        externalSearchQuery = toolsSearchQuery,
+                        onExternalSearchQueryChange = { toolsSearchQuery = it },
+                        externalSearchExpanded = toolsSearchExpanded,
+                        onExternalSearchExpandedChange = { toolsSearchExpanded = it },
+                        toolsListScrollState = toolsScrollState
                     )
                 }
             }
@@ -896,6 +924,22 @@ fun MainScreen(
         )
     }
 
+    // System-wide External KMZ/KML Open With / Share confirmation dialog
+    val externalImportState by viewModel.externalImportState.collectAsStateWithLifecycle()
+    val externalImportProjects by viewModel.managedProjects.collectAsStateWithLifecycle()
+    externalImportState?.let { importState ->
+        com.example.ui.dialogs.ExternalKmzImportDialog(
+            state = importState,
+            existingProjects = externalImportProjects,
+            onCreateNewProjectClick = { viewModel.openExternalImportCreateProject() },
+            onAddToExistingClick = { viewModel.openExternalImportSelectProject() },
+            onConfirmCreateProject = { name -> viewModel.importExternalFilesIntoNewProject(name) },
+            onSelectExistingProject = { id -> viewModel.importExternalFilesIntoExistingProject(id) },
+            onBack = { viewModel.backToExternalImportChoice() },
+            onDismiss = { viewModel.dismissExternalImport() }
+        )
+    }
+
     // Automatic Post-Reinstall Local Backup Recovery Dialog
     val freshInstallOffer by viewModel.freshInstallRecoveryOffer.collectAsStateWithLifecycle()
     val unifiedBackupProgress by viewModel.unifiedBackupProgress.collectAsStateWithLifecycle()
@@ -934,6 +978,7 @@ fun MainScreen(
         interruptedSession != null ||
         routeImportProgress != null ||
         unsupportedImportPrompt != null ||
+        externalImportState != null ||
         freshInstallOffer != null
 
     LaunchedEffect(isCriticalOrCaptureActive, whatsAppStartupEvaluated) {

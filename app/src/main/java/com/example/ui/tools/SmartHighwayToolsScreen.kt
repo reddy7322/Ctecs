@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,11 +103,59 @@ fun SmartHighwayToolsScreen(
     onNavigateBack: () -> Unit = {},
     onOpenHelp: (() -> Unit)? = null,
     onNavigateToSurvey: () -> Unit = { viewModel.setTab(AppTab.SURVEY) },
-    onNavigateToNotes: () -> Unit = { viewModel.setTab(AppTab.SMART_NOTES) }
+    onNavigateToNotes: () -> Unit = { viewModel.setTab(AppTab.SMART_NOTES) },
+    externalToolBackStack: List<String>? = null,
+    onExternalToolBackStackChange: ((List<String>) -> Unit)? = null,
+    externalSearchQuery: String? = null,
+    onExternalSearchQueryChange: ((String) -> Unit)? = null,
+    externalSearchExpanded: Boolean? = null,
+    onExternalSearchExpandedChange: ((Boolean) -> Unit)? = null,
+    toolsListScrollState: ScrollState = rememberScrollState()
 ) {
-    var activeToolId by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearchExpanded by remember { mutableStateOf(false) }
+    var localToolBackStack by remember { mutableStateOf<List<String>>(emptyList()) }
+    var localSearchQuery by remember { mutableStateOf("") }
+    var localSearchExpanded by remember { mutableStateOf(false) }
+
+    val toolBackStack = externalToolBackStack ?: localToolBackStack
+    val updateToolBackStack: (List<String>) -> Unit = { updated ->
+        if (onExternalToolBackStackChange != null) {
+            onExternalToolBackStackChange(updated)
+        } else {
+            localToolBackStack = updated
+        }
+    }
+    val activeToolId = toolBackStack.lastOrNull()
+
+    val searchQuery = externalSearchQuery ?: localSearchQuery
+    val updateSearchQuery: (String) -> Unit = { updated ->
+        if (onExternalSearchQueryChange != null) {
+            onExternalSearchQueryChange(updated)
+        } else {
+            localSearchQuery = updated
+        }
+    }
+
+    val isSearchExpanded = externalSearchExpanded ?: localSearchExpanded
+    val updateSearchExpanded: (Boolean) -> Unit = { updated ->
+        if (onExternalSearchExpandedChange != null) {
+            onExternalSearchExpandedChange(updated)
+        } else {
+            localSearchExpanded = updated
+        }
+    }
+
+    val pushTool: (String) -> Unit = { toolId ->
+        if (toolBackStack.lastOrNull() != toolId) {
+            updateToolBackStack(toolBackStack + toolId)
+        }
+    }
+
+    val popTool: () -> Unit = {
+        if (toolBackStack.isNotEmpty()) {
+            updateToolBackStack(toolBackStack.dropLast(1))
+        }
+    }
+
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
     val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
     val pendingConverterHandoff by viewModel.pendingConverterHandoff.collectAsStateWithLifecycle()
@@ -122,7 +171,7 @@ fun SmartHighwayToolsScreen(
         if (handoff != null) {
             activeHandoffFile = handoff.file
             activeHandoffFileName = handoff.fileName
-            activeToolId = "kmz_kml_converter"
+            pushTool("kmz_kml_converter")
         }
     }
 
@@ -130,18 +179,23 @@ fun SmartHighwayToolsScreen(
         val fileToClean = activeHandoffFile
         activeHandoffFile = null
         activeHandoffFileName = null
-        activeToolId = null
+        popTool()
         viewModel.cleanupConverterHandoffFile(fileToClean)
     }
 
-    BackHandler(enabled = activeToolId != null || isSearchExpanded) {
-        if (activeToolId == "kmz_kml_converter") {
-            closeKmzConverter()
-        } else if (activeToolId != null) {
-            activeToolId = null
-        } else if (isSearchExpanded) {
-            isSearchExpanded = false
-            searchQuery = ""
+    // Only register a local BackHandler when used standalone (e.g. unit tests).
+    // When hosted inside MainScreen, MainScreen owns a single deterministic BackHandler
+    // so Android Back always pops toolBackStack -> closes search -> pops tab history without racing.
+    if (onExternalToolBackStackChange == null) {
+        BackHandler(enabled = activeToolId != null || isSearchExpanded) {
+            if (activeToolId == "kmz_kml_converter") {
+                closeKmzConverter()
+            } else if (activeToolId != null) {
+                popTool()
+            } else if (isSearchExpanded) {
+                updateSearchExpanded(false)
+                updateSearchQuery("")
+            }
         }
     }
 
@@ -438,7 +492,7 @@ fun SmartHighwayToolsScreen(
     val openHighwayTool: (String) -> Unit = { candidateId ->
         val validTool = toolsById[candidateId]
         if (validTool != null) {
-            activeToolId = validTool.id
+            pushTool(validTool.id)
             viewModel.recordRecentHighwayToolUsage(validTool.id)
         }
     }
@@ -530,7 +584,7 @@ fun SmartHighwayToolsScreen(
                 IconButton(
                     onClick = {
                         if (activeToolId != null) {
-                            activeToolId = null
+                            popTool()
                         } else {
                             onNavigateBack()
                         }
@@ -566,8 +620,9 @@ fun SmartHighwayToolsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
-                            isSearchExpanded = !isSearchExpanded
-                            if (!isSearchExpanded) searchQuery = ""
+                            val next = !isSearchExpanded
+                            updateSearchExpanded(next)
+                            if (!next) updateSearchQuery("")
                         },
                         modifier = Modifier.testTag("tools_search_button")
                     ) {
@@ -613,7 +668,7 @@ fun SmartHighwayToolsScreen(
         if (activeToolId == null && isSearchExpanded) {
             OutlinedTextField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
+                onValueChange = updateSearchQuery,
                 placeholder = { Text("Search tools, tests, MoRTH clauses...", fontSize = 13.5.sp) },
                 singleLine = true,
                 leadingIcon = {
@@ -621,7 +676,7 @@ fun SmartHighwayToolsScreen(
                 },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
+                        IconButton(onClick = { updateSearchQuery("") }) {
                             Icon(Icons.Default.Clear, contentDescription = "Clear", tint = subTextColor)
                         }
                     }
@@ -658,7 +713,7 @@ fun SmartHighwayToolsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(toolsListScrollState)
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -683,14 +738,14 @@ fun SmartHighwayToolsScreen(
                                         item = item,
                                         onClick = {
                                             when (item.id) {
-                                                "kmz_kml_converter" -> activeToolId = "kmz_kml_converter"
+                                                "kmz_kml_converter" -> pushTool("kmz_kml_converter")
                                                 "survey" -> onNavigateToSurvey()
                                                 "notes" -> onNavigateToNotes()
                                                 "simple_calculator",
                                                 "scientific_calculator",
                                                 "animated_smart_compass",
                                                 "camera_tools",
-                                                "chainage_alarm" -> activeToolId = item.id
+                                                "chainage_alarm" -> pushTool(item.id)
                                             }
                                         },
                                         modifier = Modifier
@@ -792,7 +847,7 @@ fun SmartHighwayToolsScreen(
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                TextButton(onClick = { searchQuery = "" }) {
+                                TextButton(onClick = { updateSearchQuery("") }) {
                                     Text("Clear Search", color = c.accent, fontWeight = FontWeight.Bold)
                                 }
                             }

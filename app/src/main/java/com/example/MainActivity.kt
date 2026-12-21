@@ -209,6 +209,15 @@ class MainActivity : ComponentActivity() {
 
     fun handleWidgetLaunchIntent(intent: Intent?) {
         if (intent == null) return
+        if (com.example.parser.ExternalKmzKmlImportHandler.isExternalImportIntent(intent)) {
+            val uris = com.example.parser.ExternalKmzKmlImportHandler.extractIncomingUris(intent)
+            val mimeType = intent.type
+            if (uris.isNotEmpty()) {
+                viewModel.onExternalKmzUrisReceived(uris, mimeType)
+            }
+            com.example.parser.ExternalKmzKmlImportHandler.clearHandledIntent(intent)
+            return
+        }
         val openUpdateDetails = intent.getBooleanExtra(
             com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_DETAILS,
             false
