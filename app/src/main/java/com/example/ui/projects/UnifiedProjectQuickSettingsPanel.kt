@@ -854,9 +854,9 @@ private fun CompactProjectConfigurationPopupContent(
     var workTypeDraft by remember(project.id) { mutableStateOf(project.workType.ifBlank { cfg.defaultWorkType }) }
     var stretchDraft by remember(project.id) { mutableStateOf(project.location) }
     var natureDraft by remember(project.id) { mutableStateOf(project.natureOfWork) }
-    var defaultRoadSide by remember(project.id) { mutableStateOf(cfg.defaultRoadSide.ifBlank { "RHS" }) }
-    var defaultLane by remember(project.id) { mutableStateOf(cfg.defaultLane) }
-    var defaultActivity by remember(project.id) { mutableStateOf(cfg.defaultActivity) }
+    var defaultRoadSide by remember(project.id) { mutableStateOf(cfg.defaultRoadSide.ifBlank { "NONE" }) }
+    var defaultLane by remember(project.id) { mutableStateOf(cfg.defaultLane.ifBlank { "NONE" }) }
+    var defaultActivity by remember(project.id) { mutableStateOf(cfg.defaultActivity.ifBlank { "NONE" }) }
     var defaultSubActivity by remember(project.id) { mutableStateOf(cfg.defaultSubActivity) }
 
     var projectIdCustomMode by remember(project.id) { mutableStateOf(false) }
@@ -880,13 +880,13 @@ private fun CompactProjectConfigurationPopupContent(
         if (project.location.trim() != last.location.trim()) stretchDraft = project.location
         if (project.natureOfWork.trim() != last.natureOfWork.trim()) natureDraft = project.natureOfWork
         if (project.cameraConfig.defaultRoadSide != last.cameraConfig.defaultRoadSide) {
-            defaultRoadSide = project.cameraConfig.defaultRoadSide.ifBlank { "RHS" }
+            defaultRoadSide = project.cameraConfig.defaultRoadSide.ifBlank { "NONE" }
         }
         if (project.cameraConfig.defaultLane.trim() != last.cameraConfig.defaultLane.trim()) {
-            defaultLane = project.cameraConfig.defaultLane
+            defaultLane = project.cameraConfig.defaultLane.ifBlank { "NONE" }
         }
         if (project.cameraConfig.defaultActivity.trim() != last.cameraConfig.defaultActivity.trim()) {
-            defaultActivity = project.cameraConfig.defaultActivity
+            defaultActivity = project.cameraConfig.defaultActivity.ifBlank { "NONE" }
         }
         if (project.cameraConfig.defaultSubActivity.trim() != last.cameraConfig.defaultSubActivity.trim()) {
             defaultSubActivity = project.cameraConfig.defaultSubActivity
@@ -934,7 +934,7 @@ private fun CompactProjectConfigurationPopupContent(
 
     fun normalizeOptionalField(raw: String): String {
         val trimmed = raw.trim()
-        return if (trimmed.equals("None", ignoreCase = true)) "" else trimmed
+        return if (trimmed.isEmpty() || trimmed.equals("None", ignoreCase = true)) "NONE" else trimmed
     }
 
     // Preserves ALL existing underlying cameraConfig settings (visibility switches, separator, custom tag) untouched
@@ -1220,7 +1220,7 @@ private fun CompactProjectConfigurationPopupContent(
                         label = "Lane",
                         required = false,
                         value = defaultLane,
-                        placeholder = "None",
+                        placeholder = "NONE",
                         options = laneOptions,
                         customMode = laneCustomMode,
                         onCustomModeChange = { laneCustomMode = it },
@@ -1237,7 +1237,7 @@ private fun CompactProjectConfigurationPopupContent(
                     CompactSearchableTriggerField(
                         label = "Activity",
                         value = defaultActivity,
-                        placeholder = "None",
+                        placeholder = "NONE",
                         customMode = activityCustomMode,
                         onOpenPicker = { showActivityPicker = true },
                         onCustomValueChange = {

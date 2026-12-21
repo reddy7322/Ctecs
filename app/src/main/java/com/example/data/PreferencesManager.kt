@@ -1082,8 +1082,8 @@ class PreferencesManager(context: Context) {
             savedActivity == "MM" || savedActivity == "RM" || savedActivity == "LIE"
         ) savedActivity else ""
         val rawActivity = when {
-            savedActivity == null -> "DBM"
-            savedActivity == "MM" || savedActivity == "RM" || savedActivity == "LIE" -> "DBM"
+            savedActivity.isNullOrBlank() -> "NONE"
+            savedActivity == "MM" || savedActivity == "RM" || savedActivity == "LIE" -> "NONE"
             else -> savedActivity
         }
         return ProjectProfile(
@@ -1096,7 +1096,7 @@ class PreferencesManager(context: Context) {
             natureOfWork = prefs[KEY_NATURE_OF_WORK] ?: "",
             laneConfiguration = prefs[KEY_LANE_CONFIGURATION] ?: "",
             roadSide = RoadSide.fromString(prefs[KEY_ROAD_SIDE]),
-            lane = prefs[KEY_LANE] ?: "I/L",
+            lane = prefs[KEY_LANE]?.takeIf { it.isNotBlank() } ?: "NONE",
             activity = rawActivity,
             subActivity = prefs[KEY_SUB_ACTIVITY] ?: "",
             customDescription = prefs[KEY_DESCRIPTION] ?: "",

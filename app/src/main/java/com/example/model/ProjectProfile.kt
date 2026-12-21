@@ -9,14 +9,14 @@ enum class RoadSide(val label: String) {
 
     companion object {
         fun fromString(s: String?): RoadSide {
-            if (s == null) return RHS
+            if (s == null) return NONE
             val trimmed = s.trim()
-            if (trimmed.isEmpty()) return RHS
+            if (trimmed.isEmpty()) return NONE
             if (trimmed.equals("BHS", ignoreCase = true)) return BOTH
             if (trimmed.equals("None", ignoreCase = true)) return NONE
             return values().firstOrNull {
                 it.label.equals(trimmed, ignoreCase = true) || it.name.equals(trimmed, ignoreCase = true)
-            } ?: RHS
+            } ?: NONE
         }
     }
 }
@@ -30,9 +30,9 @@ data class ProjectProfile(
     val startChainage: String = "",          // Project Start Chainage (no prefill)
     val endChainage: String = "",            // Project End Chainage (no prefill)
     val workType: String = "",               // Work Type: MM, RM, NC, COS, or custom
-    val roadSide: RoadSide = RoadSide.RHS,      // RHS / LHS / MEDIAN / BOTH / NONE
-    val lane: String = "I/L",                  // I/L (Inner), M/L (Middle), O/L (Outer), Shoulder, None
-    val activity: String = "DBM",              // Activity / Layer: DBM, BC, GSB, None, or custom
+    val roadSide: RoadSide = RoadSide.NONE,    // RHS / LHS / MEDIAN / BOTH / NONE
+    val lane: String = "NONE",                 // I/L (Inner), M/L (Middle), O/L (Outer), Shoulder, None
+    val activity: String = "NONE",             // Activity / Layer: DBM, BC, GSB, None, or custom
     val subActivity: String = "",              // Sub-Activity / Layer detail: Layer 1, Tack Coat, None, or custom
     val customDescription: String = "",        // Custom Comment (shown on next line)
     val inspectorName: String = "",            // Optional site supervisor / engineer

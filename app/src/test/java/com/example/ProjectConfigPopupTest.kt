@@ -235,18 +235,83 @@ class ProjectConfigPopupTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("quick_settings_validation_error").assertDoesNotExist()
 
-        // Use Defaults restores default camera config while preserving custom Project ID
+        // Use Defaults resets Road Side, Lane, and Activity to NONE while preserving custom Project ID
         composeRule.onNodeWithTag("quick_settings_use_defaults_button").performClick()
         composeRule.waitForIdle()
         assertNotNull(defaultsProject)
         assertEquals("NH48-NEW", defaultsProject?.projectCode)
-        assertEquals("RHS", defaultsProject?.cameraConfig?.defaultRoadSide)
-        assertEquals("I/L", defaultsProject?.cameraConfig?.defaultLane)
-        assertEquals("DBM", defaultsProject?.cameraConfig?.defaultActivity)
+        assertEquals("NONE", defaultsProject?.cameraConfig?.defaultRoadSide)
+        assertEquals("NONE", defaultsProject?.cameraConfig?.defaultLane)
+        assertEquals("NONE", defaultsProject?.cameraConfig?.defaultActivity)
 
         composeRule.onNodeWithTag("quick_settings_done_button").performClick()
         composeRule.waitForIdle()
         assertEquals("NH48-NEW", doneProject?.projectCode)
+        assertEquals("NONE", doneProject?.cameraConfig?.defaultRoadSide)
+        assertEquals("NONE", doneProject?.cameraConfig?.defaultLane)
+        assertEquals("NONE", doneProject?.cameraConfig?.defaultActivity)
+    }
+
+    @Test
+    fun newProjectDefaults_areNone_andSaveAndOmitFromTimestampMetadata() {
+        val newProject = ManagedProject(
+            id = "NH99-NEW",
+            projectCode = "NH99-NEW",
+            name = "New Test Corridor",
+            workType = "MM – Major Maintenance",
+            natureOfWork = "PMC"
+        )
+        assertEquals("NONE", newProject.cameraConfig.defaultRoadSide)
+        assertEquals("NONE", newProject.cameraConfig.defaultLane)
+        assertEquals("NONE", newProject.cameraConfig.defaultActivity)
+
+        var doneProject: ManagedProject? = null
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                ProjectQuickSettingsDialog(
+                    project = newProject,
+                    onAutoSave = { _, _ -> },
+                    onUseDefaults = {},
+                    onDone = { doneProject = it },
+                    onOpenAllProjects = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        // Initial popup displays NONE for Lane and Activity and allows saving with all three NONE
+        composeRule.onNodeWithTag("quick_settings_done_button").performClick()
+        composeRule.waitForIdle()
+        assertNotNull(doneProject)
+        assertEquals("NONE", doneProject?.cameraConfig?.defaultRoadSide)
+        assertEquals("NONE", doneProject?.cameraConfig?.defaultLane)
+        assertEquals("NONE", doneProject?.cameraConfig?.defaultActivity)
+
+        // Timestamp/metadata generation omits NONE values cleanly
+        val profile = doneProject!!.toProjectProfile()
+        assertEquals(com.example.model.RoadSide.NONE, profile.roadSide)
+        assertFalse(profile.hasActiveLane())
+        assertFalse(profile.hasActiveActivity())
+        val text = profile.buildHighwayText(chainageFormatted = "120+500")
+        assertFalse("NONE must not appear in timestamp metadata: $text", text.contains("NONE", ignoreCase = true))
+        assertTrue(text.contains("120+500"))
+
+        // Existing saved JSON values remain preserved; missing keys default to NONE
+        val preserved = ProjectCameraConfig.fromJson(
+            ProjectCameraConfig(
+                defaultRoadSide = "LHS",
+                defaultLane = "MCW",
+                defaultActivity = "BC"
+            ).toJson()
+        )
+        assertEquals("LHS", preserved.defaultRoadSide)
+        assertEquals("MCW", preserved.defaultLane)
+        assertEquals("BC", preserved.defaultActivity)
+
+        val missingKeys = ProjectCameraConfig.fromJson(org.json.JSONObject("{}"))
+        assertEquals("NONE", missingKeys.defaultRoadSide)
+        assertEquals("NONE", missingKeys.defaultLane)
+        assertEquals("NONE", missingKeys.defaultActivity)
     }
 
     @Test
