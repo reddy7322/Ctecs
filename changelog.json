@@ -1,10 +1,48 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-21T12:57:52Z",
+  "last_updated": "2026-12-21T16:37:09Z",
   "stable": {
-    "latest_version": "1.0.43",
-    "latest_build": "100430",
+    "latest_version": "1.0.44",
+    "latest_build": "100465",
     "releases": [
+      {
+        "version": "1.0.44",
+        "build": "100465",
+        "previous_version": "1.0.43",
+        "previous_build": "100430",
+        "date": "2026-12-21",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Optimize video overlays and add chainage smoother.",
+              "Add video player control tests and update seek step.",
+              "Add system-wide KMZ/KML external file import support.",
+              "Introduce SharedHttpClient and enable release minification.",
+              "Add cross-file project calibration consolidation support.",
+              "Enhance chainage matching and navigation telemetry.",
+              "Implement chainage alarm system and receivers.",
+              "Add foreground service type to WorkManager service.",
+              "Add in-app update management and enhance chainage alarms."
+            ]
+          },
+          {
+            "category": "Enhancements",
+            "items": [
+              "Standardize notification branding across app."
+            ]
+          },
+          {
+            "category": "UI/UX Improvements",
+            "items": [
+              "Improve screensaver configuration and settings integration.",
+              "Update UI styling and gradients in settings screen.",
+              "Remove large icons from system notifications."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.43",
         "build": "100430",
