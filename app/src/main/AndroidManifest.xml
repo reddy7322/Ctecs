@@ -33,6 +33,8 @@
     <queries>
         <package android:name="com.google.android.apps.maps" />
         <package android:name="com.mmi.maps" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />

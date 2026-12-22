@@ -158,10 +158,15 @@ fun SmartHighwayToolsScreen(
 
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
     val activeProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
+    val projectProfile by viewModel.projectProfile.collectAsStateWithLifecycle()
     val pendingConverterHandoff by viewModel.pendingConverterHandoff.collectAsStateWithLifecycle()
     val recentToolIds by viewModel.recentHighwayToolIds.collectAsStateWithLifecycle()
     var activeHandoffFile by remember { mutableStateOf<java.io.File?>(null) }
     var activeHandoffFileName by remember { mutableStateOf<String?>(null) }
+    var activeReportRequest by remember { mutableStateOf<CalculationReportRequest?>(null) }
+    val projectReportInfo = remember(activeProject, projectProfile) {
+        ProjectReportInfo.from(activeProject, projectProfile)
+    }
     val context = LocalContext.current
     val isDark = isAppDarkTheme()
     val c = CtecsTheme.colors
@@ -600,6 +605,8 @@ fun SmartHighwayToolsScreen(
                 }
                 val currentTitle = if (activeToolId == null) {
                     "Tools"
+                } else if (activeToolId == "smart_activity_share") {
+                    "Smart Share"
                 } else {
                     toolsById[activeToolId]?.title
                         ?: quickAccessItems.firstOrNull { it.id == activeToolId }?.title
@@ -651,6 +658,17 @@ fun SmartHighwayToolsScreen(
                         Icon(
                             imageVector = Icons.Default.EditNote,
                             contentDescription = "Site Activity DPR",
+                            tint = headerTextColor,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { pushTool("smart_activity_share") },
+                        modifier = Modifier.testTag("tools_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share Highway Activity",
                             tint = headerTextColor,
                             modifier = Modifier.size(21.dp)
                         )
@@ -865,53 +883,67 @@ fun SmartHighwayToolsScreen(
                     .fillMaxSize()
                     .weight(1f)
             ) {
-                when (activeToolId) {
-                    "simple_calculator" -> UnifiedCalculatorToolScreen(
-                        mode = CalculatorDisplayMode.SIMPLE,
-                        context = context
-                    )
-                    "scientific_calculator" -> UnifiedCalculatorToolScreen(
-                        mode = CalculatorDisplayMode.SCIENTIFIC,
-                        context = context
-                    )
-                    "animated_smart_compass" -> AnimatedSmartCompassScreen(
-                        viewModel = viewModel,
-                        context = context
-                    )
-                    "camera_tools" -> CameraToolsHubScreen(
-                        viewModel = viewModel,
-                        context = context
-                    )
-                    "chainage_alarm" -> ChainageAlarmScreen(viewModel = viewModel)
-                    "chainage_calc" -> ChainageCalculatorScreen(context)
-                    "distance_gradient_calc" -> DistanceGradientCalculatorScreen(context)
-                    "curve_calc" -> CurveCalculatorScreen(context)
-                    "level_calc" -> LevelCalculatorScreen(context)
-                    "area_calc" -> AreaCalculatorScreen(context)
-                    "volume_calc" -> VolumeCalculatorScreen(context)
-                    "earthwork_eng" -> EarthworkEmbankmentToolScreen(viewModel, context)
-                    "pavement_layers" -> PavementLayersCalculatorScreen(context)
-                    "tack_coat_test" -> TackCoatTestScreen(viewModel, context)
-                    "prime_coat_test" -> PrimeCoatTestScreen(viewModel, context)
-                    "concrete_calc" -> ConcreteCalculatorScreen(context)
-                    "steel_calc" -> SteelCalculatorScreen(context)
-                    "joint_calc" -> JointCalculatorScreen(context)
-                    "drainage_culverts" -> DrainageCulvertToolScreen(viewModel, context)
-                    "soil_lab_tests" -> SoilSubgradeLabToolScreen(viewModel, context)
-                    "aggregate_tests" -> AggregateQuarryToolScreen(viewModel, context)
-                    "bitumen_tests" -> BitumenBinderTestingToolScreen(viewModel, context)
-                    "asphalt_plant_qc" -> AsphaltPlantMixToolScreen(viewModel, context)
-                    "safety_inspection" -> RoadSafetyWorkZoneToolScreen(viewModel, context)
-                    "qc_register" -> QualityControlRegistersView(viewModel, context)
-                    "road_furniture" -> RoadMarkingSignageToolScreen(viewModel, context)
-                    "equipment_prod" -> EquipmentProductivityToolScreen(viewModel, context)
-                    "unit_converter" -> UnitConverterScreen(context)
-                    "site_utilities" -> SiteUtilitiesView(viewModel, context)
-                    "standards_library" -> StandardsLibraryBrowserScreen(context)
-                    else -> ChainageCalculatorScreen(context)
+                CompositionLocalProvider(
+                    LocalCalculatorProjectInfo provides projectReportInfo,
+                    LocalCalculationShareLauncher provides { req -> activeReportRequest = req }
+                ) {
+                    when (activeToolId) {
+                        "smart_activity_share" -> SmartActivityShareScreen(viewModel = viewModel)
+                        "simple_calculator" -> UnifiedCalculatorToolScreen(
+                            mode = CalculatorDisplayMode.SIMPLE,
+                            context = context
+                        )
+                        "scientific_calculator" -> UnifiedCalculatorToolScreen(
+                            mode = CalculatorDisplayMode.SCIENTIFIC,
+                            context = context
+                        )
+                        "animated_smart_compass" -> AnimatedSmartCompassScreen(
+                            viewModel = viewModel,
+                            context = context
+                        )
+                        "camera_tools" -> CameraToolsHubScreen(
+                            viewModel = viewModel,
+                            context = context
+                        )
+                        "chainage_alarm" -> ChainageAlarmScreen(viewModel = viewModel)
+                        "chainage_calc" -> ChainageCalculatorScreen(context)
+                        "distance_gradient_calc" -> DistanceGradientCalculatorScreen(context)
+                        "curve_calc" -> CurveCalculatorScreen(context)
+                        "level_calc" -> LevelCalculatorScreen(context)
+                        "area_calc" -> AreaCalculatorScreen(context)
+                        "volume_calc" -> VolumeCalculatorScreen(context)
+                        "earthwork_eng" -> EarthworkEmbankmentToolScreen(viewModel, context)
+                        "pavement_layers" -> PavementLayersCalculatorScreen(context)
+                        "tack_coat_test" -> TackCoatTestScreen(viewModel, context)
+                        "prime_coat_test" -> PrimeCoatTestScreen(viewModel, context)
+                        "concrete_calc" -> ConcreteCalculatorScreen(context)
+                        "steel_calc" -> SteelCalculatorScreen(context)
+                        "joint_calc" -> JointCalculatorScreen(context)
+                        "drainage_culverts" -> DrainageCulvertToolScreen(viewModel, context)
+                        "soil_lab_tests" -> SoilSubgradeLabToolScreen(viewModel, context)
+                        "aggregate_tests" -> AggregateQuarryToolScreen(viewModel, context)
+                        "bitumen_tests" -> BitumenBinderTestingToolScreen(viewModel, context)
+                        "asphalt_plant_qc" -> AsphaltPlantMixToolScreen(viewModel, context)
+                        "safety_inspection" -> RoadSafetyWorkZoneToolScreen(viewModel, context)
+                        "qc_register" -> QualityControlRegistersView(viewModel, context)
+                        "road_furniture" -> RoadMarkingSignageToolScreen(viewModel, context)
+                        "equipment_prod" -> EquipmentProductivityToolScreen(viewModel, context)
+                        "unit_converter" -> UnitConverterScreen(context)
+                        "site_utilities" -> SiteUtilitiesView(viewModel, context)
+                        "standards_library" -> StandardsLibraryBrowserScreen(context)
+                        else -> ChainageCalculatorScreen(context)
+                    }
                 }
             }
         }
+    }
+
+    // Full-screen overlay preserves underlying calculator state on back navigation
+    activeReportRequest?.let { request ->
+        CalculationReportPreviewScreen(
+            request = request,
+            onDismiss = { activeReportRequest = null }
+        )
     }
 }
 
@@ -1199,6 +1231,9 @@ fun StandardsLibraryBrowserScreen(context: Context) {
 // ============================================================================
 @Composable
 fun PavementLayersCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1207,13 +1242,16 @@ fun PavementLayersCalculatorScreen(context: Context) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. BC (Bituminous Concrete) Quantity & Truck Trips Calculator
+        var bcFromCh by remember { mutableStateOf("") }
+        var bcToCh by remember { mutableStateOf("") }
         var bcLen by remember { mutableStateOf("500") }
         var bcWid by remember { mutableStateOf("7.0") }
         var bcThickMm by remember { mutableStateOf("40") }
         var bcDensity by remember { mutableStateOf("2.36") }
         var tipperCap by remember { mutableStateOf("25") }
 
-        val bcl = bcLen.toDoubleOrNull() ?: 0.0
+        val bcRange = ChainageRangeUtils.evaluateRange(bcFromCh, bcToCh)
+        val bcl = ChainageRangeUtils.resolveEffectiveLength(bcRange, bcLen)
         val bcw = bcWid.toDoubleOrNull() ?: 0.0
         val bct = (bcThickMm.toDoubleOrNull() ?: 0.0) / 1000.0
         val bcd = bcDensity.toDoubleOrNull() ?: 2.36
@@ -1223,19 +1261,61 @@ fun PavementLayersCalculatorScreen(context: Context) {
         val bcTons = bcVol * bcd
         val bcTrips = ceil(bcTons / cap).toInt()
 
+        val buildBcReport: () -> CalculationReportData = {
+            val validRange = bcRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "bc_quantity",
+                calculatorName = "BC Quantity Calculator",
+                morthClause = "MoRTH Clause 507 • Bituminous Concrete",
+                projectInfo = projectInfo,
+                fromChainage = validRange?.fromFormatted,
+                toChainage = validRange?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(bcl),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(bcRange),
+                inputs = listOf(
+                    ReportField("Paving Width", String.format(Locale.US, "%.2f m", bcw)),
+                    ReportField("Thickness", String.format(Locale.US, "%s mm", bcThickMm.ifBlank { "0" })),
+                    ReportField("Density", String.format(Locale.US, "%.2f t/m³", bcd)),
+                    ReportField("Tipper Capacity", String.format(Locale.US, "%s MT", tipperCap.ifBlank { "25" }))
+                ),
+                primaryResultLabel = "Total BC Mix Required",
+                primaryResultValue = String.format(Locale.US, "%,.2f MT", bcTons),
+                secondaryResultLabel = "Estimated Tipper Trips",
+                secondaryResultValue = "$bcTrips Trips",
+                results = listOf(
+                    ReportField("Paving Area", String.format(Locale.US, "%,.1f m²", bcArea)),
+                    ReportField("Compacted Volume", String.format(Locale.US, "%,.2f m³", bcVol)),
+                    ReportField("Total BC Mix Required", String.format(Locale.US, "%,.2f MT", bcTons)),
+                    ReportField("Estimated Tipper Trips", "$bcTrips Trips")
+                )
+            )
+        }
+
         ToolSectionCard(
             title = "BC (Bituminous Concrete) Quantity Calculator",
             subtitle = "MORTH Clause 507 • Area, Compacted Volume, Tonnage & Tipper Trips",
             icon = Icons.Default.LocalShipping
         ) {
+            ChainageRangeFields(
+                fromChainage = bcFromCh,
+                toChainage = bcToCh,
+                onFromChainageChange = { bcFromCh = it },
+                onToChainageChange = { bcToCh = it },
+                status = bcRange,
+                testTagPrefix = "bc"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = bcLen,
-                    onValueChange = { bcLen = it },
-                    label = "Stretch Length (m)",
+                SyncedLengthTextField(
+                    manualLength = bcLen,
+                    onManualLengthChange = { bcLen = it },
+                    chainageStatus = bcRange,
+                    manualLabel = "Stretch Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "bc_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -1284,7 +1364,12 @@ fun PavementLayersCalculatorScreen(context: Context) {
                             bcTrips
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildBcReport(), buildBcReport)) }
+                },
+                shareContentDescription = "Share BC Calculation",
+                shareTestTag = "bc_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -1331,29 +1416,73 @@ fun PavementLayersCalculatorScreen(context: Context) {
         }
 
         // 2. DBM (Dense Bituminous Macadam) Quantity Calculator
+        var dbmFromCh by remember { mutableStateOf("") }
+        var dbmToCh by remember { mutableStateOf("") }
         var dbmLen by remember { mutableStateOf("500") }
         var dbmWid by remember { mutableStateOf("7.0") }
         var dbmThickMm by remember { mutableStateOf("75") }
         var dbmDensity by remember { mutableStateOf("2.32") }
 
-        val dVol = (dbmLen.toDoubleOrNull() ?: 0.0) *
-            (dbmWid.toDoubleOrNull() ?: 0.0) *
-            ((dbmThickMm.toDoubleOrNull() ?: 0.0) / 1000.0)
-        val dTons = dVol * (dbmDensity.toDoubleOrNull() ?: 2.32)
+        val dbmRange = ChainageRangeUtils.evaluateRange(dbmFromCh, dbmToCh)
+        val dbmLengthVal = ChainageRangeUtils.resolveEffectiveLength(dbmRange, dbmLen)
+        val dbmWidthVal = dbmWid.toDoubleOrNull() ?: 0.0
+        val dbmThickVal = dbmThickMm.toDoubleOrNull() ?: 0.0
+        val dbmDensityVal = dbmDensity.toDoubleOrNull() ?: 2.32
+        val dVol = dbmLengthVal * dbmWidthVal * (dbmThickVal / 1000.0)
+        val dTons = dVol * dbmDensityVal
+
+        val buildDbmReport: () -> CalculationReportData = {
+            val validRange = dbmRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "dbm_quantity",
+                calculatorName = "DBM Quantity Calculator",
+                morthClause = "MoRTH Clause 505 • Dense Bituminous Macadam",
+                projectInfo = projectInfo,
+                fromChainage = validRange?.fromFormatted,
+                toChainage = validRange?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(dbmLengthVal),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(dbmRange),
+                inputs = listOf(
+                    ReportField("Width", String.format(Locale.US, "%.2f m", dbmWidthVal)),
+                    ReportField("Thickness", String.format(Locale.US, "%s mm", dbmThickMm.ifBlank { "0" })),
+                    ReportField("Density", String.format(Locale.US, "%.2f t/m³", dbmDensityVal))
+                ),
+                primaryResultLabel = "Total DBM Quantity",
+                primaryResultValue = String.format(Locale.US, "%,.2f MT", dTons),
+                secondaryResultLabel = "Compacted Volume",
+                secondaryResultValue = String.format(Locale.US, "%,.2f m³", dVol),
+                results = listOf(
+                    ReportField("Compacted Volume", String.format(Locale.US, "%,.2f m³", dVol)),
+                    ReportField("Total DBM Quantity", String.format(Locale.US, "%,.2f MT", dTons))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "DBM (Dense Bituminous Macadam) Calculator",
             subtitle = "MORTH Clause 505 • Binder Course Mix Quantity",
             icon = Icons.Default.Layers
         ) {
+            ChainageRangeFields(
+                fromChainage = dbmFromCh,
+                toChainage = dbmToCh,
+                onFromChainageChange = { dbmFromCh = it },
+                onToChainageChange = { dbmToCh = it },
+                status = dbmRange,
+                testTagPrefix = "dbm"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = dbmLen,
-                    onValueChange = { dbmLen = it },
-                    label = "Length (m)",
+                SyncedLengthTextField(
+                    manualLength = dbmLen,
+                    onManualLengthChange = { dbmLen = it },
+                    chainageStatus = dbmRange,
+                    manualLabel = "Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "dbm_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -1385,7 +1514,12 @@ fun PavementLayersCalculatorScreen(context: Context) {
             ResultBox(
                 onCopy = {
                     copyToolResult(context, String.format(Locale.US, "DBM Tonnage: %.2f MT (%.2f m³)", dTons, dVol))
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildDbmReport(), buildDbmReport)) }
+                },
+                shareContentDescription = "Share DBM Calculation",
+                shareTestTag = "dbm_share_button"
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1415,32 +1549,80 @@ fun PavementLayersCalculatorScreen(context: Context) {
         }
 
         // 3. WMM / GSB Base Layer Calculator
+        var wmmFromCh by remember { mutableStateOf("") }
+        var wmmToCh by remember { mutableStateOf("") }
         var wmmLen by remember { mutableStateOf("500") }
         var wmmWid by remember { mutableStateOf("9.0") }
         var wmmThickMm by remember { mutableStateOf("250") }
         var wmmMdd by remember { mutableStateOf("2.24") }
         var wmmOmcPct by remember { mutableStateOf("6.0") }
 
-        val wVol = (wmmLen.toDoubleOrNull() ?: 0.0) *
-            (wmmWid.toDoubleOrNull() ?: 0.0) *
-            ((wmmThickMm.toDoubleOrNull() ?: 0.0) / 1000.0)
-        val wDryTons = wVol * (wmmMdd.toDoubleOrNull() ?: 2.24)
-        val wWaterKL = wDryTons * ((wmmOmcPct.toDoubleOrNull() ?: 6.0) / 100.0)
+        val wmmRange = ChainageRangeUtils.evaluateRange(wmmFromCh, wmmToCh)
+        val wmmLengthVal = ChainageRangeUtils.resolveEffectiveLength(wmmRange, wmmLen)
+        val wmmWidthVal = wmmWid.toDoubleOrNull() ?: 0.0
+        val wmmThickVal = wmmThickMm.toDoubleOrNull() ?: 0.0
+        val wmmMddVal = wmmMdd.toDoubleOrNull() ?: 2.24
+        val wmmOmcVal = wmmOmcPct.toDoubleOrNull() ?: 6.0
+        val wVol = wmmLengthVal * wmmWidthVal * (wmmThickVal / 1000.0)
+        val wDryTons = wVol * wmmMddVal
+        val wWaterKL = wDryTons * (wmmOmcVal / 100.0)
         val wWetTons = wDryTons + wWaterKL
+
+        val buildWmmReport: () -> CalculationReportData = {
+            val validRange = wmmRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "wmm_gsb_quantity",
+                calculatorName = "WMM / GSB Quantity Calculator",
+                morthClause = "MoRTH Clause 401 / 406 • Base & Sub-Base",
+                projectInfo = projectInfo,
+                fromChainage = validRange?.fromFormatted,
+                toChainage = validRange?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(wmmLengthVal),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(wmmRange),
+                inputs = listOf(
+                    ReportField("Width", String.format(Locale.US, "%.2f m", wmmWidthVal)),
+                    ReportField("Thickness", String.format(Locale.US, "%s mm", wmmThickMm.ifBlank { "0" })),
+                    ReportField("Lab MDD", String.format(Locale.US, "%.2f g/cc", wmmMddVal)),
+                    ReportField("OMC", String.format(Locale.US, "%.1f%%", wmmOmcVal))
+                ),
+                primaryResultLabel = "Total Wet Mix",
+                primaryResultValue = String.format(Locale.US, "%,.2f MT", wWetTons),
+                secondaryResultLabel = "Dry Aggregate",
+                secondaryResultValue = String.format(Locale.US, "%,.2f MT", wDryTons),
+                results = listOf(
+                    ReportField("Compacted Volume", String.format(Locale.US, "%,.2f m³", wVol)),
+                    ReportField("Dry Aggregate", String.format(Locale.US, "%,.2f MT", wDryTons)),
+                    ReportField("Water Required", String.format(Locale.US, "%,.1f KL", wWaterKL)),
+                    ReportField("Total Wet Mix", String.format(Locale.US, "%,.2f MT", wWetTons))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "WMM / GSB Base Layer & OMC Water Calculator",
             subtitle = "MORTH Clause 401 / 406 • Dry Aggregate, OMC Water & Wet Mix",
             icon = Icons.Default.Terrain
         ) {
+            ChainageRangeFields(
+                fromChainage = wmmFromCh,
+                toChainage = wmmToCh,
+                onFromChainageChange = { wmmFromCh = it },
+                onToChainageChange = { wmmToCh = it },
+                status = wmmRange,
+                testTagPrefix = "wmm"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = wmmLen,
-                    onValueChange = { wmmLen = it },
-                    label = "Length (m)",
+                SyncedLengthTextField(
+                    manualLength = wmmLen,
+                    onManualLengthChange = { wmmLen = it },
+                    chainageStatus = wmmRange,
+                    manualLabel = "Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "wmm_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -1482,7 +1664,12 @@ fun PavementLayersCalculatorScreen(context: Context) {
                         context,
                         String.format(Locale.US, "WMM Wet Mix: %.2f MT | Dry: %.2f MT | Water: %.1f KL", wWetTons, wDryTons, wWaterKL)
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildWmmReport(), buildWmmReport)) }
+                },
+                shareContentDescription = "Share WMM/GSB Calculation",
+                shareTestTag = "wmm_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -1529,6 +1716,27 @@ fun PavementLayersCalculatorScreen(context: Context) {
         val pureBitumenTons = mixT * (bPct / 100.0)
         val aggregateTons = (mixT - pureBitumenTons).coerceAtLeast(0.0)
 
+        val buildBinderReport: () -> CalculationReportData = {
+            CalculationReportData(
+                calculatorId = "bitumen_binder",
+                calculatorName = "Bitumen Binder Consumption",
+                morthClause = "MoRTH Section 500 • JMF Breakdown",
+                projectInfo = projectInfo,
+                inputs = listOf(
+                    ReportField("Total HMP Mix", String.format(Locale.US, "%,.2f MT", mixT)),
+                    ReportField("JMF Bitumen Content", String.format(Locale.US, "%.2f%%", bPct))
+                ),
+                primaryResultLabel = "Pure Bitumen Binder",
+                primaryResultValue = String.format(Locale.US, "%.2f MT", pureBitumenTons),
+                secondaryResultLabel = "Mineral Aggregate",
+                secondaryResultValue = String.format(Locale.US, "%.2f MT", aggregateTons),
+                results = listOf(
+                    ReportField("Pure Bitumen (kg)", String.format(Locale.US, "%,.0f kg", pureBitumenTons * 1000.0)),
+                    ReportField("Mineral Aggregate", String.format(Locale.US, "%,.2f MT", aggregateTons))
+                )
+            )
+        }
+
         ToolSectionCard(
             title = "Bitumen Binder Consumption Calculator",
             subtitle = "VG-30 / VG-40 / PMB-40 Binder vs Aggregate Breakdown by JMF %",
@@ -1558,7 +1766,12 @@ fun PavementLayersCalculatorScreen(context: Context) {
                         context,
                         String.format(Locale.US, "Bitumen Binder: %.2f MT | Aggregate: %.2f MT", pureBitumenTons, aggregateTons)
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildBinderReport(), buildBinderReport)) }
+                },
+                shareContentDescription = "Share Bitumen Binder Calculation",
+                shareTestTag = "binder_share_button"
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1851,6 +2064,8 @@ private fun BcTemperatureRegisterForm(viewModel: MainViewModel, context: Context
 @Composable
 private fun GlassGridInspectionForm(viewModel: MainViewModel, context: Context) {
     val coroutineScope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     val todayDate = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var fromCh by remember { mutableStateOf("177+200") }
     var toCh by remember { mutableStateOf("177+350") }
@@ -1862,36 +2077,56 @@ private fun GlassGridInspectionForm(viewModel: MainViewModel, context: Context) 
     var tensionOk by remember { mutableStateOf(true) }
     var tackCured by remember { mutableStateOf(true) }
 
-    val len = abs(parseChainageToMeters(toCh) - parseChainageToMeters(fromCh))
+    val ggRange = ChainageRangeUtils.evaluateRange(fromCh, toCh)
+    val len = if (ggRange is ChainageRangeStatus.Valid) ggRange.lengthMeters else 0.0
     val wid = rollWidth.toDoubleOrNull() ?: 1.5
     val netArea = len * wid
     val grossAreaWithOverlap = netArea * 1.08
     val allPassed = surfaceClean && tensionOk && tackCured
+
+    val buildGlassGridReport: () -> CalculationReportData = {
+        val validRange = ggRange as? ChainageRangeStatus.Valid
+        CalculationReportData(
+            calculatorId = "glass_grid_inspection",
+            calculatorName = "Glass Grid Inspection",
+            morthClause = "Fiberglass Geogrid Interlayer",
+            projectInfo = projectInfo,
+            fromChainage = validRange?.fromFormatted,
+            toChainage = validRange?.toFormatted,
+            stretchLengthLabel = if (validRange != null) ChainageRangeUtils.formatLengthWithUnit(validRange.lengthMeters) else null,
+            lengthSourceLabel = if (validRange != null) "From Chainage" else null,
+            inputs = listOf(
+                ReportField("Road Side", side),
+                ReportField("Roll Width", String.format(Locale.US, "%.2f m", wid)),
+                ReportField("Long. Overlap", "${longOverlapMm} mm"),
+                ReportField("Transverse Overlap", "${transOverlapMm} mm")
+            ),
+            primaryResultLabel = "Gross Area (+8%)",
+            primaryResultValue = String.format(Locale.US, "%,.1f m²", grossAreaWithOverlap),
+            secondaryResultLabel = "Inspection Status",
+            secondaryResultValue = if (allPassed) "APPROVED" else "HOLD",
+            results = listOf(
+                ReportField("Net Area", String.format(Locale.US, "%,.1f m²", netArea)),
+                ReportField("Gross Area (+8% Overlap)", String.format(Locale.US, "%,.1f m²", grossAreaWithOverlap))
+            )
+        )
+    }
 
     ToolSectionCard(
         title = "Glass Grid Laying Inspection Checklist",
         subtitle = "Fiberglass Geogrid Interlayer Area, Overlap & Tension Verification",
         icon = Icons.Default.GridOn
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ToolTextField(
-                value = fromCh,
-                onValueChange = { fromCh = it },
-                label = "From CH",
-                modifier = Modifier.weight(1f),
-                isChainage = true
-            )
-            ToolTextField(
-                value = toCh,
-                onValueChange = { toCh = it },
-                label = "To CH",
-                modifier = Modifier.weight(1f),
-                isChainage = true
-            )
-        }
+        ChainageRangeFields(
+            fromChainage = fromCh,
+            toChainage = toCh,
+            onFromChainageChange = { fromCh = it },
+            onToChainageChange = { toCh = it },
+            status = ggRange,
+            fromLabel = "From CH",
+            toLabel = "To CH",
+            testTagPrefix = "glass_grid"
+        )
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1944,7 +2179,13 @@ private fun GlassGridInspectionForm(viewModel: MainViewModel, context: Context) 
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        ResultBox {
+        ResultBox(
+            onShare = shareLauncher?.let { launcher ->
+                { launcher(CalculationReportRequest(buildGlassGridReport(), buildGlassGridReport)) }
+            },
+            shareContentDescription = "Share Glass Grid Calculation",
+            shareTestTag = "glass_grid_share_button"
+        ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2813,6 +3054,9 @@ internal fun ToolTextField(
 @Composable
 internal fun ResultBox(
     onCopy: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    shareContentDescription: String = "Share Calculation",
+    shareTestTag: String? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     Surface(
@@ -2823,7 +3067,7 @@ internal fun ResultBox(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = if (onCopy != null || onShare != null) 2.dp else 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -2833,15 +3077,32 @@ internal fun ResultBox(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 content = content
             )
-            if (onCopy != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = "Copy Result",
-                        tint = ToolColors.accentBlue,
-                        modifier = Modifier.size(16.dp)
-                    )
+            if (onShare != null || onCopy != null) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    if (onShare != null) {
+                        val shareMod = if (shareTestTag != null) Modifier.testTag(shareTestTag) else Modifier
+                        IconButton(onClick = onShare, modifier = shareMod) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = shareContentDescription,
+                                tint = ToolColors.accentGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onCopy != null) {
+                        IconButton(onClick = onCopy) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                contentDescription = "Copy Result",
+                                tint = ToolColors.accentBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

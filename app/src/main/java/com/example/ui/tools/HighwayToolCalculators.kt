@@ -38,6 +38,9 @@ import kotlin.math.*
 // ============================================================================
 @Composable
 fun ChainageCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -48,43 +51,65 @@ fun ChainageCalculatorScreen(context: Context) {
         // Card 1: From / To Chainage Distance Calculator
         var startCh by remember { mutableStateOf("177+000") }
         var endCh by remember { mutableStateOf("180+450") }
-        val startM = parseChainageToMeters(startCh)
-        val endM = parseChainageToMeters(endCh)
-        val diffM = abs(endM - startM)
-        val midM = (startM + endM) / 2.0
+        val chRange = ChainageRangeUtils.evaluateRange(startCh, endCh)
+        val isValidRange = chRange is ChainageRangeStatus.Valid
+        val diffM = (chRange as? ChainageRangeStatus.Valid)?.lengthMeters ?: 0.0
+        val midM = if (chRange is ChainageRangeStatus.Valid) {
+            (chRange.fromMeters + chRange.toMeters) / 2.0
+        } else 0.0
+
+        val buildDistanceReport: () -> CalculationReportData = {
+            val valid = chRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "chainage_distance",
+                calculatorName = "Chainage Distance Calculator",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = if (valid != null) String.format(Locale.US, "%.1f m", diffM) else null,
+                lengthSourceLabel = if (valid != null) "From Chainage" else null,
+                primaryResultLabel = "Stretch Length",
+                primaryResultValue = if (isValidRange) String.format(Locale.US, "%.1f m", diffM) else "—",
+                secondaryResultLabel = "Midpoint CH",
+                secondaryResultValue = if (isValidRange) formatMetersToChainage(midM) else "—",
+                results = if (isValidRange) listOf(
+                    ReportField("Stretch Length (m)", String.format(Locale.US, "%.1f m", diffM)),
+                    ReportField("In Kilometers", String.format(Locale.US, "%.3f km", diffM / 1000.0)),
+                    ReportField("Midpoint Chainage", formatMetersToChainage(midM))
+                ) else emptyList()
+            )
+        }
 
         ToolSectionCard(
             title = "Chainage Distance Calculator",
             subtitle = "Calculate exact stretch length & midpoint between two chainages",
             icon = Icons.Default.Straighten
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ToolTextField(
-                    value = startCh,
-                    onValueChange = { startCh = it },
-                    label = "From Chainage",
-                    modifier = Modifier.weight(1f),
-                    isChainage = true
-                )
-                ToolTextField(
-                    value = endCh,
-                    onValueChange = { endCh = it },
-                    label = "To Chainage",
-                    modifier = Modifier.weight(1f),
-                    isChainage = true
-                )
-            }
+            ChainageRangeFields(
+                fromChainage = startCh,
+                toChainage = endCh,
+                onFromChainageChange = { startCh = it },
+                onToChainageChange = { endCh = it },
+                status = chRange,
+                testTagPrefix = "ch_dist"
+            )
             Spacer(modifier = Modifier.height(10.dp))
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
-                        "Chainage Distance: ${String.format(Locale.US, "%.1f m (%.3f km)", diffM, diffM / 1000.0)} | Midpoint: ${formatMetersToChainage(midM)}"
+                        if (isValidRange) {
+                            "Chainage Distance: ${String.format(Locale.US, "%.1f m (%.3f km)", diffM, diffM / 1000.0)} | Midpoint: ${formatMetersToChainage(midM)}"
+                        } else {
+                            "Enter valid From and To chainages (To ≥ From)."
+                        }
                     )
-                }
+                },
+                onShare = if (isValidRange && shareLauncher != null) {
+                    { shareLauncher(CalculationReportRequest(buildDistanceReport(), buildDistanceReport)) }
+                } else null,
+                shareContentDescription = "Share Chainage Distance Calculation",
+                shareTestTag = "ch_dist_share_button"
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -94,7 +119,7 @@ fun ChainageCalculatorScreen(context: Context) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Stretch Length", color = ToolColors.textSecondary, fontSize = 11.sp)
                         Text(
-                            String.format(Locale.US, "%.1f m", diffM),
+                            if (isValidRange) String.format(Locale.US, "%.1f m", diffM) else "—",
                             color = ToolColors.accentBlue,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
@@ -103,7 +128,7 @@ fun ChainageCalculatorScreen(context: Context) {
                     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("In Kilometers", color = ToolColors.textSecondary, fontSize = 11.sp)
                         Text(
-                            String.format(Locale.US, "%.3f km", diffM / 1000.0),
+                            if (isValidRange) String.format(Locale.US, "%.3f km", diffM / 1000.0) else "—",
                             color = ToolColors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
@@ -112,7 +137,7 @@ fun ChainageCalculatorScreen(context: Context) {
                     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                         Text("Midpoint CH", color = ToolColors.textSecondary, fontSize = 11.sp)
                         Text(
-                            formatMetersToChainage(midM),
+                            if (isValidRange) formatMetersToChainage(midM) else "—",
                             color = ToolColors.accentGreen,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
@@ -126,10 +151,33 @@ fun ChainageCalculatorScreen(context: Context) {
         var baseCh by remember { mutableStateOf("177+250") }
         var offsetMeters by remember { mutableStateOf("350") }
         var isAddition by remember { mutableStateOf(true) }
-        val baseM = parseChainageToMeters(baseCh)
+        val baseParsed = ChainageRangeUtils.parseStrictMeters(baseCh)
+        val baseM = baseParsed.getOrNull() ?: 0.0
         val offsetM = offsetMeters.toDoubleOrNull() ?: 0.0
         val resultM = if (isAddition) baseM + offsetM else (baseM - offsetM).coerceAtLeast(0.0)
-        val resultChFormatted = formatMetersToChainage(resultM)
+        val resultChFormatted = if (baseParsed.isSuccess) formatMetersToChainage(resultM) else "—"
+
+        val buildOffsetReport: () -> CalculationReportData = {
+            val baseFmt = baseParsed.getOrNull()?.let { ChainageRangeUtils.formatMeters(it) }
+            CalculationReportData(
+                calculatorId = "chainage_offset",
+                calculatorName = "Chainage Offset Calculator",
+                projectInfo = projectInfo,
+                fromChainage = baseFmt,
+                toChainage = resultChFormatted.takeIf { it != "—" },
+                inputs = listOf(
+                    ReportField("Reference CH", baseFmt ?: baseCh),
+                    ReportField("Offset Distance", String.format(Locale.US, "%.1f m", offsetM)),
+                    ReportField("Direction", if (isAddition) "+ Add Forward" else "- Subtract Backward")
+                ),
+                primaryResultLabel = "Resulting Chainage",
+                primaryResultValue = resultChFormatted,
+                results = listOf(
+                    ReportField("Resulting Chainage", resultChFormatted),
+                    ReportField("Offset Applied", String.format(Locale.US, "%s%.1f m", if (isAddition) "+" else "-", offsetM))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Chainage Offset Calculator",
@@ -142,7 +190,7 @@ fun ChainageCalculatorScreen(context: Context) {
             ) {
                 ToolTextField(
                     value = baseCh,
-                    onValueChange = { baseCh = it },
+                    onValueChange = { baseCh = ChainageRangeUtils.sanitizeTyping(it) },
                     label = "Reference CH",
                     modifier = Modifier.weight(1f),
                     isChainage = true
@@ -152,6 +200,14 @@ fun ChainageCalculatorScreen(context: Context) {
                     onValueChange = { offsetMeters = it },
                     label = "Offset Distance (m)",
                     modifier = Modifier.weight(1f)
+                )
+            }
+            if (baseCh.isNotBlank() && baseParsed.isFailure) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = baseParsed.exceptionOrNull()?.message ?: "Invalid chainage format.",
+                    color = ToolColors.accentRed,
+                    fontSize = 11.sp
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -174,7 +230,12 @@ fun ChainageCalculatorScreen(context: Context) {
             }
             Spacer(modifier = Modifier.height(10.dp))
             ResultBox(
-                onCopy = { copyToolResult(context, "Resulting Chainage: $resultChFormatted") }
+                onCopy = { copyToolResult(context, "Resulting Chainage: $resultChFormatted") },
+                onShare = if (baseParsed.isSuccess && shareLauncher != null) {
+                    { shareLauncher(CalculationReportRequest(buildOffsetReport(), buildOffsetReport)) }
+                } else null,
+                shareContentDescription = "Share Chainage Offset Calculation",
+                shareTestTag = "ch_offset_share_button"
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -198,14 +259,15 @@ fun ChainageCalculatorScreen(context: Context) {
         var stationIntervalM by remember { mutableStateOf("25") }
         var selectedSideOption by remember { mutableStateOf("Both") }
 
-        val intStartM = parseChainageToMeters(intervalStartCh)
-        val intEndM = parseChainageToMeters(intervalEndCh)
+        val intervalRange = ChainageRangeUtils.evaluateRange(intervalStartCh, intervalEndCh)
+        val intervalValid = intervalRange is ChainageRangeStatus.Valid
         val intervalStep = (stationIntervalM.toDoubleOrNull() ?: 25.0).coerceAtLeast(5.0)
-        val minM = min(intStartM, intEndM)
-        val maxM = max(intStartM, intEndM)
-        val stationCount = if (intervalStep > 0) (floor((maxM - minM) / intervalStep).toInt() + 1) else 0
+        val minM = (intervalRange as? ChainageRangeStatus.Valid)?.fromMeters ?: 0.0
+        val maxM = (intervalRange as? ChainageRangeStatus.Valid)?.toMeters ?: 0.0
+        val stationCount = if (intervalValid && intervalStep > 0) (floor((maxM - minM) / intervalStep).toInt() + 1) else 0
 
-        val previewStations = remember(minM, maxM, intervalStep, selectedSideOption) {
+        val previewStations = remember(intervalValid, minM, maxM, intervalStep, selectedSideOption) {
+            if (!intervalValid) return@remember emptyList()
             val list = mutableListOf<String>()
             var cur = minM
             var count = 0
@@ -220,15 +282,44 @@ fun ChainageCalculatorScreen(context: Context) {
             list
         }
 
+        val buildIntervalReport: () -> CalculationReportData = {
+            val valid = intervalRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "station_interval",
+                calculatorName = "Station Interval Generator",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = valid?.let { ChainageRangeUtils.formatLengthWithUnit(it.lengthMeters) },
+                lengthSourceLabel = if (valid != null) "From Chainage" else null,
+                inputs = listOf(
+                    ReportField("Interval", String.format(Locale.US, "%.1f m", intervalStep)),
+                    ReportField("Side", selectedSideOption)
+                ),
+                primaryResultLabel = "Total Stations",
+                primaryResultValue = "$stationCount Peg Points",
+                results = listOf(
+                    ReportField("Total Stations", "$stationCount Peg Points"),
+                    ReportField("Sample Stations", previewStations.take(4).joinToString(" • "))
+                )
+            )
+        }
+
         ToolSectionCard(
             title = "Station Interval Generator",
             subtitle = "Generate highway survey / cross-section stationing at set intervals",
             icon = Icons.Default.LinearScale
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ToolTextField(value = intervalStartCh, onValueChange = { intervalStartCh = it }, label = "From Station", modifier = Modifier.weight(1f), isChainage = true)
-                ToolTextField(value = intervalEndCh, onValueChange = { intervalEndCh = it }, label = "To Station", modifier = Modifier.weight(1f), isChainage = true)
-            }
+            ChainageRangeFields(
+                fromChainage = intervalStartCh,
+                toChainage = intervalEndCh,
+                onFromChainageChange = { intervalStartCh = it },
+                onToChainageChange = { intervalEndCh = it },
+                status = intervalRange,
+                fromLabel = "From Station",
+                toLabel = "To Station",
+                testTagPrefix = "ch_interval"
+            )
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ToolTextField(value = stationIntervalM, onValueChange = { stationIntervalM = it }, label = "Interval (m)", modifier = Modifier.weight(1f))
@@ -246,21 +337,26 @@ fun ChainageCalculatorScreen(context: Context) {
                 onCopy = {
                     val fullList = buildString {
                         var cur = minM
-                        while (cur <= maxM + 0.001) {
+                        while (intervalValid && cur <= maxM + 0.001) {
                             appendLine("${formatMetersToChainage(cur)} [$selectedSideOption]")
                             cur += intervalStep
                         }
                     }
                     copyToolResult(context, "Highway Stations (Interval ${intervalStep}m):\n$fullList")
-                }
+                },
+                onShare = if (intervalValid && shareLauncher != null) {
+                    { shareLauncher(CalculationReportRequest(buildIntervalReport(), buildIntervalReport)) }
+                } else null,
+                shareContentDescription = "Share Station Interval Report",
+                shareTestTag = "ch_interval_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Total Stations", color = ToolColors.textSecondary, fontSize = 11.sp)
-                        Text("$stationCount Peg Points", color = ToolColors.accentBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(if (intervalValid) "$stationCount Peg Points" else "—", color = ToolColors.accentBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        previewStations.joinToString(" • "),
+                        if (intervalValid) previewStations.joinToString(" • ") else "Enter valid From & To stations",
                         color = ToolColors.textPrimary,
                         fontSize = 12.sp,
                         maxLines = 2,
@@ -279,6 +375,9 @@ fun ChainageCalculatorScreen(context: Context) {
 // ============================================================================
 @Composable
 fun DistanceGradientCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -287,13 +386,16 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Card 1: Longitudinal Gradient & Slope Calculator
+        var gradFromCh by remember { mutableStateOf("") }
+        var gradToCh by remember { mutableStateOf("") }
         var startRl by remember { mutableStateOf("245.500") }
         var endRl by remember { mutableStateOf("248.250") }
         var horizDist by remember { mutableStateOf("110") }
 
+        val gradRange = ChainageRangeUtils.evaluateRange(gradFromCh, gradToCh)
         val rl1 = startRl.toDoubleOrNull() ?: 0.0
         val rl2 = endRl.toDoubleOrNull() ?: 0.0
-        val runM = horizDist.toDoubleOrNull() ?: 1.0
+        val runM = ChainageRangeUtils.resolveEffectiveLength(gradRange, horizDist).takeIf { it > 0.0 } ?: 1.0
         val riseM = rl2 - rl1
         val absRise = abs(riseM)
         val gradientPct = if (runM > 0) (riseM / runM) * 100.0 else 0.0
@@ -301,11 +403,46 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         val slopeDeg = if (runM > 0) Math.toDegrees(atan(absRise / runM)) else 0.0
         val inclinedLength = sqrt(runM * runM + riseM * riseM)
 
+        val buildGradReport: () -> CalculationReportData = {
+            val valid = gradRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "longitudinal_gradient",
+                calculatorName = "Longitudinal Gradient Calculator",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(runM),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(gradRange),
+                inputs = listOf(
+                    ReportField("Start RL", String.format(Locale.US, "%.3f m", rl1)),
+                    ReportField("End RL", String.format(Locale.US, "%.3f m", rl2))
+                ),
+                primaryResultLabel = "Gradient (%)",
+                primaryResultValue = String.format(Locale.US, "%+.2f%%", gradientPct),
+                secondaryResultLabel = "Slope Ratio",
+                secondaryResultValue = if (slopeRatio > 0) String.format(Locale.US, "1 in %.1f", slopeRatio) else "Flat",
+                results = listOf(
+                    ReportField("Vertical ΔH", String.format(Locale.US, "%+.3f m", riseM)),
+                    ReportField("Slope Angle", String.format(Locale.US, "%.2f°", slopeDeg)),
+                    ReportField("Inclined Length", String.format(Locale.US, "%.2f m", inclinedLength))
+                )
+            )
+        }
+
         ToolSectionCard(
             title = "Longitudinal Gradient & Slope Calculator",
             subtitle = "Compute longitudinal slope %, 1:N ratio, angle & inclined length",
             icon = Icons.Default.Terrain
         ) {
+            ChainageRangeFields(
+                fromChainage = gradFromCh,
+                toChainage = gradToCh,
+                onFromChainageChange = { gradFromCh = it },
+                onToChainageChange = { gradToCh = it },
+                status = gradRange,
+                testTagPrefix = "grad"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -324,10 +461,13 @@ fun DistanceGradientCalculatorScreen(context: Context) {
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            ToolTextField(
-                value = horizDist,
-                onValueChange = { horizDist = it },
-                label = "Horizontal Distance / Run (m)",
+            SyncedLengthTextField(
+                manualLength = horizDist,
+                onManualLengthChange = { horizDist = it },
+                chainageStatus = gradRange,
+                manualLabel = "Horizontal Distance / Run (m)",
+                autoLabel = "Horizontal Run (m) · Auto",
+                testTag = "grad_length_input",
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -344,7 +484,12 @@ fun DistanceGradientCalculatorScreen(context: Context) {
                             inclinedLength
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildGradReport(), buildGradReport)) }
+                },
+                shareContentDescription = "Share Gradient Calculation",
+                shareTestTag = "grad_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -403,21 +548,58 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         }
 
         // Card 2: Interpolated Level at Intermediate Distance
+        var interpFromCh by remember { mutableStateOf("") }
+        var interpToCh by remember { mutableStateOf("") }
         var baseElevation by remember { mutableStateOf("245.500") }
         var gradePercent by remember { mutableStateOf("2.5") }
         var targetDist by remember { mutableStateOf("60") }
 
+        val interpRange = ChainageRangeUtils.evaluateRange(interpFromCh, interpToCh)
         val bEl = baseElevation.toDoubleOrNull() ?: 0.0
         val gPct = gradePercent.toDoubleOrNull() ?: 0.0
-        val tDist = targetDist.toDoubleOrNull() ?: 0.0
+        val tDist = ChainageRangeUtils.resolveEffectiveLength(interpRange, targetDist)
         val deltaZ = (gPct / 100.0) * tDist
         val targetRl = bEl + deltaZ
+
+        val buildInterpReport: () -> CalculationReportData = {
+            val valid = interpRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "grade_interpolation",
+                calculatorName = "Grade Level Interpolation",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(tDist),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(interpRange),
+                inputs = listOf(
+                    ReportField("Start RL", String.format(Locale.US, "%.3f m", bEl)),
+                    ReportField("Gradient", String.format(Locale.US, "%+.2f%%", gPct))
+                ),
+                primaryResultLabel = "Interpolated Design RL",
+                primaryResultValue = String.format(Locale.US, "%.3f m", targetRl),
+                secondaryResultLabel = "Elevation Change ΔH",
+                secondaryResultValue = String.format(Locale.US, "%+.3f m", deltaZ),
+                results = listOf(
+                    ReportField("Elevation Change (ΔH)", String.format(Locale.US, "%+.3f m", deltaZ)),
+                    ReportField("Interpolated Design RL", String.format(Locale.US, "%.3f m", targetRl))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Grade Level Interpolation Calculator",
             subtitle = "Find design Reduced Level (RL) at any distance along a uniform gradient",
             icon = Icons.Default.Timeline
         ) {
+            ChainageRangeFields(
+                fromChainage = interpFromCh,
+                toChainage = interpToCh,
+                onFromChainageChange = { interpFromCh = it },
+                onToChainageChange = { interpToCh = it },
+                status = interpRange,
+                testTagPrefix = "grade_interp"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -436,10 +618,13 @@ fun DistanceGradientCalculatorScreen(context: Context) {
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            ToolTextField(
-                value = targetDist,
-                onValueChange = { targetDist = it },
-                label = "Distance from Start (m)",
+            SyncedLengthTextField(
+                manualLength = targetDist,
+                onManualLengthChange = { targetDist = it },
+                chainageStatus = interpRange,
+                manualLabel = "Distance from Start (m)",
+                autoLabel = "Distance (m) · Auto",
+                testTag = "grade_interp_length_input",
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -449,7 +634,12 @@ fun DistanceGradientCalculatorScreen(context: Context) {
                         context,
                         String.format(Locale.US, "Design RL at %.1fm: %.3f m (ΔH: %+.3f m)", tDist, targetRl, deltaZ)
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildInterpReport(), buildInterpReport)) }
+                },
+                shareContentDescription = "Share Grade Interpolation Calculation",
+                shareTestTag = "grade_interp_share_button"
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -496,12 +686,36 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         val crownDropMm = crownDropM * 1000.0
         val vSpeed = designSpeed.toDoubleOrNull() ?: 80.0
         val rCurve = curveRad.toDoubleOrNull() ?: 400.0
-        // IRC:73 design superelevation formula: e = V^2 / (225 * R)
         val calculatedE = if (rCurve > 0) (vSpeed * vSpeed) / (225.0 * rCurve) else 0.0
         val ePct = calculatedE * 100.0
-        val maxEPlain = 7.0 // max 7% in plain per IRC:73
-        val maxEHilly = 10.0 // max 10% in hilly
+        val maxEPlain = 7.0
         val finalEPct = min(ePct, maxEPlain)
+
+        val buildCamberReport: () -> CalculationReportData = {
+            CalculationReportData(
+                calculatorId = "camber_superelevation",
+                calculatorName = "Camber & Superelevation",
+                morthClause = "IRC:73 / IRC:SP:84 • MoRTH Table 100-1",
+                projectInfo = projectInfo,
+                inputs = listOf(
+                    ReportField("Pavement Type", pavementType),
+                    ReportField("Crown Type", if (isTwoWayCrown) "Center Crown (W/2)" else "Unidirectional"),
+                    ReportField("Carriageway Width", String.format(Locale.US, "%.2f m", roadW)),
+                    ReportField("Design Speed V", String.format(Locale.US, "%.0f km/h", vSpeed)),
+                    ReportField("Curve Radius R", String.format(Locale.US, "%.1f m", rCurve))
+                ),
+                primaryResultLabel = "Superelevation e",
+                primaryResultValue = String.format(Locale.US, "%.2f%%", ePct),
+                secondaryResultLabel = "Crown Drop / Raise",
+                secondaryResultValue = String.format(Locale.US, "%.0f mm", crownDropMm),
+                results = listOf(
+                    ReportField("Effective Slope Width", String.format(Locale.US, "%.2f m", effectiveW)),
+                    ReportField("Crown Drop", String.format(Locale.US, "%.0f mm (%.3f m)", crownDropMm, crownDropM)),
+                    ReportField("Design e (Max 7%)", String.format(Locale.US, "%.2f%%", finalEPct)),
+                    ReportField("IRC:73 Check", if (ePct <= 7.0) "Complies (≤ 7%)" else "Capped at 7.0%")
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Camber & Superelevation (IRC:73 / IRC:SP:84)",
@@ -546,7 +760,12 @@ fun DistanceGradientCalculatorScreen(context: Context) {
                         context,
                         "Camber: $camberPct% (Slope W: ${String.format(Locale.US, "%.2fm", effectiveW)}, Drop: ${String.format(Locale.US, "%.0f mm", crownDropMm)}) | Superelevation e: ${String.format(Locale.US, "%.2f%%", ePct)} (Max Plain 7%: ${String.format(Locale.US, "%.2f%%", finalEPct)})"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildCamberReport(), buildCamberReport)) }
+                },
+                shareContentDescription = "Share Camber and Superelevation Calculation",
+                shareTestTag = "camber_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -589,7 +808,6 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         val lat2 = lat2Str.toDoubleOrNull() ?: 0.0
         val lon2 = lon2Str.toDoubleOrNull() ?: 0.0
 
-        // Haversine formula
         val phi1 = Math.toRadians(lat1)
         val phi2 = Math.toRadians(lat2)
         val deltaPhi = Math.toRadians(lat2 - lat1)
@@ -599,10 +817,29 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         val earthRadiusM = 6371000.0
         val gpsDistM = earthRadiusM * cHaversine
 
-        // Forward Azimuth / Bearing
         val yAz = sin(deltaLambda) * cos(phi2)
         val xAz = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(deltaLambda)
         val bearingDeg = (Math.toDegrees(atan2(yAz, xAz)) + 360.0) % 360.0
+
+        val buildGpsDistReport: () -> CalculationReportData = {
+            CalculationReportData(
+                calculatorId = "gps_distance_bearing",
+                calculatorName = "GPS Distance & Bearing",
+                projectInfo = projectInfo,
+                inputs = listOf(
+                    ReportField("Point 1", "$lat1Str, $lon1Str"),
+                    ReportField("Point 2", "$lat2Str, $lon2Str")
+                ),
+                primaryResultLabel = "GPS Distance",
+                primaryResultValue = String.format(Locale.US, "%.1f m", gpsDistM),
+                secondaryResultLabel = "Forward Azimuth",
+                secondaryResultValue = String.format(Locale.US, "%.1f°", bearingDeg),
+                results = listOf(
+                    ReportField("In Kilometers", String.format(Locale.US, "%.3f km", gpsDistM / 1000.0)),
+                    ReportField("Forward Azimuth", String.format(Locale.US, "%.1f°", bearingDeg))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "GPS Distance & Azimuth / Bearing Calculator",
@@ -625,7 +862,12 @@ fun DistanceGradientCalculatorScreen(context: Context) {
                         context,
                         "GPS Distance: ${String.format(Locale.US, "%.1f m (%.3f km)", gpsDistM, gpsDistM / 1000.0)} | Bearing: ${String.format(Locale.US, "%.1f°", bearingDeg)}"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildGpsDistReport(), buildGpsDistReport)) }
+                },
+                shareContentDescription = "Share GPS Distance Calculation",
+                shareTestTag = "gps_dist_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -653,6 +895,9 @@ fun DistanceGradientCalculatorScreen(context: Context) {
 // ============================================================================
 @Composable
 fun AreaCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -661,28 +906,69 @@ fun AreaCalculatorScreen(context: Context) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Card 1: Carriageway / Pavement Area Calculator
+        var areaFromCh by remember { mutableStateOf("") }
+        var areaToCh by remember { mutableStateOf("") }
         var areaLen by remember { mutableStateOf("250") }
         var areaWid by remember { mutableStateOf("10.5") }
-        val l = areaLen.toDoubleOrNull() ?: 0.0
+
+        val areaRange = ChainageRangeUtils.evaluateRange(areaFromCh, areaToCh)
+        val l = ChainageRangeUtils.resolveEffectiveLength(areaRange, areaLen)
         val w = areaWid.toDoubleOrNull() ?: 0.0
         val sqm = l * w
         val sqFt = sqm * 10.7639
         val sqYd = sqm * 1.19599
         val hectares = sqm / 10000.0
 
+        val buildAreaReport: () -> CalculationReportData = {
+            val valid = areaRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "area_carriageway",
+                calculatorName = "Carriageway Area Calculator",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(l),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(areaRange),
+                inputs = listOf(
+                    ReportField("Paving Width", String.format(Locale.US, "%.2f m", w))
+                ),
+                primaryResultLabel = "Surface Area (m²)",
+                primaryResultValue = String.format(Locale.US, "%,.2f m²", sqm),
+                secondaryResultLabel = "Hectares",
+                secondaryResultValue = String.format(Locale.US, "%.4f ha", hectares),
+                results = listOf(
+                    ReportField("Sq. Yards", String.format(Locale.US, "%,.2f sq.yd", sqYd)),
+                    ReportField("Sq. Feet", String.format(Locale.US, "%,.1f sq.ft", sqFt)),
+                    ReportField("Hectares", String.format(Locale.US, "%.4f ha", hectares))
+                )
+            )
+        }
+
         ToolSectionCard(
             title = "Carriageway & Paving Area Calculator",
             subtitle = "Compute surface area in m², sq.yd, sq.ft & hectares",
             icon = Icons.Default.SquareFoot
         ) {
+            ChainageRangeFields(
+                fromChainage = areaFromCh,
+                toChainage = areaToCh,
+                onFromChainageChange = { areaFromCh = it },
+                onToChainageChange = { areaToCh = it },
+                status = areaRange,
+                testTagPrefix = "area"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = areaLen,
-                    onValueChange = { areaLen = it },
-                    label = "Stretch Length (m)",
+                SyncedLengthTextField(
+                    manualLength = areaLen,
+                    onManualLengthChange = { areaLen = it },
+                    chainageStatus = areaRange,
+                    manualLabel = "Stretch Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "area_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -699,7 +985,12 @@ fun AreaCalculatorScreen(context: Context) {
                         context,
                         String.format(Locale.US, "Area: %.2f m² | %.2f sq.yd | %.4f ha", sqm, sqYd, hectares)
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildAreaReport(), buildAreaReport)) }
+                },
+                shareContentDescription = "Share Area Calculation",
+                shareTestTag = "area_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -747,20 +1038,58 @@ fun AreaCalculatorScreen(context: Context) {
         }
 
         // Card 2: Trapezoidal / Variable Width Area Calculator
+        var taperFromCh by remember { mutableStateOf("") }
+        var taperToCh by remember { mutableStateOf("") }
         var widthStart by remember { mutableStateOf("7.0") }
         var widthEnd by remember { mutableStateOf("10.5") }
         var trapLength by remember { mutableStateOf("120") }
+
+        val taperRange = ChainageRangeUtils.evaluateRange(taperFromCh, taperToCh)
         val w1 = widthStart.toDoubleOrNull() ?: 0.0
         val w2 = widthEnd.toDoubleOrNull() ?: 0.0
-        val tl = trapLength.toDoubleOrNull() ?: 0.0
+        val tl = ChainageRangeUtils.resolveEffectiveLength(taperRange, trapLength)
         val meanWidth = (w1 + w2) / 2.0
         val trapArea = meanWidth * tl
+
+        val buildTaperReport: () -> CalculationReportData = {
+            val valid = taperRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "area_taper",
+                calculatorName = "Tapered Width Area Calculator",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(tl),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(taperRange),
+                inputs = listOf(
+                    ReportField("Start Width W1", String.format(Locale.US, "%.2f m", w1)),
+                    ReportField("End Width W2", String.format(Locale.US, "%.2f m", w2))
+                ),
+                primaryResultLabel = "Total Surface Area",
+                primaryResultValue = String.format(Locale.US, "%,.2f m²", trapArea),
+                secondaryResultLabel = "Mean Width",
+                secondaryResultValue = String.format(Locale.US, "%.2f m", meanWidth),
+                results = listOf(
+                    ReportField("Mean Width", String.format(Locale.US, "%.2f m", meanWidth)),
+                    ReportField("Total Surface Area", String.format(Locale.US, "%,.2f m²", trapArea))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Transition / Tapered Width Area Calculator",
             subtitle = "Calculate area for flaring, toll plaza tapers & extra widening",
             icon = Icons.Default.CropFree
         ) {
+            ChainageRangeFields(
+                fromChainage = taperFromCh,
+                toChainage = taperToCh,
+                onFromChainageChange = { taperFromCh = it },
+                onToChainageChange = { taperToCh = it },
+                status = taperRange,
+                testTagPrefix = "taper_area"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -779,10 +1108,13 @@ fun AreaCalculatorScreen(context: Context) {
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            ToolTextField(
-                value = trapLength,
-                onValueChange = { trapLength = it },
-                label = "Transition Length (m)",
+            SyncedLengthTextField(
+                manualLength = trapLength,
+                onManualLengthChange = { trapLength = it },
+                chainageStatus = taperRange,
+                manualLabel = "Transition Length (m)",
+                autoLabel = "Transition Length (m) · Auto",
+                testTag = "taper_area_length_input",
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -792,7 +1124,12 @@ fun AreaCalculatorScreen(context: Context) {
                         context,
                         String.format(Locale.US, "Taper Area: %.2f m² (Mean Width: %.2f m)", trapArea, meanWidth)
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildTaperReport(), buildTaperReport)) }
+                },
+                shareContentDescription = "Share Tapered Area Calculation",
+                shareTestTag = "taper_area_share_button"
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -830,6 +1167,9 @@ fun AreaCalculatorScreen(context: Context) {
 // ============================================================================
 @Composable
 fun VolumeCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -838,30 +1178,71 @@ fun VolumeCalculatorScreen(context: Context) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Card 1: Rectangular Layer Volume Calculator
+        var volFromCh by remember { mutableStateOf("") }
+        var volToCh by remember { mutableStateOf("") }
         var volLen by remember { mutableStateOf("200") }
         var volWid by remember { mutableStateOf("10.5") }
         var volThickMm by remember { mutableStateOf("200") }
 
-        val vl = volLen.toDoubleOrNull() ?: 0.0
+        val volRange = ChainageRangeUtils.evaluateRange(volFromCh, volToCh)
+        val vl = ChainageRangeUtils.resolveEffectiveLength(volRange, volLen)
         val vw = volWid.toDoubleOrNull() ?: 0.0
         val vt = (volThickMm.toDoubleOrNull() ?: 0.0) / 1000.0
         val cum = vl * vw * vt
         val looseCum = cum * 1.25
         val cft = cum * 35.3147
 
+        val buildVolReport: () -> CalculationReportData = {
+            val valid = volRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "layer_volume",
+                calculatorName = "Pavement Layer Volume",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(vl),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(volRange),
+                inputs = listOf(
+                    ReportField("Width", String.format(Locale.US, "%.2f m", vw)),
+                    ReportField("Compacted Thickness", String.format(Locale.US, "%s mm", volThickMm.ifBlank { "0" }))
+                ),
+                primaryResultLabel = "Compacted Volume",
+                primaryResultValue = String.format(Locale.US, "%,.2f m³", cum),
+                secondaryResultLabel = "Loose Volume (+25%)",
+                secondaryResultValue = String.format(Locale.US, "%,.2f m³", looseCum),
+                results = listOf(
+                    ReportField("Compacted Volume", String.format(Locale.US, "%,.2f m³", cum)),
+                    ReportField("Loose Volume (+25%)", String.format(Locale.US, "%,.2f m³", looseCum)),
+                    ReportField("Cubic Feet", String.format(Locale.US, "%,.1f cft", cft))
+                )
+            )
+        }
+
         ToolSectionCard(
             title = "Pavement Layer Volume Calculator",
             subtitle = "Compacted & loose volume for GSB, WMM, DLC, PQC & structural layers",
             icon = Icons.Default.ViewInAr
         ) {
+            ChainageRangeFields(
+                fromChainage = volFromCh,
+                toChainage = volToCh,
+                onFromChainageChange = { volFromCh = it },
+                onToChainageChange = { volToCh = it },
+                status = volRange,
+                testTagPrefix = "vol"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = volLen,
-                    onValueChange = { volLen = it },
-                    label = "Length (m)",
+                SyncedLengthTextField(
+                    manualLength = volLen,
+                    onManualLengthChange = { volLen = it },
+                    chainageStatus = volRange,
+                    manualLabel = "Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "vol_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -885,7 +1266,12 @@ fun VolumeCalculatorScreen(context: Context) {
                         context,
                         String.format(Locale.US, "Compacted Vol: %.2f m³ | Loose Vol: %.2f m³ | %.1f cft", cum, looseCum, cft)
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildVolReport(), buildVolReport)) }
+                },
+                shareContentDescription = "Share Layer Volume Calculation",
+                shareTestTag = "vol_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -922,24 +1308,63 @@ fun VolumeCalculatorScreen(context: Context) {
         }
 
         // Card 2: Embankment / Trapezoidal Earthwork Volume Calculator
+        var embFromCh by remember { mutableStateOf("") }
+        var embToCh by remember { mutableStateOf("") }
         var topWidth by remember { mutableStateOf("12.0") }
         var avgHeight by remember { mutableStateOf("2.5") }
         var sideSlope by remember { mutableStateOf("2.0") }
         var embLength by remember { mutableStateOf("100") }
 
+        val embRange = ChainageRangeUtils.evaluateRange(embFromCh, embToCh)
         val b = topWidth.toDoubleOrNull() ?: 0.0
         val h = avgHeight.toDoubleOrNull() ?: 0.0
         val s = sideSlope.toDoubleOrNull() ?: 0.0
-        val el = embLength.toDoubleOrNull() ?: 0.0
+        val el = ChainageRangeUtils.resolveEffectiveLength(embRange, embLength)
         val baseWidth = b + 2.0 * s * h
         val crossSectionArea = (b + s * h) * h
         val earthworkVol = crossSectionArea * el
+
+        val buildEmbVolReport: () -> CalculationReportData = {
+            val valid = embRange as? ChainageRangeStatus.Valid
+            CalculationReportData(
+                calculatorId = "trapezoidal_earthwork_volume",
+                calculatorName = "Embankment & Trench Volume",
+                projectInfo = projectInfo,
+                fromChainage = valid?.fromFormatted,
+                toChainage = valid?.toFormatted,
+                stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(el),
+                lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(embRange),
+                inputs = listOf(
+                    ReportField("Formation Width B", String.format(Locale.US, "%.2f m", b)),
+                    ReportField("Avg Height / Depth H", String.format(Locale.US, "%.2f m", h)),
+                    ReportField("Side Slope S", String.format(Locale.US, "%.1f : 1", s))
+                ),
+                primaryResultLabel = "Total Earthwork Volume",
+                primaryResultValue = String.format(Locale.US, "%,.2f m³", earthworkVol),
+                secondaryResultLabel = "Cross-Section Area",
+                secondaryResultValue = String.format(Locale.US, "%.2f m²", crossSectionArea),
+                results = listOf(
+                    ReportField("Cross-Section Area", String.format(Locale.US, "%.2f m²", crossSectionArea)),
+                    ReportField("Toe-to-Toe Base Width", String.format(Locale.US, "%.2f m", baseWidth)),
+                    ReportField("Total Earthwork Volume", String.format(Locale.US, "%,.2f m³", earthworkVol))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Embankment & Trench Trapezoidal Volume",
             subtitle = "Compute cut/fill earthwork volume with side slope (H:V = S:1)",
             icon = Icons.Default.Landscape
         ) {
+            ChainageRangeFields(
+                fromChainage = embFromCh,
+                toChainage = embToCh,
+                onFromChainageChange = { embFromCh = it },
+                onToChainageChange = { embToCh = it },
+                status = embRange,
+                testTagPrefix = "emb_vol"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -968,10 +1393,13 @@ fun VolumeCalculatorScreen(context: Context) {
                     label = "Side Slope S (S:1)",
                     modifier = Modifier.weight(1f)
                 )
-                ToolTextField(
-                    value = embLength,
-                    onValueChange = { embLength = it },
-                    label = "Stretch Length L (m)",
+                SyncedLengthTextField(
+                    manualLength = embLength,
+                    onManualLengthChange = { embLength = it },
+                    chainageStatus = embRange,
+                    manualLabel = "Stretch Length L (m)",
+                    autoLabel = "Length L (m) · Auto",
+                    testTag = "emb_vol_length_input",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -988,7 +1416,12 @@ fun VolumeCalculatorScreen(context: Context) {
                             baseWidth
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildEmbVolReport(), buildEmbVolReport)) }
+                },
+                shareContentDescription = "Share Embankment Volume Calculation",
+                shareTestTag = "emb_vol_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -1033,6 +1466,9 @@ fun VolumeCalculatorScreen(context: Context) {
 // ============================================================================
 @Composable
 fun LevelCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1054,8 +1490,36 @@ fun LevelCalculatorScreen(context: Context) {
         val hi = bm + bs
         val actualRl = hi - fs
         val riseOrFall = bs - fs
-        val cutOrFill = actualRl - desRl // +ve means high (Cut), -ve means low (Fill)
+        val cutOrFill = actualRl - desRl
         val requiredStaffReading = hi - desRl
+
+        val buildLevelReport: () -> CalculationReportData = {
+            val statusLabel = when {
+                abs(cutOrFill) < 0.005 -> "EXACT LEVEL (0 mm)"
+                cutOrFill > 0 -> String.format(Locale.US, "HIGH / CUT %+.0f mm", cutOrFill * 1000)
+                else -> String.format(Locale.US, "LOW / FILL %.0f mm", cutOrFill * 1000)
+            }
+            CalculationReportData(
+                calculatorId = "auto_level_rl",
+                calculatorName = "Auto-Level HI & RL Calculator",
+                projectInfo = projectInfo,
+                inputs = listOf(
+                    ReportField("Benchmark TBM RL", String.format(Locale.US, "%.3f m", bm)),
+                    ReportField("Backsight BS", String.format(Locale.US, "%.3f m", bs)),
+                    ReportField("IS / Foresight FS", String.format(Locale.US, "%.3f m", fs)),
+                    ReportField("Design FRL", String.format(Locale.US, "%.3f m", desRl))
+                ),
+                primaryResultLabel = "Observed Actual RL",
+                primaryResultValue = String.format(Locale.US, "%.3f m", actualRl),
+                secondaryResultLabel = "Height of Instrument",
+                secondaryResultValue = String.format(Locale.US, "%.3f m", hi),
+                results = listOf(
+                    ReportField("Target Staff for Design RL", String.format(Locale.US, "%.3f m", requiredStaffReading)),
+                    ReportField("Level Check", statusLabel),
+                    ReportField("Rise / Fall from TBM", String.format(Locale.US, "%+.3f m", riseOrFall))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Auto-Level HI & Reduced Level (RL) Calculator",
@@ -1111,7 +1575,12 @@ fun LevelCalculatorScreen(context: Context) {
                             cutOrFill
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildLevelReport(), buildLevelReport)) }
+                },
+                shareContentDescription = "Share Auto-Level Calculation",
+                shareTestTag = "level_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1189,6 +1658,9 @@ fun LevelCalculatorScreen(context: Context) {
 // ============================================================================
 @Composable
 fun CurveCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1213,10 +1685,35 @@ fun CurveCalculatorScreen(context: Context) {
         val externalDist = if (r > 0) r * (1.0 / cos(deltaRad / 2.0) - 1.0) else 0.0
         val midOrdinate = if (r > 0) r * (1.0 - cos(deltaRad / 2.0)) else 0.0
 
-        // IRC Superelevation e = V^2 / (225 * R), capped at 7% (0.07) for plain/rolling terrain
         val calcE = if (r > 0) (v * v) / (225.0 * r) else 0.0
         val designE = calcE.coerceAtMost(0.07)
         val outerEdgeLiftM = designE * b
+
+        val buildCurveReport: () -> CalculationReportData = {
+            CalculationReportData(
+                calculatorId = "horizontal_curve",
+                calculatorName = "Horizontal Curve Calculator",
+                morthClause = "IRC:73 • Circular Curve Elements",
+                projectInfo = projectInfo,
+                inputs = listOf(
+                    ReportField("Curve Radius R", String.format(Locale.US, "%.1f m", r)),
+                    ReportField("Deflection Angle Δ", String.format(Locale.US, "%.2f°", deltaDeg)),
+                    ReportField("Design Speed V", String.format(Locale.US, "%.0f km/h", v)),
+                    ReportField("Pavement Width B", String.format(Locale.US, "%.2f m", b))
+                ),
+                primaryResultLabel = "Curve Length (L)",
+                primaryResultValue = String.format(Locale.US, "%.2f m", curveLength),
+                secondaryResultLabel = "Tangent Length (T)",
+                secondaryResultValue = String.format(Locale.US, "%.2f m", tangentLength),
+                results = listOf(
+                    ReportField("Long Chord (C)", String.format(Locale.US, "%.2f m", longChord)),
+                    ReportField("Apex Distance (E)", String.format(Locale.US, "%.2f m", externalDist)),
+                    ReportField("Mid-Ordinate (M)", String.format(Locale.US, "%.2f m", midOrdinate)),
+                    ReportField("IRC Superelevation (e)", String.format(Locale.US, "%.2f%%", designE * 100.0)),
+                    ReportField("Outer Edge Raise", String.format(Locale.US, "+%.3f m (%.0f mm)", outerEdgeLiftM, outerEdgeLiftM * 1000.0))
+                )
+            )
+        }
 
         ToolSectionCard(
             title = "Horizontal Circular Curve & Superelevation",
@@ -1276,7 +1773,12 @@ fun CurveCalculatorScreen(context: Context) {
                             designE * 100.0
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildCurveReport(), buildCurveReport)) }
+                },
+                shareContentDescription = "Share Curve Calculation",
+                shareTestTag = "curve_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1361,6 +1863,9 @@ fun CurveCalculatorScreen(context: Context) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SteelCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     val standardDiameters = listOf(8, 10, 12, 16, 20, 25, 32)
     var selectedDia by remember { mutableStateOf(16) }
     var barLengthM by remember { mutableStateOf("12.0") }
@@ -1373,6 +1878,29 @@ fun SteelCalculatorScreen(context: Context) {
     val singleBarWeight = unitWeightKgM * len
     val totalWeightKg = singleBarWeight * count
     val totalWeightMt = totalWeightKg / 1000.0
+
+    val buildSteelReport: () -> CalculationReportData = {
+        CalculationReportData(
+            calculatorId = "steel_bbs",
+            calculatorName = "Steel Weight Calculator (BBS)",
+            morthClause = "IS:1786 • D² / 162.2 Formula",
+            projectInfo = projectInfo,
+            inputs = listOf(
+                ReportField("Bar Diameter", "$selectedDia mm"),
+                ReportField("Cut Length / Bar", String.format(Locale.US, "%.2f m", len)),
+                ReportField("No. of Bars", String.format(Locale.US, "%.0f Nos", count))
+            ),
+            primaryResultLabel = "Total Steel Weight",
+            primaryResultValue = String.format(Locale.US, "%,.2f kg", totalWeightKg),
+            secondaryResultLabel = "Metric Tonnes",
+            secondaryResultValue = String.format(Locale.US, "%.3f MT", totalWeightMt),
+            results = listOf(
+                ReportField("Unit Weight", String.format(Locale.US, "%.3f kg/m", unitWeightKgM)),
+                ReportField("Weight per Bar", String.format(Locale.US, "%.2f kg", singleBarWeight)),
+                ReportField("Total Cut Length", String.format(Locale.US, "%.1f m", len * count))
+            )
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1440,7 +1968,12 @@ fun SteelCalculatorScreen(context: Context) {
                             unitWeightKgM
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildSteelReport(), buildSteelReport)) }
+                },
+                shareContentDescription = "Share Steel Calculation",
+                shareTestTag = "steel_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1501,6 +2034,9 @@ fun SteelCalculatorScreen(context: Context) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConcreteCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     val grades = listOf(
         "M15 (1:2:4)" to Triple(1.0, 2.0, 4.0),
         "M20 (1:1.5:3)" to Triple(1.0, 1.5, 3.0),
@@ -1509,11 +2045,14 @@ fun ConcreteCalculatorScreen(context: Context) {
         "M40 PQC" to Triple(1.0, 1.1, 2.2)
     )
     var selectedGradeIdx by remember { mutableStateOf(4) } // Default M40 PQC
+    var concFromCh by remember { mutableStateOf("") }
+    var concToCh by remember { mutableStateOf("") }
     var concLen by remember { mutableStateOf("100") }
     var concWid by remember { mutableStateOf("9.0") }
     var concThickM by remember { mutableStateOf("0.30") }
 
-    val l = concLen.toDoubleOrNull() ?: 0.0
+    val concRange = ChainageRangeUtils.evaluateRange(concFromCh, concToCh)
+    val l = ChainageRangeUtils.resolveEffectiveLength(concRange, concLen)
     val w = concWid.toDoubleOrNull() ?: 0.0
     val t = concThickM.toDoubleOrNull() ?: 0.0
     val wetVol = l * w * t
@@ -1522,10 +2061,40 @@ fun ConcreteCalculatorScreen(context: Context) {
     val ratio = grades[selectedGradeIdx].second
     val sumRatio = ratio.first + ratio.second + ratio.third
     val cementVol = (ratio.first / sumRatio) * dryVol
-    val cementBags = cementVol / 0.0347 // 1 bag (50kg) = 0.0347 m³
+    val cementBags = cementVol / 0.0347
     val sandCum = (ratio.second / sumRatio) * dryVol
     val aggregateCum = (ratio.third / sumRatio) * dryVol
-    val waterLiters = cementBags * 50.0 * 0.42 // W/C ratio ~0.42
+    val waterLiters = cementBags * 50.0 * 0.42
+
+    val buildConcreteReport: () -> CalculationReportData = {
+        val valid = concRange as? ChainageRangeStatus.Valid
+        CalculationReportData(
+            calculatorId = "concrete_pqc",
+            calculatorName = "Concrete & PQC Mix Calculator",
+            morthClause = grades[selectedGradeIdx].first,
+            projectInfo = projectInfo,
+            fromChainage = valid?.fromFormatted,
+            toChainage = valid?.toFormatted,
+            stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(l),
+            lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(concRange),
+            inputs = listOf(
+                ReportField("Concrete Grade", grades[selectedGradeIdx].first),
+                ReportField("Width", String.format(Locale.US, "%.2f m", w)),
+                ReportField("Thickness / Depth", String.format(Locale.US, "%.2f m", t))
+            ),
+            primaryResultLabel = "Wet Concrete Volume",
+            primaryResultValue = String.format(Locale.US, "%,.2f m³", wetVol),
+            secondaryResultLabel = "Cement (50kg Bags)",
+            secondaryResultValue = String.format(Locale.US, "%,.0f Bags", cementBags),
+            results = listOf(
+                ReportField("Dry Concrete Volume", String.format(Locale.US, "%,.2f m³", dryVol)),
+                ReportField("Cement Weight", String.format(Locale.US, "%.2f MT", (cementBags * 50.0) / 1000.0)),
+                ReportField("Fine Sand", String.format(Locale.US, "%.2f m³", sandCum)),
+                ReportField("Coarse Aggregate", String.format(Locale.US, "%.2f m³", aggregateCum)),
+                ReportField("Water (W/C 0.42)", String.format(Locale.US, "%,.0f L", waterLiters))
+            )
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1560,14 +2129,26 @@ fun ConcreteCalculatorScreen(context: Context) {
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+            ChainageRangeFields(
+                fromChainage = concFromCh,
+                toChainage = concToCh,
+                onFromChainageChange = { concFromCh = it },
+                onToChainageChange = { concToCh = it },
+                status = concRange,
+                testTagPrefix = "concrete"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = concLen,
-                    onValueChange = { concLen = it },
-                    label = "Length (m)",
+                SyncedLengthTextField(
+                    manualLength = concLen,
+                    onManualLengthChange = { concLen = it },
+                    chainageStatus = concRange,
+                    manualLabel = "Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "concrete_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -1602,7 +2183,12 @@ fun ConcreteCalculatorScreen(context: Context) {
                             waterLiters
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildConcreteReport(), buildConcreteReport)) }
+                },
+                shareContentDescription = "Share Concrete Calculation",
+                shareTestTag = "concrete_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1674,12 +2260,18 @@ fun ConcreteCalculatorScreen(context: Context) {
 // ============================================================================
 @Composable
 fun JointCalculatorScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
+    var jointFromCh by remember { mutableStateOf("") }
+    var jointToCh by remember { mutableStateOf("") }
     var stretchLengthM by remember { mutableStateOf("500") }
     var panelSpacingM by remember { mutableStateOf("4.5") }
     var pqcWidthM by remember { mutableStateOf("9.0") }
     var dowelSpacingMm by remember { mutableStateOf("300") }
 
-    val stretch = stretchLengthM.toDoubleOrNull() ?: 0.0
+    val jointRange = ChainageRangeUtils.evaluateRange(jointFromCh, jointToCh)
+    val stretch = ChainageRangeUtils.resolveEffectiveLength(jointRange, stretchLengthM)
     val spacing = (panelSpacingM.toDoubleOrNull() ?: 4.5).coerceAtLeast(0.5)
     val width = pqcWidthM.toDoubleOrNull() ?: 0.0
     val dowelSpM = ((dowelSpacingMm.toDoubleOrNull() ?: 300.0) / 1000.0).coerceAtLeast(0.1)
@@ -1687,14 +2279,41 @@ fun JointCalculatorScreen(context: Context) {
     val numTransverseJoints = floor(stretch / spacing).toInt()
     val dowelsPerJoint = floor(width / dowelSpM).toInt() + 1
     val totalDowelBars = numTransverseJoints * dowelsPerJoint
-    // Typical IRC 58 PQC Dowel: 32mm dia, 500mm length (unit wt = 6.313 kg/m -> 3.156 kg/bar)
     val totalDowelWeightKg = totalDowelBars * 0.5 * (32.0 * 32.0 / 162.2)
 
-    // Longitudinal joint tie bars: typically 12mm dia, 640mm length @ 600mm c/c
     val totalTieBars = floor(stretch / 0.60).toInt()
     val totalTieWeightKg = totalTieBars * 0.64 * (12.0 * 12.0 / 162.2)
 
     val totalJointRunningM = (numTransverseJoints * width) + stretch
+
+    val buildJointReport: () -> CalculationReportData = {
+        val valid = jointRange as? ChainageRangeStatus.Valid
+        CalculationReportData(
+            calculatorId = "pqc_joints",
+            calculatorName = "PQC Joint, Dowel & Tie Bar",
+            morthClause = "IRC:58 • Contraction & Longitudinal Joints",
+            projectInfo = projectInfo,
+            fromChainage = valid?.fromFormatted,
+            toChainage = valid?.toFormatted,
+            stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(stretch),
+            lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(jointRange),
+            inputs = listOf(
+                ReportField("Joint Spacing", String.format(Locale.US, "%.2f m", spacing)),
+                ReportField("Carriageway Width", String.format(Locale.US, "%.2f m", width)),
+                ReportField("Dowel Spacing", "${dowelSpacingMm.ifBlank { "300" }} mm")
+            ),
+            primaryResultLabel = "Transverse Joints",
+            primaryResultValue = "$numTransverseJoints Panels",
+            secondaryResultLabel = "Dowel Bars (32mm)",
+            secondaryResultValue = "$totalDowelBars Nos",
+            results = listOf(
+                ReportField("Dowel Bar Weight", String.format(Locale.US, "%,.1f kg", totalDowelWeightKg)),
+                ReportField("Tie Bars (12mm)", String.format(Locale.US, "%,d Nos", totalTieBars)),
+                ReportField("Tie Bar Weight", String.format(Locale.US, "%,.1f kg", totalTieWeightKg)),
+                ReportField("Total Joint Cut Length", String.format(Locale.US, "%,.1f RM", totalJointRunningM))
+            )
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1708,14 +2327,26 @@ fun JointCalculatorScreen(context: Context) {
             subtitle = "IRC:58 Contraction Joints, Dowel Bars (32mm) & Longitudinal Tie Bars (12mm)",
             icon = Icons.Default.GridOn
         ) {
+            ChainageRangeFields(
+                fromChainage = jointFromCh,
+                toChainage = jointToCh,
+                onFromChainageChange = { jointFromCh = it },
+                onToChainageChange = { jointToCh = it },
+                status = jointRange,
+                testTagPrefix = "joint"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ToolTextField(
-                    value = stretchLengthM,
-                    onValueChange = { stretchLengthM = it },
-                    label = "PQC Stretch Length (m)",
+                SyncedLengthTextField(
+                    manualLength = stretchLengthM,
+                    onManualLengthChange = { stretchLengthM = it },
+                    chainageStatus = jointRange,
+                    manualLabel = "PQC Stretch Length (m)",
+                    autoLabel = "Stretch Length (m) · Auto",
+                    testTag = "joint_length_input",
                     modifier = Modifier.weight(1f)
                 )
                 ToolTextField(
@@ -1759,7 +2390,12 @@ fun JointCalculatorScreen(context: Context) {
                             totalJointRunningM
                         )
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildJointReport(), buildJointReport)) }
+                },
+                shareContentDescription = "Share Joint Calculation",
+                shareTestTag = "joint_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1823,6 +2459,9 @@ fun JointCalculatorScreen(context: Context) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnitConverterScreen(context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
+
     val categories = listOf("Length", "Area", "Volume", "Mass")
     var selectedCategory by remember { mutableStateOf("Length") }
     var inputVal by remember { mutableStateOf("100") }
@@ -1850,7 +2489,6 @@ fun UnitConverterScreen(context: Context) {
             subtitle = "Convert length, area, volume and mass instantly",
             icon = Icons.Default.Calculate
         ) {
-            // Category Selector Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1884,7 +2522,6 @@ fun UnitConverterScreen(context: Context) {
             )
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Wrapping FlowRow prevents any chip from squeezing vertically on narrow screens!
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1968,13 +2605,32 @@ fun UnitConverterScreen(context: Context) {
                 }
             }
 
+            val buildUnitReport: () -> CalculationReportData = {
+                CalculationReportData(
+                    calculatorId = "unit_converter_${selectedCategory.lowercase(Locale.US)}",
+                    calculatorName = "Unit Converter ($selectedCategory)",
+                    projectInfo = projectInfo,
+                    inputs = listOf(
+                        ReportField("Input Value", "$inputVal $selectedUnit")
+                    ),
+                    primaryResultLabel = results.firstOrNull()?.first,
+                    primaryResultValue = results.firstOrNull()?.second,
+                    results = results.map { ReportField(it.first, it.second) }
+                )
+            }
+
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         results.joinToString(" | ") { "${it.first}: ${it.second}" }
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    { launcher(CalculationReportRequest(buildUnitReport(), buildUnitReport)) }
+                },
+                shareContentDescription = "Share Unit Conversion",
+                shareTestTag = "unit_conv_share_button"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     results.forEachIndexed { index, (label, value) ->

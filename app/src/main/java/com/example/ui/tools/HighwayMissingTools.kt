@@ -105,6 +105,8 @@ private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, v
 @Composable
 fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var startCh by remember { mutableStateOf("120+000") }
     var endCh by remember { mutableStateOf("120+500") }
     var layerType by remember { mutableStateOf("Subgrade Top 500mm") } // or Embankment
@@ -117,9 +119,8 @@ fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
     var fieldMoisture by remember { mutableStateOf("11.8") } // %
     var leadKm by remember { mutableStateOf("4.5") }
 
-    val startM = parseChainageToMeters(startCh)
-    val endM = parseChainageToMeters(endCh)
-    val lengthM = abs(endM - startM)
+    val ewRange = ChainageRangeUtils.evaluateRange(startCh, endCh)
+    val lengthM = (ewRange as? ChainageRangeStatus.Valid)?.lengthMeters ?: 0.0
     val topW = topWidth.toDoubleOrNull() ?: 0.0
     val botW = bottomWidth.toDoubleOrNull() ?: 0.0
     val avgW = (topW + botW) / 2.0
@@ -134,6 +135,43 @@ fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
 
     val clauseId = if (layerType.contains("Subgrade")) "morth_305_subgrade_compaction" else "morth_305_embankment_compaction"
     val compliance = MorthIrcStandardsRepository.assessCompaction(clauseId, if (compactionPct > 0) compactionPct else null)
+
+    val buildEarthworkReport = {
+        val validRange = ewRange as? ChainageRangeStatus.Valid
+        CalculationReportData(
+            calculatorId = "earthwork_embankment",
+            calculatorName = "Earthwork & Embankment",
+            morthClause = compliance.referenceText,
+            projectInfo = projectInfo,
+            fromChainage = validRange?.fromFormatted,
+            toChainage = validRange?.toFormatted,
+            stretchLengthLabel = validRange?.let { ChainageRangeUtils.formatLengthWithUnit(it.lengthMeters) },
+            lengthSourceLabel = validRange?.let { "From Chainage" },
+            inputs = listOf(
+                ReportField("Layer Type", layerType),
+                ReportField("Top Width", "$topWidth m"),
+                ReportField("Bottom Width", "$bottomWidth m"),
+                ReportField("Lift Thickness", "$liftThicknessMm mm"),
+                ReportField("Lab MDD", "$labMdd g/cc"),
+                ReportField("Lab OMC", "$labOmc %"),
+                ReportField("Field Wet Density", "$fieldWetDensity g/cc"),
+                ReportField("Field Moisture", "$fieldMoisture %"),
+                ReportField("Borrow Lead", "$leadKm km")
+            ),
+            primaryResultLabel = "Compaction Percentage",
+            primaryResultValue = String.format(Locale.US, "%.1f%%", compactionPct),
+            secondaryResultLabel = "Compacted Volume",
+            secondaryResultValue = String.format(Locale.US, "%.1f m³", volumeCum),
+            results = listOf(
+                ReportField("Compacted Volume", String.format(Locale.US, "%.1f m³", volumeCum)),
+                ReportField("Field Dry Density", String.format(Locale.US, "%.3f g/cc", fieldDryDensity)),
+                ReportField("Compaction %", String.format(Locale.US, "%.1f%%", compactionPct)),
+                ReportField("Compliance Status", compliance.status.name),
+                ReportField("Acceptance Criteria", compliance.formattedCriteria)
+            ),
+            notes = compliance.deviationMessage.ifBlank { null }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -158,10 +196,14 @@ fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolTextField(value = startCh, onValueChange = { startCh = it }, label = "From Chainage", modifier = Modifier.weight(1f), isChainage = true)
-                ToolTextField(value = endCh, onValueChange = { endCh = it }, label = "To Chainage", modifier = Modifier.weight(1f), isChainage = true)
-            }
+            ChainageRangeFields(
+                fromChainage = startCh,
+                toChainage = endCh,
+                onFromChainageChange = { startCh = it },
+                onToChainageChange = { endCh = it },
+                status = ewRange,
+                testTagPrefix = "earthwork"
+            )
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToolTextField(value = topWidth, onValueChange = { topWidth = it }, label = "Top Width (m)", modifier = Modifier.weight(1f))
@@ -192,7 +234,14 @@ fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
                         context,
                         "Earthwork: $layerType | Ch $startCh to $endCh (${lengthM}m) | Vol: ${String.format(Locale.US, "%.1f", volumeCum)} m³ | Field Dry Density: ${String.format(Locale.US, "%.3f", fieldDryDensity)} g/cc | Compaction: ${String.format(Locale.US, "%.1f%%", compactionPct)} (${compliance.status})"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildEarthworkReport(), buildEarthworkReport))
+                    }
+                },
+                shareContentDescription = "Share Earthwork & Embankment Report",
+                shareTestTag = "earthwork_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -254,6 +303,8 @@ fun EarthworkEmbankmentToolScreen(viewModel: MainViewModel, context: Context) {
 @Composable
 fun SoilSubgradeLabToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var liquidLimit by remember { mutableStateOf("32.5") }
     var plasticLimit by remember { mutableStateOf("18.0") }
     var soakedCbr by remember { mutableStateOf("8.5") }
@@ -311,13 +362,46 @@ fun SoilSubgradeLabToolScreen(viewModel: MainViewModel, context: Context) {
             StandardComplianceBanner(assessment = cbrAssessment)
 
             Spacer(modifier = Modifier.height(10.dp))
+            val buildSoilLabReport = {
+                CalculationReportData(
+                    calculatorId = "soil_subgrade_lab",
+                    calculatorName = "Soil & Subgrade Lab Test",
+                    morthClause = "${clause.codeNumber} Cl. ${clause.clauseNumber}",
+                    projectInfo = projectInfo,
+                    inputs = listOf(
+                        ReportField("Sample ID / Chainage", soilSampleId),
+                        ReportField("Liquid Limit (LL)", "$liquidLimit %"),
+                        ReportField("Plastic Limit (PL)", "$plasticLimit %"),
+                        ReportField("4-Day Soaked CBR", "$soakedCbr %")
+                    ),
+                    primaryResultLabel = "4-Day Soaked CBR",
+                    primaryResultValue = String.format(Locale.US, "%.1f%%", cbr),
+                    secondaryResultLabel = "Plasticity Index (PI)",
+                    secondaryResultValue = String.format(Locale.US, "%.1f%%", pi),
+                    results = listOf(
+                        ReportField("Plasticity Index (PI)", String.format(Locale.US, "%.1f%%", pi)),
+                        ReportField("IS Soil Classification", soilClass),
+                        ReportField("Soaked CBR", String.format(Locale.US, "%.1f%%", cbr)),
+                        ReportField("Compliance Status", cbrAssessment.status.name),
+                        ReportField("Acceptance Criteria", cbrAssessment.formattedCriteria)
+                    ),
+                    notes = cbrAssessment.deviationMessage.ifBlank { null }
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Soil Test ($soilSampleId): LL=$ll%, PL=$pl%, PI=${String.format(Locale.US, "%.1f%%", pi)} | Class: $soilClass | Soaked CBR: $cbr% (${cbrAssessment.status})"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildSoilLabReport(), buildSoilLabReport))
+                    }
+                },
+                shareContentDescription = "Share Soil Lab Test Report",
+                shareTestTag = "soil_lab_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -379,6 +463,8 @@ fun SoilSubgradeLabToolScreen(viewModel: MainViewModel, context: Context) {
 @Composable
 fun AggregateQuarryToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var aggregateLayer by remember { mutableStateOf("DBM / BC Wearing Course") } // or WMM
     var totalMassG by remember { mutableStateOf("2500") }
     var flakyMassG by remember { mutableStateOf("320") }
@@ -474,13 +560,49 @@ fun AggregateQuarryToolScreen(viewModel: MainViewModel, context: Context) {
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            val buildAggregateReport = {
+                CalculationReportData(
+                    calculatorId = "aggregate_quarry_test",
+                    calculatorName = "Aggregate & Quarry QC",
+                    morthClause = "MoRTH Table 500-8 / 400-12",
+                    projectInfo = projectInfo,
+                    inputs = listOf(
+                        ReportField("Layer", aggregateLayer),
+                        ReportField("Total Mass", "$totalMassG g"),
+                        ReportField("Flaky Mass", "$flakyMassG g"),
+                        ReportField("Elongated Mass", "$elongatedMassG g"),
+                        ReportField("AIV Mass M1", "$aivSampleM1 g"),
+                        ReportField("Passing 2.36mm M2", "$aivPassingM2 g"),
+                        ReportField("Water Absorption", "$waterAbsorptionPct %"),
+                        ReportField("Coating Retained", "$strippingRetainedPct %")
+                    ),
+                    primaryResultLabel = "Combined Flak. + Elong.",
+                    primaryResultValue = String.format(Locale.US, "%.1f%%", combinedFlakElonPct),
+                    secondaryResultLabel = "AIV %",
+                    secondaryResultValue = String.format(Locale.US, "%.1f%%", aivPct),
+                    results = listOf(
+                        ReportField("Flakiness + Elongation", "${String.format(Locale.US, "%.1f%%", combinedFlakElonPct)} (${if (isFlakPass) "PASS" else "FAIL"}, ≤ $maxFlakAllowed%)"),
+                        ReportField("Aggregate Impact Value", "${String.format(Locale.US, "%.1f%%", aivPct)} (${if (isAivPass) "PASS" else "FAIL"}, ≤ $maxAivAllowed%)"),
+                        ReportField("Water Absorption", "$wa% (${if (isWaPass) "PASS" else "FAIL"}, ≤ 2.0%)"),
+                        ReportField("Stripping / Retained Coating", "$strip% (${if (isStripPass) "PASS" else "FAIL"}, ≥ 95%)"),
+                        ReportField("Overall Status", if (overallPass) "PASS" else "FAIL")
+                    )
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Aggregate Test ($aggregateLayer): Combined Flak+Elon: ${String.format(Locale.US, "%.1f%%", combinedFlakElonPct)} | AIV: ${String.format(Locale.US, "%.1f%%", aivPct)} | WA: $wa% | Stripping: $strip% | Status: ${if (overallPass) "PASS" else "FAIL"}"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildAggregateReport(), buildAggregateReport))
+                    }
+                },
+                shareContentDescription = "Share Aggregate QC Report",
+                shareTestTag = "aggregate_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -552,6 +674,8 @@ fun AggregateQuarryToolScreen(viewModel: MainViewModel, context: Context) {
 @Composable
 fun BitumenBinderTestingToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var binderGrade by remember { mutableStateOf("VG-30") } // VG-30, VG-40, CRMB-60, PMB-40
     var penetrationVal by remember { mutableStateOf("55") } // 1/10 mm
     var softeningPointC by remember { mutableStateOf("49.5") } // °C
@@ -637,13 +761,49 @@ fun BitumenBinderTestingToolScreen(viewModel: MainViewModel, context: Context) {
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            val buildBitumenReport = {
+                CalculationReportData(
+                    calculatorId = "bitumen_binder_qc",
+                    calculatorName = "Bitumen & Binder QC",
+                    morthClause = "IS:73-2013 Table 1",
+                    projectInfo = projectInfo,
+                    inputs = listOf(
+                        ReportField("Binder Grade", binderGrade),
+                        ReportField("Penetration", "$penetrationVal (1/10 mm)"),
+                        ReportField("Softening Point", "$softeningPointC °C"),
+                        ReportField("Ductility at 25°C", "$ductilityCm cm"),
+                        ReportField("Viscosity at 60°C", "$viscosityPoises P"),
+                        ReportField("Flash Point", "$flashPointC °C"),
+                        ReportField("Elastic Recovery", "$elasticRecoveryPct %")
+                    ),
+                    primaryResultLabel = "Overall IS:73 Status",
+                    primaryResultValue = if (overallPass) "PASS" else "FAIL",
+                    secondaryResultLabel = "Binder Grade",
+                    secondaryResultValue = binderGrade,
+                    results = listOf(
+                        ReportField("Penetration", "$pen (${if (isPenPass) "PASS" else "FAIL"})"),
+                        ReportField("Softening Point", "$sp °C (${if (isSpPass) "PASS" else "FAIL"})"),
+                        ReportField("Ductility", "$duct cm (${if (isDuctPass) "PASS" else "FAIL"})"),
+                        ReportField("Viscosity at 60°C", "$visc P"),
+                        ReportField("Flash Point", "$flash °C (${if (isFlashPass) "PASS" else "FAIL"})"),
+                        ReportField("Compliance Status", if (overallPass) "PASS" else "FAIL")
+                    )
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Bitumen Binder ($binderGrade): Pen: $pen (1/10mm) | Softening Point: $sp°C | Ductility: $duct cm | Viscosity: $visc P | Flash: $flash°C | Status: ${if (overallPass) "PASS" else "FAIL"}"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildBitumenReport(), buildBitumenReport))
+                    }
+                },
+                shareContentDescription = "Share Bitumen Binder QC Report",
+                shareTestTag = "bitumen_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -715,6 +875,8 @@ fun BitumenBinderTestingToolScreen(viewModel: MainViewModel, context: Context) {
 @Composable
 fun AsphaltPlantMixToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var mixType by remember { mutableStateOf("Bituminous Concrete (BC)") } // or DBM
     var bulkSpecificGravityGmb by remember { mutableStateOf("2.395") } // Gmb
     var maxTheoreticalGmm by remember { mutableStateOf("2.495") } // Gmm
@@ -807,13 +969,49 @@ fun AsphaltPlantMixToolScreen(viewModel: MainViewModel, context: Context) {
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            val buildAsphaltQcReport = {
+                CalculationReportData(
+                    calculatorId = "asphalt_marshall_qc",
+                    calculatorName = "Asphalt Marshall QC",
+                    morthClause = "MoRTH Table 500-11 / 500-18",
+                    projectInfo = projectInfo,
+                    inputs = listOf(
+                        ReportField("Mix Type", mixType),
+                        ReportField("Bulk Sp Gr (Gmb)", bulkSpecificGravityGmb),
+                        ReportField("Max Sp Gr (Gmm)", maxTheoreticalGmm),
+                        ReportField("Binder Content (Pb)", "$binderContentPct %"),
+                        ReportField("Aggregate Gsb", aggregateGsb),
+                        ReportField("Stability", "$stabilityKn kN"),
+                        ReportField("Flow", "$flowMm mm")
+                    ),
+                    primaryResultLabel = "Air Voids (Va)",
+                    primaryResultValue = String.format(Locale.US, "%.2f%%", airVoidsPct),
+                    secondaryResultLabel = "Overall Status",
+                    secondaryResultValue = if (overallPass) "PASS" else "FAIL",
+                    results = listOf(
+                        ReportField("Air Voids (Va)", "${String.format(Locale.US, "%.2f%%", airVoidsPct)} (${if (isVaPass) "PASS" else "FAIL"}, 3.0–5.0%)"),
+                        ReportField("VMA", "${String.format(Locale.US, "%.1f%%", vmaPct)} (${if (isVmaPass) "PASS" else "FAIL"}, ≥ $minVma%)"),
+                        ReportField("VFB", "${String.format(Locale.US, "%.1f%%", vfbPct)} (${if (isVfbPass) "PASS" else "FAIL"}, 65–75%)"),
+                        ReportField("Stability", "$stab kN (${if (isStabPass) "PASS" else "FAIL"}, ≥ 9.0 kN)"),
+                        ReportField("Flow", "$flow mm (${if (isFlowPass) "PASS" else "FAIL"}, 2.0–4.0 mm)"),
+                        ReportField("Overall Status", if (overallPass) "PASS" else "FAIL")
+                    )
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Marshall Mix ($mixType): Air Voids: ${String.format(Locale.US, "%.2f%%", airVoidsPct)} | VMA: ${String.format(Locale.US, "%.1f%%", vmaPct)} | VFB: ${String.format(Locale.US, "%.1f%%", vfbPct)} | Stability: ${stab}kN | Flow: ${flow}mm | Status: ${if (overallPass) "PASS" else "FAIL"}"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildAsphaltQcReport(), buildAsphaltQcReport))
+                    }
+                },
+                shareContentDescription = "Share Asphalt Marshall QC Report",
+                shareTestTag = "asphalt_qc_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -1034,14 +1232,19 @@ fun TackPrimeCoatToolScreen(viewModel: MainViewModel, context: Context) {
 @Composable
 fun DrainageCulvertToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var structureType by remember { mutableStateOf("Trapezoidal Side Drain") } // Box Culvert, Pipe Culvert
+    var fromCh by remember { mutableStateOf("") }
+    var toCh by remember { mutableStateOf("") }
     var lengthM by remember { mutableStateOf("250.0") }
     var bottomWidthM by remember { mutableStateOf("0.60") }
     var topWidthM by remember { mutableStateOf("1.40") }
     var depthM by remember { mutableStateOf("0.80") }
     var liningThicknessM by remember { mutableStateOf("0.10") } // 100mm lining
 
-    val len = lengthM.toDoubleOrNull() ?: 0.0
+    val drainageRange = ChainageRangeUtils.evaluateRange(fromCh, toCh)
+    val len = ChainageRangeUtils.resolveEffectiveLength(drainageRange, lengthM)
     val bW = bottomWidthM.toDoubleOrNull() ?: 0.0
     val tW = topWidthM.toDoubleOrNull() ?: 0.0
     val d = depthM.toDoubleOrNull() ?: 0.0
@@ -1079,8 +1282,25 @@ fun DrainageCulvertToolScreen(viewModel: MainViewModel, context: Context) {
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+            ChainageRangeFields(
+                fromChainage = fromCh,
+                toChainage = toCh,
+                onFromChainageChange = { fromCh = it },
+                onToChainageChange = { toCh = it },
+                status = drainageRange,
+                testTagPrefix = "drainage"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolTextField(value = lengthM, onValueChange = { lengthM = it }, label = "Total Length (m)", modifier = Modifier.weight(1f))
+                SyncedLengthTextField(
+                    manualLength = lengthM,
+                    onManualLengthChange = { lengthM = it },
+                    chainageStatus = drainageRange,
+                    manualLabel = "Total Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "drainage_length_input",
+                    modifier = Modifier.weight(1f)
+                )
                 ToolTextField(value = depthM, onValueChange = { depthM = it }, label = "Drain Depth (m)", modifier = Modifier.weight(1f))
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -1091,13 +1311,50 @@ fun DrainageCulvertToolScreen(viewModel: MainViewModel, context: Context) {
             }
             Spacer(modifier = Modifier.height(10.dp))
 
+            val buildDrainageReport = {
+                val validRange = drainageRange as? ChainageRangeStatus.Valid
+                CalculationReportData(
+                    calculatorId = "drainage_culvert",
+                    calculatorName = "Drainage & Culvert",
+                    projectInfo = projectInfo,
+                    fromChainage = validRange?.fromFormatted,
+                    toChainage = validRange?.toFormatted,
+                    stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(len),
+                    lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(drainageRange),
+                    inputs = listOf(
+                        ReportField("Structure Type", structureType),
+                        ReportField("Total Length", "${ChainageRangeUtils.formatLengthNumber(len)} m"),
+                        ReportField("Drain Depth", "$depthM m"),
+                        ReportField("Top Width", "$topWidthM m"),
+                        ReportField("Bottom Width", "$bottomWidthM m"),
+                        ReportField("Lining Thickness", "$liningThicknessM m")
+                    ),
+                    primaryResultLabel = "Excavation Volume",
+                    primaryResultValue = String.format(Locale.US, "%.1f m³", excavationVolume),
+                    secondaryResultLabel = "Lining Concrete (M15)",
+                    secondaryResultValue = String.format(Locale.US, "%.1f m³", concreteLiningVolume),
+                    results = listOf(
+                        ReportField("Excavation Cross-Section", String.format(Locale.US, "%.2f m²", excavationArea)),
+                        ReportField("Excavation Volume", String.format(Locale.US, "%.1f m³", excavationVolume)),
+                        ReportField("Wetted Perimeter", String.format(Locale.US, "%.2f m", wettedPerimeter)),
+                        ReportField("Concrete Lining Volume", String.format(Locale.US, "%.1f m³", concreteLiningVolume))
+                    )
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Drainage ($structureType): Length: ${len}m | Excavation Vol: ${String.format(Locale.US, "%.1f", excavationVolume)} m³ | Concrete Lining (M15): ${String.format(Locale.US, "%.1f", concreteLiningVolume)} m³"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildDrainageReport(), buildDrainageReport))
+                    }
+                },
+                shareContentDescription = "Share Drainage & Culvert Report",
+                shareTestTag = "drainage_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -1150,12 +1407,17 @@ fun DrainageCulvertToolScreen(viewModel: MainViewModel, context: Context) {
 @Composable
 fun RoadMarkingSignageToolScreen(viewModel: MainViewModel, context: Context) {
     val scope = rememberCoroutineScope()
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var itemCategory by remember { mutableStateOf("Thermoplastic Line Marking") } // Metal Beam Crash Barrier, Road Studs
+    var fromCh by remember { mutableStateOf("") }
+    var toCh by remember { mutableStateOf("") }
     var lineLengthM by remember { mutableStateOf("5000") } // meters
     var lineWidthM by remember { mutableStateOf("0.15") } // 150mm edge line
     var thicknessMm by remember { mutableStateOf("2.5") } // MoRTH Cl. 803
 
-    val len = lineLengthM.toDoubleOrNull() ?: 0.0
+    val markingRange = ChainageRangeUtils.evaluateRange(fromCh, toCh)
+    val len = ChainageRangeUtils.resolveEffectiveLength(markingRange, lineLengthM)
     val wid = lineWidthM.toDoubleOrNull() ?: 0.0
     val thick = thicknessMm.toDoubleOrNull() ?: 0.0
     val markingAreaM2 = len * wid
@@ -1190,8 +1452,25 @@ fun RoadMarkingSignageToolScreen(viewModel: MainViewModel, context: Context) {
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+            ChainageRangeFields(
+                fromChainage = fromCh,
+                toChainage = toCh,
+                onFromChainageChange = { fromCh = it },
+                onToChainageChange = { toCh = it },
+                status = markingRange,
+                testTagPrefix = "marking"
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ToolTextField(value = lineLengthM, onValueChange = { lineLengthM = it }, label = "Total Length (m)", modifier = Modifier.weight(1f))
+                SyncedLengthTextField(
+                    manualLength = lineLengthM,
+                    onManualLengthChange = { lineLengthM = it },
+                    chainageStatus = markingRange,
+                    manualLabel = "Total Length (m)",
+                    autoLabel = "Length (m) · Auto",
+                    testTag = "marking_length_input",
+                    modifier = Modifier.weight(1f)
+                )
                 ToolTextField(value = lineWidthM, onValueChange = { lineWidthM = it }, label = "Line Width (m)", modifier = Modifier.weight(1f))
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -1220,13 +1499,50 @@ fun RoadMarkingSignageToolScreen(viewModel: MainViewModel, context: Context) {
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+            val buildMarkingReport = {
+                val validRange = markingRange as? ChainageRangeStatus.Valid
+                CalculationReportData(
+                    calculatorId = "road_marking_safety",
+                    calculatorName = "Road Marking & Signage",
+                    morthClause = "${standard.codeNumber} Cl. ${standard.clauseNumber}",
+                    projectInfo = projectInfo,
+                    fromChainage = validRange?.fromFormatted,
+                    toChainage = validRange?.toFormatted,
+                    stretchLengthLabel = ChainageRangeUtils.formatLengthWithUnit(len),
+                    lengthSourceLabel = ChainageRangeUtils.resolveLengthSourceLabel(markingRange),
+                    inputs = listOf(
+                        ReportField("Category", itemCategory),
+                        ReportField("Total Length", "${ChainageRangeUtils.formatLengthNumber(len)} m"),
+                        ReportField("Line Width", "$lineWidthM m"),
+                        ReportField("Thickness", "$thicknessMm mm")
+                    ),
+                    primaryResultLabel = "Thermoplastic Required",
+                    primaryResultValue = String.format(Locale.US, "%.1f kg", totalThermoplasticKg),
+                    secondaryResultLabel = "Marking Area",
+                    secondaryResultValue = String.format(Locale.US, "%.1f m²", markingAreaM2),
+                    results = listOf(
+                        ReportField("Marking Area", String.format(Locale.US, "%.1f m²", markingAreaM2)),
+                        ReportField("Thermoplastic Compound", String.format(Locale.US, "%.1f kg", totalThermoplasticKg)),
+                        ReportField("Drop-on Glass Beads", String.format(Locale.US, "%.1f kg", totalGlassBeadsKg)),
+                        ReportField("Application Rate", String.format(Locale.US, "%.3f kg/m²", thermoPerM2))
+                    ),
+                    notes = standard.acceptanceCriteria
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Road Marking: ${len}m × ${wid}m = ${String.format(Locale.US, "%.1f", markingAreaM2)} m² | Thermoplastic Compound: ${String.format(Locale.US, "%.1f", totalThermoplasticKg)} kg | Drop-on Glass Beads: ${String.format(Locale.US, "%.1f", totalGlassBeadsKg)} kg"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildMarkingReport(), buildMarkingReport))
+                    }
+                },
+                shareContentDescription = "Share Road Marking Report",
+                shareTestTag = "marking_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
@@ -1282,6 +1598,8 @@ fun RoadMarkingSignageToolScreen(viewModel: MainViewModel, context: Context) {
 // ============================================================================
 @Composable
 fun EquipmentProductivityToolScreen(viewModel: MainViewModel, context: Context) {
+    val projectInfo = LocalCalculatorProjectInfo.current
+    val shareLauncher = LocalCalculationShareLauncher.current
     var paverSpeedMMin by remember { mutableStateOf("3.0") } // m/min
     var screedWidthM by remember { mutableStateOf("7.5") }
     var compactedThicknessM by remember { mutableStateOf("0.05") } // 50mm BC
@@ -1330,13 +1648,45 @@ fun EquipmentProductivityToolScreen(viewModel: MainViewModel, context: Context) 
             }
             Spacer(modifier = Modifier.height(10.dp))
 
+            val buildEquipmentReport = {
+                CalculationReportData(
+                    calculatorId = "equipment_productivity",
+                    calculatorName = "Equipment Productivity",
+                    projectInfo = projectInfo,
+                    inputs = listOf(
+                        ReportField("Paver Speed", "$paverSpeedMMin m/min"),
+                        ReportField("Paving Width", "$screedWidthM m"),
+                        ReportField("Thickness", "$compactedThicknessM m"),
+                        ReportField("Mix Density", "$mixDensityMTM3 MT/m³"),
+                        ReportField("Active Shift", "$workingHours hrs"),
+                        ReportField("Tipper Payload", "$tipperCapacityMT MT")
+                    ),
+                    primaryResultLabel = "Daily Output",
+                    primaryResultValue = String.format(Locale.US, "%.1f MT", dailyOutputMT),
+                    secondaryResultLabel = "Hourly Output",
+                    secondaryResultValue = String.format(Locale.US, "%.1f MT/hr", hourlyOutputMT),
+                    results = listOf(
+                        ReportField("Hourly Output", String.format(Locale.US, "%.1f MT/hr", hourlyOutputMT)),
+                        ReportField("Daily Output", String.format(Locale.US, "%.1f MT", dailyOutputMT)),
+                        ReportField("Linear Metres / Day", String.format(Locale.US, "%.0f Rm", linearMetersPerDay)),
+                        ReportField("Tipper Trips Required", "$tippersRequired trips")
+                    )
+                )
+            }
             ResultBox(
                 onCopy = {
                     copyToolResult(
                         context,
                         "Paver Productivity: Speed: ${speed}m/min | Width: ${wid}m | Hourly Output: ${String.format(Locale.US, "%.1f", hourlyOutputMT)} MT/hr | Daily (${hrs}h): ${String.format(Locale.US, "%.1f", dailyOutputMT)} MT (${String.format(Locale.US, "%.0f", linearMetersPerDay)} Rm) | Tipper Trips: $tippersRequired trips"
                     )
-                }
+                },
+                onShare = shareLauncher?.let { launcher ->
+                    {
+                        launcher(CalculationReportRequest(buildEquipmentReport(), buildEquipmentReport))
+                    }
+                },
+                shareContentDescription = "Share Equipment Productivity Report",
+                shareTestTag = "equipment_share_button"
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
