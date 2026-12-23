@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-22T07:11:41Z",
+  "last_updated": "2026-12-23T01:01:59Z",
   "stable": {
     "latest_version": "1.0.44",
     "latest_build": "100465",
@@ -291,9 +291,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.45-beta.2",
-    "latest_build": "100467",
+    "latest_version": "1.0.45-beta.3",
+    "latest_build": "100468",
     "releases": [
+      {
+        "version": "1.0.45-beta.3",
+        "build": "100468",
+        "previous_version": "1.0.45-beta.2",
+        "previous_build": "100467",
+        "date": "2026-12-23",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add external USB thermal camera support."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.45-beta.2",
         "build": "100467",
