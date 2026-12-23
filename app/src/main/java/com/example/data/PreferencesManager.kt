@@ -643,7 +643,7 @@ class PreferencesManager(context: Context) {
     fun getInitialCaptureMode(): CaptureMode {
         val raw = getInitialPreferences()[KEY_CAPTURE_MODE]
         val parsed = CaptureMode.entries.find { it.name.equals(raw, ignoreCase = true) }
-        return if (parsed == null || parsed == CaptureMode.SCAN) CaptureMode.PHOTO else parsed
+        return if (parsed == null || parsed == CaptureMode.SCAN || parsed == CaptureMode.THERMAL) CaptureMode.PHOTO else parsed
     }
 
     fun getInitialPreferredExternalNavAppId(): String? =

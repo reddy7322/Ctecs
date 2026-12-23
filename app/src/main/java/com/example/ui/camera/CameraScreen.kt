@@ -649,6 +649,12 @@ fun CameraScreen(
     var showFullCalManagerDialog by remember { mutableStateOf(false) }
     var showIntegrityDialog by remember { mutableStateOf(false) }
 
+    // Genuine USB Host + pluggable SDK thermal camera controller (survives orientation changes)
+    val thermalManager = remember(context) {
+        com.example.camera.thermal.ThermalHardwareManager(context)
+    }
+    val thermalUiState by thermalManager.uiState.collectAsStateWithLifecycle()
+
     val isVideoCaptureMode = (captureMode == CaptureMode.VIDEO || isRecording)
     val activeMiniMapConfig = overlayConfig.getEffectiveMiniMapConfig(isVideo = isVideoCaptureMode)
     val showMiniMapOverlay = overlayConfig.isMiniMapActive(isVideo = isVideoCaptureMode)
@@ -675,6 +681,22 @@ fun CameraScreen(
 
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val isCameraScreenVisible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+
+    DisposableEffect(thermalManager, isCameraScreenVisible) {
+        if (isCameraScreenVisible) {
+            thermalManager.startMonitoring()
+        } else {
+            thermalManager.stopMonitoring()
+        }
+        onDispose {
+            thermalManager.stopMonitoring()
+        }
+    }
+    DisposableEffect(thermalManager) {
+        onDispose {
+            thermalManager.release()
+        }
+    }
 
     val hasActiveRoute = remember(activeRoute) {
         activeRoute != null && (activeRoute!!.alignments.isNotEmpty() || activeRoute!!.markers.isNotEmpty())
@@ -1018,6 +1040,36 @@ fun CameraScreen(
         }
     }
 
+    // Trigger genuine Thermal Photo Capture when a real thermal sensor is streaming
+    fun triggerThermalCapture() {
+        if (isCapturing) return
+        val rendered = thermalManager.captureCurrentThermalFrame()
+        if (rendered == null) {
+            when (thermalUiState.status) {
+                com.example.camera.thermal.ThermalSensorStatus.PERMISSION_REQUIRED -> {
+                    thermalManager.requestPermissionForDetectedDevice()
+                }
+                com.example.camera.thermal.ThermalSensorStatus.SDK_REQUIRED -> {
+                    viewModel.showToast("Vendor thermal SDK required for live capture", ToastType.INFO)
+                }
+                else -> {
+                    thermalManager.scanConnectedDevices()
+                    viewModel.showToast("Thermal sensor offline — connect a compatible thermal camera", ToastType.INFO)
+                }
+            }
+            return
+        }
+        viewModel.setCapturing(true)
+        if (cameraSettings.shutterAnimationEnabled) {
+            showQuickCaptureFlash = true
+            captureEffects.triggerShutterFlash(true)
+        }
+        val snapshot = viewModel.createCurrentSnapshot().copy(
+            thermalMetadata = rendered.measurement
+        )
+        viewModel.processCapture(rendered.bitmap, snapshot)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1307,23 +1359,42 @@ fun CameraScreen(
         }
 
         if (isLandscape) {
-            // ==========================================================
-            // LANDSCAPE CAMERA CONTROLS: FLAT BORDERLESS AMOLED HUD
-            // ==========================================================
+            // =========================================================================
+            // LANDSCAPE CAMERA CONTROLS: ZERO-OVERLAP RESPONSIVE 2-PANE LAYOUT
+            // Region 1: Top collapsible toolbar & REC badge (never overlaps sidebars)
+            // Region 2: Left Highway column | Center/Right Preview + Thermal + Timestamp
+            // Region 3: Bottom 4-icon-only mode selector (always visible)
+            // Region 4: Independent right capture dock
+            // =========================================================================
+            val activeThermalMetadata = if (captureMode == CaptureMode.THERMAL) {
+                thermalUiState.getFreshMeasurement(currentTimeMillis)
+            } else {
+                null
+            }
             val hudPillBg = Color(0x99080B12)
             val hudPillActiveBg = Color(0xCC171E2B)
 
-            // Always-visible Landscape Recording Indicator (remains visible in both minimal & expanded modes)
-            AnimatedVisibility(
-                visible = isRecording,
-                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f) + slideInVertically(tween(180)) { -it / 3 },
-                exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f) + slideOutVertically(tween(160)) { -it / 3 },
+            Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
+                    .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
                     .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = 10.dp)
             ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    // Always-visible Landscape Recording Indicator
+                    AnimatedVisibility(
+                        visible = isRecording,
+                        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f) + slideInVertically(tween(180)) { -it / 3 },
+                        exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f) + slideOutVertically(tween(160)) { -it / 3 },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 6.dp)
+                    ) {
                 val infiniteTransition = rememberInfiniteTransition(label = "pulse_rec_landscape")
                 val recAlpha by infiniteTransition.animateFloat(
                     initialValue = 0.3f,
@@ -1374,17 +1445,13 @@ fun CameraScreen(
                 visible = areCameraControlsVisible,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
                 exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
+                modifier = Modifier.fillMaxWidth()
             ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Transparent)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
                     .resetControlsTimerOnInteraction { recordControlsInteraction() },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1593,8 +1660,7 @@ fun CameraScreen(
                 // Right: Alignment Status Checkmark Button
                 Box(
                     modifier = Modifier
-                        .padding(end = 92.dp)
-                        .size(38.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(hudPillBg)
                         .clickable {
@@ -1612,30 +1678,32 @@ fun CameraScreen(
             }
             }
 
-            // 2. LEFT CORNER: HIGHWAY FUNCTIONS — ALWAYS VISIBLE IN LANDSCAPE
+            // 2. MIDDLE REGION: Independent Left Highway Column + Unobstructed Preview Area
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
             BoxWithConstraints(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .fillMaxHeight()
                     .background(Color.Transparent)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = 52.dp, start = 14.dp, bottom = maxOf(52.dp, vpBottomDp + 44.dp))
+                    .padding(start = 10.dp, top = 4.dp, bottom = 4.dp, end = 6.dp)
                     .resetControlsTimerOnInteraction { recordControlsInteraction() }
             ) {
                 val isUltraShortHeight = maxHeight < 180.dp
-                val isCompactHeight = maxHeight < 380.dp
+                val isCompactHeight = maxHeight < 340.dp
                 val pillHeight = when {
-                    isUltraShortHeight -> 28.dp
-                    isCompactHeight -> 30.dp
-                    else -> 33.dp
+                    isUltraShortHeight -> 26.dp
+                    isCompactHeight -> 28.dp
+                    else -> 31.dp
                 }
                 val itemSpacing = when {
-                    isUltraShortHeight -> 4.dp
-                    isCompactHeight -> 5.dp
-                    else -> 6.dp
+                    isUltraShortHeight -> 3.dp
+                    isCompactHeight -> 4.dp
+                    else -> 5.dp
                 }
-                val pillWidth = if (isUltraShortHeight) 144.dp else 150.dp
+                val pillWidth = if (isUltraShortHeight) 128.dp else 138.dp
 
                 val sidePillContent: @Composable () -> Unit = {
                     // Control 2: Direct-Tap Side Selection Pill (LHS -> RHS -> BHS -> NONE -> LHS);
@@ -1962,14 +2030,42 @@ fun CameraScreen(
                 }
             }
 
+            // Center/Right open preview area: Thermal Overlay + EV/Zoom + Timestamp
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                if (captureMode == CaptureMode.THERMAL) {
+                    ThermalCameraOverlay(
+                        thermalState = thermalUiState,
+                        onMoveTarget = { x, y -> thermalManager.updateTargetPoint(x, y) },
+                        onToggleUnit = { thermalManager.toggleTemperatureUnit() },
+                        onCyclePalette = { thermalManager.cyclePalette() },
+                        onToggleRangeMode = { thermalManager.toggleRangeMode() },
+                        onRequestPermissionOrScan = {
+                            if (thermalUiState.status == com.example.camera.thermal.ThermalSensorStatus.PERMISSION_REQUIRED) {
+                                thermalManager.requestPermissionForDetectedDevice()
+                            } else {
+                                thermalManager.scanConnectedDevices()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
             // 3. EXPOSURE COMPENSATION SLIDER (Minimalist Full Transparent Glass)
             AnimatedVisibility(
                 visible = areCameraControlsVisible && showExposureSlider,
                 enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                exit = fadeOut(tween(180))
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -2015,11 +2111,7 @@ fun CameraScreen(
             AnimatedVisibility(
                 visible = areCameraControlsVisible,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = if (showExposureSlider) 104.dp else 56.dp)
+                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 }
             ) {
                 CameraZoomControlBar(
                     currentZoomRatio = currentZoomRatio,
@@ -2032,44 +2124,13 @@ fun CameraScreen(
                     modifier = Modifier.resetControlsTimerOnInteraction { recordControlsInteraction() }
                 )
             }
+                }
 
-            // 3c. LANDSCAPE MODE SELECTOR PILL (PHOTO | VIDEO | SCAN — ALWAYS VISIBLE)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(
-                        start = 12.dp,
-                        end = 92.dp,
-                        bottom = maxOf(10.dp, vpBottomDp + 6.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                CameraCaptureModeSelectorPill(
-                    selectedMode = captureMode,
-                    enabled = !isRecording,
-                    onSelectMode = { mode ->
-                        recordControlsInteraction()
-                        viewModel.setCaptureMode(mode)
-                    },
-                    onDisabledClick = {
-                        viewModel.showToast("Stop recording to switch mode", ToastType.INFO)
-                    },
-                    modifier = Modifier.resetControlsTimerOnInteraction { recordControlsInteraction() }
-                )
-            }
-
-            // 4. BOTTOM-RIGHT LIVE TIMESTAMP & DYNAMIC CHAINAGE OVERLAY (ALWAYS VISIBLE in landscape; tap passes through to focus camera)
+            // 4. BOTTOM-RIGHT LIVE TIMESTAMP & DYNAMIC CHAINAGE OVERLAY (always visible inside open preview)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(
-                        end = maxOf(94.dp, vpEndDp + 10.dp),
-                        bottom = maxOf(12.dp, vpBottomDp + 10.dp)
-                    )
+                    .padding(end = 10.dp, bottom = 4.dp)
                     .testTag("landscape_timestamp_overlay")
             ) {
                 Column(
@@ -2100,7 +2161,8 @@ fun CameraScreen(
                         locationName = currentLocationName.ifBlank { overlayConfig.lastDetectedLocationName },
                         authoritativeSideOverride = authoritativePreviewSide,
                         useAuthoritativeSide = true,
-                        weatherObservation = latestWeatherObservation
+                        weatherObservation = latestWeatherObservation,
+                        thermalMetadata = activeThermalMetadata
                     )
 
                     LiveViewfinderWatermarkBlock(
@@ -2110,22 +2172,43 @@ fun CameraScreen(
                     )
                 }
             }
+            } // end Center/Right preview Box
+            } // end Region 2 Row (Highway Column | Preview)
 
-            // 5. RIGHT CORNER: ADAPTIVE CAPTURE & RECORDING DOCK (Minimal: Always-visible Gallery + Shutter/Record; Expanded: full dock)
+            // 3c. LANDSCAPE 4-ICON MODE SELECTOR (Photo | Video | Thermal | Scan — ALWAYS VISIBLE)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CameraCaptureModeSelectorPill(
+                    selectedMode = captureMode,
+                    enabled = !isRecording,
+                    onSelectMode = { mode ->
+                        recordControlsInteraction()
+                        viewModel.setCaptureMode(mode)
+                    },
+                    onDisabledClick = {
+                        viewModel.showToast("Stop recording to switch mode", ToastType.INFO)
+                    },
+                    modifier = Modifier.resetControlsTimerOnInteraction { recordControlsInteraction() }
+                )
+            }
+            } // end Left+Center Column
+
+            // 5. RIGHT REGION: ADAPTIVE CAPTURE & RECORDING DOCK (Always independent, zero overlap)
             val landscapeDockBg by animateColorAsState(
                 targetValue = if (areCameraControlsVisible || isRecording) Color(0x88000000) else Color.Transparent,
                 animationSpec = tween(220),
                 label = "landscape_dock_bg"
             )
             Surface(
-                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
                 color = landscapeDockBg,
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .width(84.dp)
+                    .width(74.dp)
             ) {
                 if (isRecording) {
                     Column(
@@ -2355,6 +2438,16 @@ fun CameraScreen(
                                         onClick = { toggleVideoRecording() }
                                     )
                                 }
+                                CaptureMode.THERMAL -> {
+                                    MinimalistThermalCaptureButton(
+                                        isCapturing = isCapturing,
+                                        isSensorReady = thermalUiState.isStreaming,
+                                        enabled = !isCapturing,
+                                        iconRotationDegrees = 0f,
+                                        testTagName = "landscape_thermal_capture_button",
+                                        onClick = { triggerThermalCapture() }
+                                    )
+                                }
                                 CaptureMode.SCAN -> {
                                     MinimalistScanActionButton(
                                         enabled = !isVideoPreparing && !isCapturing,
@@ -2367,7 +2460,7 @@ fun CameraScreen(
                         }
 
                         // 4. Bottom Action: Exposure / Settings Tune (hidden in minimal mode)
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = areCameraControlsVisible,
                             enter = fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.85f),
                             exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.85f),
@@ -2395,16 +2488,35 @@ fun CameraScreen(
                     }
                 }
             }
+            } // end Landscape root Row
         } else {
+            // =========================================================================
+            // PORTRAIT CAMERA CONTROLS: ZERO-OVERLAP RESPONSIVE VERTICAL STACK
+            // Region 1: Top collapsible toolbar & REC badge
+            // Region 2: Open preview area (Thermal Overlay + Timestamp Card)
+            // Region 3: Compact bottom dock (Highway chips + Zoom + 4-icon modes + Capture)
+            // =========================================================================
+            val activeThermalMetadata = if (captureMode == CaptureMode.THERMAL) {
+                thermalUiState.getFreshMeasurement(currentTimeMillis)
+            } else {
+                null
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+            ) {
             // Always-visible Portrait Recording Indicator (visible in both minimal & expanded modes)
             AnimatedVisibility(
                 visible = isRecording && !areCameraControlsVisible,
                 enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f) + slideInVertically(tween(180)) { -it / 3 },
                 exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.92f) + slideOutVertically(tween(160)) { -it / 3 },
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 12.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 6.dp)
             ) {
                 val infiniteTransition = rememberInfiniteTransition(label = "pulse_portrait_min")
                 val alpha by infiniteTransition.animateFloat(
@@ -2455,16 +2567,13 @@ fun CameraScreen(
                 visible = areCameraControlsVisible,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
                 exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
+                modifier = Modifier.fillMaxWidth()
             ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Transparent)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 8.dp, bottom = 4.dp)
+                    .padding(top = 6.dp, bottom = 4.dp)
                     .resetControlsTimerOnInteraction { recordControlsInteraction() }
             ) {
                 // Top Controls Toolbar: 3 Tiny Floating Glass Pills (8dp margin, 20dp icons, 4dp blur, 10% opacity)
@@ -2896,18 +3005,34 @@ fun CameraScreen(
             }
             }
 
-            // 6b. ALWAYS-VISIBLE PORTRAIT LIVE TIMESTAMP & DYNAMIC CHAINAGE CARD
-            // Remains continuously visible in both minimal & expanded modes; smoothly glides below top toolbar when expanded.
-            val portraitTimestampTopOffset by animateDpAsState(
-                targetValue = if (areCameraControlsVisible) 92.dp else 10.dp,
-                animationSpec = tween(220),
-                label = "portrait_timestamp_top_offset"
-            )
+            // 6b. OPEN VIEWFINDER REGION: Thermal Overlay + Always-Visible Timestamp Card (Zero Overlap)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (captureMode == CaptureMode.THERMAL) {
+                    ThermalCameraOverlay(
+                        thermalState = thermalUiState,
+                        onMoveTarget = { x, y -> thermalManager.updateTargetPoint(x, y) },
+                        onToggleUnit = { thermalManager.toggleTemperatureUnit() },
+                        onCyclePalette = { thermalManager.cyclePalette() },
+                        onToggleRangeMode = { thermalManager.toggleRangeMode() },
+                        onRequestPermissionOrScan = {
+                            if (thermalUiState.status == com.example.camera.thermal.ThermalSensorStatus.PERMISSION_REQUIRED) {
+                                thermalManager.requestPermissionForDetectedDevice()
+                            } else {
+                                thermalManager.scanConnectedDevices()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = portraitTimestampTopOffset, end = 8.dp)
+                    .padding(top = 6.dp, end = 8.dp)
             ) {
                 val timestampCardShape = RoundedCornerShape(12.dp)
                 Box(
@@ -3098,16 +3223,28 @@ fun CameraScreen(
                                 fontWeight = FontWeight.Medium
                             )
                         }
+                        if (activeThermalMetadata != null) {
+                            val thermalStampLine = activeThermalMetadata.formatOverlayLine()
+                            if (thermalStampLine.isNotBlank()) {
+                                Text(
+                                    text = thermalStampLine,
+                                    color = Color(0xFFFFB27A),
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("portrait_timestamp_thermal_line")
+                                )
+                            }
+                        }
                     }
                 }
             }
+            } // end Portrait open viewfinder Box
 
-            // 7. Sleek Bottom Controls Container (PORTRAIT — Minimal: Shutter + Record only; Expanded: full controls)
+            // 7. Sleek Bottom Controls Container (PORTRAIT — independent region below open preview)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(bottom = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -3603,6 +3740,16 @@ fun CameraScreen(
                                         onClick = { toggleVideoRecording() }
                                     )
                                 }
+                                CaptureMode.THERMAL -> {
+                                    MinimalistThermalCaptureButton(
+                                        isCapturing = isCapturing,
+                                        isSensorReady = thermalUiState.isStreaming,
+                                        enabled = !isCapturing,
+                                        iconRotationDegrees = animatedRotation,
+                                        testTagName = "camera_thermal_capture_button",
+                                        onClick = { triggerThermalCapture() }
+                                    )
+                                }
                                 CaptureMode.SCAN -> {
                                     MinimalistScanActionButton(
                                         enabled = !isVideoPreparing && !isCapturing,
@@ -3648,6 +3795,7 @@ fun CameraScreen(
                     }
                 }
             }
+            } // end Portrait root Column
         }
 
         // Smart Instant Photo Preview Card & Rapid-Safe Fly-to-Gallery Thumbnail Overlay

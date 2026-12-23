@@ -460,7 +460,8 @@ object OverlayRenderer {
             locationName = locNameToDisplay,
             authoritativeSideOverride = authSide,
             useAuthoritativeSide = useAuthSide,
-            weatherObservation = snapshot.weatherObservation
+            weatherObservation = snapshot.weatherObservation,
+            thermalMetadata = snapshot.thermalMetadata
         )
 
         if (rawLines.isEmpty()) return height - padBottomPx
@@ -1114,6 +1115,13 @@ object OverlayRenderer {
                     if (weatherSummary != null) {
                         descParts.add(weatherSummary)
                     }
+                    val thermalSummary = snapshot.thermalMetadata
+                        ?.takeIf { it.isFresh(snapshot.timestamp) }
+                        ?.formatExifSummary()
+                        ?.takeIf { it.isNotBlank() }
+                    if (thermalSummary != null) {
+                        descParts.add(thermalSummary)
+                    }
                     if (descParts.isNotEmpty()) {
                         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, descParts.joinToString(" | "))
                     }
@@ -1131,7 +1139,8 @@ object OverlayRenderer {
                         snapshot.projectProfile.subActivity.takeIf { it.isNotBlank() && !it.equals("None", ignoreCase = true) }?.let { "($it)" },
                         calibrationSummary,
                         if (locName.isNotBlank() && !locName.equals("None", ignoreCase = true)) locName else null,
-                        weatherSummary
+                        weatherSummary,
+                        thermalSummary
                     ).joinToString(" | ")
                     exif.setAttribute(ExifInterface.TAG_USER_COMMENT, userComment)
                 }

@@ -90,7 +90,8 @@ object OverlayTextGenerator {
         authoritativeSideOverride: String? = null,
         useAuthoritativeSide: Boolean = false,
         weatherObservation: WeatherObservation? = null,
-        timeZone: TimeZone = TimeZone.getDefault()
+        timeZone: TimeZone = TimeZone.getDefault(),
+        thermalMetadata: com.example.camera.thermal.ThermalMeasurement? = null
     ): List<String> {
         // When Weather Information is enabled, use the centralized 4-line SmartTimestampComposer.
         // When OFF (default), preserve the exact existing timestamp pipeline untouched.
@@ -98,7 +99,7 @@ object OverlayTextGenerator {
             config.template != OverlayTemplate.MINIMAL_TIMESTAMP &&
             config.template != OverlayTemplate.NONE
         ) {
-            return SmartTimestampComposer.composeLines(
+            val composed = SmartTimestampComposer.composeLines(
                 config = config,
                 project = project,
                 location = location,
@@ -112,6 +113,13 @@ object OverlayTextGenerator {
                 useAuthoritativeSide = useAuthoritativeSide,
                 timeZone = timeZone
             )
+            val freshThermal = thermalMetadata?.takeIf { it.isFresh(timestamp) }
+            return if (freshThermal != null) {
+                val thermalLine = freshThermal.formatOverlayLine()
+                if (thermalLine.isNotBlank()) composed + thermalLine else composed
+            } else {
+                composed
+            }
         }
 
         val lines = mutableListOf<String>()
@@ -251,6 +259,14 @@ object OverlayTextGenerator {
                 if (!isTimeAbove && timestampStr != null) {
                     lines.add(timestampStr)
                 }
+            }
+        }
+
+        val freshThermal = thermalMetadata?.takeIf { it.isFresh(timestamp) }
+        if (freshThermal != null) {
+            val thermalLine = freshThermal.formatOverlayLine()
+            if (thermalLine.isNotBlank()) {
+                lines.add(thermalLine)
             }
         }
 

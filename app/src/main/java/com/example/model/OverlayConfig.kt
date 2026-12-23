@@ -304,7 +304,8 @@ data class CaptureSnapshot(
     val cropMode: CameraCropMode = CameraCropMode.FULL,
     val cameraExifMetadata: Map<String, String> = emptyMap(),
     val videoElapsedMs: Long? = null,
-    val landscapeFullTargetAspectRatio: Float? = null
+    val landscapeFullTargetAspectRatio: Float? = null,
+    val thermalMetadata: com.example.camera.thermal.ThermalMeasurement? = null
 ) {
     val displayChainage: String
         get() = matchResult.displayChainage
