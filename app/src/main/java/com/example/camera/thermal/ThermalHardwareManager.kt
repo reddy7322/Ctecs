@@ -33,6 +33,14 @@ interface ThermalSdkAdapter {
     val adapterName: String
     val supportsVideo: Boolean
 
+    fun findBuiltInSensor(context: Context): ThermalSensorInfo? = null
+
+    fun startBuiltIn(
+        context: Context,
+        onFrame: (ThermalRawFrame) -> Unit,
+        onError: (String) -> Unit
+    ): Boolean = false
+
     fun canHandle(device: UsbDevice): Boolean
 
     fun start(
@@ -174,8 +182,15 @@ class ThermalHardwareManager(
     }
 
     fun scanConnectedDevices() {
+        // 1. Prefer a verified built-in thermal sensor adapter if available (never RGB cameras)
+        if (tryConnectBuiltInSensor()) {
+            return
+        }
+
+        // 2. Otherwise inspect real external USB-C devices via UsbManager
         val manager = usbManager
         if (manager == null) {
+            if (activeAdapter != null) stopActiveAdapter()
             setOfflineState("USB Host not supported on this device")
             return
         }
@@ -183,6 +198,7 @@ class ThermalHardwareManager(
             manager.deviceList.values.toList()
         } catch (t: Throwable) {
             Log.w(TAG, "Unable to enumerate USB devices", t)
+            if (activeAdapter != null) stopActiveAdapter()
             setOfflineState("USB enumeration unavailable")
             return
         }
@@ -255,6 +271,81 @@ class ThermalHardwareManager(
         }
     }
 
+    private fun tryConnectBuiltInSensor(): Boolean {
+        val match = synchronized(adapters) {
+            adapters.firstNotNullOfOrNull { adapter ->
+                val info = try {
+                    adapter.findBuiltInSensor(appContext)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (info != null) adapter to info else null
+            }
+        } ?: return false
+
+        val (adapter, info) = match
+        if (activeAdapter === adapter && activeDeviceName == BUILT_IN_DEVICE_KEY) {
+            return true
+        }
+        stopActiveAdapter()
+
+        activeAdapter = adapter
+        activeDeviceName = BUILT_IN_DEVICE_KEY
+        _uiState.update {
+            it.copy(
+                status = ThermalSensorStatus.CONNECTING,
+                statusDetail = "Initializing ${info.displayLabel}…",
+                sensorInfo = info.copy(
+                    supportsVideo = adapter.supportsVideo,
+                    adapterName = adapter.adapterName
+                ),
+                measurement = null,
+                latestBitmap = null,
+                canCapturePhoto = false,
+                canRecordVideo = false
+            )
+        }
+
+        val started = try {
+            adapter.startBuiltIn(
+                context = appContext,
+                onFrame = { frame -> processIncomingRawFrame(frame) },
+                onError = { err ->
+                    stopActiveAdapter()
+                    _uiState.update {
+                        it.copy(
+                            status = ThermalSensorStatus.ERROR,
+                            statusDetail = err,
+                            measurement = null,
+                            latestBitmap = null,
+                            canCapturePhoto = false,
+                            canRecordVideo = false
+                        )
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Built-in thermal SDK adapter start failed", t)
+            false
+        }
+
+        if (!started) {
+            stopActiveAdapter()
+            _uiState.update {
+                it.copy(
+                    status = ThermalSensorStatus.ERROR,
+                    statusDetail = "Unable to open built-in thermal sensor ${info.displayLabel}",
+                    measurement = null,
+                    latestBitmap = null,
+                    canCapturePhoto = false,
+                    canRecordVideo = false
+                )
+            }
+            return false
+        }
+        return true
+    }
+
     private fun connectDevice(device: UsbDevice) {
         val info = buildSensorInfo(device)
         val adapter = synchronized(adapters) {
@@ -305,6 +396,7 @@ class ThermalHardwareManager(
                 device = device,
                 onFrame = { frame -> processIncomingRawFrame(frame) },
                 onError = { err ->
+                    stopActiveAdapter()
                     _uiState.update {
                         it.copy(
                             status = ThermalSensorStatus.ERROR,
@@ -480,7 +572,20 @@ class ThermalHardwareManager(
                 }
             }
 
-            if (validCount == 0) return@launch
+            if (validCount == 0) {
+                lastRawFrame = null
+                _uiState.update {
+                    it.copy(
+                        status = ThermalSensorStatus.ERROR,
+                        statusDetail = "Invalid thermal temperature data",
+                        measurement = null,
+                        latestBitmap = null,
+                        canCapturePhoto = false,
+                        canRecordVideo = false
+                    )
+                }
+                return@launch
+            }
 
             val avgVal = (sum / validCount).toFloat()
             val spotVal = ThermalCoordinateMapper.sampleTemperatureAt(frame, snapshotState.targetPoint)
@@ -619,6 +724,7 @@ class ThermalHardwareManager(
 
     companion object {
         private const val TAG = "ThermalHardwareManager"
+        private const val BUILT_IN_DEVICE_KEY = "__built_in_thermal_sensor__"
         private const val REQUEST_CODE_USB_PERMISSION = 4207
 
         // Genuine dedicated USB Vendor IDs for major Android USB-C thermal camera families

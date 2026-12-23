@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.test.assertContentDescriptionEquals
@@ -270,13 +271,93 @@ class MinimalistCameraAndThermalTest {
     }
 
     @Test
-    fun modeSelector_showsExactlyFourIconOnlyModesWithZeroVisibleTextLabels() {
+    fun thermalUiState_isThermalModeAvailable_followsStrictHardwareReadinessTruthTable() {
+        val liveBmp = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        val validMeasurement = ThermalMeasurement(
+            spotTempC = 39.2f,
+            minTempC = 24.0f,
+            maxTempC = 51.5f,
+            timestampMs = System.currentTimeMillis()
+        )
+
+        val unavailableStatuses = listOf(
+            ThermalSensorStatus.OFFLINE,
+            ThermalSensorStatus.DETECTED,
+            ThermalSensorStatus.PERMISSION_REQUIRED,
+            ThermalSensorStatus.CONNECTING,
+            ThermalSensorStatus.SDK_REQUIRED,
+            ThermalSensorStatus.ERROR
+        )
+        for (status in unavailableStatuses) {
+            assertFalse(
+                "Status $status must not expose Thermal mode",
+                ThermalUiState(
+                    status = status,
+                    latestBitmap = liveBmp,
+                    measurement = validMeasurement
+                ).isThermalModeAvailable
+            )
+        }
+
+        // STREAMING without bitmap or with invalid measurement must remain hidden
+        assertFalse(
+            ThermalUiState(
+                status = ThermalSensorStatus.STREAMING,
+                latestBitmap = null,
+                measurement = validMeasurement
+            ).isThermalModeAvailable
+        )
+        assertFalse(
+            ThermalUiState(
+                status = ThermalSensorStatus.STREAMING,
+                latestBitmap = liveBmp,
+                measurement = null
+            ).isThermalModeAvailable
+        )
+        assertFalse(
+            ThermalUiState(
+                status = ThermalSensorStatus.STREAMING,
+                latestBitmap = liveBmp,
+                measurement = ThermalMeasurement(
+                    spotTempC = Float.NaN,
+                    minTempC = null,
+                    maxTempC = null,
+                    avgTempC = null,
+                    timestampMs = validMeasurement.timestampMs
+                )
+            ).isThermalModeAvailable
+        )
+
+        // STREAMING with live non-recycled bitmap AND valid measurement exposes Thermal mode
+        assertTrue(
+            ThermalUiState(
+                status = ThermalSensorStatus.STREAMING,
+                latestBitmap = liveBmp,
+                measurement = validMeasurement
+            ).isThermalModeAvailable
+        )
+
+        // Recycled bitmap must immediately make Thermal mode unavailable
+        val recycledBmp = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        recycledBmp.recycle()
+        assertFalse(
+            ThermalUiState(
+                status = ThermalSensorStatus.STREAMING,
+                latestBitmap = recycledBmp,
+                measurement = validMeasurement
+            ).isThermalModeAvailable
+        )
+    }
+
+    @Test
+    fun modeSelector_showsFourIconOnlyModesWhenThermalAvailable_andZeroLabels() {
         var selected = CaptureMode.PHOTO
         composeRule.setContent {
             MyApplicationTheme(themeMode = "dark") {
                 CameraCaptureModeSelectorPill(
                     selectedMode = selected,
-                    onSelectMode = { selected = it }
+                    onSelectMode = { selected = it },
+                    showThermalMode = true
                 )
             }
         }
@@ -295,6 +376,45 @@ class MinimalistCameraAndThermalTest {
 
         composeRule.onNodeWithTag("mode_selector_thermal").performClick()
         assertEquals(CaptureMode.THERMAL, selected)
+    }
+
+    @Test
+    fun modeSelector_hidesThermalIconAndRemovesEmptySlotWhenUnavailable() {
+        val showThermal = mutableStateOf(true)
+        var selected = CaptureMode.PHOTO
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = "dark") {
+                CameraCaptureModeSelectorPill(
+                    selectedMode = selected,
+                    onSelectMode = { selected = it },
+                    showThermalMode = showThermal.value
+                )
+            }
+        }
+
+        val boundsWithThermal = composeRule.onNodeWithTag("capture_mode_selector").getBoundsInRoot()
+        val widthWithThermal = boundsWithThermal.right.value - boundsWithThermal.left.value
+
+        showThermal.value = false
+        advanceAndIdle()
+
+        composeRule.onNodeWithTag("mode_selector_thermal").assertDoesNotExist()
+        val photoBounds = composeRule.onNodeWithTag("mode_selector_photo").getBoundsInRoot()
+        val videoBounds = composeRule.onNodeWithTag("mode_selector_video").getBoundsInRoot()
+        val scanBounds = composeRule.onNodeWithTag("mode_selector_scan").getBoundsInRoot()
+        val boundsWithoutThermal = composeRule.onNodeWithTag("capture_mode_selector").getBoundsInRoot()
+        val widthWithoutThermal = boundsWithoutThermal.right.value - boundsWithoutThermal.left.value
+
+        assertTrue(
+            "Pill must shrink cleanly with no reserved empty slot when Thermal is hidden",
+            widthWithoutThermal + 10f < widthWithThermal
+        )
+        val gapPhotoToVideo = videoBounds.left.value - photoBounds.right.value
+        val gapVideoToScan = scanBounds.left.value - videoBounds.right.value
+        assertEquals("Remaining modes must be equally spaced", gapPhotoToVideo, gapVideoToScan, 1.0f)
+
+        composeRule.onNodeWithTag("mode_selector_scan").performClick()
+        assertEquals(CaptureMode.SCAN, selected)
     }
 
     @Test
@@ -422,7 +542,7 @@ class MinimalistCameraAndThermalTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-port")
-    fun portraitCamera_switchesToThermalWithoutOverlap() {
+    fun portraitCamera_hidesThermalWhenUnavailableAndRevertsSafelyWithoutOverlap() {
         composeRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -452,25 +572,26 @@ class MinimalistCameraAndThermalTest {
         assertFalse("Highway chips must not overlap Mode selector", highwayBounds.intersects(modeBounds))
         assertFalse("Mode selector must not overlap Shutter button", modeBounds.intersects(shutterBounds))
 
-        // Caution must NOT appear outside Thermal mode
+        // Without genuine thermal hardware, Thermal icon and all Thermal UI are completely hidden
+        composeRule.onNodeWithTag("mode_selector_thermal").assertDoesNotExist()
+        composeRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("mode_selector_video").assertIsDisplayed()
+        composeRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed()
         composeRule.onNodeWithTag("thermal_hardware_caution_indicator").assertDoesNotExist()
+        composeRule.onNodeWithTag("thermal_status_badge").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("mode_selector_thermal").performClick()
+        // If Thermal mode is active/requested when hardware is unavailable, safely revert to Photo
+        viewModel.setCaptureMode(CaptureMode.THERMAL)
         advanceAndIdle()
-        assertEquals(CaptureMode.THERMAL, viewModel.captureMode.value)
-        composeRule.onNodeWithTag("camera_thermal_capture_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("thermal_status_badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("thermal_hardware_caution_indicator").assertIsDisplayed()
-        val cautionBounds = composeRule.onNodeWithTag("thermal_hardware_caution_indicator").getBoundsInRoot()
-        val thermalTsBounds = composeRule.onNodeWithTag("portrait_timestamp_card").getBoundsInRoot()
-        val thermalModeBounds = composeRule.onNodeWithTag("capture_mode_selector").getBoundsInRoot()
-        assertFalse("Caution indicator must not overlap Portrait timestamp card", cautionBounds.intersects(thermalTsBounds))
-        assertFalse("Caution indicator must not overlap Mode selector", cautionBounds.intersects(thermalModeBounds))
+        assertEquals(CaptureMode.PHOTO, viewModel.captureMode.value)
+        assertEquals("142+500", viewModel.manualChainageText.value)
+        composeRule.onNodeWithTag("camera_thermal_capture_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("shutter_button").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w891dp-h411dp-land")
-    fun landscapeCamera_allFourModesAndRegionsNeverOverlap() {
+    fun landscapeCamera_hidesThermalWhenUnavailableAndRegionsNeverOverlap() {
         composeRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -504,25 +625,26 @@ class MinimalistCameraAndThermalTest {
         assertFalse("Mode selector must not overlap Gallery button", modeBounds.intersects(galleryBounds))
         assertFalse("Highway column must not overlap Timestamp", highwayBounds.intersects(tsBounds))
 
-        // Caution must NOT appear outside Thermal mode
+        // Without genuine thermal hardware, Thermal icon and all Thermal UI are completely hidden
+        composeRule.onNodeWithTag("mode_selector_thermal").assertDoesNotExist()
+        composeRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("mode_selector_video").assertIsDisplayed()
+        composeRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed()
         composeRule.onNodeWithTag("thermal_hardware_caution_indicator").assertDoesNotExist()
+        composeRule.onNodeWithTag("thermal_status_badge").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("mode_selector_thermal").performClick()
+        // Safe fallback to Photo preserving state
+        viewModel.setCaptureMode(CaptureMode.THERMAL)
         advanceAndIdle()
-        assertEquals(CaptureMode.THERMAL, viewModel.captureMode.value)
-        composeRule.onNodeWithTag("landscape_thermal_capture_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("thermal_status_badge").assertIsDisplayed()
-        composeRule.onNodeWithTag("thermal_hardware_caution_indicator").assertIsDisplayed()
-        val cautionBounds = composeRule.onNodeWithTag("thermal_hardware_caution_indicator").getBoundsInRoot()
-        val thermalTsBounds = composeRule.onNodeWithTag("landscape_timestamp_overlay").getBoundsInRoot()
-        val thermalHighwayBounds = composeRule.onNodeWithTag("landscape_highway_functions_column").getBoundsInRoot()
-        assertFalse("Caution indicator must not overlap Landscape timestamp", cautionBounds.intersects(thermalTsBounds))
-        assertFalse("Caution indicator must not overlap Landscape Highway column", cautionBounds.intersects(thermalHighwayBounds))
+        assertEquals(CaptureMode.PHOTO, viewModel.captureMode.value)
+        assertEquals("142+500", viewModel.manualChainageText.value)
+        composeRule.onNodeWithTag("landscape_thermal_capture_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("landscape_shutter_button").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w640dp-h360dp-land")
-    fun compactLandscapeCamera_allFourModeIconsRemainVisible() {
+    fun compactLandscapeCamera_hidesThermalAndKeepsThreeModesEvenlySpaced() {
         composeRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -542,18 +664,24 @@ class MinimalistCameraAndThermalTest {
         }
         advanceAndIdle()
 
-        composeRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed()
-        composeRule.onNodeWithTag("mode_selector_video").assertIsDisplayed()
-        composeRule.onNodeWithTag("mode_selector_thermal").assertIsDisplayed()
-        composeRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed()
+        val photoBounds = composeRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed().getBoundsInRoot()
+        val videoBounds = composeRule.onNodeWithTag("mode_selector_video").assertIsDisplayed().getBoundsInRoot()
+        composeRule.onNodeWithTag("mode_selector_thermal").assertDoesNotExist()
+        val scanBounds = composeRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed().getBoundsInRoot()
         val modeBounds = composeRule.onNodeWithTag("capture_mode_selector").getBoundsInRoot()
         val shutterBounds = composeRule.onNodeWithTag("landscape_shutter_button").getBoundsInRoot()
         assertFalse("Compact landscape mode selector must not overlap shutter", modeBounds.intersects(shutterBounds))
+        assertEquals(
+            "Compact landscape modes must be equally spaced",
+            videoBounds.left.value - photoBounds.right.value,
+            scanBounds.left.value - videoBounds.right.value,
+            1.0f
+        )
     }
 
     @Test
     @Config(qualifiers = "w320dp-h640dp-port")
-    fun smallPortraitCamera_allFourModeIconsRemainVisible() {
+    fun smallPortraitCamera_hidesThermalAndKeepsThreeModesEvenlySpaced() {
         composeRule.mainClock.autoAdvance = false
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -572,9 +700,15 @@ class MinimalistCameraAndThermalTest {
         }
         advanceAndIdle()
 
-        composeRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed()
-        composeRule.onNodeWithTag("mode_selector_video").assertIsDisplayed()
-        composeRule.onNodeWithTag("mode_selector_thermal").assertIsDisplayed()
-        composeRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed()
+        val photoBounds = composeRule.onNodeWithTag("mode_selector_photo").assertIsDisplayed().getBoundsInRoot()
+        val videoBounds = composeRule.onNodeWithTag("mode_selector_video").assertIsDisplayed().getBoundsInRoot()
+        composeRule.onNodeWithTag("mode_selector_thermal").assertDoesNotExist()
+        val scanBounds = composeRule.onNodeWithTag("mode_selector_scan").assertIsDisplayed().getBoundsInRoot()
+        assertEquals(
+            "Small portrait modes must be equally spaced",
+            videoBounds.left.value - photoBounds.right.value,
+            scanBounds.left.value - videoBounds.right.value,
+            1.0f
+        )
     }
 }

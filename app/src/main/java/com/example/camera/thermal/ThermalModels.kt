@@ -213,7 +213,15 @@ data class ThermalUiState(
     val lastUpdatedMs: Long = 0L
 ) {
     val isStreaming: Boolean
-        get() = status == ThermalSensorStatus.STREAMING && latestBitmap != null
+        get() = status == ThermalSensorStatus.STREAMING && latestBitmap != null && !latestBitmap.isRecycled
+
+    /**
+     * Single authoritative readiness gate controlling Thermal Camera icon and feature visibility.
+     * True ONLY when compatible built-in or external USB-C thermal hardware is initialized and
+     * actively providing valid radiometric image & temperature data.
+     */
+    val isThermalModeAvailable: Boolean
+        get() = isStreaming && measurement?.isValid == true
 
     /**
      * Returns the current measurement only if it is valid and not stale relative to [nowMs].

@@ -1,6 +1,7 @@
 package com.example.ui.camera
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -480,8 +481,9 @@ fun MinimalistThermalCaptureButton(
 
 /**
  * Ultra-minimalist icon-only glass mode selector shared across Portrait & Landscape:
- * exactly 4 modes — Photo | Video | Thermal | Scan — with zero visible text labels,
- * equal spacing, smooth animated selection highlight, and accessible touch targets.
+ * displays Photo | Video | Scan always, and dynamically includes Thermal ONLY when
+ * [showThermalMode] is true (genuine thermal hardware initialized & ready).
+ * When hidden, no disabled button or empty slot is reserved and spacing stays equal.
  */
 @Composable
 fun CameraCaptureModeSelectorPill(
@@ -489,6 +491,7 @@ fun CameraCaptureModeSelectorPill(
     onSelectMode: (CaptureMode) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    showThermalMode: Boolean = false,
     onDisabledClick: (() -> Unit)? = null
 ) {
     val activeYellow = Color(0xFFFFB52E)
@@ -499,19 +502,23 @@ fun CameraCaptureModeSelectorPill(
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = Color(0x88080B12),
-        modifier = modifier.testTag("capture_mode_selector")
+        modifier = modifier
+            .animateContentSize(animationSpec = tween(durationMillis = 180))
+            .testTag("capture_mode_selector")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 3.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            val options = listOf(
-                Triple(CaptureMode.PHOTO, "Photo Mode", "mode_selector_photo"),
-                Triple(CaptureMode.VIDEO, "Video Mode", "mode_selector_video"),
-                Triple(CaptureMode.THERMAL, "Thermal Camera Mode", "mode_selector_thermal"),
-                Triple(CaptureMode.SCAN, "Document Scan Mode", "mode_selector_scan")
-            )
+            val options = buildList {
+                add(Triple(CaptureMode.PHOTO, "Photo Mode", "mode_selector_photo"))
+                add(Triple(CaptureMode.VIDEO, "Video Mode", "mode_selector_video"))
+                if (showThermalMode) {
+                    add(Triple(CaptureMode.THERMAL, "Thermal Camera Mode", "mode_selector_thermal"))
+                }
+                add(Triple(CaptureMode.SCAN, "Document Scan Mode", "mode_selector_scan"))
+            }
             for ((mode, a11yLabel, tag) in options) {
                 val isSelected = selectedMode == mode
                 val activeColor = when (mode) {

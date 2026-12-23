@@ -654,6 +654,15 @@ fun CameraScreen(
         com.example.camera.thermal.ThermalHardwareManager(context)
     }
     val thermalUiState by thermalManager.uiState.collectAsStateWithLifecycle()
+    val isThermalModeAvailable = thermalUiState.isThermalModeAvailable
+
+    // Safety fallback: if thermal hardware disconnects or fails while THERMAL mode is active,
+    // immediately return to Photo mode preserving project, GPS, chainage, timestamp & metadata.
+    LaunchedEffect(captureMode, isThermalModeAvailable) {
+        if (captureMode == CaptureMode.THERMAL && !isThermalModeAvailable) {
+            viewModel.setCaptureMode(CaptureMode.PHOTO)
+        }
+    }
 
     val isVideoCaptureMode = (captureMode == CaptureMode.VIDEO || isRecording)
     val activeMiniMapConfig = overlayConfig.getEffectiveMiniMapConfig(isVideo = isVideoCaptureMode)
@@ -1366,7 +1375,7 @@ fun CameraScreen(
             // Region 3: Bottom 4-icon-only mode selector (always visible)
             // Region 4: Independent right capture dock
             // =========================================================================
-            val activeThermalMetadata = if (captureMode == CaptureMode.THERMAL) {
+            val activeThermalMetadata = if (captureMode == CaptureMode.THERMAL && isThermalModeAvailable) {
                 thermalUiState.getFreshMeasurement(currentTimeMillis)
             } else {
                 null
@@ -2036,7 +2045,7 @@ fun CameraScreen(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                if (captureMode == CaptureMode.THERMAL) {
+                if (captureMode == CaptureMode.THERMAL && isThermalModeAvailable) {
                     ThermalCameraOverlay(
                         thermalState = thermalUiState,
                         onMoveTarget = { x, y -> thermalManager.updateTargetPoint(x, y) },
@@ -2185,6 +2194,7 @@ fun CameraScreen(
                 CameraCaptureModeSelectorPill(
                     selectedMode = captureMode,
                     enabled = !isRecording,
+                    showThermalMode = isThermalModeAvailable,
                     onSelectMode = { mode ->
                         recordControlsInteraction()
                         viewModel.setCaptureMode(mode)
@@ -2439,14 +2449,26 @@ fun CameraScreen(
                                     )
                                 }
                                 CaptureMode.THERMAL -> {
-                                    MinimalistThermalCaptureButton(
-                                        isCapturing = isCapturing,
-                                        isSensorReady = thermalUiState.isStreaming,
-                                        enabled = !isCapturing,
-                                        iconRotationDegrees = 0f,
-                                        testTagName = "landscape_thermal_capture_button",
-                                        onClick = { triggerThermalCapture() }
-                                    )
+                                    if (isThermalModeAvailable) {
+                                        MinimalistThermalCaptureButton(
+                                            isCapturing = isCapturing,
+                                            isSensorReady = true,
+                                            enabled = !isCapturing,
+                                            iconRotationDegrees = 0f,
+                                            testTagName = "landscape_thermal_capture_button",
+                                            onClick = { triggerThermalCapture() }
+                                        )
+                                    } else {
+                                        MinimalistPhotoShutterButton(
+                                            isPhotoPrimary = true,
+                                            isCapturing = isCapturing,
+                                            enabled = !isCapturing && !isCountingDown,
+                                            externalScale = shutterScale,
+                                            iconRotationDegrees = 0f,
+                                            testTagName = "landscape_shutter_button",
+                                            onClick = { triggerPhotoCapture() }
+                                        )
+                                    }
                                 }
                                 CaptureMode.SCAN -> {
                                     MinimalistScanActionButton(
@@ -2496,7 +2518,7 @@ fun CameraScreen(
             // Region 2: Open preview area (Thermal Overlay + Timestamp Card)
             // Region 3: Compact bottom dock (Highway chips + Zoom + 4-icon modes + Capture)
             // =========================================================================
-            val activeThermalMetadata = if (captureMode == CaptureMode.THERMAL) {
+            val activeThermalMetadata = if (captureMode == CaptureMode.THERMAL && isThermalModeAvailable) {
                 thermalUiState.getFreshMeasurement(currentTimeMillis)
             } else {
                 null
@@ -3011,7 +3033,7 @@ fun CameraScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                if (captureMode == CaptureMode.THERMAL) {
+                if (captureMode == CaptureMode.THERMAL && isThermalModeAvailable) {
                     ThermalCameraOverlay(
                         thermalState = thermalUiState,
                         onMoveTarget = { x, y -> thermalManager.updateTargetPoint(x, y) },
@@ -3535,6 +3557,7 @@ fun CameraScreen(
                 CameraCaptureModeSelectorPill(
                     selectedMode = captureMode,
                     enabled = !isRecording,
+                    showThermalMode = isThermalModeAvailable,
                     onSelectMode = { mode ->
                         recordControlsInteraction()
                         viewModel.setCaptureMode(mode)
@@ -3741,14 +3764,26 @@ fun CameraScreen(
                                     )
                                 }
                                 CaptureMode.THERMAL -> {
-                                    MinimalistThermalCaptureButton(
-                                        isCapturing = isCapturing,
-                                        isSensorReady = thermalUiState.isStreaming,
-                                        enabled = !isCapturing,
-                                        iconRotationDegrees = animatedRotation,
-                                        testTagName = "camera_thermal_capture_button",
-                                        onClick = { triggerThermalCapture() }
-                                    )
+                                    if (isThermalModeAvailable) {
+                                        MinimalistThermalCaptureButton(
+                                            isCapturing = isCapturing,
+                                            isSensorReady = true,
+                                            enabled = !isCapturing,
+                                            iconRotationDegrees = animatedRotation,
+                                            testTagName = "camera_thermal_capture_button",
+                                            onClick = { triggerThermalCapture() }
+                                        )
+                                    } else {
+                                        MinimalistPhotoShutterButton(
+                                            isPhotoPrimary = true,
+                                            isCapturing = isCapturing,
+                                            enabled = !isCapturing && !isCountingDown,
+                                            externalScale = shutterScale,
+                                            iconRotationDegrees = animatedRotation,
+                                            testTagName = "shutter_button",
+                                            onClick = { triggerPhotoCapture() }
+                                        )
+                                    }
                                 }
                                 CaptureMode.SCAN -> {
                                     MinimalistScanActionButton(
