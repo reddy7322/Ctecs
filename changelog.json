@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-23T01:01:59Z",
+  "last_updated": "2026-12-23T03:55:34Z",
   "stable": {
     "latest_version": "1.0.44",
     "latest_build": "100465",
@@ -291,9 +291,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.45-beta.3",
-    "latest_build": "100468",
+    "latest_version": "1.0.45-beta.4",
+    "latest_build": "100469",
     "releases": [
+      {
+        "version": "1.0.45-beta.4",
+        "build": "100469",
+        "previous_version": "1.0.45-beta.3",
+        "previous_build": "100468",
+        "date": "2026-12-23",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Conditionally display thermal mode based on hardware readiness."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.45-beta.3",
         "build": "100468",
