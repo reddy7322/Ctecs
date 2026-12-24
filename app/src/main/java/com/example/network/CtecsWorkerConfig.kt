@@ -21,6 +21,7 @@ object CtecsWorkerConfig {
     const val PATH_TRACK_DEVICE = "api/track/device"
     const val PATH_PING = "api/ping"
     const val PATH_STATS = "api/stats"
+    const val PATH_DEVICES = "api/devices"
 
     // Download & release endpoints (documented Worker paths)
     const val PATH_STABLE = "stable"
@@ -32,6 +33,7 @@ object CtecsWorkerConfig {
     val TRACK_DEVICE_URL: String = resolveUrl(PATH_TRACK_DEVICE)
     val PING_URL: String = resolveUrl(PATH_PING)
     val STATS_URL: String = resolveUrl(PATH_STATS)
+    val DEVICES_API_URL: String = resolveUrl(PATH_DEVICES)
 
     val STABLE_DOWNLOAD_URL: String = resolveUrl(PATH_STABLE)
     val DOWNLOAD_URL: String = resolveUrl(PATH_DOWNLOAD)
