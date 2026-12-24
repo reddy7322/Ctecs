@@ -1154,6 +1154,52 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(recordAudio = it)) },
                         tag = "switch_record_audio"
                     )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val activeVideoMode = com.example.video.VideoEncodingMode.fromCameraSettings(
+                        preset = currentCameraSettings.videoQualityPreset,
+                        sizeOptimizationEnabled = currentCameraSettings.videoOutputSizeOptimization
+                    )
+                    Text(
+                        text = "Video File Size",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = activeVideoMode.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        com.example.video.VideoEncodingMode.entries.forEach { encMode ->
+                            FilterChip(
+                                selected = activeVideoMode == encMode,
+                                onClick = {
+                                    viewModel.saveCameraSettingsSilent(
+                                        currentCameraSettings.copy(
+                                            videoQualityPreset = encMode.qualityPreset,
+                                            videoOutputSizeOptimization = encMode.sizeOptimizationEnabled
+                                        )
+                                    )
+                                },
+                                label = { Text(encMode.title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.testTag("video_encoding_mode_${encMode.name.lowercase()}"),
+                                border = null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = videoAccent,
+                                    selectedLabelColor = Color.White,
+                                    containerColor = c.secondarySurface,
+                                    labelColor = c.textSecondary
+                                )
+                            )
+                        }
+                    }
                             }
 
                             // ====================================================

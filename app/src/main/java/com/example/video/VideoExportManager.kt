@@ -97,6 +97,7 @@ object VideoExportManager {
         val isSameFilesystemInstantMove = request.deleteSourceAfterSuccess &&
             request.hasRealtimeOverlay &&
             !request.requireOverlayBurnIn &&
+            !request.enableSmartSizeOptimization &&
             request.cropMode == com.example.model.CameraCropMode.FULL &&
             request.rotationOverrideDegrees == null &&
             request.isContainerMp4 &&
@@ -129,6 +130,16 @@ object VideoExportManager {
                     return@launch
                 }
 
+                val sourceFps = validation.frameRate.toInt().coerceIn(15, 60)
+                val hevcSupported = if (request.enableSmartSizeOptimization) {
+                    VideoEncoderOptimizer.isHardwareHevcSupported(
+                        validation.displayWidth,
+                        validation.displayHeight,
+                        sourceFps
+                    )
+                } else {
+                    false
+                }
                 val plan = VideoExportStrategySelector.selectPlan(
                     displayWidth = validation.displayWidth,
                     displayHeight = validation.displayHeight,
@@ -139,7 +150,13 @@ object VideoExportManager {
                     rotationOverrideDegrees = request.rotationOverrideDegrees,
                     isContainerMp4 = request.isContainerMp4,
                     preserveAudio = request.preserveAudio,
-                    sourceHasAudio = validation.hasAudioTrack
+                    sourceHasAudio = validation.hasAudioTrack,
+                    enableSmartSizeOptimization = request.enableSmartSizeOptimization,
+                    sourceBitrateBps = validation.sourceBitrateBps,
+                    sourceVideoMime = validation.sourceVideoMime,
+                    sourceFps = sourceFps,
+                    qualityPreset = request.defaultSnapshot?.videoQualityPreset ?: com.example.model.OutputQualityPreset.HIGH,
+                    hevcSupportedOnDevice = hevcSupported
                 )
 
                 val sameFsMove = request.deleteSourceAfterSuccess &&
@@ -306,10 +323,15 @@ object VideoExportManager {
                     errorMessage = null
                 )
                 _exportState.value = finalState
+                val savingsPct = if (finalState.sourceSizeBytes > 0L && finalState.outputSizeBytes in 1 until finalState.sourceSizeBytes) {
+                    (((finalState.sourceSizeBytes - finalState.outputSizeBytes).toDouble() / finalState.sourceSizeBytes.toDouble()) * 100.0).toInt()
+                } else {
+                    0
+                }
                 Log.i(
                     TAG,
                     "Video export completed: method=${finalState.method.name}, duration=${finalState.sourceDurationMs}ms, " +
-                        "src=${finalState.sourceSizeBytes}B, out=${finalState.outputSizeBytes}B, " +
+                        "src=${finalState.sourceSizeBytes}B, out=${finalState.outputSizeBytes}B, saved=${savingsPct}%, " +
                         "validate=${validateMs}ms, finalize=${exportMs}ms, mediaStore=${mediaStoreMs}ms, total=${elapsedTotal}ms"
                 )
                 if (foregroundStarted) VideoExportForegroundService.finishAndStop(appCtx, finalState)

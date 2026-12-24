@@ -254,6 +254,9 @@ object HardwareVideoTranscoder {
         shouldDrawOverlay: Boolean,
         preserveAudio: Boolean,
         preferSoftwareEncoder: Boolean = false,
+        preferHevc: Boolean = true,
+        sourceBitrateBps: Long = 0L,
+        sourceMimeType: String = "",
         isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit
     ): Boolean {
@@ -313,23 +316,45 @@ object HardwareVideoTranscoder {
             val encW = (outputWidth and 1.inv()).coerceAtLeast(16)
             val encH = (outputHeight and 1.inv()).coerceAtLeast(16)
             val safeFps = targetFps.coerceIn(15, 60)
-            val bitRate = CameraQualityEngine.resolveEffectiveVideoBitrate(
-                videoWidth = encW,
-                videoHeight = encH,
+            val firstAudioChannels = audioFormats.firstOrNull()?.let { af ->
+                if (af.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) af.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            } ?: 2
+            val effectiveSourceBitrate = if (sourceBitrateBps > 0L) {
+                sourceBitrateBps
+            } else if (videoFormat.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                videoFormat.getInteger(MediaFormat.KEY_BIT_RATE).toLong()
+            } else {
+                0L
+            }
+            val effectiveSourceMime = sourceMimeType.ifBlank {
+                videoFormat.getString(MediaFormat.KEY_MIME) ?: ""
+            }
+            val encConfig = VideoEncoderOptimizer.resolveEncodingConfig(
+                width = encW,
+                height = encH,
                 fps = safeFps,
                 qualityPreset = defaultSnapshot.videoQualityPreset,
-                sizeOptimizationEnabled = defaultSnapshot.videoOutputSizeOptimization
+                sizeOptimizationEnabled = defaultSnapshot.videoOutputSizeOptimization,
+                preferHevc = preferHevc && !preferSoftwareEncoder,
+                preferSoftware = preferSoftwareEncoder,
+                sourceBitrateBps = effectiveSourceBitrate,
+                sourceMimeType = effectiveSourceMime,
+                audioChannelCount = firstAudioChannels
+            )
+            Log.i(
+                TAG,
+                "Encoder selected: mime=${encConfig.encoder.mimeType}, codec=${encConfig.encoder.codecName ?: "default"}, " +
+                    "hw=${encConfig.encoder.isHardwareAccelerated}, vbr=${encConfig.bitrateMode != null}, " +
+                    "size=${encW}x${encH}@${safeFps}fps, bitrate=${encConfig.targetBitrateBps / 1000}kbps, " +
+                    "gop=${encConfig.keyframeIntervalSeconds}s, complexity=${encConfig.sceneComplexity.name}"
             )
 
-            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-
-            encoder = createAvcEncoder(preferSoftware = preferSoftwareEncoder)
-            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder = VideoEncoderOptimizer.createEncoder(encConfig.encoder)
+            configureEncoderSafely(
+                encoder = encoder,
+                config = encConfig,
+                colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+            )
             val encoderInputSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -586,22 +611,33 @@ object HardwareVideoTranscoder {
         }
     }
 
-    private fun createAvcEncoder(preferSoftware: Boolean): MediaCodec {
-        if (preferSoftware) {
+    private fun configureEncoderSafely(
+        encoder: MediaCodec,
+        config: ResolvedVideoEncodingConfig,
+        colorFormat: Int
+    ) {
+        val attempts = listOf(
+            VideoEncoderOptimizer.buildOptimizedVideoFormat(config, colorFormat = colorFormat, includeProfile = true),
+            VideoEncoderOptimizer.buildOptimizedVideoFormat(config.copy(encoder = config.encoder.copy(preferredProfile = null)), colorFormat = colorFormat, includeProfile = false),
+            MediaFormat.createVideoFormat(config.encoder.mimeType, config.width, config.height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, config.targetBitrateBps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, config.keyframeIntervalSeconds)
+            }
+        )
+        var lastError: Throwable? = null
+        for ((idx, format) in attempts.withIndex()) {
             try {
-                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-                val swName = list.codecInfos.firstOrNull { info ->
-                    info.isEncoder &&
-                        info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
-                        (info.name.startsWith("c2.android.", ignoreCase = true) ||
-                            info.name.startsWith("OMX.google.", ignoreCase = true))
-                }?.name
-                if (swName != null) {
-                    return MediaCodec.createByCodecName(swName)
-                }
-            } catch (_: Throwable) {}
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return
+            } catch (e: Throwable) {
+                lastError = e
+                Log.w(TAG, "Encoder configure attempt ${idx + 1} failed (${config.encoder.mimeType}): ${e.message}")
+                try { encoder.reset() } catch (_: Throwable) {}
+            }
         }
-        return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        throw lastError ?: IllegalStateException("Unable to configure video encoder for ${config.encoder.mimeType}")
     }
 
     private fun copyAudioTracksDirect(

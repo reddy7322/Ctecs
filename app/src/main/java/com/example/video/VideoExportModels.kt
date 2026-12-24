@@ -94,7 +94,8 @@ data class VideoExportRequest(
     val publishToMediaStore: Boolean = true,
     val deleteSourceAfterSuccess: Boolean = false,
     val isContainerMp4: Boolean = true,
-    val insertDatabaseRecord: Boolean = false
+    val insertDatabaseRecord: Boolean = false,
+    val enableSmartSizeOptimization: Boolean = false
 )
 
 /**
@@ -108,7 +109,8 @@ data class VideoExportPlan(
     val targetRotationMetadataDegrees: Int,
     val outputDisplayWidth: Int,
     val outputDisplayHeight: Int,
-    val reason: String
+    val reason: String,
+    val isSizeOptimization: Boolean = false
 )
 
 /**
@@ -130,7 +132,13 @@ object VideoExportStrategySelector {
         rotationOverrideDegrees: Int? = null,
         isContainerMp4: Boolean = true,
         preserveAudio: Boolean = true,
-        sourceHasAudio: Boolean = false
+        sourceHasAudio: Boolean = false,
+        enableSmartSizeOptimization: Boolean = false,
+        sourceBitrateBps: Long = 0L,
+        sourceVideoMime: String = "",
+        sourceFps: Int = 30,
+        qualityPreset: com.example.model.OutputQualityPreset = com.example.model.OutputQualityPreset.HIGH,
+        hevcSupportedOnDevice: Boolean = false
     ): VideoExportPlan {
         val safeW = (displayWidth and 1.inv()).coerceAtLeast(16)
         val safeH = (displayHeight and 1.inv()).coerceAtLeast(16)
@@ -148,6 +156,17 @@ object VideoExportStrategySelector {
         val normalizedTargetRot = rotationOverrideDegrees?.let { ((it % 360) + 360) % 360 } ?: normalizedSrcRot
         val needsRotationMeta = normalizedTargetRot != normalizedSrcRot
         val needsStripAudio = !preserveAudio && sourceHasAudio
+        val shouldOptimizeSize = !needsOverlay && !needsCrop &&
+            VideoEncoderOptimizer.shouldOptimizeUnmodifiedRecording(
+                sizeOptimizationEnabled = enableSmartSizeOptimization,
+                sourceBitrateBps = sourceBitrateBps,
+                sourceMimeType = sourceVideoMime,
+                width = safeW,
+                height = safeH,
+                fps = sourceFps,
+                qualityPreset = qualityPreset,
+                hevcSupportedOnDevice = hevcSupportedOnDevice
+            )
 
         return when {
             needsOverlay || needsCrop -> {
@@ -162,7 +181,25 @@ object VideoExportStrategySelector {
                     reason = buildString {
                         if (needsOverlay) append("overlay burn-in ")
                         if (needsCrop) append("crop=${cropMode.name}")
-                    }.trim()
+                    }.trim(),
+                    isSizeOptimization = enableSmartSizeOptimization
+                )
+            }
+            shouldOptimizeSize -> {
+                VideoExportPlan(
+                    method = VideoExportMethod.HARDWARE_GPU_TRANSCODE,
+                    needsOverlayBurnIn = false,
+                    needsPixelCrop = false,
+                    needsOrientationMetadataUpdate = false,
+                    targetRotationMetadataDegrees = 0,
+                    outputDisplayWidth = safeW,
+                    outputDisplayHeight = safeH,
+                    reason = if (hevcSupportedOnDevice) {
+                        "smart HEVC VBR file-size optimization"
+                    } else {
+                        "smart AVC VBR file-size optimization"
+                    },
+                    isSizeOptimization = true
                 )
             }
             !isContainerMp4 || needsRotationMeta || needsStripAudio -> {

@@ -6738,8 +6738,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coordinateFormat = currentCamCfg.coordinateFormat,
             photoJpegQuality = 98,
             preserveExif = currentCamCfg.preserveExif,
-            videoQualityPreset = com.example.model.OutputQualityPreset.MAXIMUM,
-            videoOutputSizeOptimization = false,
+            videoQualityPreset = currentCamCfg.videoQualityPreset,
+            videoOutputSizeOptimization = currentCamCfg.videoOutputSizeOptimization,
             targetVideoFps = currentCamCfg.videoFps,
             cropMode = currentCamCfg.cropMode,
             videoElapsedMs = if (_isRecording.value) computeCurrentVideoElapsedMs(nowMs) else null
@@ -6889,7 +6889,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             snapshotsTimeline = timelineCopy,
             defaultSnapshot = defaultSnapshot,
             deleteSourceAfterSuccess = true,
-            publishToMediaStore = true
+            publishToMediaStore = true,
+            enableSmartSizeOptimization = defaultSnapshot.videoOutputSizeOptimization
         )
 
         val enqueued = com.example.video.VideoExportManager.enqueueExport(
@@ -6942,8 +6943,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } catch (ignored: Exception) {}
 
                         val secText = String.format(java.util.Locale.US, "%.1fs", (finalState.elapsedMs / 1000.0).coerceAtLeast(0.1))
+                        val savedPct = if (finalState.sourceSizeBytes > 0L && finalState.outputSizeBytes in 1 until finalState.sourceSizeBytes) {
+                            (((finalState.sourceSizeBytes - finalState.outputSizeBytes).toDouble() / finalState.sourceSizeBytes.toDouble()) * 100.0).toInt()
+                        } else {
+                            0
+                        }
+                        val detailText = if (savedPct >= 5) {
+                            "${finalState.method.displayLabel}, -$savedPct%, $secText"
+                        } else {
+                            "${finalState.method.displayLabel}, $secText"
+                        }
                         withContext(Dispatchers.Main) {
-                            showToast("Video saved (${finalState.method.displayLabel}, $secText)", ToastType.SUCCESS)
+                            showToast("Video saved ($detailText)", ToastType.SUCCESS)
                         }
                     } else {
                         try {
@@ -10047,8 +10058,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         com.example.analytics.LocalUsageAnalyticsStore.getInstance(getApplication())
     }
 
+    val workerTrackingClient: com.example.analytics.WorkerTrackingClient by lazy {
+        com.example.analytics.WorkerTrackingClient.getInstance(getApplication())
+    }
+
     fun onAppForegroundedForAnalytics() {
         localUsageAnalytics.onAppForegrounded(mapTabToUsageModule(_currentTab.value))
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val result = workerTrackingClient.syncOnForeground()
+                if (result.hadNetworkFailure) {
+                    workerTrackingClient.scheduleDeferredRetry()
+                }
+            }
+        }
     }
 
     fun onAppBackgroundedForAnalytics() {

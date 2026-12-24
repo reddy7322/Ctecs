@@ -32,6 +32,8 @@ data class VideoValidationResult(
     val rawHeight: Int = 0,
     val rotationDegrees: Int = 0,
     val frameRate: Float = 30f,
+    val sourceBitrateBps: Long = 0L,
+    val sourceVideoMime: String = "",
     val errorReason: String? = null
 ) {
     val displayWidth: Int
@@ -67,6 +69,8 @@ object VideoOverlayProcessor {
         var hasAudio = false
         var audioTrackCount = 0
         var frameRate = 30f
+        var sourceBitrateBps = 0L
+        var sourceVideoMime = ""
 
         try {
             retriever = MediaMetadataRetriever()
@@ -82,14 +86,15 @@ object VideoOverlayProcessor {
             if (fpsMeta != null && fpsMeta in 5f..120f) {
                 frameRate = fpsMeta
             }
+            sourceBitrateBps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull() ?: 0L
         } catch (e: Exception) {
             Log.w(TAG, "MediaMetadataRetriever failed for ${inputFile.name}: ${e.message}")
         } finally {
             try { retriever?.release() } catch (ignored: Exception) {}
         }
 
-        // Secondary MediaExtractor inspection for accurate track counts and fallback metadata
-        if (!hasVideo || rawWidth <= 0 || rawHeight <= 0 || durationMs <= 0L || !hasAudio) {
+        // Secondary MediaExtractor inspection for accurate track counts, MIME type, and fallback metadata
+        if (!hasVideo || rawWidth <= 0 || rawHeight <= 0 || durationMs <= 0L || !hasAudio || sourceVideoMime.isBlank() || sourceBitrateBps <= 0L) {
             var extractor: MediaExtractor? = null
             try {
                 extractor = MediaExtractor()
@@ -100,6 +105,9 @@ object VideoOverlayProcessor {
                     val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
                     if (mime.startsWith("video/")) {
                         hasVideo = true
+                        if (sourceVideoMime.isBlank()) {
+                            sourceVideoMime = mime
+                        }
                         if (rawWidth <= 0 && format.containsKey(MediaFormat.KEY_WIDTH)) {
                             rawWidth = format.getInteger(MediaFormat.KEY_WIDTH)
                         }
@@ -112,6 +120,9 @@ object VideoOverlayProcessor {
                         if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                             val trackFps = format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat()
                             if (trackFps in 5f..120f) frameRate = trackFps
+                        }
+                        if (sourceBitrateBps <= 0L && format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                            sourceBitrateBps = format.getInteger(MediaFormat.KEY_BIT_RATE).toLong()
                         }
                     } else if (mime.startsWith("audio/")) {
                         detectedAudioTracks++
@@ -128,6 +139,11 @@ object VideoOverlayProcessor {
             }
         }
 
+        // Fallback bitrate estimate from actual file size & duration when container omits BITRATE metadata
+        if (sourceBitrateBps <= 0L && durationMs >= 500L && inputFile.length() > 0L) {
+            sourceBitrateBps = ((inputFile.length().toDouble() * 8.0) / (durationMs.toDouble() / 1000.0)).toLong()
+        }
+
         val valid = hasVideo && durationMs > 0L && rawWidth > 0 && rawHeight > 0
         return VideoValidationResult(
             isValid = valid,
@@ -139,6 +155,8 @@ object VideoOverlayProcessor {
             rawHeight = rawHeight,
             rotationDegrees = rotationDegrees,
             frameRate = frameRate,
+            sourceBitrateBps = sourceBitrateBps,
+            sourceVideoMime = sourceVideoMime,
             errorReason = if (valid) null else "Invalid or unplayable video track (hasVideo=$hasVideo, durationMs=$durationMs, size=${rawWidth}x${rawHeight})"
         )
     }
@@ -233,14 +251,72 @@ object VideoOverlayProcessor {
         val targetFps = validation.frameRate.roundToInt().coerceIn(15, 60)
         val sourceRotationForGpu = request.rotationOverrideDegrees ?: validation.rotationDegrees
 
-        // Preserve full 4K/UHD up to 3840 long edge on Hardware GPU when source is >1080p,
-        // and gracefully fall back to 1920p if the device encoder rejects >1080p surface sizes.
-        val hwMaxLongEdge = if (max(rawTargetW, rawTargetH) > 1920) 3840 else 1920
+        // Preserve full resolution including 4K UHD / DCI 4K (up to 4096 long edge) on Hardware GPU;
+        // gracefully fall back to 1080p only if the device encoder rejects >1080p surface sizes.
+        val hwMaxLongEdge = max(rawTargetW, rawTargetH).coerceIn(1920, 4096)
         val (hwW, hwH) = computeSafeEvenDimensions(rawTargetW, rawTargetH, hwMaxLongEdge)
+        val hevcSupported = com.example.video.VideoEncoderOptimizer.isHardwareHevcSupported(hwW, hwH, targetFps)
+        val isPureSizeOpt = plan.isSizeOptimization && !plan.needsPixelCrop && !plan.needsOverlayBurnIn
 
+        fun finalizeOrKeepOriginalIfBloated(transcodeOk: Boolean): Boolean {
+            if (!transcodeOk) return false
+            if (isPureSizeOpt && request.sourceFile.exists() && request.destinationFile.exists()) {
+                val srcSize = request.sourceFile.length()
+                val outSize = request.destinationFile.length()
+                if (srcSize > 0L && outSize >= srcSize) {
+                    Log.i(
+                        TAG,
+                        "Smart optimization output (${outSize}B) did not beat source (${srcSize}B); keeping original via direct copy"
+                    )
+                    onMethodChanged?.invoke(com.example.video.VideoExportMethod.DIRECT_STREAM_COPY)
+                    return com.example.video.HardwareVideoTranscoder.directStreamCopy(
+                        inputFile = request.sourceFile,
+                        outputFile = request.destinationFile,
+                        allowAtomicMove = request.deleteSourceAfterSuccess,
+                        isCancelled = isCancelled,
+                        onProgress = onProgress
+                    )
+                }
+            }
+            return true
+        }
+
+        // 1. Prefer hardware-accelerated H.265/HEVC when genuinely supported by this device
+        if (hevcSupported) {
+            Log.i(
+                TAG,
+                "Executing HARDWARE_GPU_TRANSCODE [HEVC] (crop=${request.cropMode.name}, drawOverlay=${plan.needsOverlayBurnIn}, " +
+                    "${validation.durationMs}ms, ${hwW}x${hwH} @ ${targetFps}fps)"
+            )
+            val hevcSuccess = com.example.video.HardwareVideoTranscoder.transcodeWithHardwareGpu(
+                context = context,
+                inputFile = request.sourceFile,
+                outputFile = request.destinationFile,
+                durationMs = validation.durationMs,
+                sourceRotationDegrees = sourceRotationForGpu,
+                cropMode = request.cropMode,
+                outputWidth = hwW,
+                outputHeight = hwH,
+                targetFps = targetFps,
+                snapshotsTimeline = request.snapshotsTimeline,
+                defaultSnapshot = snapshot,
+                shouldDrawOverlay = plan.needsOverlayBurnIn,
+                preserveAudio = request.preserveAudio,
+                preferSoftwareEncoder = false,
+                preferHevc = true,
+                sourceBitrateBps = validation.sourceBitrateBps,
+                sourceMimeType = validation.sourceVideoMime,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+            if (hevcSuccess || isCancelled()) return if (isCancelled()) false else finalizeOrKeepOriginalIfBloated(true)
+            Log.w(TAG, "Hardware HEVC transcode failed at ${hwW}x${hwH}; falling back cleanly to Hardware AVC")
+        }
+
+        // 2. Hardware-accelerated H.264/AVC fallback (full compatibility)
         Log.i(
             TAG,
-            "Executing HARDWARE_GPU_TRANSCODE (crop=${request.cropMode.name}, drawOverlay=${plan.needsOverlayBurnIn}, " +
+            "Executing HARDWARE_GPU_TRANSCODE [AVC] (crop=${request.cropMode.name}, drawOverlay=${plan.needsOverlayBurnIn}, " +
                 "${validation.durationMs}ms, ${hwW}x${hwH} @ ${targetFps}fps)"
         )
         val hwSuccess = com.example.video.HardwareVideoTranscoder.transcodeWithHardwareGpu(
@@ -258,10 +334,27 @@ object VideoOverlayProcessor {
             shouldDrawOverlay = plan.needsOverlayBurnIn,
             preserveAudio = request.preserveAudio,
             preferSoftwareEncoder = false,
+            preferHevc = false,
+            sourceBitrateBps = validation.sourceBitrateBps,
+            sourceMimeType = validation.sourceVideoMime,
             isCancelled = isCancelled,
             onProgress = onProgress
         )
-        if (hwSuccess || isCancelled()) return hwSuccess
+        if (hwSuccess || isCancelled()) return if (isCancelled()) false else finalizeOrKeepOriginalIfBloated(true)
+
+        // If this was strictly an optional size optimization (no crop / no overlay burn-in),
+        // preserve original resolution & quality via instant copy rather than downscaling to 1080p!
+        if (isPureSizeOpt) {
+            Log.i(TAG, "Preserving original resolution/quality via direct copy because hardware optimizer rejected ${hwW}x${hwH}")
+            onMethodChanged?.invoke(com.example.video.VideoExportMethod.DIRECT_STREAM_COPY)
+            return com.example.video.HardwareVideoTranscoder.directStreamCopy(
+                inputFile = request.sourceFile,
+                outputFile = request.destinationFile,
+                allowAtomicMove = request.deleteSourceAfterSuccess,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+        }
 
         // Retry Hardware GPU at safe 1080p cap if 4K/UHD exceeded device encoder macroblock limit
         val (safeW, safeH) = computeSafeEvenDimensions(rawTargetW, rawTargetH, 1920)
@@ -282,6 +375,9 @@ object VideoOverlayProcessor {
                 shouldDrawOverlay = plan.needsOverlayBurnIn,
                 preserveAudio = request.preserveAudio,
                 preferSoftwareEncoder = false,
+                preferHevc = false,
+                sourceBitrateBps = validation.sourceBitrateBps,
+                sourceMimeType = validation.sourceVideoMime,
                 isCancelled = isCancelled,
                 onProgress = onProgress
             )
@@ -306,6 +402,9 @@ object VideoOverlayProcessor {
             shouldDrawOverlay = plan.needsOverlayBurnIn,
             preserveAudio = request.preserveAudio,
             preferSoftwareEncoder = true,
+            preferHevc = false,
+            sourceBitrateBps = validation.sourceBitrateBps,
+            sourceMimeType = validation.sourceVideoMime,
             isCancelled = isCancelled,
             onProgress = onProgress
         )
@@ -376,7 +475,17 @@ object VideoOverlayProcessor {
                 rotationOverrideDegrees = null,
                 isContainerMp4 = true,
                 preserveAudio = true,
-                sourceHasAudio = validation.hasAudioTrack
+                sourceHasAudio = validation.hasAudioTrack,
+                enableSmartSizeOptimization = defaultSnapshot.videoOutputSizeOptimization,
+                sourceBitrateBps = validation.sourceBitrateBps,
+                sourceVideoMime = validation.sourceVideoMime,
+                sourceFps = validation.frameRate.roundToInt().coerceIn(15, 60),
+                qualityPreset = defaultSnapshot.videoQualityPreset,
+                hevcSupportedOnDevice = com.example.video.VideoEncoderOptimizer.isHardwareHevcSupported(
+                    validation.displayWidth,
+                    validation.displayHeight,
+                    validation.frameRate.roundToInt().coerceIn(15, 60)
+                )
             )
             val request = com.example.video.VideoExportRequest(
                 sourceFile = inputFile,
@@ -483,27 +592,35 @@ object VideoOverlayProcessor {
             val frameIntervalMs = 1000L / safeFps
             val totalFrames = max(1, (durationMs / frameIntervalMs).toInt())
 
-            val outputMime = MediaFormat.MIMETYPE_VIDEO_AVC
-
-            val bitRate = com.example.camera.CameraQualityEngine.resolveEffectiveVideoBitrate(
-                videoWidth = videoWidth,
-                videoHeight = videoHeight,
+            val encConfig = com.example.video.VideoEncoderOptimizer.resolveEncodingConfig(
+                width = videoWidth,
+                height = videoHeight,
                 fps = safeFps,
                 qualityPreset = defaultSnapshot.videoQualityPreset,
-                sizeOptimizationEnabled = defaultSnapshot.videoOutputSizeOptimization
+                sizeOptimizationEnabled = defaultSnapshot.videoOutputSizeOptimization,
+                preferHevc = false, // CPU YUV fallback strictly uses AVC for max compatibility
+                preferSoftware = false
             )
-
-            encoder = MediaCodec.createEncoderByType(outputMime)
+            val outputMime = encConfig.encoder.mimeType
+            encoder = com.example.video.VideoEncoderOptimizer.createEncoder(encConfig.encoder)
             val colorFormat = selectSupportedColorFormat(encoder.codecInfo, outputMime)
-
-            val encFormat = MediaFormat.createVideoFormat(outputMime, videoWidth, videoHeight).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            val encFormat = com.example.video.VideoEncoderOptimizer.buildOptimizedVideoFormat(
+                config = encConfig,
+                colorFormat = colorFormat,
+                includeProfile = true
+            )
+            try {
+                encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (_: Throwable) {
+                try { encoder.reset() } catch (_: Throwable) {}
+                val safeFmt = MediaFormat.createVideoFormat(outputMime, videoWidth, videoHeight).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                    setInteger(MediaFormat.KEY_BIT_RATE, encConfig.targetBitrateBps)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, encConfig.keyframeIntervalSeconds)
+                }
+                encoder.configure(safeFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
-
-            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
 
             val retriever = MediaMetadataRetriever()

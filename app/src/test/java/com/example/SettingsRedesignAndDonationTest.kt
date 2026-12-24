@@ -181,7 +181,7 @@ class SettingsRedesignAndDonationTest {
             .assertTextContains("Share the app with friends and colleagues.")
         composeRule.onNodeWithTag("share_app_popup_url")
             .assertIsDisplayed()
-            .assertTextContains("https://ctecs.tvtel.workers.dev/")
+            .assertTextContains("https://app.ctecs.workers.dev/")
         composeRule.onNodeWithTag("share_app_now_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("share_app_close_btn").assertIsDisplayed()
 
@@ -212,7 +212,8 @@ class SettingsRedesignAndDonationTest {
         val sharedText = targetSendIntent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         assertTrue(sharedText.contains("CTECS – Highway Timestamp Camera Pro"))
         assertTrue(sharedText.contains("Explore and download the official CTECS app:"))
-        assertTrue(sharedText.contains("https://ctecs.tvtel.workers.dev/"))
+        assertTrue(sharedText.contains("https://app.ctecs.workers.dev/"))
+        assertFalse(sharedText.contains("ctecs.tvtel.workers.dev"))
         // Existing App Info elements remain intact
         composeRule.onNodeWithTag("app_info_check_updates_btn").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("app_info_reset_defaults_btn").performScrollTo().assertIsDisplayed()

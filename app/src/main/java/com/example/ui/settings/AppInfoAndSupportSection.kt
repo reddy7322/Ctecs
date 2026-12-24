@@ -100,6 +100,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.R
+import com.example.network.CtecsWorkerConfig
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.rememberDialogColors
@@ -1220,10 +1221,10 @@ private fun UpdateDownloadHistoryDialog(
     }
 }
 
-internal const val CTECS_OFFICIAL_WEBSITE_URL = "https://ctecs.tvtel.workers.dev/"
+internal const val CTECS_OFFICIAL_WEBSITE_URL = CtecsWorkerConfig.BASE_URL
 internal const val CTECS_SHARE_SUBJECT = "CTECS – Highway Timestamp Camera Pro"
 internal const val CTECS_SHARE_MESSAGE =
-    "CTECS – Highway Timestamp Camera Pro\n\nExplore and download the official CTECS app:\n\nhttps://ctecs.tvtel.workers.dev/"
+    "CTECS – Highway Timestamp Camera Pro\n\nExplore and download the official CTECS app:\n\n${CtecsWorkerConfig.BASE_URL}"
 
 internal fun buildCtecsShareChooserIntent(context: Context): Intent {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {

@@ -535,22 +535,30 @@ object CameraQualityEngine {
     }
 
     /**
-     * Resolves the effective AVC/H.264 target video bitrate (bps) for post-processed stamped
-     * video output using resolution, FPS, [OutputQualityPreset], and [sizeOptimizationEnabled].
+     * Resolves the effective target video bitrate (bps) using resolution, FPS, codec efficiency
+     * (H.265/HEVC vs H.264/AVC), [OutputQualityPreset], [sizeOptimizationEnabled], and scene
+     * complexity while preserving visual sharpness and avoiding bloated files.
      */
     fun resolveEffectiveVideoBitrate(
         videoWidth: Int,
         videoHeight: Int,
         fps: Int,
         qualityPreset: OutputQualityPreset,
-        sizeOptimizationEnabled: Boolean
+        sizeOptimizationEnabled: Boolean,
+        codecMimeType: String = com.example.video.VideoEncoderOptimizer.MIME_AVC,
+        sceneComplexity: com.example.video.VideoSceneComplexity = com.example.video.VideoSceneComplexity.NORMAL,
+        sourceBitrateBps: Long = 0L
     ): Int {
-        val pixels = (videoWidth.coerceAtLeast(320).toLong() * videoHeight.coerceAtLeast(240).toLong())
-        val baseBitsPerPixel = if (fps >= 60) 4.2 else 3.0
-        val presetFactor = qualityPreset.videoBitrateMultiplier.toDouble()
-        val optFactor = if (sizeOptimizationEnabled) 0.78 else 1.0
-        val raw = (pixels * baseBitsPerPixel * presetFactor * optFactor).toLong()
-        return raw.coerceIn(1_200_000L, 36_000_000L).toInt()
+        return com.example.video.VideoEncoderOptimizer.calculateAdaptiveBitrateBps(
+            width = videoWidth,
+            height = videoHeight,
+            fps = fps,
+            mimeType = codecMimeType,
+            qualityPreset = qualityPreset,
+            sizeOptimizationEnabled = sizeOptimizationEnabled,
+            sceneComplexity = sceneComplexity,
+            sourceBitrateBps = sourceBitrateBps
+        )
     }
 
     fun enhanceCapturedPhoto(
