@@ -1,10 +1,37 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-24T06:33:43Z",
+  "last_updated": "2026-12-24T06:47:14Z",
   "stable": {
-    "latest_version": "1.0.44",
-    "latest_build": "100465",
+    "latest_version": "1.0.45",
+    "latest_build": "100472",
     "releases": [
+      {
+        "version": "1.0.45",
+        "build": "100472",
+        "previous_version": "1.0.44",
+        "previous_build": "100465",
+        "date": "2026-12-24",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add device activity categorization and API endpoints.",
+              "Add worker tracking client and centralized config.",
+              "Conditionally display thermal mode based on hardware readiness.",
+              "Add external USB thermal camera support.",
+              "Add smart activity share engine and WhatsApp queries.",
+              "Add automatic project detection and switching engine."
+            ]
+          },
+          {
+            "category": "Bug Fixes",
+            "items": [
+              "Change default project profile values to NONE."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.44",
         "build": "100465",
