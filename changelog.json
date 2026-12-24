@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-24T04:47:39Z",
+  "last_updated": "2026-12-24T06:33:43Z",
   "stable": {
     "latest_version": "1.0.44",
     "latest_build": "100465",
@@ -291,9 +291,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.45-beta.5",
-    "latest_build": "100470",
+    "latest_version": "1.0.45-beta.6",
+    "latest_build": "100471",
     "releases": [
+      {
+        "version": "1.0.45-beta.6",
+        "build": "100471",
+        "previous_version": "1.0.45-beta.5",
+        "previous_build": "100470",
+        "date": "2026-12-24",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add device activity categorization and API endpoints."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.45-beta.5",
         "build": "100470",
