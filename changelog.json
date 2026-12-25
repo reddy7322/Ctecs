@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-24T06:47:14Z",
+  "last_updated": "2026-12-25T09:48:32Z",
   "stable": {
     "latest_version": "1.0.45",
     "latest_build": "100472",
@@ -318,9 +318,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.45-beta.6",
-    "latest_build": "100471",
+    "latest_version": "1.0.46-beta.1",
+    "latest_build": "100473",
     "releases": [
+      {
+        "version": "1.0.46-beta.1",
+        "build": "100473",
+        "previous_version": "1.0.45-beta.6",
+        "previous_build": "100471",
+        "date": "2026-12-25",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Improve distance-based chainage alarm engine and feedback."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.45-beta.6",
         "build": "100471",
