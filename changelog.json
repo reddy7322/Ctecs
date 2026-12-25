@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-25T09:48:32Z",
+  "last_updated": "2026-12-25T17:08:39Z",
   "stable": {
     "latest_version": "1.0.45",
     "latest_build": "100472",
@@ -318,9 +318,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.46-beta.1",
-    "latest_build": "100473",
+    "latest_version": "1.0.46-beta.2",
+    "latest_build": "100474",
     "releases": [
+      {
+        "version": "1.0.46-beta.2",
+        "build": "100474",
+        "previous_version": "1.0.46-beta.1",
+        "previous_build": "100473",
+        "date": "2026-12-25",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add robust KMZ chainage calibration flow."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.46-beta.1",
         "build": "100473",
