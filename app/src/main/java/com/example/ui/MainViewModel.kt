@@ -1561,6 +1561,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Minimalist save for the compact Add/Edit Chainage Alarm popup.
+     * Configures only target chainage and background monitoring preference while preserving
+     * existing alarm metadata/ID when editing and inheriting global settings centrally.
+     */
+    fun saveSimpleChainageAlarm(
+        alarmId: String?,
+        targetChainageMetres: Long,
+        backgroundMonitoringEnabled: Boolean
+    ): String? {
+        return try {
+            val maxChainage = com.example.model.ChainageAlarmItem.MAX_CHAINAGE_METRES
+            if (targetChainageMetres < 0L || targetChainageMetres > maxChainage) {
+                return "Enter a valid chainage (e.g. 168+400)"
+            }
+            val currentAlarms = _chainageAlarmSettings.value.alarms
+            val existing = alarmId?.let { id -> currentAlarms.firstOrNull { it.id == id } }
+            val resolvedId = existing?.id ?: java.util.UUID.randomUUID().toString()
+            val targetChanged = existing == null || existing.targetChainageMetres != targetChainageMetres
+            val updatedItem = if (existing != null) {
+                val base = existing.copy(
+                    targetChainageMetres = targetChainageMetres,
+                    backgroundMonitoringEnabled = backgroundMonitoringEnabled
+                )
+                if (targetChanged) base.markReactivated() else base
+            } else {
+                com.example.model.ChainageAlarmItem(
+                    id = resolvedId,
+                    targetChainageMetres = targetChainageMetres,
+                    sideFilter = com.example.model.ChainageAlarmSideFilter.ANY,
+                    directionFilter = com.example.model.ChainageAlarmDirectionFilter.ANY,
+                    enabled = true,
+                    backgroundMonitoringEnabled = backgroundMonitoringEnabled
+                )
+            }
+            if (targetChanged) {
+                CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(resolvedId)
+            }
+            val hasLocPerm = com.example.navigation.KmStoneMonitoringForegroundService.hasLocationPermission(getApplication())
+            updateChainageAlarmSettings { current ->
+                val withAlarm = current.withAddedOrUpdatedAlarm(updatedItem)
+                withAlarm.copy(
+                    masterEnabled = true,
+                    backgroundMonitoringEnabled = hasLocPerm && withAlarm.hasAnyBackgroundEnabledAlarm
+                )
+            }
+            null
+        } catch (t: Throwable) {
+            android.util.Log.e("MainViewModel", "Failed saving simple Chainage Alarm", t)
+            "Could not save alarm. Please try again."
+        }
+    }
+
+    /**
+     * Persists centralized Global Alarm Settings applied dynamically to all active alarms
+     * without resetting any alarm's independent milestone progress.
+     */
+    fun saveGlobalChainageAlarmSettings(
+        alertIntervalMetres: Int,
+        voiceEnabled: Boolean,
+        soundSource: com.example.model.ChainageAlarmSoundSource,
+        soundUri: String,
+        soundTitle: String,
+        volumePercent: Int,
+        vibrateEnabled: Boolean
+    ): String? {
+        return try {
+            val minM = com.example.model.ChainageAlarmSettings.MIN_ALERT_INTERVAL_METRES
+            val maxM = com.example.model.ChainageAlarmSettings.MAX_ALERT_INTERVAL_METRES
+            if (alertIntervalMetres !in minM..maxM) {
+                return "Alert interval must be between ${minM} m and ${maxM} m"
+            }
+            updateChainageAlarmSettings { current ->
+                current.withGlobalSettings(
+                    alertIntervalMetres = alertIntervalMetres,
+                    voiceEnabled = voiceEnabled,
+                    soundSource = soundSource,
+                    soundUri = soundUri,
+                    soundTitle = soundTitle,
+                    volumePercent = volumePercent,
+                    vibrateEnabled = vibrateEnabled
+                )
+            }
+            null
+        } catch (t: Throwable) {
+            android.util.Log.e("MainViewModel", "Failed saving global Chainage Alarm settings", t)
+            "Could not save global alarm settings. Please try again."
+        }
+    }
+
     fun toggleChainageAlarmEnabled(alarmId: String, enabled: Boolean) {
         if (enabled) {
             CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.resetAlarm(alarmId)
@@ -3327,9 +3417,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             runCatching {
                                 updateChainageAlarmState { current ->
-                                    current.withTriggeredAlarm(
+                                    current.withAlarmMilestoneProgress(
                                         alarmId = evt.alarm.id,
-                                        stageMetres = evt.stageMetres,
+                                        currentChainageMetres = evt.currentChainageMetres,
+                                        milestoneMetres = evt.milestoneChainageMetres,
+                                        nextMilestoneMetres = evt.nextMilestoneMetres,
+                                        isArrival = evt.isArrival,
+                                        remainingStageMetres = evt.stageMetres,
                                         nowMs = evt.timestampMs
                                     )
                                 }

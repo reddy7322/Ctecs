@@ -24,7 +24,9 @@ data class ChainageAlarmTriggerEvent(
     val directionSide: String,
     val travelDirectionLabel: String,
     val voiceAnnouncementText: String,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val milestoneChainageMetres: Long = alarm.targetChainageMetres,
+    val nextMilestoneMetres: Long? = null
 )
 
 enum class ChainageAlarmLivePhase(val label: String) {
@@ -47,17 +49,29 @@ data class ChainageAlarmLiveStatus(
     val phase: ChainageAlarmLivePhase,
     val distanceMetres: Long? = null,
     val nextPendingStageMetres: Int? = null,
-    val statusDetail: String = phase.label
+    val statusDetail: String = phase.label,
+    val nextMilestoneMetres: Long? = null,
+    val lastAlertedMilestoneMetres: Long? = null
 )
 
 /**
- * Pure, thread-safe chainage alarm evaluation engine.
- * Reuses the active route, calibration, and smart direction telemetry without owning a GPS listener.
+ * Pure, thread-safe distance-based chainage alarm evaluation engine.
+ *
+ * Alert intervals are strictly measured by actual road chainage progression in metres
+ * from the active KML/KMZ alignment engine (never elapsed time or straight-line GPS distance).
+ *
+ * Milestones are anchored to the target chainage:
+ * - Approaching from lower chainage: target - k * interval (e.g. 165+900, 166+400, ..., 167+900, 168+400).
+ * - Approaching from higher chainage: target + k * interval (e.g. 170+900, 170+400, ..., 168+900, 168+400).
  */
 class ChainageAlarmEngine {
 
     private data class AlarmRuntimeTracker(
-        val triggeredStages: MutableSet<Int> = linkedSetOf(),
+        var lastValidChainageMetres: Long? = null,
+        var lastAlertedMilestoneMetres: Long? = null,
+        var nextMilestoneMetres: Long? = null,
+        var targetReached: Boolean = false,
+        var lastAppliedIntervalMetres: Int = ChainageAlarmSettings.DEFAULT_ALERT_INTERVAL_METRES,
         var lastTriggerTimeMs: Long = 0L,
         var lastClearedSnoozeExpiryMs: Long = 0L
     )
@@ -101,6 +115,8 @@ class ChainageAlarmEngine {
         ) ?: return emptyList()
 
         val currentMetres = currentChainage.metres
+        val intervalMetres = settings.effectiveAlertIntervalMetres.toLong()
+
         synchronized(lock) {
             // Protect against sudden unrealistic GPS jumps (> 700 m inside < 2 s)
             val prevCh = lastSampleChainageMetres
@@ -115,12 +131,11 @@ class ChainageAlarmEngine {
             lastSampleChainageMetres = currentMetres
             lastSampleTimeMs = nowMs
 
-            // Prune deleted alarms from memory map
             val activeIds = settings.alarms.mapTo(HashSet()) { it.id }
             runtimeStates.keys.retainAll(activeIds)
 
             val resolvedSide = resolveEffectiveSide(matchResult, projectRoadSide, smartDirectionState)
-            val resolvedDirection = resolveTravelDirection(currentMetres, smartDirectionState)
+            val resolvedDirection = resolveTravelDirection(smartDirectionState)
             val currentFormatted = Chainage(currentMetres).format()
 
             val triggers = mutableListOf<ChainageAlarmTriggerEvent>()
@@ -130,87 +145,237 @@ class ChainageAlarmEngine {
                     continue
                 }
                 if (alarm.isSnoozed(nowMs)) {
-                    // Never fire or loop while alarm is snoozed
+                    continue
+                }
+                if (alarm.targetReached || alarm.lifecycleState == ChainageAlarmLifecycleState.TRIGGERED) {
                     continue
                 }
 
-                val tracker = runtimeStates.getOrPut(alarm.id) { AlarmRuntimeTracker() }
-                val absDist = abs(alarm.targetChainageMetres - currentMetres)
-                val stagesDesc = alarm.normalizedStagesDescending
-                val maxStage = stagesDesc.firstOrNull() ?: 500
+                val tracker = runtimeStates.getOrPut(alarm.id) {
+                    AlarmRuntimeTracker(
+                        lastValidChainageMetres = alarm.lastValidChainageMetres,
+                        lastAlertedMilestoneMetres = alarm.lastAlertedMilestoneMetres,
+                        nextMilestoneMetres = alarm.nextMilestoneMetres,
+                        targetReached = alarm.targetReached,
+                        lastAppliedIntervalMetres = settings.effectiveAlertIntervalMetres
+                    )
+                }
 
-                // Snooze window just expired -> clear previous triggered stages once so alert can re-fire
+                // Hydrate from persisted state if process restarted and memory tracker was empty
+                if (tracker.lastAlertedMilestoneMetres == null && alarm.lastAlertedMilestoneMetres != null) {
+                    tracker.lastAlertedMilestoneMetres = alarm.lastAlertedMilestoneMetres
+                }
+                if (tracker.nextMilestoneMetres == null && alarm.nextMilestoneMetres != null) {
+                    tracker.nextMilestoneMetres = alarm.nextMilestoneMetres
+                }
+                if (tracker.lastValidChainageMetres == null && alarm.lastValidChainageMetres != null) {
+                    tracker.lastValidChainageMetres = alarm.lastValidChainageMetres
+                }
+
                 if (alarm.lifecycleState == ChainageAlarmLifecycleState.SNOOZED &&
                     alarm.snoozedUntilMs > 0L &&
                     nowMs >= alarm.snoozedUntilMs &&
                     tracker.lastClearedSnoozeExpiryMs != alarm.snoozedUntilMs
                 ) {
-                    tracker.triggeredStages.clear()
+                    tracker.lastAlertedMilestoneMetres = null
+                    tracker.nextMilestoneMetres = null
+                    tracker.targetReached = false
                     tracker.lastClearedSnoozeExpiryMs = alarm.snoozedUntilMs
                 }
 
-                // Prevent duplicate re-trigger after process restart for the exact same persisted stage
-                val persistedStage = alarm.lastTriggeredStageMetres
-                if (alarm.lifecycleState == ChainageAlarmLifecycleState.TRIGGERED &&
-                    persistedStage != null &&
-                    persistedStage !in tracker.triggeredStages
-                ) {
-                    stagesDesc.filter { it >= persistedStage }.forEach { tracker.triggeredStages.add(it) }
-                }
-
-                // Auto re-arm once vehicle moves cleanly away beyond maxStage + rearmDistanceMetres,
-                // EXCEPT for DISMISSED/COMPLETED/DISABLED alarms (already skipped above) and TRIGGERED
-                // alarms awaiting explicit user dismissal/snooze/reactivation.
-                if (alarm.lifecycleState != ChainageAlarmLifecycleState.TRIGGERED &&
-                    tracker.triggeredStages.isNotEmpty() &&
-                    absDist >= (maxStage + alarm.rearmDistanceMetres).toLong()
-                ) {
-                    tracker.triggeredStages.clear()
-                }
+                if (tracker.targetReached) continue
 
                 if (!matchesSideFilter(alarm.sideFilter, resolvedSide)) continue
                 if (!matchesDirectionFilter(alarm.directionFilter, resolvedDirection)) continue
 
-                val isMovingTowardTarget = isApproachingOrAtTarget(
-                    currentMetres = currentMetres,
-                    targetMetres = alarm.targetChainageMetres,
-                    direction = resolvedDirection
-                )
-                if (!isMovingTowardTarget) continue
+                val targetMetres = alarm.targetChainageMetres
+                val absDist = abs(targetMetres - currentMetres)
+                val previousValidMetres = tracker.lastValidChainageMetres
 
-                val matchedStage = selectStageToTrigger(
-                    absDistanceMetres = absDist,
-                    stagesDescending = stagesDesc,
-                    alreadyTriggered = tracker.triggeredStages
-                )
-                if (matchedStage != null) {
-                    // Mark this stage and any larger warning stage as consumed so skipped stages don't back-fire
-                    stagesDesc.filter { it >= matchedStage }.forEach { tracker.triggeredStages.add(it) }
+                // Detect global interval change dynamically without resetting alarm's alerted history
+                val intervalChanged = tracker.lastAppliedIntervalMetres != settings.effectiveAlertIntervalMetres
+                if (intervalChanged) {
+                    tracker.lastAppliedIntervalMetres = settings.effectiveAlertIntervalMetres
+                    tracker.nextMilestoneMetres = computeNextMilestoneStrictlyAhead(
+                        currentMetres = currentMetres,
+                        targetMetres = targetMetres,
+                        intervalMetres = intervalMetres,
+                        lastAlertedMilestoneMetres = tracker.lastAlertedMilestoneMetres
+                    )
+                }
+
+                // Detect arrival first: within ARRIVAL_RADIUS_METRES OR crossed target on consecutive valid fixes
+                val crossedTarget = previousValidMetres != null &&
+                    ((previousValidMetres < targetMetres && currentMetres >= targetMetres) ||
+                        (previousValidMetres > targetMetres && currentMetres <= targetMetres))
+                val isArrival = absDist <= ARRIVAL_RADIUS_METRES || crossedTarget
+
+                if (isArrival && tracker.lastAlertedMilestoneMetres != targetMetres) {
+                    tracker.lastValidChainageMetres = currentMetres
+                    tracker.lastAlertedMilestoneMetres = targetMetres
+                    tracker.nextMilestoneMetres = null
+                    tracker.targetReached = true
                     tracker.lastTriggerTimeMs = nowMs
 
-                    val isArrival = matchedStage <= ARRIVAL_RADIUS_METRES && absDist <= ARRIVAL_RADIUS_METRES
-                    val effectiveArrival = matchedStage == 0 || isArrival
                     triggers += ChainageAlarmTriggerEvent(
                         alarm = alarm,
-                        stageMetres = matchedStage,
-                        isArrival = effectiveArrival,
-                        remainingMetres = absDist,
+                        stageMetres = 0,
+                        isArrival = true,
+                        remainingMetres = if (absDist <= ARRIVAL_RADIUS_METRES) absDist else 0L,
                         currentChainageMetres = currentMetres,
                         currentFormattedChainage = currentFormatted,
                         directionSide = resolvedSide ?: "Alignment",
                         travelDirectionLabel = resolvedDirection ?: "Tracking",
                         voiceAnnouncementText = formatVoiceAnnouncement(
                             targetFormatted = alarm.formattedTargetChainage,
-                            stageMetres = matchedStage,
+                            stageMetres = 0,
                             remainingMetres = absDist,
-                            isArrival = effectiveArrival
+                            isArrival = true,
+                            currentFormatted = currentFormatted
                         ),
-                        timestampMs = nowMs
+                        timestampMs = nowMs,
+                        milestoneChainageMetres = targetMetres,
+                        nextMilestoneMetres = null
                     )
+                    continue
+                }
+
+                // Only trigger approaching milestones when moving toward target (or side/direction unknown)
+                val approaching = isApproachingOrAtTarget(currentMetres, targetMetres, resolvedDirection)
+                if (!approaching) {
+                    tracker.lastValidChainageMetres = currentMetres
+                    continue
+                }
+
+                val isApproachingFromLower = currentMetres < targetMetres
+
+                // First time observing this alarm on a live route: initialize next upcoming milestone
+                // WITHOUT back-firing historical milestones the vehicle already passed.
+                if (tracker.nextMilestoneMetres == null) {
+                    val exactOnMilestone = (absDist > ARRIVAL_RADIUS_METRES) && (absDist % intervalMetres == 0L)
+                    if (exactOnMilestone && tracker.lastAlertedMilestoneMetres != currentMetres) {
+                        val nextAfter = stepMilestoneTowardTarget(currentMetres, targetMetres, intervalMetres)
+                        tracker.lastValidChainageMetres = currentMetres
+                        tracker.lastAlertedMilestoneMetres = currentMetres
+                        tracker.nextMilestoneMetres = nextAfter
+                        tracker.lastTriggerTimeMs = nowMs
+                        triggers += buildMilestoneEvent(
+                            alarm = alarm,
+                            milestoneMetres = currentMetres,
+                            nextMilestoneMetres = nextAfter,
+                            remainingMetres = absDist,
+                            currentMetres = currentMetres,
+                            currentFormatted = currentFormatted,
+                            resolvedSide = resolvedSide,
+                            resolvedDirection = resolvedDirection,
+                            nowMs = nowMs
+                        )
+                    } else {
+                        tracker.nextMilestoneMetres = computeNextMilestoneStrictlyAhead(
+                            currentMetres = currentMetres,
+                            targetMetres = targetMetres,
+                            intervalMetres = intervalMetres,
+                            lastAlertedMilestoneMetres = tracker.lastAlertedMilestoneMetres
+                        )
+                        tracker.lastValidChainageMetres = currentMetres
+                    }
+                    continue
+                }
+
+                // Verify the stored nextMilestone still lies on the same side of target as current position
+                val pendingMilestone = tracker.nextMilestoneMetres!!
+                val sameApproachSide = (isApproachingFromLower && pendingMilestone <= targetMetres) ||
+                    (!isApproachingFromLower && pendingMilestone >= targetMetres)
+                if (!sameApproachSide) {
+                    tracker.nextMilestoneMetres = computeNextMilestoneStrictlyAhead(
+                        currentMetres = currentMetres,
+                        targetMetres = targetMetres,
+                        intervalMetres = intervalMetres,
+                        lastAlertedMilestoneMetres = tracker.lastAlertedMilestoneMetres
+                    )
+                    tracker.lastValidChainageMetres = currentMetres
+                    continue
+                }
+
+                val reachedPending = if (isApproachingFromLower) {
+                    currentMetres >= pendingMilestone
+                } else {
+                    currentMetres <= pendingMilestone
+                }
+
+                if (reachedPending) {
+                    // If GPS skipped past multiple milestones (e.g. tunnel exit), announce ONLY the latest
+                    // milestone reached — never burst/back-fire skipped historical milestones.
+                    val reachedMilestone = latestReachedMilestone(
+                        currentMetres = currentMetres,
+                        targetMetres = targetMetres,
+                        intervalMetres = intervalMetres
+                    )
+                    val remainingToTarget = abs(targetMetres - currentMetres)
+                    val nextAfter = stepMilestoneTowardTarget(reachedMilestone, targetMetres, intervalMetres)
+
+                    val prevAlertedMilestone = tracker.lastAlertedMilestoneMetres
+                    tracker.lastValidChainageMetres = currentMetres
+                    tracker.lastAlertedMilestoneMetres = reachedMilestone
+                    tracker.nextMilestoneMetres = nextAfter
+                    tracker.lastTriggerTimeMs = nowMs
+
+                    if (reachedMilestone != prevAlertedMilestone &&
+                        reachedMilestone != alarm.lastAlertedMilestoneMetres
+                    ) {
+                        triggers += buildMilestoneEvent(
+                            alarm = alarm,
+                            milestoneMetres = reachedMilestone,
+                            nextMilestoneMetres = nextAfter,
+                            remainingMetres = remainingToTarget,
+                            currentMetres = currentMetres,
+                            currentFormatted = currentFormatted,
+                            resolvedSide = resolvedSide,
+                            resolvedDirection = resolvedDirection,
+                            nowMs = nowMs
+                        )
+                    }
+                } else {
+                    tracker.lastValidChainageMetres = currentMetres
                 }
             }
             return triggers
         }
+    }
+
+    private fun buildMilestoneEvent(
+        alarm: ChainageAlarmItem,
+        milestoneMetres: Long,
+        nextMilestoneMetres: Long?,
+        remainingMetres: Long,
+        currentMetres: Long,
+        currentFormatted: String,
+        resolvedSide: String?,
+        resolvedDirection: String?,
+        nowMs: Long
+    ): ChainageAlarmTriggerEvent {
+        val milestoneRemaining = abs(alarm.targetChainageMetres - milestoneMetres).toInt()
+        val displayCurrent = Chainage(currentMetres).format()
+        return ChainageAlarmTriggerEvent(
+            alarm = alarm,
+            stageMetres = milestoneRemaining,
+            isArrival = false,
+            remainingMetres = remainingMetres,
+            currentChainageMetres = currentMetres,
+            currentFormattedChainage = currentFormatted,
+            directionSide = resolvedSide ?: "Alignment",
+            travelDirectionLabel = resolvedDirection ?: "Tracking",
+            voiceAnnouncementText = formatVoiceAnnouncement(
+                targetFormatted = alarm.formattedTargetChainage,
+                stageMetres = milestoneRemaining,
+                remainingMetres = remainingMetres,
+                isArrival = false,
+                currentFormatted = displayCurrent
+            ),
+            timestampMs = nowMs,
+            milestoneChainageMetres = milestoneMetres,
+            nextMilestoneMetres = nextMilestoneMetres
+        )
     }
 
     fun computeLiveStatusList(
@@ -230,7 +395,8 @@ class ChainageAlarmEngine {
             nowMs = nowMs
         )
         val resolvedSide = resolveEffectiveSide(matchResult, projectRoadSide, smartDirectionState)
-        val resolvedDir = reliableChainage?.let { resolveTravelDirection(it.metres, smartDirectionState) }
+        val resolvedDir = reliableChainage?.let { resolveTravelDirection(smartDirectionState) }
+        val intervalMetres = settings.effectiveAlertIntervalMetres.toLong()
 
         synchronized(lock) {
             for (alarm in settings.alarms) {
@@ -239,7 +405,7 @@ class ChainageAlarmEngine {
                     result[alarm.id] = ChainageAlarmLiveStatus(
                         alarmId = alarm.id,
                         phase = ChainageAlarmLivePhase.DISMISSED,
-                        statusDetail = "Dismissed · Toggle on to re-arm"
+                        statusDetail = "Dismissed"
                     )
                     continue
                 }
@@ -259,26 +425,13 @@ class ChainageAlarmEngine {
                     )
                     continue
                 }
-                if (effectiveState == ChainageAlarmLifecycleState.SNOOZED) {
-                    val remainingMs = (alarm.snoozedUntilMs - nowMs).coerceAtLeast(0L)
-                    val remainingMin = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                if (effectiveState == ChainageAlarmLifecycleState.TRIGGERED || alarm.targetReached) {
                     val distM = reliableChainage?.let { abs(alarm.targetChainageMetres - it.metres) }
-                    result[alarm.id] = ChainageAlarmLiveStatus(
-                        alarmId = alarm.id,
-                        phase = ChainageAlarmLivePhase.SNOOZED,
-                        distanceMetres = distM,
-                        statusDetail = "Snoozed · ${remainingMin}m left"
-                    )
-                    continue
-                }
-                if (effectiveState == ChainageAlarmLifecycleState.TRIGGERED) {
-                    val distM = reliableChainage?.let { abs(alarm.targetChainageMetres - it.metres) }
-                    val distPart = distM?.let { "${formatDistanceShort(it)} · " }.orEmpty()
                     result[alarm.id] = ChainageAlarmLiveStatus(
                         alarmId = alarm.id,
                         phase = ChainageAlarmLivePhase.TRIGGERED,
                         distanceMetres = distM,
-                        statusDetail = "${distPart}Dismiss to deactivate"
+                        statusDetail = "Target reached"
                     )
                     continue
                 }
@@ -302,29 +455,14 @@ class ChainageAlarmEngine {
                 val currentM = reliableChainage.metres
                 val absDist = abs(alarm.targetChainageMetres - currentM)
                 val tracker = runtimeStates[alarm.id]
-                val nextStage = alarm.normalizedStagesDescending
-                    .firstOrNull { stage -> tracker == null || stage !in tracker.triggeredStages }
-
-                if (!matchesSideFilter(alarm.sideFilter, resolvedSide)) {
-                    result[alarm.id] = ChainageAlarmLiveStatus(
-                        alarmId = alarm.id,
-                        phase = ChainageAlarmLivePhase.SIDE_MISMATCH,
-                        distanceMetres = absDist,
-                        nextPendingStageMetres = nextStage,
-                        statusDetail = "${formatDistanceShort(absDist)} away · Side ${resolvedSide ?: "--"}"
+                val nextMilestone = tracker?.nextMilestoneMetres
+                    ?: alarm.nextMilestoneMetres
+                    ?: computeNextMilestoneStrictlyAhead(
+                        currentMetres = currentM,
+                        targetMetres = alarm.targetChainageMetres,
+                        intervalMetres = intervalMetres,
+                        lastAlertedMilestoneMetres = tracker?.lastAlertedMilestoneMetres ?: alarm.lastAlertedMilestoneMetres
                     )
-                    continue
-                }
-                if (!matchesDirectionFilter(alarm.directionFilter, resolvedDir)) {
-                    result[alarm.id] = ChainageAlarmLiveStatus(
-                        alarmId = alarm.id,
-                        phase = ChainageAlarmLivePhase.DIRECTION_MISMATCH,
-                        distanceMetres = absDist,
-                        nextPendingStageMetres = nextStage,
-                        statusDetail = "${formatDistanceShort(absDist)} away · Dir ${resolvedDir ?: "--"}"
-                    )
-                    continue
-                }
 
                 val approaching = isApproachingOrAtTarget(currentM, alarm.targetChainageMetres, resolvedDir)
                 val phase = when {
@@ -333,16 +471,21 @@ class ChainageAlarmEngine {
                     else -> ChainageAlarmLivePhase.APPROACHING
                 }
                 val detail = when (phase) {
-                    ChainageAlarmLivePhase.ARRIVED -> "Target reached (${formatDistanceShort(absDist)})"
+                    ChainageAlarmLivePhase.ARRIVED -> "Target reached"
                     ChainageAlarmLivePhase.PASSED -> "Passed by ${formatDistanceShort(absDist)}"
-                    else -> "${formatDistanceShort(absDist)} remaining"
+                    else -> {
+                        val nextPart = nextMilestone?.let { "Next ${Chainage(it).format()} · " }.orEmpty()
+                        "${nextPart}${formatDistanceShort(absDist)} left"
+                    }
                 }
                 result[alarm.id] = ChainageAlarmLiveStatus(
                     alarmId = alarm.id,
                     phase = phase,
                     distanceMetres = absDist,
-                    nextPendingStageMetres = nextStage,
-                    statusDetail = detail
+                    nextPendingStageMetres = nextMilestone?.let { abs(alarm.targetChainageMetres - it).toInt() },
+                    statusDetail = detail,
+                    nextMilestoneMetres = nextMilestone,
+                    lastAlertedMilestoneMetres = tracker?.lastAlertedMilestoneMetres ?: alarm.lastAlertedMilestoneMetres
                 )
             }
         }
@@ -378,7 +521,6 @@ class ChainageAlarmEngine {
     }
 
     private fun resolveTravelDirection(
-        currentMetres: Long,
         smartDirectionState: SmartDirectionState?
     ): String? {
         smartDirectionState?.let { s ->
@@ -425,42 +567,99 @@ class ChainageAlarmEngine {
         }
     }
 
-    private fun selectStageToTrigger(
-        absDistanceMetres: Long,
-        stagesDescending: List<Int>,
-        alreadyTriggered: Set<Int>
-    ): Int? {
-        val arrivalStage = stagesDescending.firstOrNull { it == 0 }
-        if (arrivalStage != null && arrivalStage !in alreadyTriggered && absDistanceMetres <= ARRIVAL_RADIUS_METRES) {
-            return arrivalStage
-        }
-        // Check smallest enclosing un-triggered distance stage so we announce the tightest matching threshold
-        val candidateAdvance = stagesDescending
-            .filter { it > 0 }
-            .sorted()
-            .firstOrNull { stage ->
-                absDistanceMetres <= stage.toLong() && stage !in alreadyTriggered
-            }
-        return candidateAdvance
-    }
-
     companion object {
         const val ARRIVAL_RADIUS_METRES = 35L
         private const val PASS_TOLERANCE_METRES = 20L
         private const val STALE_GPS_FIX_MS = 12_000L
         private const val MAX_PLAUSIBLE_JUMP_METRES = 700L
 
+        /**
+         * Returns the next upcoming road-chainage milestone strictly closer to [targetMetres]
+         * than [currentMetres], anchored at target ± k * intervalMetres.
+         * Never returns a historical milestone already passed.
+         */
+        fun computeNextMilestoneStrictlyAhead(
+            currentMetres: Long,
+            targetMetres: Long,
+            intervalMetres: Long,
+            lastAlertedMilestoneMetres: Long? = null
+        ): Long? {
+            val safeInterval = intervalMetres.coerceAtLeast(ChainageAlarmSettings.MIN_ALERT_INTERVAL_METRES.toLong())
+            val dist = abs(targetMetres - currentMetres)
+            if (dist <= ARRIVAL_RADIUS_METRES) return targetMetres
+            val k = (dist - 1L) / safeInterval
+            val candidate = if (currentMetres < targetMetres) {
+                targetMetres - k * safeInterval
+            } else {
+                targetMetres + k * safeInterval
+            }
+            return if (candidate == lastAlertedMilestoneMetres) {
+                stepMilestoneTowardTarget(candidate, targetMetres, safeInterval)
+            } else {
+                candidate
+            }
+        }
+
+        /**
+         * Returns the latest milestone reached/crossed at [currentMetres] anchored at target ± k * intervalMetres.
+         */
+        fun latestReachedMilestone(
+            currentMetres: Long,
+            targetMetres: Long,
+            intervalMetres: Long
+        ): Long {
+            val safeInterval = intervalMetres.coerceAtLeast(ChainageAlarmSettings.MIN_ALERT_INTERVAL_METRES.toLong())
+            val dist = abs(targetMetres - currentMetres)
+            val k = (dist + safeInterval - 1L) / safeInterval
+            return if (currentMetres < targetMetres) {
+                (targetMetres - k * safeInterval).coerceAtMost(targetMetres)
+            } else {
+                (targetMetres + k * safeInterval).coerceAtLeast(targetMetres)
+            }
+        }
+
+        /**
+         * Steps one interval closer to [targetMetres] from [fromMilestoneMetres].
+         */
+        fun stepMilestoneTowardTarget(
+            fromMilestoneMetres: Long,
+            targetMetres: Long,
+            intervalMetres: Long
+        ): Long? {
+            val safeInterval = intervalMetres.coerceAtLeast(ChainageAlarmSettings.MIN_ALERT_INTERVAL_METRES.toLong())
+            if (fromMilestoneMetres == targetMetres) return null
+            return if (fromMilestoneMetres < targetMetres) {
+                (fromMilestoneMetres + safeInterval).coerceAtMost(targetMetres)
+            } else {
+                (fromMilestoneMetres - safeInterval).coerceAtLeast(targetMetres)
+            }
+        }
+
         fun formatVoiceAnnouncement(
             targetFormatted: String,
             stageMetres: Int,
             remainingMetres: Long = stageMetres.toLong(),
-            isArrival: Boolean = stageMetres <= 0
+            isArrival: Boolean = stageMetres <= 0,
+            currentFormatted: String? = null
         ): String {
             return if (isArrival) {
-                "Arriving at chainage $targetFormatted"
+                if (!currentFormatted.isNullOrBlank()) {
+                    "Target reached. Current chainage $currentFormatted, target $targetFormatted."
+                } else {
+                    "Target reached. Arriving at chainage $targetFormatted."
+                }
             } else {
-                val announcedMetres = if (stageMetres > 0) stageMetres else remainingMetres.toInt()
-                "$announcedMetres metres remaining for chainage $targetFormatted"
+                val announcedMetres = if (remainingMetres > 0L) remainingMetres else stageMetres.toLong()
+                val distPhrase = if (announcedMetres >= 1000L && announcedMetres % 1000L == 0L) {
+                    "${announcedMetres / 1000L} kilometre" + if (announcedMetres >= 2000L) "s" else ""
+                } else {
+                    "$announcedMetres metres"
+                }
+                if (!currentFormatted.isNullOrBlank()) {
+                    "Chainage $currentFormatted. $distPhrase remaining for target $targetFormatted."
+                } else {
+                    "$distPhrase remaining for chainage $targetFormatted."
+                }
             }
         }
 

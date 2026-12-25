@@ -86,17 +86,20 @@ object ChainageAlarmFeedbackManager {
         } else {
             "Chainage Alert · ${event.alarm.formattedTargetChainage}"
         }
-        val labelPrefix = event.alarm.label.trim().takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
         val detailLine = if (event.isArrival) {
-            "${labelPrefix}At CH ${event.currentFormattedChainage} · ${event.directionSide}"
+            "Current: ${event.currentFormattedChainage} · Target: ${event.alarm.formattedTargetChainage}"
         } else {
-            "${labelPrefix}${event.remainingMetres} m left · CH ${event.currentFormattedChainage} · ${event.directionSide}"
+            "Current: ${event.currentFormattedChainage} · Target: ${event.alarm.formattedTargetChainage} · ${ChainageAlarmEngine.formatDistanceShort(event.remainingMetres)} left"
         }
-        val collapsedText = event.voiceAnnouncementText.trim().ifBlank { detailLine }
-        val expandedText = if (detailLine.isNotBlank() && !collapsedText.equals(detailLine, ignoreCase = true)) {
-            "$collapsedText\n$detailLine"
+        val collapsedText = if (event.isArrival) {
+            "Target reached · Current ${event.currentFormattedChainage}"
         } else {
-            collapsedText
+            "Current ${event.currentFormattedChainage} · ${ChainageAlarmEngine.formatDistanceShort(event.remainingMetres)} left"
+        }
+        val expandedText = if (event.voiceAnnouncementText.isNotBlank()) {
+            "${event.voiceAnnouncementText}\n$detailLine"
+        } else {
+            detailLine
         }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -120,19 +123,6 @@ object ChainageAlarmFeedbackManager {
             context,
             requestCodeFor(event.alarm.id, REQUEST_SALT_DISMISS),
             dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val safeSnoozeMin = snoozeMinutes.coerceIn(1, 60)
-        val snoozeIntent = Intent(context, ChainageAlarmActionReceiver::class.java).apply {
-            action = ACTION_SNOOZE_ALARM
-            putExtra(EXTRA_ALARM_ID, event.alarm.id)
-            putExtra(EXTRA_ALARM_STAGE, event.stageMetres)
-        }
-        val snoozePending = PendingIntent.getBroadcast(
-            context,
-            requestCodeFor(event.alarm.id, REQUEST_SALT_SNOOZE),
-            snoozeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -163,7 +153,6 @@ object ChainageAlarmFeedbackManager {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .addAction(0, "Dismiss", dismissPending)
-            .addAction(0, "Snooze ${safeSnoozeMin}m", snoozePending)
             .build()
     }
 
@@ -284,14 +273,34 @@ object ChainageAlarmFeedbackManager {
     ): ChainageAlarmSettings {
         val appCtx = context.applicationContext
         val updated = PreferencesManager(appCtx).editChainageAlarmSettings { current ->
-            current.withTriggeredAlarm(
+            current.withAlarmMilestoneProgress(
                 alarmId = event.alarm.id,
-                stageMetres = event.stageMetres,
+                currentChainageMetres = event.currentChainageMetres,
+                milestoneMetres = event.milestoneChainageMetres,
+                nextMilestoneMetres = event.nextMilestoneMetres,
+                isArrival = event.isArrival,
+                remainingStageMetres = event.stageMetres,
                 nowMs = event.timestampMs
             )
         }
         CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = updated)
         return updated
+    }
+
+    fun previewVoiceAnnouncement(
+        context: Context,
+        currentChainageFormatted: String = "167+900",
+        targetChainageFormatted: String = "168+400",
+        remainingMetres: Long = 500L
+    ) {
+        val message = ChainageAlarmEngine.formatVoiceAnnouncement(
+            targetFormatted = targetChainageFormatted,
+            stageMetres = remainingMetres.toInt(),
+            remainingMetres = remainingMetres,
+            isArrival = remainingMetres <= 0L,
+            currentFormatted = currentChainageFormatted
+        )
+        speakAnnouncement(context, message)
     }
 
     suspend fun dismissAlarm(

@@ -45,7 +45,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [33])
 class ChainageAlarmPersistenceAndDismissTest {
 
     private lateinit var app: Application
@@ -119,7 +119,7 @@ class ChainageAlarmPersistenceAndDismissTest {
     )
 
     @Test
-    fun `notification exposes Dismiss and Snooze actions with single monochrome icon and no large icon`() {
+    fun `notification displays current target and remaining chainage with Dismiss action and monochrome icon`() {
         val item = alarm("a_notif", 102_000L)
         val event = ChainageAlarmTriggerEvent(
             alarm = item,
@@ -130,7 +130,7 @@ class ChainageAlarmPersistenceAndDismissTest {
             currentFormattedChainage = "101+500",
             directionSide = "LHS",
             travelDirectionLabel = "FWD",
-            voiceAnnouncementText = "500 metres remaining for chainage 102+000"
+            voiceAnnouncementText = "Chainage 101+500. 500 metres remaining for target 102+000."
         )
         val notif = ChainageAlarmFeedbackManager.buildAlarmNotification(context, event, snoozeMinutes = 7)
 
@@ -139,7 +139,12 @@ class ChainageAlarmPersistenceAndDismissTest {
         assertNotNull(notif.contentIntent)
         val titles = notif.actions.map { it.title.toString() }
         assertTrue(titles.any { it.equals("Dismiss", ignoreCase = true) })
-        assertTrue(titles.any { it.contains("Snooze", ignoreCase = true) && it.contains("7m") })
+        assertFalse(titles.any { it.contains("Snooze", ignoreCase = true) })
+        val contentText = notif.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val bigText = notif.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        assertTrue(contentText.contains("101+500"))
+        assertTrue(bigText.contains("102+000"))
+        assertTrue(contentText.contains("500 m"))
     }
 
     @Test
@@ -236,7 +241,7 @@ class ChainageAlarmPersistenceAndDismissTest {
     }
 
     @Test
-    fun `snooze silences alarm without marking dismissed prevents loops and re-fires after expiry`() {
+    fun `distance milestones progress independently without blocking intermediate alerts and respect dismiss`() {
         val engine = ChainageAlarmEngine()
         val route = sampleRoute()
         val now = 1_750_000_000_000L
@@ -244,64 +249,35 @@ class ChainageAlarmPersistenceAndDismissTest {
         val base = ChainageAlarmSettings(
             masterEnabled = true,
             backgroundMonitoringEnabled = true,
-            snoozeDurationMinutes = 5,
+            alertIntervalMetres = 500,
             alarms = listOf(alarm("s_alarm", 102_000L))
         )
-        // First trigger at 500 m stage
-        val first = engine.evaluate(loc(now), match(101_520L), route, RoadSide.LHS, base, nowMs = now)
+        // Initialize before 101+500 milestone
+        assertTrue(engine.evaluate(loc(now), match(101_400L), route, RoadSide.LHS, base, nowMs = now).isEmpty())
+
+        // Cross 101+500 milestone -> triggers intermediate milestone (NOT arrival)
+        val first = engine.evaluate(loc(now + 5_000L), match(101_500L), route, RoadSide.LHS, base, nowMs = now + 5_000L)
         assertEquals(1, first.size)
-        val triggered = base.withTriggeredAlarm("s_alarm", first.first().stageMetres, now)
+        assertFalse(first.first().isArrival)
+        assertEquals(101_500L, first.first().milestoneChainageMetres)
 
-        // User taps Snooze -> stays enabled, marked SNOOZED, never dismissed
-        val snoozed = triggered.withSnoozedAlarm("s_alarm", nowMs = now + 1_000L, snoozeMinutes = 5)
-        val snoozedItem = snoozed.alarms.first()
-        assertTrue(snoozedItem.enabled)
-        assertEquals(ChainageAlarmLifecycleState.SNOOZED, snoozedItem.lifecycleState)
-        assertTrue(snoozed.hasActiveEnabledAlarms)
-        assertTrue(snoozedItem.isSnoozed(now + 60_000L))
+        val progressed = base.withAlarmMilestoneProgress(
+            alarmId = "s_alarm",
+            currentChainageMetres = first.first().currentChainageMetres,
+            milestoneMetres = first.first().milestoneChainageMetres,
+            nextMilestoneMetres = first.first().nextMilestoneMetres,
+            isArrival = first.first().isArrival,
+            remainingStageMetres = first.first().stageMetres,
+            nowMs = first.first().timestampMs
+        )
+        // Intermediate milestone keeps alarm active in APPROACHING state (never TRIGGERED prematurely)
+        assertEquals(ChainageAlarmLifecycleState.APPROACHING, progressed.alarms.first().lifecycleState)
+        assertTrue(progressed.hasActiveEnabledAlarms)
 
-        // Inside snooze window -> zero triggers even right next to target
-        val during = engine.evaluate(
-            loc(now + 60_000L),
-            match(101_800L),
-            route,
-            RoadSide.LHS,
-            snoozed,
-            nowMs = now + 60_000L
-        )
-        assertTrue(during.isEmpty())
-        val duringStatus = engine.computeLiveStatusList(
-            loc(now + 60_000L),
-            match(101_800L),
-            route,
-            RoadSide.LHS,
-            snoozed,
-            nowMs = now + 60_000L
-        )
-        assertEquals(ChainageAlarmLivePhase.SNOOZED, duringStatus["s_alarm"]?.phase)
-
-        // After snooze expires -> triggers again cleanly once
-        val afterExpiryTime = now + 1_000L + 5 * 60_000L + 1_000L
-        val after = engine.evaluate(
-            loc(afterExpiryTime),
-            match(101_800L),
-            route,
-            RoadSide.LHS,
-            snoozed,
-            nowMs = afterExpiryTime
-        )
-        assertEquals(1, after.size)
-
-        // Calling evaluate again immediately after firing inside the same snooze expiry does NOT loop
-        val noLoop = engine.evaluate(
-            loc(afterExpiryTime + 2_000L),
-            match(101_810L),
-            route,
-            RoadSide.LHS,
-            snoozed,
-            nowMs = afterExpiryTime + 2_000L
-        )
-        assertTrue(noLoop.isEmpty())
+        // Arrival at 102+000 triggers TARGET REACHED
+        val arrival = engine.evaluate(loc(now + 10_000L), match(102_000L), route, RoadSide.LHS, progressed, nowMs = now + 10_000L)
+        assertEquals(1, arrival.size)
+        assertTrue(arrival.first().isArrival)
     }
 
     @Test
@@ -313,19 +289,23 @@ class ChainageAlarmPersistenceAndDismissTest {
         val cfg = ChainageAlarmSettings(
             masterEnabled = true,
             backgroundMonitoringEnabled = true,
+            alertIntervalMetres = 500,
             alarms = listOf(
                 alarm("m1", 102_000L),
-                alarm("m2", 102_200L)
+                alarm("m2", 102_500L)
             )
         )
 
-        // Temporary GPS drop -> zero triggers, alarms remain active
-        val weak = engine.evaluate(loc(now, acc = 90f), match(101_750L), route, RoadSide.LHS, cfg, nowMs = now)
+        // Initialize at 101+400 -> sets next milestone to 101+500 for both alarms
+        assertTrue(engine.evaluate(loc(now), match(101_400L), route, RoadSide.LHS, cfg, nowMs = now).isEmpty())
+
+        // Temporary GPS drop at milestone -> zero triggers, alarms remain active
+        val weak = engine.evaluate(loc(now + 2_000L, acc = 90f), match(101_500L), route, RoadSide.LHS, cfg, nowMs = now + 2_000L)
         assertTrue(weak.isEmpty())
         assertTrue(cfg.hasActiveEnabledAlarms)
 
-        // Both alarms enter 500 m zone simultaneously -> both fire independently
-        val both = engine.evaluate(loc(now + 2_000L), match(101_750L), route, RoadSide.LHS, cfg, nowMs = now + 2_000L)
+        // Both alarms hit their 101+500 milestone simultaneously -> both fire independently
+        val both = engine.evaluate(loc(now + 4_000L), match(101_500L), route, RoadSide.LHS, cfg, nowMs = now + 4_000L)
         assertEquals(setOf("m1", "m2"), both.map { it.alarm.id }.toSet())
 
         // Dismiss m1, manually re-enable m1 via ViewModel helper
@@ -335,49 +315,64 @@ class ChainageAlarmPersistenceAndDismissTest {
         assertEquals(ChainageAlarmLifecycleState.DISMISSED, vm.chainageAlarmSettings.value.alarms.first { it.id == "m1" }.lifecycleState)
         assertTrue(vm.chainageAlarmSettings.value.alarms.first { it.id == "m2" }.enabled)
 
-        // Reactivate m1 -> clears dismissed state, re-arms background monitoring, and triggers again
+        // Reactivate m1 -> clears dismissed state, re-arms background monitoring, and triggers cleanly at 101+500
         vm.toggleChainageAlarmEnabled("m1", true)
+        engine.resetAlarm("m1")
         val reactivated = vm.chainageAlarmSettings.value
         val m1 = reactivated.alarms.first { it.id == "m1" }
         assertTrue(m1.enabled)
         assertEquals(ChainageAlarmLifecycleState.ENABLED, m1.lifecycleState)
         assertEquals(0L, m1.dismissedAtMs)
         assertNull(m1.lastTriggeredStageMetres)
+        assertNull(m1.lastAlertedMilestoneMetres)
         assertTrue(reactivated.backgroundMonitoringEnabled)
 
-        val retriggered = engine.evaluate(loc(now + 10_000L), match(101_750L), route, RoadSide.LHS, reactivated, nowMs = now + 10_000L)
+        val retriggered = engine.evaluate(loc(now + 10_000L), match(101_500L), route, RoadSide.LHS, reactivated, nowMs = now + 10_000L)
         assertTrue(retriggered.any { it.alarm.id == "m1" })
+        // Drain Robolectric main looper cleanly so no background coroutine leaks into the next test
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
     @Test
-    fun `persisted triggered stage prevents duplicate firing after process restart and legacy JSON loads safely`() {
+    fun `persisted milestone prevents duplicate firing after process restart and legacy JSON loads safely`() {
         // Legacy JSON missing lifecycleState defaults cleanly
         val legacy = ChainageAlarmSettings.fromJsonString(
             """{"masterEnabled":true,"alarms":[{"id":"leg1","targetChainageMetres":105000,"enabled":false}]}"""
         )
         assertFalse(legacy.alarms.first().enabled)
         assertEquals(ChainageAlarmLifecycleState.DISABLED, legacy.alarms.first().lifecycleState)
-        assertEquals(5, legacy.snoozeDurationMinutes)
+        assertEquals(500, legacy.effectiveAlertIntervalMetres)
 
-        // Persisted TRIGGERED alarm round-trips and prevents duplicate firing for same stage after cold engine creation
-        val triggeredCfg = ChainageAlarmSettings(
+        // Persisted APPROACHING alarm with milestone progress round-trips and prevents duplicate firing after cold engine creation
+        val progressedCfg = ChainageAlarmSettings(
             masterEnabled = true,
             backgroundMonitoringEnabled = true,
-            alarms = listOf(alarm("p1", 102_000L).markTriggered(stageMetres = 500, nowMs = 1234L))
+            alertIntervalMetres = 500,
+            alarms = listOf(
+                alarm("p1", 102_000L).markMilestoneProgress(
+                    currentChainageMetres = 101_000L,
+                    milestoneMetres = 101_000L,
+                    nextMilestoneMetres = 101_500L,
+                    isArrival = false,
+                    remainingStageMetres = 1000,
+                    nowMs = 1234L
+                )
+            )
         )
-        val restored = ChainageAlarmSettings.fromJsonString(triggeredCfg.toJsonString())
-        assertEquals(ChainageAlarmLifecycleState.TRIGGERED, restored.alarms.first().lifecycleState)
-        assertEquals(500, restored.alarms.first().lastTriggeredStageMetres)
+        val restored = ChainageAlarmSettings.fromJsonString(progressedCfg.toJsonString())
+        assertEquals(ChainageAlarmLifecycleState.APPROACHING, restored.alarms.first().lifecycleState)
+        assertEquals(101_000L, restored.alarms.first().lastAlertedMilestoneMetres)
+        assertEquals(101_500L, restored.alarms.first().nextMilestoneMetres)
 
         val coldEngine = ChainageAlarmEngine()
         val now = 1_750_000_000_000L
-        val dup = coldEngine.evaluate(loc(now), match(101_600L), sampleRoute(), RoadSide.LHS, restored, nowMs = now)
+        val dup = coldEngine.evaluate(loc(now), match(101_000L), sampleRoute(), RoadSide.LHS, restored, nowMs = now)
         assertTrue(dup.isEmpty())
 
-        // Tighter stage (100 m) still fires normally
-        val nextStage = coldEngine.evaluate(loc(now + 2_000L), match(101_920L), sampleRoute(), RoadSide.LHS, restored, nowMs = now + 2_000L)
+        // Next milestone (101+500) still fires normally
+        val nextStage = coldEngine.evaluate(loc(now + 5_000L), match(101_500L), sampleRoute(), RoadSide.LHS, restored, nowMs = now + 5_000L)
         assertEquals(1, nextStage.size)
-        assertEquals(100, nextStage.first().stageMetres)
+        assertEquals(101_500L, nextStage.first().milestoneChainageMetres)
 
         // Boot recovery returns true when eligible active alarm exists
         assertTrue(

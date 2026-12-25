@@ -2,12 +2,10 @@ package com.example
 
 import android.Manifest
 import android.app.Application
-import android.app.NotificationManager
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,10 +20,10 @@ import com.example.model.Chainage
 import com.example.model.ChainageAlarmAlertMode
 import com.example.model.ChainageAlarmDirectionFilter
 import com.example.model.ChainageAlarmItem
+import com.example.model.ChainageAlarmLifecycleState
 import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageAlarmSideFilter
 import com.example.model.ChainageAlarmSoundSource
-import com.example.navigation.ChainageAlarmSoundManager
 import com.example.model.ChainageMatchResult
 import com.example.model.ChainageSource
 import com.example.model.GeoBounds
@@ -36,7 +34,8 @@ import com.example.model.RouteAlignment
 import com.example.model.RouteData
 import com.example.model.SmartDirectionState
 import com.example.navigation.ChainageAlarmEngine
-import com.example.navigation.ChainageAlarmFeedbackManager
+import com.example.navigation.ChainageAlarmSoundManager
+import com.example.navigation.CtecsNavigationTelemetryHub
 import com.example.ui.MainViewModel
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.tools.SmartHighwayToolsScreen
@@ -55,7 +54,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w411dp-h915dp")
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class ChainageAlarmTest {
 
     @get:Rule
@@ -72,6 +71,8 @@ class ChainageAlarmTest {
             Manifest.permission.POST_NOTIFICATIONS,
             Manifest.permission.ACCESS_FINE_LOCATION
         )
+        CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.reset()
+        CtecsNavigationTelemetryHub.setKmStoneServiceRunning(false, null)
         WhatsAppCommunityInvitationManager(app).markShownToday()
         runBlocking {
             WhatsNewManager(app).markCurrentVersionAsSeen()
@@ -91,13 +92,13 @@ class ChainageAlarmTest {
             markers = emptyList(),
             alignments = listOf(RouteAlignment("a1", "Main", pts)),
             bounds = GeoBounds(29.50, 29.55, 77.70, 77.75),
-            startChainage = Chainage(144_000L),
-            endChainage = Chainage(146_000L)
+            startChainage = Chainage(164_000L),
+            endChainage = Chainage(172_000L)
         )
     }
 
     @Test
-    fun `tools Quick Access displays Chainage Alarm card and CRUD persists alarms`() {
+    fun `tools Quick Access opens minimalist Chainage Alarm screen with separate Add and Global Settings popups`() {
         val vm = MainViewModel(app)
         vm.acceptCurrentTerms()
         shadowOf(Looper.getMainLooper()).idle()
@@ -110,7 +111,7 @@ class ChainageAlarmTest {
         composeRule.waitForIdle()
         shadowOf(Looper.getMainLooper()).idle()
 
-        // 1. BIG Quick Access card named "Chainage Alarm" is visible and opens screen
+        // 1. Open Chainage Alarm
         composeRule.onNodeWithTag("quick_access_chainage_alarm")
             .performScrollTo()
             .assertIsDisplayed()
@@ -119,113 +120,123 @@ class ChainageAlarmTest {
 
         composeRule.onNodeWithTag("chainage_alarm_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("chainage_alarm_empty_state").assertIsDisplayed()
-        // Settings controls must NOT be shown initially
-        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertDoesNotExist()
-        composeRule.onNodeWithTag("chainage_alarm_background_switch").assertDoesNotExist()
+        composeRule.onNodeWithTag("chainage_alarm_add_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chainage_alarm_settings_button").assertIsDisplayed()
 
-        // 2. Add Chainage Alarm for 145+000 via inline expandable panel
+        // 2. Open compact Add Alarm popup — verify ONLY target chainage + background monitoring exist
         composeRule.onNodeWithTag("chainage_alarm_add_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("chainage_alarm_target_input").performScrollTo().performTextReplacement("145+000")
-        composeRule.onNodeWithTag("chainage_alarm_side_LHS").performScrollTo().performClick()
-        composeRule.onNodeWithTag("chainage_alarm_dir_FWD").performScrollTo().performClick()
-        composeRule.onNodeWithTag("chainage_alarm_mode_VOICE_ONLY").performScrollTo().performClick()
-        composeRule.onNodeWithTag("alarm_distance_preset_250").performScrollTo().performClick()
-        composeRule.onNodeWithTag("chainage_alarm_save_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_add_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("chainage_alarm_target_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("chainage_alarm_bg_switch").assertIsDisplayed()
+        // Forbidden fields must NOT exist in Add Alarm popup
+        composeRule.onNodeWithTag("chainage_alarm_side_LHS").assertDoesNotExist()
+        composeRule.onNodeWithTag("chainage_alarm_dir_FWD").assertDoesNotExist()
+        composeRule.onNodeWithTag("global_volume_slider").assertDoesNotExist()
+        composeRule.onNodeWithTag("global_voice_switch").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("chainage_alarm_target_input").performTextReplacement("168+400")
+        composeRule.onNodeWithTag("chainage_alarm_save_button").performClick()
         composeRule.waitForIdle()
 
-        // Editor collapses automatically after Save
-        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("chainage_alarm_add_dialog").assertDoesNotExist()
         assertEquals(1, vm.chainageAlarmSettings.value.alarms.size)
         val saved = vm.chainageAlarmSettings.value.alarms.first()
-        assertEquals(145_000L, saved.targetChainageMetres)
-        assertEquals(ChainageAlarmSideFilter.LHS, saved.sideFilter)
-        assertEquals(ChainageAlarmDirectionFilter.FWD, saved.directionFilter)
-        assertEquals(250, saved.normalizedStagesDescending.first())
-        assertEquals(ChainageAlarmAlertMode.VOICE_ONLY, vm.chainageAlarmSettings.value.alertMode)
-        composeRule.onNodeWithText("145+000").assertIsDisplayed()
+        assertEquals(168_400L, saved.targetChainageMetres)
+        composeRule.onNodeWithText("168+400").assertIsDisplayed()
 
-        // 3. Edit existing alarm in place without creating duplicates
+        // Honest monitoring status: service is NOT running so row must NOT show "Background Monitoring: Active"
+        assertTrue(composeRule.onAllNodesWithTextSafe("Background Monitoring: Active") == 0)
+
+        // 3. Edit existing alarm in place via three-dot menu
         composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chainage_alarm_edit_${saved.id}").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_target_input").performScrollTo().performTextReplacement("146+500")
-        composeRule.onNodeWithTag("chainage_alarm_save_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_target_input").performTextReplacement("169+500")
+        composeRule.onNodeWithTag("chainage_alarm_save_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, vm.chainageAlarmSettings.value.alarms.size)
-        assertEquals(146_500L, vm.chainageAlarmSettings.value.alarms.first().targetChainageMetres)
+        assertEquals(169_500L, vm.chainageAlarmSettings.value.alarms.first().targetChainageMetres)
 
-        // 4. Cold persistence check
+        // 4. Open Global Alarm Settings popup — confirm distance presets & ZERO time-based options
+        composeRule.onNodeWithTag("chainage_alarm_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global_alarm_settings_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_sound_dropdown").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_voice_switch").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_interval_preset_100").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_interval_preset_250").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_interval_preset_500").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_interval_preset_1000").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_interval_preset_2000").assertIsDisplayed()
+        composeRule.onNodeWithTag("global_interval_preset_custom").assertIsDisplayed()
+
+        // Zero time-based options anywhere in Global Alarm Settings
+        assertEquals(0, composeRule.onAllNodesWithTextSafe("10 seconds"))
+        assertEquals(0, composeRule.onAllNodesWithTextSafe("30 seconds"))
+        assertEquals(0, composeRule.onAllNodesWithTextSafe("1 minute"))
+        assertEquals(0, composeRule.onAllNodesWithTextSafe("2 minutes"))
+        assertEquals(0, composeRule.onAllNodesWithTextSafe("5 minutes"))
+
+        // Select custom 750 m interval and save globally
+        composeRule.onNodeWithTag("global_interval_preset_custom").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global_interval_custom_input").performScrollTo().performTextReplacement("750")
+        composeRule.onNodeWithTag("global_settings_save_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(750, vm.chainageAlarmSettings.value.effectiveAlertIntervalMetres)
+        composeRule.onNodeWithText("Alert Interval: Every 750 m").assertIsDisplayed()
+
+        // 5. Cold persistence check
         runBlocking { PreferencesManager.awaitPendingWrites() }
         PreferencesManager.clearMemoryCacheForProcessRestart()
         val reloadedVm = MainViewModel(app)
-        assertEquals(ChainageAlarmAlertMode.VOICE_ONLY, reloadedVm.chainageAlarmSettings.value.alertMode)
+        assertEquals(750, reloadedVm.chainageAlarmSettings.value.effectiveAlertIntervalMetres)
         assertEquals(1, reloadedVm.chainageAlarmSettings.value.alarms.size)
+        assertEquals(169_500L, reloadedVm.chainageAlarmSettings.value.alarms.first().targetChainageMetres)
 
-        // 5. Duplicate alarm via three-dot menu creates independent copy
-        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_duplicate_${saved.id}").performClick()
-        composeRule.waitForIdle()
-        assertEquals(2, vm.chainageAlarmSettings.value.alarms.size)
-        val duplicate = vm.chainageAlarmSettings.value.alarms.first { it.id != saved.id }
-
-        // 6. Pause / Resume via three-dot menu affects only target alarm
-        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_pause_resume_${saved.id}").performClick()
-        composeRule.waitForIdle()
-        assertFalse(vm.chainageAlarmSettings.value.alarms.first { it.id == saved.id }.enabled)
-        assertTrue(vm.chainageAlarmSettings.value.alarms.first { it.id == duplicate.id }.enabled)
-
-        // 7. Re-arm via three-dot menu reactivates paused alarm
-        composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_rearm_${saved.id}").performClick()
-        composeRule.waitForIdle()
-        assertTrue(vm.chainageAlarmSettings.value.alarms.first { it.id == saved.id }.enabled)
-
-        // 8. Switch toggle & delete both alarms
+        // 6. Toggle & delete alarm
         composeRule.onNodeWithTag("chainage_alarm_toggle_${saved.id}").performClick()
         composeRule.waitForIdle()
-        assertFalse(vm.chainageAlarmSettings.value.alarms.first { it.id == saved.id }.enabled)
+        assertFalse(vm.chainageAlarmSettings.value.alarms.first().enabled)
         composeRule.onNodeWithTag("chainage_alarm_menu_${saved.id}").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chainage_alarm_delete_${saved.id}").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_menu_${duplicate.id}").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_delete_${duplicate.id}").performClick()
-        composeRule.waitForIdle()
         assertTrue(vm.chainageAlarmSettings.value.alarms.isEmpty())
+    }
+
+    private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTextSafe(text: String): Int {
+        return onAllNodes(androidx.compose.ui.test.hasText(text, substring = true, ignoreCase = true))
+            .fetchSemanticsNodes()
+            .size
     }
 
     @Test
     fun `sound source persistence distance presets and missing custom audio fallback work cleanly`() {
-        // Legacy JSON missing new fields defaults gracefully
         val legacy = ChainageAlarmSettings.fromJsonString("""{"masterEnabled":true,"alertMode":"SOUND_ONLY","alarms":[]}""")
         assertEquals(ChainageAlarmSoundSource.DEFAULT_SYSTEM_ALARM, legacy.soundSource)
         assertEquals(500, legacy.defaultAnnouncementDistanceMetres)
+        assertEquals(500, legacy.effectiveAlertIntervalMetres)
         assertEquals(ChainageAlarmAlertMode.SOUND_ONLY, legacy.alertMode)
 
-        // Custom audio & 2 km announcement distance round-trip
         val customSettings = ChainageAlarmSettings(
             soundSource = ChainageAlarmSoundSource.CUSTOM_AUDIO,
             soundUri = "content://com.android.providers.downloads.documents/document/999999",
             soundTitle = "SiteHorn",
-            defaultAnnouncementDistanceMetres = 2000
+            defaultAnnouncementDistanceMetres = 2000,
+            alertIntervalMetres = 2000
         )
         val restored = ChainageAlarmSettings.fromJsonString(customSettings.toJsonString())
         assertEquals(ChainageAlarmSoundSource.CUSTOM_AUDIO, restored.soundSource)
         assertEquals("SiteHorn", restored.resolvedSoundDisplayName)
-        assertEquals(2000, restored.defaultAnnouncementDistanceMetres)
-        assertEquals("2 km", ChainageAlarmItem.formatStageLabel(2000))
-        assertEquals("1 km", ChainageAlarmItem.formatStageLabel(1000))
-        assertEquals("250 m", ChainageAlarmItem.formatStageLabel(250))
+        assertEquals(2000, restored.effectiveAlertIntervalMetres)
+        assertEquals("2 km", ChainageAlarmSettings.formatIntervalLabel(2000))
+        assertEquals("1 km", ChainageAlarmSettings.formatIntervalLabel(1000))
+        assertEquals("250 m", ChainageAlarmSettings.formatIntervalLabel(250))
 
-        // Silent mode resolves without fallback
         val silentResolved = ChainageAlarmSoundManager.resolveEffectiveAlarmSound(
             context,
             customSettings.copy(soundSource = ChainageAlarmSoundSource.SILENT)
@@ -233,7 +244,6 @@ class ChainageAlarmTest {
         assertEquals("Silent", silentResolved.displayTitle)
         assertFalse(silentResolved.usedFallback)
 
-        // Unavailable custom URI falls back safely to default system alarm
         val missingResolved = ChainageAlarmSoundManager.resolveEffectiveAlarmSound(
             context,
             customSettings
@@ -242,20 +252,21 @@ class ChainageAlarmTest {
     }
 
     @Test
-    fun `engine fires multi-stage alerts avoids duplicates rearms after passing and handles filters`() {
+    fun `engine fires distance-based milestones at exact 500m intervals up to target reached`() {
         val engine = ChainageAlarmEngine()
         val route = sampleRoute()
         val targetAlarm = ChainageAlarmItem(
-            id = "alarm_145",
+            id = "alarm_168400",
             label = "Major Bridge",
-            targetChainageMetres = 145_000L,
-            sideFilter = ChainageAlarmSideFilter.LHS,
-            directionFilter = ChainageAlarmDirectionFilter.FWD,
-            stageDistancesMetres = listOf(500, 100, 0),
-            rearmDistanceMetres = 200
+            targetChainageMetres = 168_400L,
+            sideFilter = ChainageAlarmSideFilter.ANY,
+            directionFilter = ChainageAlarmDirectionFilter.ANY,
+            enabled = true,
+            lifecycleState = ChainageAlarmLifecycleState.ENABLED
         )
         val settings = ChainageAlarmSettings(
             masterEnabled = true,
+            alertIntervalMetres = 500,
             alarms = listOf(targetAlarm)
         )
 
@@ -278,37 +289,32 @@ class ChainageAlarmTest {
             )
         )
 
-        // Far away (800 m) -> zero triggers
-        assertTrue(engine.evaluate(loc(now), match(144_200L), route, RoadSide.LHS, settings, nowMs = now).isEmpty())
+        // Start before 165+900 -> initializes next milestone without firing
+        assertTrue(engine.evaluate(loc(now), match(165_800L), route, RoadSide.LHS, settings, nowMs = now).isEmpty())
 
-        // Weak GPS accuracy -> skipped safely
-        assertTrue(engine.evaluate(loc(now + 1_000L, acc = 80f), match(144_550L), route, RoadSide.LHS, settings, nowMs = now + 1_000L).isEmpty())
+        // Weak GPS fix -> ignored
+        assertTrue(engine.evaluate(loc(now + 1_000L, acc = 80f), match(165_900L), route, RoadSide.LHS, settings, nowMs = now + 1_000L).isEmpty())
 
-        // Wrong road side (RHS) -> skipped safely
-        assertTrue(engine.evaluate(loc(now + 2_000L), match(144_550L, side = "RHS", inc = false), route, RoadSide.RHS, settings, nowMs = now + 2_000L).isEmpty())
+        val expectedMilestones = listOf(165_900L, 166_400L, 166_900L, 167_400L, 167_900L)
+        var t = now + 3_000L
+        for (expected in expectedMilestones) {
+            val evts = engine.evaluate(loc(t), match(expected), route, RoadSide.LHS, settings, nowMs = t)
+            assertEquals("Expected trigger at $expected", 1, evts.size)
+            assertEquals(expected, evts.first().milestoneChainageMetres)
+            assertFalse(evts.first().isArrival)
+            // GPS jitter backward produces zero duplicate
+            assertTrue(engine.evaluate(loc(t + 1_000L), match(expected - 25L), route, RoadSide.LHS, settings, nowMs = t + 1_000L).isEmpty())
+            t += 5_000L
+        }
 
-        // Enters 500 m zone -> triggers 500 m stage with exact TTS text
-        val t500 = engine.evaluate(loc(now + 3_000L), match(144_550L), route, RoadSide.LHS, settings, nowMs = now + 3_000L)
-        assertEquals(1, t500.size)
-        assertEquals(500, t500.first().stageMetres)
-        assertEquals("500 metres remaining for chainage 145+000", t500.first().voiceAnnouncementText)
+        // Arrival at 168+400
+        val arrival = engine.evaluate(loc(t), match(168_400L), route, RoadSide.LHS, settings, nowMs = t)
+        assertEquals(1, arrival.size)
+        assertTrue(arrival.first().isArrival)
+        assertEquals(168_400L, arrival.first().milestoneChainageMetres)
+        assertTrue(arrival.first().voiceAnnouncementText.contains("Target reached"))
 
-        // Repeated reading inside 500 m zone -> zero duplicate trigger
-        assertTrue(engine.evaluate(loc(now + 4_000L), match(144_620L), route, RoadSide.LHS, settings, nowMs = now + 4_000L).isEmpty())
-
-        // Enters 100 m zone -> triggers 100 m stage
-        val t100 = engine.evaluate(loc(now + 5_000L), match(144_910L), route, RoadSide.LHS, settings, nowMs = now + 5_000L)
-        assertEquals(1, t100.size)
-        assertEquals(100, t100.first().stageMetres)
-
-        // Arrives at target -> triggers 0 m arrival
-        val tArr = engine.evaluate(loc(now + 6_000L), match(145_010L), route, RoadSide.LHS, settings, nowMs = now + 6_000L)
-        assertEquals(1, tArr.size)
-        assertTrue(tArr.first().isArrival)
-        assertEquals("Arriving at chainage 145+000", tArr.first().voiceAnnouncementText)
-
-        // Move cleanly past (> 500 + 200 = 700 m away) in gradual steps -> re-arms without false jump rejection
-        assertTrue(engine.evaluate(loc(now + 9_000L), match(145_400L), route, RoadSide.LHS, settings, nowMs = now + 9_000L).isEmpty())
-        assertTrue(engine.evaluate(loc(now + 12_000L), match(145_800L), route, RoadSide.LHS, settings, nowMs = now + 12_000L).isEmpty())
+        // Duplicate fix at target produces zero extra trigger
+        assertTrue(engine.evaluate(loc(t + 1_000L), match(168_405L), route, RoadSide.LHS, settings, nowMs = t + 1_000L).isEmpty())
     }
 }

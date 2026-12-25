@@ -54,7 +54,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w411dp-h915dp")
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class ChainageAlarmCrashSafetyTest {
 
     @get:Rule
@@ -258,18 +258,18 @@ class ChainageAlarmCrashSafetyTest {
 
         composeRule.onNodeWithTag("chainage_alarm_add_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chainage_alarm_target_input").performScrollTo().performTextReplacement("bad_input")
-        composeRule.onNodeWithTag("chainage_alarm_save_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_target_input").performTextReplacement("bad_input")
+        composeRule.onNodeWithTag("chainage_alarm_save_button").performClick()
         composeRule.waitForIdle()
 
-        // Editor stays open with inline error displayed
-        composeRule.onNodeWithTag("chainage_alarm_editor_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("chainage_alarm_error_text").assertIsDisplayed()
+        // Dialog stays open with inline error displayed
+        composeRule.onNodeWithTag("chainage_alarm_add_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("chainage_alarm_input_error").assertIsDisplayed()
         assertTrue(vm.chainageAlarmSettings.value.alarms.isEmpty())
 
         // Correcting input saves cleanly even with permissions denied
-        composeRule.onNodeWithTag("chainage_alarm_target_input").performScrollTo().performTextReplacement("152+000")
-        composeRule.onNodeWithTag("chainage_alarm_save_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("chainage_alarm_target_input").performTextReplacement("152+000")
+        composeRule.onNodeWithTag("chainage_alarm_save_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, vm.chainageAlarmSettings.value.alarms.size)
         assertEquals(152_000L, vm.chainageAlarmSettings.value.alarms.first().targetChainageMetres)

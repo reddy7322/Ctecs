@@ -100,6 +100,7 @@ data class ChainageAlarmItem(
     val directionFilter: ChainageAlarmDirectionFilter = ChainageAlarmDirectionFilter.ANY,
     val stageDistancesMetres: List<Int> = listOf(500, 100, 0),
     val enabled: Boolean = true,
+    val backgroundMonitoringEnabled: Boolean = true,
     val rearmDistanceMetres: Int = DEFAULT_REARM_DISTANCE_METRES,
     val createdAtMs: Long = System.currentTimeMillis(),
     val lifecycleState: ChainageAlarmLifecycleState = if (enabled) {
@@ -110,7 +111,11 @@ data class ChainageAlarmItem(
     val snoozedUntilMs: Long = 0L,
     val dismissedAtMs: Long = 0L,
     val triggeredAtMs: Long = 0L,
-    val lastTriggeredStageMetres: Int? = null
+    val lastTriggeredStageMetres: Int? = null,
+    val lastValidChainageMetres: Long? = null,
+    val lastAlertedMilestoneMetres: Long? = null,
+    val nextMilestoneMetres: Long? = null,
+    val targetReached: Boolean = false
 ) {
     val formattedTargetChainage: String
         get() = Chainage(targetChainageMetres.coerceAtLeast(0L)).format()
@@ -185,12 +190,45 @@ data class ChainageAlarmItem(
         )
     }
 
+    /**
+     * Records progress for a distance-based milestone alert.
+     * Intermediate milestones keep the alarm active in APPROACHING state so subsequent
+     * road-chainage milestones continue firing. Only target arrival marks TRIGGERED/targetReached.
+     */
+    fun markMilestoneProgress(
+        currentChainageMetres: Long,
+        milestoneMetres: Long,
+        nextMilestoneMetres: Long?,
+        isArrival: Boolean,
+        remainingStageMetres: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): ChainageAlarmItem {
+        if (!enabled || lifecycleState.isTerminalOrInactive) return this
+        if (isSnoozed(nowMs)) return this
+        return copy(
+            enabled = true,
+            lifecycleState = if (isArrival) {
+                ChainageAlarmLifecycleState.TRIGGERED
+            } else {
+                ChainageAlarmLifecycleState.APPROACHING
+            },
+            triggeredAtMs = nowMs,
+            lastTriggeredStageMetres = remainingStageMetres.coerceAtLeast(0),
+            lastValidChainageMetres = currentChainageMetres,
+            lastAlertedMilestoneMetres = milestoneMetres,
+            nextMilestoneMetres = nextMilestoneMetres,
+            targetReached = isArrival
+        )
+    }
+
     fun markCompleted(nowMs: Long = System.currentTimeMillis()): ChainageAlarmItem {
         return copy(
             enabled = false,
             lifecycleState = ChainageAlarmLifecycleState.COMPLETED,
             snoozedUntilMs = 0L,
-            dismissedAtMs = nowMs
+            dismissedAtMs = nowMs,
+            targetReached = true,
+            nextMilestoneMetres = null
         )
     }
 
@@ -201,7 +239,11 @@ data class ChainageAlarmItem(
             snoozedUntilMs = 0L,
             dismissedAtMs = 0L,
             triggeredAtMs = 0L,
-            lastTriggeredStageMetres = null
+            lastTriggeredStageMetres = null,
+            lastValidChainageMetres = null,
+            lastAlertedMilestoneMetres = null,
+            nextMilestoneMetres = null,
+            targetReached = false
         )
     }
 
@@ -214,14 +256,25 @@ data class ChainageAlarmItem(
             put("directionFilter", directionFilter.storageKey)
             put("stages", JSONArray(normalizedStagesDescending))
             put("enabled", enabled)
+            put("backgroundMonitoringEnabled", backgroundMonitoringEnabled)
             put("rearmDistanceMetres", rearmDistanceMetres)
             put("createdAtMs", createdAtMs)
             put("lifecycleState", lifecycleState.storageKey)
             put("snoozedUntilMs", snoozedUntilMs)
             put("dismissedAtMs", dismissedAtMs)
             put("triggeredAtMs", triggeredAtMs)
+            put("targetReached", targetReached)
             if (lastTriggeredStageMetres != null) {
                 put("lastTriggeredStageMetres", lastTriggeredStageMetres)
+            }
+            if (lastValidChainageMetres != null) {
+                put("lastValidChainageMetres", lastValidChainageMetres)
+            }
+            if (lastAlertedMilestoneMetres != null) {
+                put("lastAlertedMilestoneMetres", lastAlertedMilestoneMetres)
+            }
+            if (nextMilestoneMetres != null) {
+                put("nextMilestoneMetres", nextMilestoneMetres)
             }
         }
     }
@@ -258,6 +311,7 @@ data class ChainageAlarmItem(
                     }
                 }
                 val enabledFlag = obj.optBoolean("enabled", true)
+                val bgFlag = obj.optBoolean("backgroundMonitoringEnabled", true)
                 val parsedState = ChainageAlarmLifecycleState.fromStorageKey(
                     raw = if (obj.has("lifecycleState")) obj.optString("lifecycleState", "") else null,
                     fallbackEnabled = enabledFlag
@@ -269,6 +323,9 @@ data class ChainageAlarmItem(
                 } else {
                     null
                 }
+                val lastValidCh = obj.optNullableLong("lastValidChainageMetres")
+                val lastMilestone = obj.optNullableLong("lastAlertedMilestoneMetres")
+                val nextMilestone = obj.optNullableLong("nextMilestoneMetres")
                 ChainageAlarmItem(
                     id = id,
                     label = obj.optString("label", "").trim(),
@@ -277,6 +334,7 @@ data class ChainageAlarmItem(
                     directionFilter = ChainageAlarmDirectionFilter.fromStorageKey(obj.optString("directionFilter", "")),
                     stageDistancesMetres = parsedStages.ifEmpty { listOf(500, 0) },
                     enabled = normalizedEnabled,
+                    backgroundMonitoringEnabled = bgFlag,
                     rearmDistanceMetres = obj.optInt("rearmDistanceMetres", DEFAULT_REARM_DISTANCE_METRES)
                         .coerceIn(50, 2000),
                     createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()).coerceAtLeast(0L),
@@ -288,11 +346,26 @@ data class ChainageAlarmItem(
                     snoozedUntilMs = obj.optLong("snoozedUntilMs", 0L).coerceAtLeast(0L),
                     dismissedAtMs = obj.optLong("dismissedAtMs", 0L).coerceAtLeast(0L),
                     triggeredAtMs = obj.optLong("triggeredAtMs", 0L).coerceAtLeast(0L),
-                    lastTriggeredStageMetres = normalizedLastStage
+                    lastTriggeredStageMetres = normalizedLastStage,
+                    lastValidChainageMetres = lastValidCh,
+                    lastAlertedMilestoneMetres = lastMilestone,
+                    nextMilestoneMetres = nextMilestone,
+                    targetReached = obj.optBoolean("targetReached", false)
                 )
             } catch (_: Exception) {
                 null
             }
+        }
+
+        private fun JSONObject.optNullableLong(key: String): Long? {
+            if (!has(key) || isNull(key)) return null
+            val raw = opt(key)
+            val parsed = when (raw) {
+                is Number -> raw.toDouble().takeIf { it.isFinite() }?.toLong()
+                is String -> raw.trim().toLongOrNull()
+                else -> null
+            }
+            return parsed?.takeIf { it >= 0L && it <= MAX_CHAINAGE_METRES }
         }
     }
 }
@@ -305,7 +378,8 @@ data class ChainageAlarmSettings(
     val soundSource: ChainageAlarmSoundSource = ChainageAlarmSoundSource.DEFAULT_SYSTEM_ALARM,
     val soundUri: String = "",
     val soundTitle: String = "",
-    val defaultAnnouncementDistanceMetres: Int = 500,
+    val defaultAnnouncementDistanceMetres: Int = DEFAULT_ALERT_INTERVAL_METRES,
+    val alertIntervalMetres: Int = defaultAnnouncementDistanceMetres,
     val snoozeDurationMinutes: Int = DEFAULT_SNOOZE_MINUTES,
     val volumePercent: Int = 90,
     val vibrateEnabled: Boolean = true,
@@ -313,8 +387,17 @@ data class ChainageAlarmSettings(
     val maxGpsAccuracyMetres: Float = 35f,
     val alarms: List<ChainageAlarmItem> = emptyList()
 ) {
+    val effectiveAlertIntervalMetres: Int
+        get() = alertIntervalMetres.coerceIn(MIN_ALERT_INTERVAL_METRES, MAX_ALERT_INTERVAL_METRES)
+
+    val voiceEnabled: Boolean
+        get() = alertMode.speaksVoice
+
     val hasActiveEnabledAlarms: Boolean
         get() = masterEnabled && alarms.any { it.isEligibleForMonitoring() }
+
+    val hasAnyBackgroundEnabledAlarm: Boolean
+        get() = masterEnabled && alarms.any { it.isEligibleForMonitoring() && it.backgroundMonitoringEnabled }
 
     val resolvedSoundDisplayName: String
         get() = when (soundSource) {
@@ -324,7 +407,7 @@ data class ChainageAlarmSettings(
         }
 
     fun shouldRunBackgroundMonitoring(hasRoute: Boolean): Boolean {
-        return hasActiveEnabledAlarms && backgroundMonitoringEnabled && hasRoute
+        return hasActiveEnabledAlarms && backgroundMonitoringEnabled && hasAnyBackgroundEnabledAlarm && hasRoute
     }
 
     fun withAddedOrUpdatedAlarm(item: ChainageAlarmItem): ChainageAlarmSettings {
@@ -335,23 +418,27 @@ data class ChainageAlarmSettings(
         } else {
             listOf(item) + deduplicated
         }
-        val anyEligible = masterEnabled && updatedList.any { it.isEligibleForMonitoring() }
+        val anyBgEligible = masterEnabled && updatedList.any {
+            it.isEligibleForMonitoring() && it.backgroundMonitoringEnabled
+        }
         return copy(
             alarms = updatedList,
-            backgroundMonitoringEnabled = if (item.isEligibleForMonitoring() && masterEnabled) {
+            backgroundMonitoringEnabled = if (item.isEligibleForMonitoring() && item.backgroundMonitoringEnabled && masterEnabled) {
                 true
             } else {
-                backgroundMonitoringEnabled && anyEligible
+                backgroundMonitoringEnabled && anyBgEligible
             }
         )
     }
 
     fun withoutAlarm(alarmId: String): ChainageAlarmSettings {
         val updatedList = alarms.filterNot { it.id == alarmId }
-        val anyEligible = masterEnabled && updatedList.any { it.isEligibleForMonitoring() }
+        val anyBgEligible = masterEnabled && updatedList.any {
+            it.isEligibleForMonitoring() && it.backgroundMonitoringEnabled
+        }
         return copy(
             alarms = updatedList,
-            backgroundMonitoringEnabled = backgroundMonitoringEnabled && anyEligible
+            backgroundMonitoringEnabled = backgroundMonitoringEnabled && anyBgEligible
         )
     }
 
@@ -362,21 +449,25 @@ data class ChainageAlarmSettings(
         var changed = false
         val updatedList = alarms.map { item ->
             if (item.id == alarmId) {
-                if (item.lifecycleState == ChainageAlarmLifecycleState.DISMISSED && !item.enabled) {
+                if ((item.lifecycleState == ChainageAlarmLifecycleState.DISMISSED ||
+                        item.lifecycleState == ChainageAlarmLifecycleState.COMPLETED) && !item.enabled
+                ) {
                     item
                 } else {
                     changed = true
-                    item.markDismissed(nowMs)
+                    if (item.targetReached) item.markCompleted(nowMs) else item.markDismissed(nowMs)
                 }
             } else {
                 item
             }
         }
         if (!changed) return this
-        val anyEligible = masterEnabled && updatedList.any { it.isEligibleForMonitoring() }
+        val anyBgEligible = masterEnabled && updatedList.any {
+            it.isEligibleForMonitoring() && it.backgroundMonitoringEnabled
+        }
         return copy(
             alarms = updatedList,
-            backgroundMonitoringEnabled = backgroundMonitoringEnabled && anyEligible
+            backgroundMonitoringEnabled = backgroundMonitoringEnabled && anyBgEligible
         )
     }
 
@@ -384,10 +475,12 @@ data class ChainageAlarmSettings(
         val updatedList = alarms.map { item ->
             if (item.id == alarmId) item.markDisabled() else item
         }
-        val anyEligible = masterEnabled && updatedList.any { it.isEligibleForMonitoring() }
+        val anyBgEligible = masterEnabled && updatedList.any {
+            it.isEligibleForMonitoring() && it.backgroundMonitoringEnabled
+        }
         return copy(
             alarms = updatedList,
-            backgroundMonitoringEnabled = backgroundMonitoringEnabled && anyEligible
+            backgroundMonitoringEnabled = backgroundMonitoringEnabled && anyBgEligible
         )
     }
 
@@ -415,14 +508,71 @@ data class ChainageAlarmSettings(
         return copy(alarms = updatedList)
     }
 
+    fun withAlarmMilestoneProgress(
+        alarmId: String,
+        currentChainageMetres: Long,
+        milestoneMetres: Long,
+        nextMilestoneMetres: Long?,
+        isArrival: Boolean,
+        remainingStageMetres: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): ChainageAlarmSettings {
+        val updatedList = alarms.map { item ->
+            if (item.id == alarmId) {
+                item.markMilestoneProgress(
+                    currentChainageMetres = currentChainageMetres,
+                    milestoneMetres = milestoneMetres,
+                    nextMilestoneMetres = nextMilestoneMetres,
+                    isArrival = isArrival,
+                    remainingStageMetres = remainingStageMetres,
+                    nowMs = nowMs
+                )
+            } else {
+                item
+            }
+        }
+        return copy(alarms = updatedList)
+    }
+
+    fun withGlobalSettings(
+        alertIntervalMetres: Int,
+        voiceEnabled: Boolean,
+        soundSource: ChainageAlarmSoundSource,
+        soundUri: String,
+        soundTitle: String,
+        volumePercent: Int,
+        vibrateEnabled: Boolean
+    ): ChainageAlarmSettings {
+        val safeInterval = alertIntervalMetres.coerceIn(MIN_ALERT_INTERVAL_METRES, MAX_ALERT_INTERVAL_METRES)
+        val hasSound = soundSource != ChainageAlarmSoundSource.SILENT
+        val resolvedMode = when {
+            hasSound && voiceEnabled -> ChainageAlarmAlertMode.SOUND_AND_VOICE
+            voiceEnabled -> ChainageAlarmAlertMode.VOICE_ONLY
+            else -> ChainageAlarmAlertMode.SOUND_ONLY
+        }
+        // Intentionally preserve existing alarm items & their independent milestone progress.
+        return copy(
+            alertIntervalMetres = safeInterval,
+            defaultAnnouncementDistanceMetres = safeInterval,
+            alertMode = resolvedMode,
+            soundSource = soundSource,
+            soundUri = soundUri,
+            soundTitle = soundTitle,
+            volumePercent = volumePercent.coerceIn(0, 100),
+            vibrateEnabled = vibrateEnabled
+        )
+    }
+
     fun withReactivatedAlarm(alarmId: String): ChainageAlarmSettings {
         val updatedList = alarms.map { item ->
             if (item.id == alarmId) item.markReactivated() else item
         }
-        val targetNowEligible = updatedList.any { it.id == alarmId && it.isEligibleForMonitoring() }
+        val targetRequestsBg = updatedList.any {
+            it.id == alarmId && it.isEligibleForMonitoring() && it.backgroundMonitoringEnabled
+        }
         return copy(
             alarms = updatedList,
-            backgroundMonitoringEnabled = if (targetNowEligible && masterEnabled) true else backgroundMonitoringEnabled
+            backgroundMonitoringEnabled = if (targetRequestsBg && masterEnabled) true else backgroundMonitoringEnabled
         )
     }
 
@@ -438,8 +588,11 @@ data class ChainageAlarmSettings(
     }
 
     fun withDefaultAnnouncementDistance(distanceMetres: Int): ChainageAlarmSettings {
-        val safe = distanceMetres.coerceIn(50, 10_000)
-        return copy(defaultAnnouncementDistanceMetres = safe)
+        val safe = distanceMetres.coerceIn(MIN_ALERT_INTERVAL_METRES, MAX_ALERT_INTERVAL_METRES)
+        return copy(
+            defaultAnnouncementDistanceMetres = safe,
+            alertIntervalMetres = safe
+        )
     }
 
     fun toJsonString(): String {
@@ -448,6 +601,7 @@ data class ChainageAlarmSettings(
         } else {
             35f
         }
+        val safeInterval = effectiveAlertIntervalMetres
         val root = JSONObject().apply {
             put("masterEnabled", masterEnabled)
             put("backgroundMonitoringEnabled", backgroundMonitoringEnabled)
@@ -456,7 +610,8 @@ data class ChainageAlarmSettings(
             put("soundSource", soundSource.storageKey)
             put("soundUri", soundUri)
             put("soundTitle", soundTitle)
-            put("defaultAnnouncementDistanceMetres", defaultAnnouncementDistanceMetres.coerceIn(50, 10_000))
+            put("alertIntervalMetres", safeInterval)
+            put("defaultAnnouncementDistanceMetres", safeInterval)
             put("snoozeDurationMinutes", snoozeDurationMinutes.coerceIn(1, 60))
             put("volumePercent", volumePercent.coerceIn(0, 100))
             put("vibrateEnabled", vibrateEnabled)
@@ -471,6 +626,15 @@ data class ChainageAlarmSettings(
 
     companion object {
         const val DEFAULT_SNOOZE_MINUTES = 5
+        const val DEFAULT_ALERT_INTERVAL_METRES = 500
+        const val MIN_ALERT_INTERVAL_METRES = 50
+        const val MAX_ALERT_INTERVAL_METRES = 10_000
+        val ALERT_INTERVAL_PRESETS_METRES = listOf(100, 250, 500, 1000, 2000)
+
+        fun formatIntervalLabel(intervalMetres: Int): String = when {
+            intervalMetres >= 1000 && intervalMetres % 1000 == 0 -> "${intervalMetres / 1000} km"
+            else -> "$intervalMetres m"
+        }
 
         fun defaultSettings(): ChainageAlarmSettings = ChainageAlarmSettings()
 
@@ -507,6 +671,20 @@ data class ChainageAlarmSettings(
                 } else {
                     defaults.maxGpsAccuracyMetres
                 }
+                // Safe migration: ignore any legacy time-based repeat interval keys
+                // (repeatIntervalSeconds, repeatIntervalMinutes, intervalSeconds, intervalMinutes, etc.)
+                // and NEVER interpret seconds/minutes as metres.
+                val migratedIntervalMetres = when {
+                    obj.has("alertIntervalMetres") && !obj.isNull("alertIntervalMetres") ->
+                        obj.optInt("alertIntervalMetres", -1)
+                            .takeIf { it in MIN_ALERT_INTERVAL_METRES..MAX_ALERT_INTERVAL_METRES }
+                            ?: DEFAULT_ALERT_INTERVAL_METRES
+                    obj.has("defaultAnnouncementDistanceMetres") && !obj.isNull("defaultAnnouncementDistanceMetres") ->
+                        obj.optInt("defaultAnnouncementDistanceMetres", -1)
+                            .takeIf { it in MIN_ALERT_INTERVAL_METRES..MAX_ALERT_INTERVAL_METRES }
+                            ?: DEFAULT_ALERT_INTERVAL_METRES
+                    else -> DEFAULT_ALERT_INTERVAL_METRES
+                }
                 ChainageAlarmSettings(
                     masterEnabled = obj.optBoolean("masterEnabled", defaults.masterEnabled),
                     backgroundMonitoringEnabled = obj.optBoolean(
@@ -520,10 +698,8 @@ data class ChainageAlarmSettings(
                     ),
                     soundUri = obj.optString("soundUri", ""),
                     soundTitle = obj.optString("soundTitle", ""),
-                    defaultAnnouncementDistanceMetres = obj.optInt(
-                        "defaultAnnouncementDistanceMetres",
-                        defaults.defaultAnnouncementDistanceMetres
-                    ).coerceIn(50, 10_000),
+                    defaultAnnouncementDistanceMetres = migratedIntervalMetres,
+                    alertIntervalMetres = migratedIntervalMetres,
                     snoozeDurationMinutes = obj.optInt(
                         "snoozeDurationMinutes",
                         defaults.snoozeDurationMinutes

@@ -421,9 +421,13 @@ class KmStoneMonitoringForegroundService : Service() {
                         if (liveItem != null && (!liveItem.isEligibleForMonitoring() || liveItem.isSnoozed(evt.timestampMs))) {
                             return@forEach
                         }
-                        val optimisticSettings = latestSettings.withTriggeredAlarm(
+                        val optimisticSettings = latestSettings.withAlarmMilestoneProgress(
                             alarmId = evt.alarm.id,
-                            stageMetres = evt.stageMetres,
+                            currentChainageMetres = evt.currentChainageMetres,
+                            milestoneMetres = evt.milestoneChainageMetres,
+                            nextMilestoneMetres = evt.nextMilestoneMetres,
+                            isArrival = evt.isArrival,
+                            remainingStageMetres = evt.stageMetres,
                             nowMs = evt.timestampMs
                         )
                         CtecsNavigationTelemetryHub.updateTelemetry(chainageAlarmSettings = optimisticSettings)
@@ -721,6 +725,16 @@ class KmStoneMonitoringForegroundService : Service() {
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun isBatteryOptimizationIgnored(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+            return try {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         fun syncServiceState(context: Context, enabled: Boolean) {
