@@ -91,6 +91,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -143,6 +144,7 @@ import com.example.model.SmartCalibrationNavSummary
 import com.example.model.SmartRefreshStage
 import com.example.model.SmartRefreshStatus
 import com.example.ui.MainViewModel
+import com.example.ui.ToastType
 import com.example.ui.calibration.SmartAnimatedAlignmentTrack
 import com.example.ui.calibration.SmartCalibrationColors
 import com.example.ui.components.AnimatedRefreshIcon
@@ -151,6 +153,7 @@ import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
 import com.example.ui.theme.rememberDialogColors
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -305,6 +308,28 @@ fun ChainageManagementDialog(
                 appendToProjectKmlKmz = appendToFile
             )
         },
+        onApplyCalibrationWithResult = { refText, origMetres, gpsPt, alignId, calCode, _, _, laneDir, startM, endM, isManAdj, manFields, appendToFile ->
+            viewModel.applyManualKmzCalibrationAndAwait(
+                manualReferenceInput = refText,
+                originalKmzMetresOverride = origMetres,
+                gpsPointOverride = gpsPt,
+                alignmentIdOverride = alignId,
+                calibrationCodeOverride = calCode,
+                laneOrDirectionOverride = laneDir,
+                startChainageMetresOverride = startM,
+                endChainageMetresOverride = endM,
+                isManuallyAdjusted = isManAdj,
+                manuallyAdjustedFields = manFields,
+                appendToProjectKmlKmz = appendToFile
+            )
+        },
+        onCalibrationAppliedSuccess = { result ->
+            viewModel.showStatusToast(
+                title = result.title,
+                subtitle = result.details,
+                type = ToastType.SUCCESS
+            )
+        },
         onEditCalibration = { calId, newManualRef, newOrigRef, newGpsPt ->
             viewModel.editManualKmzCalibration(
                 calibrationId = calId,
@@ -382,6 +407,22 @@ fun KmzCalibrationDialogContent(
         manuallyAdjustedFields: Set<String>,
         appendToKmlKmz: Boolean
     ) -> Unit)? = null,
+    onApplyCalibrationWithResult: (suspend (
+        manualReferenceInput: String,
+        originalKmzMetres: Long?,
+        gpsPoint: GeoPoint?,
+        alignmentId: String?,
+        calibrationCode: String?,
+        projectId: String,
+        highwayId: String,
+        laneOrDirection: String,
+        startChainageMetres: Long?,
+        endChainageMetres: Long?,
+        isManuallyAdjusted: Boolean,
+        manuallyAdjustedFields: Set<String>,
+        appendToKmlKmz: Boolean
+    ) -> MainViewModel.KmzCalibrationApplyResult)? = null,
+    onCalibrationAppliedSuccess: ((MainViewModel.KmzCalibrationApplyResult.Success) -> Unit)? = null,
     onEditCalibration: (
         calibrationId: String,
         newManualReferenceInput: String,
@@ -398,6 +439,9 @@ fun KmzCalibrationDialogContent(
     val dialogColors = rememberDialogColors()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val coroutineScope = rememberCoroutineScope()
+    var isApplyingCalibration by remember { mutableStateOf(false) }
+    var applyErrorMessage by remember { mutableStateOf<String?>(null) }
 
     // AMOLED true black in dark mode; clean light surface in light mode
     val modalBgColor = if (c.isDark) Color(0xFF000000) else dialogColors.containerColor
@@ -877,23 +921,72 @@ fun KmzCalibrationDialogContent(
         label = "cal_gps_pulse_alpha"
     )
 
+    LaunchedEffect(manualRefInput, startChainageInput, endChainageInput, effectiveAlignment?.id) {
+        if (applyErrorMessage != null) {
+            applyErrorMessage = null
+        }
+    }
+
     fun submitCalibration() {
+        if (isApplyingCalibration || !canApply) return
         focusManager.clearFocus()
         keyboardController?.hide()
-        if (onApplySmartCalibration != null) {
-            val isCommonCenterline = KmzCalibrationEngine.extractCarriagewaySide(effectiveAlignment?.carriagewayType) == null
-            val laneToSave = if (isCommonCenterline && "laneOrDirection" !in manuallyEditedFields) {
-                ""
-            } else {
-                laneFieldInput.trim()
+        val isCommonCenterline = KmzCalibrationEngine.extractCarriagewaySide(effectiveAlignment?.carriagewayType) == null
+        val laneToSave = if (isCommonCenterline && "laneOrDirection" !in manuallyEditedFields) {
+            ""
+        } else {
+            laneFieldInput.trim()
+        }
+        val refTrimmed = manualRefInput.trim()
+        val gpsForSave = parsedManualGpsPoint ?: currentGpsPoint
+        val calCode = calibrationCodeInput.trim().ifBlank { nextAutoCode }
+        val projId = projectFieldInput.trim()
+
+        if (onApplyCalibrationWithResult != null) {
+            isApplyingCalibration = true
+            applyErrorMessage = null
+            coroutineScope.launch {
+                val result = try {
+                    onApplyCalibrationWithResult(
+                        refTrimmed,
+                        liveRawKmzChainage?.metres,
+                        gpsForSave,
+                        effectiveAlignment?.id,
+                        calCode,
+                        projId,
+                        defaultHighwayId,
+                        laneToSave,
+                        parsedStartCh?.metres,
+                        parsedEndCh?.metres,
+                        isManuallyAdjusted,
+                        manuallyEditedFields,
+                        appendToKmlKmzChecked
+                    )
+                } catch (t: Throwable) {
+                    MainViewModel.KmzCalibrationApplyResult.Failure(
+                        t.message?.takeIf { it.isNotBlank() } ?: "Unable to apply calibration. Please try again."
+                    )
+                } finally {
+                    isApplyingCalibration = false
+                }
+                when (result) {
+                    is MainViewModel.KmzCalibrationApplyResult.Success -> {
+                        onDismiss()
+                        onCalibrationAppliedSuccess?.invoke(result)
+                    }
+                    is MainViewModel.KmzCalibrationApplyResult.Failure -> {
+                        applyErrorMessage = result.reason
+                    }
+                }
             }
+        } else if (onApplySmartCalibration != null) {
             onApplySmartCalibration(
-                manualRefInput.trim(),
+                refTrimmed,
                 liveRawKmzChainage?.metres,
-                parsedManualGpsPoint ?: currentGpsPoint,
+                gpsForSave,
                 effectiveAlignment?.id,
-                calibrationCodeInput.trim().ifBlank { nextAutoCode },
-                projectFieldInput.trim(),
+                calCode,
+                projId,
                 defaultHighwayId,
                 laneToSave,
                 parsedStartCh?.metres,
@@ -904,9 +997,9 @@ fun KmzCalibrationDialogContent(
             )
         } else {
             onApplyCalibration(
-                manualRefInput.trim(),
+                refTrimmed,
                 liveRawKmzChainage?.metres,
-                parsedManualGpsPoint ?: currentGpsPoint,
+                gpsForSave,
                 effectiveAlignment?.id
             )
         }
@@ -918,7 +1011,7 @@ fun KmzCalibrationDialogContent(
     val maxDialogHeight = (configuration.screenHeightDp * 0.92f).dp.coerceIn(300.dp, 800.dp)
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isApplyingCalibration) onDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -1385,7 +1478,7 @@ fun KmzCalibrationDialogContent(
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = { if (canApply) submitCalibration() }
+                            onDone = { if (canApply && !isApplyingCalibration) submitCalibration() }
                         ),
                         colors = ctecsBorderlessInputColors(),
                         shape = RoundedCornerShape(10.dp)
@@ -1398,7 +1491,7 @@ fun KmzCalibrationDialogContent(
                     ) {
                         Button(
                             onClick = { submitCalibration() },
-                            enabled = canApply,
+                            enabled = canApply && !isApplyingCalibration,
                             shape = RoundedCornerShape(9.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -1410,13 +1503,29 @@ fun KmzCalibrationDialogContent(
                                 .defaultMinSize(minHeight = 38.dp)
                                 .testTag("calibration_apply_button")
                         ) {
-                            Text(
-                                text = "Apply",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            if (isApplyingCalibration) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = c.onAccent
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Applying...",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            } else {
+                                Text(
+                                    text = "Apply",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
 
                         OutlinedButton(
@@ -1425,9 +1534,10 @@ fun KmzCalibrationDialogContent(
                                 startChainageInput = ""
                                 endChainageInput = ""
                                 manuallyEditedFields = emptySet()
+                                applyErrorMessage = null
                                 onResetCalibration(effectiveAlignment?.id)
                             },
-                            enabled = activeCalibration != null || effectiveCalibrationList.isNotEmpty(),
+                            enabled = !isApplyingCalibration && (activeCalibration != null || effectiveCalibrationList.isNotEmpty()),
                             shape = RoundedCornerShape(9.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             border = BorderStroke(0.8.dp, hairlineBorder),
@@ -1448,6 +1558,35 @@ fun KmzCalibrationDialogContent(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = !applyErrorMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = c.error.copy(alpha = 0.12f),
+                            border = BorderStroke(0.8.dp, c.error.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = "Calibration error",
+                                    tint = c.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = applyErrorMessage.orEmpty(),
+                                    color = c.error,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.testTag("calibration_apply_error_text")
+                                )
+                            }
                         }
                     }
 

@@ -5208,6 +5208,332 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    sealed class KmzCalibrationApplyResult {
+        data class Success(
+            val calibration: KmzManualCalibration,
+            val referenceChainage: String,
+            val correctedChainage: String,
+            val offsetText: String,
+            val alignmentName: String,
+            val title: String = "✓ Chainage Calibration Applied Successfully",
+            val details: String
+        ) : KmzCalibrationApplyResult()
+
+        data class Failure(
+            val reason: String
+        ) : KmzCalibrationApplyResult()
+    }
+
+    /**
+     * Validates, durably saves, and applies a KMZ/KML manual chainage calibration in one operation,
+     * returning a real [KmzCalibrationApplyResult] so the Calibration popup only closes and shows
+     * success feedback AFTER persistence and live chainage refresh succeed.
+     */
+    suspend fun applyManualKmzCalibrationAndAwait(
+        manualReferenceInput: String,
+        originalKmzMetresOverride: Long? = null,
+        gpsPointOverride: GeoPoint? = null,
+        alignmentIdOverride: String? = null,
+        calibrationCodeOverride: String? = null,
+        startChainageMetresOverride: Long? = null,
+        endChainageMetresOverride: Long? = null,
+        laneOrDirectionOverride: String? = null,
+        verificationStatus: com.example.model.CalibrationVerificationStatus = com.example.model.CalibrationVerificationStatus.VERIFIED,
+        isManuallyAdjusted: Boolean = false,
+        manuallyAdjustedFields: Set<String> = emptySet(),
+        appendToProjectKmlKmz: Boolean = false
+    ): KmzCalibrationApplyResult {
+        val baseRoute = activeRouteData.value
+            ?: return KmzCalibrationApplyResult.Failure(
+                "Import or select a KMZ/KML alignment before calibrating."
+            )
+
+        val (parsedManualRefMm, parseErr) =
+            KmzCalibrationEngine.parseManualReferenceChainageMillimetres(manualReferenceInput)
+        if (parsedManualRefMm == null || parseErr != null) {
+            return KmzCalibrationApplyResult.Failure(
+                parseErr ?: "Invalid verified reference chainage. Enter a value like 144+800."
+            )
+        }
+        val parsedManualRef = Chainage.fromMillimetres(parsedManualRefMm)
+
+        val normalizedStartOverride = if (startChainageMetresOverride != null && endChainageMetresOverride != null) {
+            minOf(startChainageMetresOverride, endChainageMetresOverride)
+        } else {
+            startChainageMetresOverride
+        }
+        val normalizedEndOverride = if (startChainageMetresOverride != null && endChainageMetresOverride != null) {
+            maxOf(startChainageMetresOverride, endChainageMetresOverride)
+        } else {
+            endChainageMetresOverride
+        }
+
+        if (normalizedStartOverride != null && normalizedStartOverride > parsedManualRef.metres) {
+            return KmzCalibrationApplyResult.Failure(
+                "Start chainage must be less than or equal to reference chainage."
+            )
+        }
+        if (normalizedEndOverride != null && normalizedEndOverride < parsedManualRef.metres) {
+            return KmzCalibrationApplyResult.Failure(
+                "End chainage must be greater than or equal to reference chainage."
+            )
+        }
+
+        if (!alignmentIdOverride.isNullOrBlank() &&
+            baseRoute.alignments.isNotEmpty() &&
+            baseRoute.alignments.none { it.id == alignmentIdOverride }
+        ) {
+            return KmzCalibrationApplyResult.Failure(
+                "Selected KMZ alignment could not be found in '${baseRoute.name}'. Please reselect an alignment."
+            )
+        }
+
+        val currentAuto = _autoMatchStateFlow.value
+        val effectiveAlignId = alignmentIdOverride?.takeIf { it.isNotBlank() }
+            ?: selectedAlignmentId.value?.takeIf { it.isNotBlank() }
+            ?: currentAuto.matchedAlignmentId.takeIf { it.isNotBlank() }
+            ?: baseRoute.selectedAlignmentId
+        val effectiveRoute = if (!effectiveAlignId.isNullOrBlank()) {
+            baseRoute.copy(selectedAlignmentId = effectiveAlignId)
+        } else {
+            baseRoute
+        }
+        val targetAlignment = KmzCalibrationEngine.resolveEffectiveAlignment(
+            routeData = effectiveRoute,
+            alignmentId = effectiveAlignId,
+            alignmentName = currentAuto.matchedAlignmentName.takeIf { it.isNotBlank() }
+        )
+        if (targetAlignment == null && baseRoute.alignments.isEmpty() && baseRoute.markers.isEmpty()) {
+            return KmzCalibrationApplyResult.Failure(
+                "Calibration cannot be applied because the selected KMZ alignment has no geometry."
+            )
+        }
+
+        val effectiveGpsPt = gpsPointOverride ?: locationTracker.locationState.value.point
+        val resolvedFromGps = if (originalKmzMetresOverride == null && effectiveGpsPt != null && targetAlignment != null) {
+            KmzCalibrationEngine.resolveAlignmentPositionFromGps(
+                routeData = effectiveRoute,
+                alignment = targetAlignment,
+                gpsPoint = effectiveGpsPt
+            )
+        } else null
+
+        val resolvedOriginalKmzMm: Long? = originalKmzMetresOverride?.times(Chainage.MILLIMETRES_PER_METRE)
+            ?: currentAuto.effectiveRawPreciseMillimetres?.takeIf {
+                currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH
+            }
+            ?: currentAuto.rawUncorrectedChainage?.totalMillimetres?.takeIf {
+                currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH
+            }
+            ?: currentAuto.effectivePreciseMillimetres?.takeIf {
+                currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                    (currentAuto.source == ChainageSource.KMZ || currentAuto.source == ChainageSource.CUSTOM_CORRECTION)
+            }
+            ?: resolvedFromGps?.originalKmzMillimetres
+
+        if (resolvedOriginalKmzMm == null) {
+            return KmzCalibrationApplyResult.Failure(
+                "Waiting for valid GPS location on the KMZ/KML alignment."
+            )
+        }
+        val resolvedOriginalKmzMetres = Chainage.millimetresToRoundedMetres(resolvedOriginalKmzMm)
+
+        val resolvedPos = KmzCalibrationEngine.resolveAlignmentPositionForOriginalChainageMillimetres(
+            routeData = effectiveRoute,
+            originalKmzMillimetres = resolvedOriginalKmzMm,
+            targetAlignment = targetAlignment
+        )
+        val liveMatchedAnchorDist: Double? = when {
+            currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                currentAuto.distanceAlongAlignmentMetres.isFinite() &&
+                (targetAlignment == null || currentAuto.matchedAlignmentId.isBlank() ||
+                    currentAuto.matchedAlignmentId == targetAlignment.id) &&
+                ((currentAuto.effectiveRawPreciseMillimetres ?: currentAuto.rawUncorrectedChainage?.totalMillimetres)?.let {
+                    kotlin.math.abs(it - resolvedOriginalKmzMm) <= 5_000L
+                } == true) -> currentAuto.distanceAlongAlignmentMetres
+            resolvedFromGps != null &&
+                resolvedFromGps.distanceAlongAlignmentMetres.isFinite() &&
+                kotlin.math.abs(resolvedFromGps.originalKmzMillimetres - resolvedOriginalKmzMm) <= 5_000L ->
+                resolvedFromGps.distanceAlongAlignmentMetres
+            else -> null
+        }
+        val effectiveAnchorDistanceAlongMetres = liveMatchedAnchorDist ?: resolvedPos.distanceAlongAlignmentMetres
+
+        val currentLoc = locationTracker.locationState.value
+        val effectiveGpsAccuracy = currentLoc.accuracy.takeIf { it > 0f && it.isFinite() } ?: 3.5f
+        val effectiveSignedLateral = resolvedFromGps?.parallelOffset?.signedLateralOffsetMetres
+            ?: currentAuto.signedLateralOffsetMetres
+        val effectiveOffsetZone = resolvedFromGps?.parallelOffset?.zone
+            ?: currentAuto.centerlineOffsetZone.takeIf {
+                currentAuto.confidence != com.example.model.MatchConfidence.NO_MATCH
+            }
+            ?: com.example.model.KmzManualCalibration.resolveZoneFromSignedOffset(effectiveSignedLateral)
+
+        val resolvedAlignId = targetAlignment?.id?.takeIf { it.isNotBlank() } ?: effectiveRoute.id
+        val routeExisting = KmzCalibrationEngine.listCalibrationsForRoute(_kmzCalibrationsMap.value, effectiveRoute.id)
+
+        // Duplicate-reference prevention: reject identical reference at same anchor unless boundaries/code changed
+        if (startChainageMetresOverride == null && endChainageMetresOverride == null &&
+            KmzCalibrationEngine.isDuplicateCalibration(
+                calibrations = _kmzCalibrationsMap.value,
+                routeId = effectiveRoute.id,
+                alignmentId = resolvedAlignId,
+                originalKmzMetres = resolvedOriginalKmzMetres,
+                manualReferenceMetres = parsedManualRef.metres
+            )
+        ) {
+            return KmzCalibrationApplyResult.Failure(
+                "Duplicate calibration reference (${Chainage.formatStandardFromMillimetres(parsedManualRefMm)} at ${Chainage.formatStandardFromMillimetres(resolvedOriginalKmzMm)}) already exists."
+            )
+        }
+
+        val existingAtSameAnchor = _kmzCalibrationsMap.value.entries.firstOrNull { (_, existing) ->
+            val exAlign = existing.alignmentId.ifBlank { existing.routeId }
+            existing.routeId == effectiveRoute.id &&
+                exAlign == resolvedAlignId &&
+                kotlin.math.abs(existing.originalKmzMetres - resolvedOriginalKmzMetres) <=
+                KmzCalibrationEngine.SAME_ANCHOR_MERGE_PROXIMITY_METRES
+        }
+
+        val calibration = try {
+            if (existingAtSameAnchor != null) {
+                KmzCalibrationEngine.editCalibration(
+                    existing = existingAtSameAnchor.value,
+                    routeData = effectiveRoute,
+                    alignment = targetAlignment,
+                    newManualReferenceMetres = parsedManualRef.metres,
+                    newOriginalKmzMetres = resolvedOriginalKmzMetres,
+                    newGpsPoint = effectiveGpsPt ?: resolvedPos.point,
+                    newGpsAccuracyMetres = effectiveGpsAccuracy,
+                    newSignedLateralOffsetMetres = effectiveSignedLateral,
+                    newCalibrationCode = calibrationCodeOverride,
+                    newStartChainageMetres = startChainageMetresOverride,
+                    newEndChainageMetres = endChainageMetresOverride,
+                    newLaneOrDirection = laneOrDirectionOverride,
+                    newVerificationStatus = verificationStatus,
+                    isManuallyAdjusted = isManuallyAdjusted,
+                    manuallyAdjustedFields = manuallyAdjustedFields,
+                    appendedToKmlKmz = if (appendToProjectKmlKmz) true else null,
+                    newManualReferenceMillimetres = parsedManualRefMm,
+                    newOriginalKmzMillimetres = resolvedOriginalKmzMm
+                )
+            } else {
+                KmzCalibrationEngine.createCalibration(
+                    routeData = effectiveRoute,
+                    alignment = targetAlignment,
+                    originalKmzMetres = resolvedOriginalKmzMetres,
+                    manualReferenceMetres = parsedManualRef.metres,
+                    anchorDistanceAlongMetres = effectiveAnchorDistanceAlongMetres,
+                    anchorPoint = effectiveGpsPt ?: resolvedPos.point,
+                    gpsAccuracyMetres = effectiveGpsAccuracy,
+                    signedLateralOffsetMetres = effectiveSignedLateral,
+                    centerlineOffsetZone = effectiveOffsetZone,
+                    calibrationCode = calibrationCodeOverride,
+                    projectId = resolveActiveProjectIdForCalibration().orEmpty(),
+                    highwayId = _projectProfile.value.highwayId,
+                    laneOrDirection = laneOrDirectionOverride.orEmpty(),
+                    startChainageMetresOverride = startChainageMetresOverride,
+                    endChainageMetresOverride = endChainageMetresOverride,
+                    verificationStatus = verificationStatus,
+                    isManuallyAdjusted = isManuallyAdjusted,
+                    manuallyAdjustedFields = manuallyAdjustedFields,
+                    appendedToKmlKmz = appendToProjectKmlKmz,
+                    existingCalibrations = routeExisting,
+                    originalKmzMillimetresOverride = resolvedOriginalKmzMm,
+                    manualReferenceMillimetresOverride = parsedManualRefMm
+                )
+            }
+        } catch (t: Throwable) {
+            return KmzCalibrationApplyResult.Failure(
+                t.message?.takeIf { it.isNotBlank() } ?: "Unable to build calibration for the selected alignment."
+            )
+        }
+
+        val recordKey = KmzCalibrationEngine.recordStorageKey(calibration)
+        val updatedMap = _kmzCalibrationsMap.value.toMutableMap().apply {
+            existingAtSameAnchor?.key?.let { remove(it) }
+            remove(KmzCalibrationEngine.storageKey(calibration.routeId, calibration.alignmentId))
+            put(recordKey, calibration)
+        }.toMap()
+
+        // Persist durably BEFORE mutating active in-memory state or reporting success
+        try {
+            preferencesManager.executeSafeEdit {
+                preferencesManager.saveAllKmzCalibrations(updatedMap)
+            }
+        } catch (t: Throwable) {
+            return KmzCalibrationApplyResult.Failure(
+                "Failed to save calibration: ${t.message?.takeIf { it.isNotBlank() } ?: "storage error"}. Please try again."
+            )
+        }
+
+        _kmzCalibrationsMap.value = updatedMap
+        syncActiveProjectCalibrations(updatedMap)
+
+        // Reset only auto smoothing buffer so the calibrated offset applies immediately without touching manual LHS/RHS lock
+        progressionTracker.resetAutoChainageFilterOnly()
+        ChainageMatcher.resetJumpValidationState()
+        lastCalculatedMatchResult = null
+
+        val locForEval = if (currentLoc.point != null) {
+            currentLoc
+        } else if (effectiveGpsPt != null) {
+            currentLoc.copy(
+                point = effectiveGpsPt,
+                accuracy = effectiveGpsAccuracy,
+                status = LocationStatus.READY,
+                lastFixTime = currentLoc.lastFixTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        } else {
+            currentLoc
+        }
+
+        val seq = nextAlignmentMatchSequence()
+        val refreshedMatch = computeAutoMatchForState(
+            loc = locForEval,
+            route = effectiveRoute,
+            calibrations = updatedMap
+        )
+        commitAutoMatchIfLatest(
+            sequence = seq,
+            result = refreshedMatch,
+            route = effectiveRoute,
+            calibrations = updatedMap
+        )
+        val broadcastMatch = if (refreshedMatch.chainage != null) refreshedMatch else liveMatchResult.value
+        CtecsNavigationTelemetryHub.updateTelemetry(matchResult = broadcastMatch)
+
+        if (appendToProjectKmlKmz) {
+            appendCalibrationsToActiveKmlKmz()
+        }
+
+        val refFormatted = calibration.formattedManualReference
+        val correctedFormatted = refreshedMatch.chainage?.format()
+            ?: liveMatchResult.value.chainage?.format()
+            ?: refFormatted
+        val offsetFormatted = calibration.formattedOffset
+        val alignDisplay = targetAlignment?.name?.takeIf { it.isNotBlank() }
+            ?: calibration.alignmentName.takeIf { it.isNotBlank() }
+            ?: effectiveRoute.name
+        val details = buildString {
+            append("Reference: ").append(refFormatted)
+            append(" • Corrected: ").append(correctedFormatted)
+            append(" • Offset: ").append(offsetFormatted)
+            if (alignDisplay.isNotBlank()) {
+                append(" • ").append(alignDisplay)
+            }
+        }
+
+        return KmzCalibrationApplyResult.Success(
+            calibration = calibration,
+            referenceChainage = refFormatted,
+            correctedChainage = correctedFormatted,
+            offsetText = offsetFormatted,
+            alignmentName = alignDisplay,
+            details = details
+        )
+    }
+
     /**
      * Applies a Smart Chainage Correction Calibration (default 2,500 m before + 2,500 m after = 5 KM total,
      * with editable start/end boundaries, Calibration ID, lane/direction, and optional KML/KMZ append).

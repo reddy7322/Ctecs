@@ -1319,9 +1319,11 @@ fun AnimatedGlassToast(
     LaunchedEffect(toastMessage?.id) {
         if (toastMessage != null) {
             activeMessage = toastMessage
-            val durationMs = when (toastMessage.type) {
-                ToastType.WARNING, ToastType.ERROR -> 3_400L
-                ToastType.SUCCESS, ToastType.INFO, ToastType.SETTINGS_SAVED, ToastType.MODE_CHANGE -> 2_200L
+            val hasDetails = !toastMessage.subtitle.isNullOrBlank()
+            val durationMs = when {
+                toastMessage.type == ToastType.WARNING || toastMessage.type == ToastType.ERROR -> 3_400L
+                toastMessage.type == ToastType.SUCCESS && hasDetails -> 3_600L
+                else -> 2_200L
             }
             kotlinx.coroutines.delay(durationMs)
             onDismiss()
@@ -1402,7 +1404,7 @@ fun AnimatedGlassToast(
                         else -> Icons.Rounded.Info
                     }
                 }
-                val pillShape = RoundedCornerShape(999.dp)
+                val pillShape = if (hasExplicitSubtitle) RoundedCornerShape(16.dp) else RoundedCornerShape(999.dp)
                 val pillBg = if (c.isDark) c.elevatedSurface.copy(alpha = 0.88f) else c.surface.copy(alpha = 0.94f)
 
                 Box(
@@ -1419,7 +1421,7 @@ fun AnimatedGlassToast(
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .testTag("tiny_glass_toast")
-                            .widthIn(max = 264.dp)
+                            .widthIn(max = if (hasExplicitSubtitle) 340.dp else 264.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.5.dp),
@@ -1456,9 +1458,9 @@ fun AnimatedGlassToast(
                                         text = msg.subtitle.orEmpty(),
                                         color = if (isWarningOrError) accentColor.copy(alpha = 0.92f) else c.textSecondary,
                                         fontSize = 9.sp,
-                                        lineHeight = 11.sp,
+                                        lineHeight = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
