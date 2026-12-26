@@ -315,6 +315,18 @@ internal object ProjectPackageRecordCodec {
             put("createdAt", session.createdAt)
             put("updatedAt", session.updatedAt)
             put("lastSavedAt", session.lastSavedAt)
+            put("lockedProjectId", session.lockedProjectId)
+            put("lockedProjectName", session.lockedProjectName)
+            put("lockedRouteId", session.lockedRouteId)
+            put("lockedKmzFileName", session.lockedKmzFileName)
+            put("originalChainageRefMetres", session.originalChainageRefMetres)
+            put("isProjectLocked", session.isProjectLocked)
+            put("parentSurveyId", session.parentSurveyId)
+            put("jointStatus", session.jointStatus)
+            put("jointConnectionMode", session.jointConnectionMode)
+            put("jointMetadataJson", session.jointMetadataJson)
+            put("pendingJointReview", session.pendingJointReview)
+            put("reconciledMasterCount", session.reconciledMasterCount)
         })
         val ptsArr = JSONArray()
         points.forEach { p ->
@@ -425,7 +437,19 @@ internal object ProjectPackageRecordCodec {
             lastAccuracy = if (s.has("lastAccuracy")) s.optDouble("lastAccuracy").toFloat() else null,
             createdAt = s.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = s.optLong("updatedAt", System.currentTimeMillis()),
-            lastSavedAt = s.optLong("lastSavedAt", System.currentTimeMillis())
+            lastSavedAt = s.optLong("lastSavedAt", System.currentTimeMillis()),
+            lockedProjectId = s.optString("lockedProjectId", ""),
+            lockedProjectName = s.optString("lockedProjectName", ""),
+            lockedRouteId = s.optString("lockedRouteId", ""),
+            lockedKmzFileName = s.optString("lockedKmzFileName", ""),
+            originalChainageRefMetres = s.optLong("originalChainageRefMetres", s.optLong("startChainageMetres", 0L)),
+            isProjectLocked = s.optBoolean("isProjectLocked", false),
+            parentSurveyId = s.optString("parentSurveyId", ""),
+            jointStatus = s.optString("jointStatus", "IDLE"),
+            jointConnectionMode = s.optString("jointConnectionMode", "NONE"),
+            jointMetadataJson = s.optString("jointMetadataJson", ""),
+            pendingJointReview = s.optBoolean("pendingJointReview", false),
+            reconciledMasterCount = s.optInt("reconciledMasterCount", 0)
         )
 
         val points = buildList {

@@ -7,15 +7,19 @@ import com.example.model.GeoPoint
 import com.example.survey.data.SaveStatus
 import com.example.survey.data.SurveyRepository
 import com.example.survey.model.CheckpointPrompt
+import com.example.survey.model.DynamicJointMetadata
+import com.example.survey.model.DynamicJointStatus
+import com.example.survey.model.JointConnectionMode
 import com.example.survey.model.KmMarkerType
+import com.example.survey.model.LockedSurveyProjectInfo
 import com.example.survey.model.OffsetSide
 import com.example.survey.model.RoadSide
-import com.example.survey.model.SurveyCalibrationPoint
 import com.example.survey.model.SurveyDirection
 import com.example.survey.model.SurveyLane
 import com.example.survey.model.SurveyMarker
 import com.example.survey.model.SurveyPoint
 import com.example.survey.model.SurveySession
+import com.example.survey.model.SurveySettings
 import com.example.survey.model.SurveyStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +31,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
@@ -38,6 +44,12 @@ data class RelocationState(
     val bearingDeg: Double
 )
 
+data class DirectionReversalState(
+    val distanceReversedM: Double,
+    val newHeadingDeg: Float,
+    val currentPoint: GeoPoint
+)
+
 class SurveyManager(
     private val context: Context,
     val repository: SurveyRepository,
@@ -46,8 +58,23 @@ class SurveyManager(
     val activeSession: StateFlow<SurveySession?> = repository.activeSession
     val saveStatus: StateFlow<SaveStatus> = repository.saveStatus
 
+    val gpsQualityFilter = HighwayGpsQualityFilter()
+
+    private val stateLock = Any()
+    private val writeMutex = Mutex()
+    private var trackedSessionId: String? = null
+    private var trackedDistanceMetres: Double = 0.0
+    private var lastAcceptedPoint: GeoPoint? = null
+    private var lastAcceptedTimestampMs: Long = 0L
+
+    private val _trackingTelemetry = MutableStateFlow(SurveyTrackingTelemetry())
+    val trackingTelemetry: StateFlow<SurveyTrackingTelemetry> = _trackingTelemetry.asStateFlow()
+
     private val _relocationPrompt = MutableStateFlow<RelocationState?>(null)
     val relocationPrompt: StateFlow<RelocationState?> = _relocationPrompt.asStateFlow()
+
+    private val _directionReversalPrompt = MutableStateFlow<DirectionReversalState?>(null)
+    val directionReversalPrompt: StateFlow<DirectionReversalState?> = _directionReversalPrompt.asStateFlow()
 
     private val _checkpointPrompt = MutableStateFlow<CheckpointPrompt?>(null)
     val checkpointPrompt: StateFlow<CheckpointPrompt?> = _checkpointPrompt.asStateFlow()
@@ -57,6 +84,37 @@ class SurveyManager(
 
     private val _livePreciseChainageMillimetres = MutableStateFlow<Long?>(null)
     val livePreciseChainageMillimetres: StateFlow<Long?> = _livePreciseChainageMillimetres.asStateFlow()
+
+    // Strict Project Lock & Isolation state
+    private val _lockedProjectInfo = MutableStateFlow<LockedSurveyProjectInfo?>(null)
+    val lockedProjectInfo: StateFlow<LockedSurveyProjectInfo?> = _lockedProjectInfo.asStateFlow()
+
+    private val _projectUnavailableError = MutableStateFlow<String?>(null)
+    val projectUnavailableError: StateFlow<String?> = _projectUnavailableError.asStateFlow()
+
+    // Smart Dynamic Survey Joint state (strictly same-project, max 200 m)
+    private val _jointStatus = MutableStateFlow(DynamicJointStatus.IDLE)
+    val jointStatus: StateFlow<DynamicJointStatus> = _jointStatus.asStateFlow()
+
+    private val _jointStatusMessage = MutableStateFlow("")
+    val jointStatusMessage: StateFlow<String> = _jointStatusMessage.asStateFlow()
+
+    private val _activeJointMetadata = MutableStateFlow<DynamicJointMetadata?>(null)
+    val activeJointMetadata: StateFlow<DynamicJointMetadata?> = _activeJointMetadata.asStateFlow()
+
+    private val _mergedMasterCentreline = MutableStateFlow<List<GeoPoint>>(emptyList())
+    val mergedMasterCentreline: StateFlow<List<GeoPoint>> = _mergedMasterCentreline.asStateFlow()
+
+    private val _surveySettings = MutableStateFlow(SurveySettings())
+    val surveySettings: StateFlow<SurveySettings> = _surveySettings.asStateFlow()
+
+    // Cached same-project previous survey tracks for fast 200 m joint evaluation
+    @Volatile
+    private var cachedSameProjectTracks: List<ExistingSurveyTrack> = emptyList()
+    @Volatile
+    private var lastJointDetectionResult: DynamicJointDetectionResult? = null
+    @Volatile
+    private var jointAttemptedForSessionId: String? = null
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activePoints: StateFlow<List<SurveyPoint>> = repository.activeSession.flatMapLatest { session ->
@@ -68,18 +126,163 @@ class SurveyManager(
         if (session != null) repository.getMarkersFlow(session.id) else flowOf(emptyList())
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /**
+     * Returns true whenever Survey Mode holds an active project lock.
+     * Project switching (manual or GPS auto-switch) MUST be blocked while this is true.
+     */
+    fun isSurveyProjectLocked(): Boolean {
+        val s = activeSession.value ?: return false
+        return s.isProjectLocked && (
+            s.status == SurveyStatus.RECORDING ||
+                s.status == SurveyStatus.PAUSED ||
+                s.status == SurveyStatus.READY_TO_RESUME ||
+                s.status == SurveyStatus.INTERRUPTED
+            )
+    }
+
+    /**
+     * Returns true whenever a survey session is active or paused (calibration bypass MUST apply).
+     */
+    fun isSurveyModeActive(): Boolean {
+        val s = activeSession.value ?: return false
+        return s.status == SurveyStatus.RECORDING ||
+            s.status == SurveyStatus.PAUSED ||
+            s.status == SurveyStatus.READY_TO_RESUME ||
+            s.status == SurveyStatus.INTERRUPTED
+    }
+
+    fun updateSurveySettings(settings: SurveySettings) {
+        _surveySettings.value = settings.copy(
+            maxGpsAccuracyMetres = settings.maxGpsAccuracyMetres.coerceIn(5f, 25f),
+            maxJointSearchRadiusMetres = settings.maxJointSearchRadiusMetres.coerceIn(20.0, SmartDynamicSurveyJointEngine.MAX_RECONNECTION_RADIUS_M)
+        )
+    }
+
+    fun clearProjectUnavailableError() {
+        _projectUnavailableError.value = null
+    }
+
+    /**
+     * Pauses the active survey safely if the locked project/KMZ becomes unavailable.
+     * NEVER switches silently to another project.
+     */
+    suspend fun pauseDueToUnavailableProject(reason: String) = withContext(Dispatchers.IO) {
+        val current = activeSession.value ?: return@withContext
+        _projectUnavailableError.value = reason
+        if (current.status == SurveyStatus.RECORDING) {
+            gpsQualityFilter.setRecordingState(CentrelineRecordingState.PAUSED)
+            _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+            repository.updateSession(current.copy(status = SurveyStatus.PAUSED))
+        }
+    }
+
+    private fun ensureFilterSyncedWithSession(session: SurveySession) {
+        synchronized(stateLock) {
+            if (trackedSessionId != session.id) {
+                trackedSessionId = session.id
+                trackedDistanceMetres = session.totalDistanceTravelledMetres
+                val seedPt = if (session.lastLatitude != null && session.lastLongitude != null) {
+                    GeoPoint(session.lastLatitude, session.lastLongitude, session.lastAltitude ?: 0.0)
+                } else null
+                lastAcceptedPoint = seedPt
+                lastAcceptedTimestampMs = 0L
+                gpsQualityFilter.reset(
+                    seedPoint = seedPt,
+                    seedTimestampMs = 0L,
+                    seedBearingDeg = session.lastBearing?.toDouble()
+                )
+                gpsQualityFilter.setRecordingState(
+                    if (session.status == SurveyStatus.RECORDING) CentrelineRecordingState.RECORDING
+                    else CentrelineRecordingState.STOPPED
+                )
+                _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+                if (session.isProjectLocked) {
+                    _lockedProjectInfo.value = LockedSurveyProjectInfo(
+                        projectId = session.lockedProjectId,
+                        projectName = session.lockedProjectName.ifBlank { session.projectName },
+                        routeId = session.lockedRouteId,
+                        kmzFileName = session.lockedKmzFileName,
+                        originalChainageRefMetres = session.originalChainageRefMetres,
+                        isLocked = true
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun startNewSurvey(session: SurveySession): SurveySession = withContext(Dispatchers.IO) {
-        val created = repository.createNewSession(session.copy(status = SurveyStatus.RECORDING))
+        val lockedSession = session.copy(
+            status = SurveyStatus.RECORDING,
+            lockedProjectId = session.lockedProjectId,
+            lockedProjectName = session.lockedProjectName.ifBlank { session.projectName },
+            lockedRouteId = session.lockedRouteId,
+            lockedKmzFileName = session.lockedKmzFileName,
+            originalChainageRefMetres = session.originalChainageRefMetres.takeIf { it != 0L } ?: session.startChainageMetres,
+            isProjectLocked = true,
+            jointStatus = if (_surveySettings.value.autoJointEnabled) DynamicJointStatus.SEARCHING.name else DynamicJointStatus.IDLE.name,
+            jointConnectionMode = JointConnectionMode.NONE.name,
+            pendingJointReview = false
+        )
+        val created = repository.createNewSession(lockedSession)
+        synchronized(stateLock) {
+            trackedSessionId = created.id
+            trackedDistanceMetres = 0.0
+            lastAcceptedPoint = null
+            lastAcceptedTimestampMs = 0L
+            gpsQualityFilter.reset()
+            gpsQualityFilter.setRecordingState(CentrelineRecordingState.RECORDING)
+            _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+        }
+        _lockedProjectInfo.value = LockedSurveyProjectInfo(
+            projectId = created.lockedProjectId,
+            projectName = created.lockedProjectName.ifBlank { created.projectName },
+            routeId = created.lockedRouteId,
+            kmzFileName = created.lockedKmzFileName,
+            originalChainageRefMetres = created.originalChainageRefMetres,
+            isLocked = true
+        )
+        _projectUnavailableError.value = null
         _relocationPrompt.value = null
+        _directionReversalPrompt.value = null
         _checkpointPrompt.value = null
         _endingChainageReachedPrompt.value = false
-        _livePreciseChainageMillimetres.value = created.startChainageMetres * Chainage.MILLIMETRES_PER_METRE
+        _activeJointMetadata.value = null
+        _mergedMasterCentreline.value = emptyList()
+        lastJointDetectionResult = null
+        jointAttemptedForSessionId = null
+        _livePreciseChainageMillimetres.value = created.originalChainageRefMetres * Chainage.MILLIMETRES_PER_METRE
+
+        // Load previous surveys belonging STRICTLY to the locked project for Smart Dynamic Joint search
+        if (_surveySettings.value.autoJointEnabled) {
+            _jointStatus.value = DynamicJointStatus.SEARCHING
+            _jointStatusMessage.value = "Searching previous surveys in locked project..."
+            val sameProjectSessions = repository.getSessionsForProjectSync(
+                lockedProjectId = created.lockedProjectId,
+                lockedRouteId = created.lockedRouteId,
+                excludeSessionId = created.id
+            )
+            val tracks = sameProjectSessions.mapNotNull { prev ->
+                val pts = repository.getPointsSync(prev.id)
+                if (pts.size >= 2) ExistingSurveyTrack(session = prev, points = pts) else null
+            }
+            cachedSameProjectTracks = tracks
+            if (tracks.isEmpty()) {
+                _jointStatus.value = DynamicJointStatus.IDLE
+                _jointStatusMessage.value = "First survey in locked project"
+            }
+        } else {
+            cachedSameProjectTracks = emptyList()
+            _jointStatus.value = DynamicJointStatus.IDLE
+            _jointStatusMessage.value = "Auto-joint disabled"
+        }
         created
     }
 
     suspend fun pauseSurvey() = withContext(Dispatchers.IO) {
         val current = activeSession.value ?: return@withContext
         val updated = current.copy(status = SurveyStatus.PAUSED)
+        gpsQualityFilter.setRecordingState(CentrelineRecordingState.PAUSED)
+        _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
         repository.updateSession(updated)
     }
 
@@ -104,6 +307,8 @@ class SurveyManager(
         }
 
         // Distance <= 40m or no previous point, resume directly
+        gpsQualityFilter.setRecordingState(CentrelineRecordingState.RECORDING)
+        _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
         scope.launch(Dispatchers.IO) {
             repository.updateSession(current.copy(status = SurveyStatus.RECORDING))
         }
@@ -116,17 +321,42 @@ class SurveyManager(
 
         scope.launch(Dispatchers.IO) {
             val updated = if (startNewSegment) {
+                val newPt = prompt?.currentPoint
+                synchronized(stateLock) {
+                    lastAcceptedPoint = newPt
+                    lastAcceptedTimestampMs = 0L
+                    gpsQualityFilter.reset(seedPoint = newPt, seedTimestampMs = 0L)
+                    gpsQualityFilter.setRecordingState(CentrelineRecordingState.RECORDING)
+                    _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+                }
                 current.copy(
                     status = SurveyStatus.RECORDING,
                     currentSegmentIndex = current.currentSegmentIndex + 1,
-                    lastLatitude = prompt?.currentPoint?.latitude ?: current.lastLatitude,
-                    lastLongitude = prompt?.currentPoint?.longitude ?: current.lastLongitude
+                    lastLatitude = newPt?.latitude ?: current.lastLatitude,
+                    lastLongitude = newPt?.longitude ?: current.lastLongitude,
+                    lastAltitude = newPt?.altitude ?: current.lastAltitude
                 )
             } else {
+                gpsQualityFilter.setRecordingState(CentrelineRecordingState.RECORDING)
+                _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
                 current.copy(status = SurveyStatus.RECORDING)
             }
             repository.updateSession(updated)
         }
+    }
+
+    fun resolveDirectionReversal(pauseSurvey: Boolean, acceptNewDirection: Boolean) {
+        val prompt = _directionReversalPrompt.value
+        _directionReversalPrompt.value = null
+        if (pauseSurvey) {
+            scope.launch(Dispatchers.IO) { pauseSurvey() }
+            return
+        }
+        gpsQualityFilter.acknowledgeDirectionReversal(
+            keepOriginalDirection = !acceptNewDirection,
+            newBearingDeg = if (acceptNewDirection) prompt?.newHeadingDeg?.toDouble() else null
+        )
+        _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
     }
 
     fun dismissRelocation() {
@@ -136,14 +366,73 @@ class SurveyManager(
     suspend fun stopSurvey(): SurveySession? = withContext(Dispatchers.IO) {
         val current = activeSession.value ?: return@withContext null
         _checkpointPrompt.value = null
+        _directionReversalPrompt.value = null
         _endingChainageReachedPrompt.value = false
         _livePreciseChainageMillimetres.value = null
+        val finalDist = synchronized(stateLock) {
+            if (trackedSessionId == current.id) maxOf(current.totalDistanceTravelledMetres, trackedDistanceMetres)
+            else current.totalDistanceTravelledMetres
+        }
+        gpsQualityFilter.setRecordingState(CentrelineRecordingState.STOPPED)
+        _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+
+        // Final transactional Smart Dynamic Joint reconciliation & single master centreline build
+        val allNewPoints = repository.getPointsSync(current.id)
+        var finalJointStatus = current.jointStatus
+        var finalJointMode = current.jointConnectionMode
+        var finalParentId = current.parentSurveyId
+        var finalJointJson = current.jointMetadataJson
+        var finalPendingReview = current.pendingJointReview
+        var finalMasterCount = current.reconciledMasterCount
+
+        val detection = lastJointDetectionResult
+        if (_surveySettings.value.autoJointEnabled && detection != null && allNewPoints.size >= 2) {
+            _jointStatus.value = DynamicJointStatus.OVERLAP_RECONCILIATION
+            _jointStatusMessage.value = "Reconciling master centreline..."
+            val mergeResult = SmartDynamicSurveyJointEngine.mergeIntoMasterCentreline(
+                newSession = current,
+                newRawPoints = allNewPoints,
+                detection = detection
+            )
+            finalJointStatus = mergeResult.status.name
+            finalJointMode = mergeResult.connectionMode.name
+            finalParentId = mergeResult.metadata.parentSessionId
+            finalJointJson = mergeResult.metadata.toJsonString()
+            finalPendingReview = mergeResult.requiresUserReview
+            finalMasterCount = mergeResult.masterCentrelinePoints.size
+            _mergedMasterCentreline.value = mergeResult.masterCentrelinePoints
+            _activeJointMetadata.value = mergeResult.metadata
+            _jointStatus.value = mergeResult.status
+            _jointStatusMessage.value = mergeResult.reason
+        } else if (allNewPoints.isNotEmpty()) {
+            val standalone = SurveyGeometryEngine.buildCentrelinePipelineResult(
+                points = allNewPoints,
+                offsetDistanceM = current.centrelineOffsetMetres,
+                offsetSide = current.offsetSide
+            )
+            _mergedMasterCentreline.value = standalone.centrelinePoints
+            finalMasterCount = standalone.centrelinePoints.size
+        }
+
         val completedAt = System.currentTimeMillis()
+        // Safe project unlock happens ONLY after survey data is finalized & persisted
         val finalized = current.copy(
             status = SurveyStatus.COMPLETED,
+            totalDistanceTravelledMetres = finalDist,
+            isProjectLocked = false,
+            parentSurveyId = finalParentId,
+            jointStatus = finalJointStatus,
+            jointConnectionMode = finalJointMode,
+            jointMetadataJson = finalJointJson,
+            pendingJointReview = finalPendingReview,
+            reconciledMasterCount = finalMasterCount,
             updatedAt = completedAt
         )
         repository.updateSession(finalized)
+        _lockedProjectInfo.value = _lockedProjectInfo.value?.copy(isLocked = false)
+        cachedSameProjectTracks = emptyList()
+        lastJointDetectionResult = null
+        jointAttemptedForSessionId = null
         runCatching {
             val elapsedMs = (completedAt - current.createdAt).coerceAtLeast(0L)
             if (elapsedMs > 0L) {
@@ -160,127 +449,222 @@ class SurveyManager(
         speedMps: Float,
         bearing: Float,
         centralizedChainageMetres: Long? = null,
-        centralizedPreciseMillimetres: Long? = null
+        centralizedPreciseMillimetres: Long? = null,
+        timestampMs: Long = System.currentTimeMillis(),
+        hasBearing: Boolean = bearing.isFinite() && bearing != 0f,
+        isAlignmentLocked: Boolean? = null
     ) {
         val session = activeSession.value ?: return
-        if (session.status != SurveyStatus.RECORDING) return
-
-        val lastPt = if (session.lastLatitude != null && session.lastLongitude != null) {
-            GeoPoint(session.lastLatitude, session.lastLongitude, session.lastAltitude ?: 0.0)
-        } else null
-
-        // Accuracy & jitter filter
-        if (!SurveyGeometryEngine.isMovementReliable(lastPt, point, accuracy, speedMps)) {
+        if (session.status != SurveyStatus.RECORDING) {
+            gpsQualityFilter.setRecordingState(
+                if (session.status == SurveyStatus.PAUSED) CentrelineRecordingState.PAUSED
+                else CentrelineRecordingState.STOPPED
+            )
+            _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
             return
         }
 
-        val stepDistance = if (lastPt != null) GeoUtils.distanceMetres(lastPt, point) else 0.0
-        val newTotalDist = session.totalDistanceTravelledMetres + stepDistance
+        ensureFilterSyncedWithSession(session)
 
+        if (isAlignmentLocked != null) {
+            gpsQualityFilter.updateAlignmentLockState(
+                if (isAlignmentLocked) AlignmentLockState.LOCKED else AlignmentLockState.FREE_SURVEY
+            )
+        }
+
+        val effectiveTs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
+        val decision = gpsQualityFilter.evaluate(
+            rawPoint = point,
+            accuracy = accuracy,
+            speedMps = speedMps,
+            bearingDeg = bearing,
+            timestampMs = effectiveTs,
+            hasBearing = hasBearing
+        )
+        _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+
+        if (decision.triggerDirectionReversalAlert) {
+            _directionReversalPrompt.value = DirectionReversalState(
+                distanceReversedM = decision.reversalDistanceMetres,
+                newHeadingDeg = bearing,
+                currentPoint = point
+            )
+        }
+
+        if (!decision.accepted) {
+            return
+        }
+
+        val acceptedPt = decision.filteredPoint
+        val (newTotalDist, isRelocationBoundaryPoint) = synchronized(stateLock) {
+            val prevAccepted = lastAcceptedPoint
+            val updatedDist = trackedDistanceMetres + decision.stepDistanceMetres
+            val isBoundary = (session.currentSegmentIndex > 0 && prevAccepted == null)
+            lastAcceptedPoint = acceptedPt
+            lastAcceptedTimestampMs = effectiveTs
+            trackedDistanceMetres = updatedDist
+            updatedDist to isBoundary
+        }
+
+        val sessionSnapshot = session
         scope.launch(Dispatchers.IO) {
-            val calibrations = repository.getCalibrationsSync(session.id)
-            val useCentralized = calibrations.isEmpty() && (centralizedPreciseMillimetres != null || centralizedChainageMetres != null)
-            val calculatedChainage = if (useCentralized) {
-                centralizedChainageMetres ?: Chainage.millimetresToRoundedMetres(centralizedPreciseMillimetres!!)
-            } else {
-                SurveyGeometryEngine.calculateChainageMetres(
-                    startChainageMetres = session.startChainageMetres,
-                    distanceTravelledM = newTotalDist,
-                    direction = session.direction,
-                    calibrations = calibrations
-                )
-            }
-            _livePreciseChainageMillimetres.value = if (useCentralized) {
-                centralizedPreciseMillimetres ?: (calculatedChainage * Chainage.MILLIMETRES_PER_METRE)
-            } else {
-                calculatedChainage * Chainage.MILLIMETRES_PER_METRE
-            }
+            writeMutex.withLock {
+                val latestSession = activeSession.value?.takeIf { it.id == sessionSnapshot.id } ?: sessionSnapshot
 
-            val surveyPoint = SurveyPoint(
-                sessionId = session.id,
-                segmentIndex = session.currentSegmentIndex,
-                latitude = point.latitude,
-                longitude = point.longitude,
-                altitude = point.altitude,
-                accuracy = accuracy,
-                speedMps = speedMps,
-                bearing = bearing,
-                calculatedChainageMetres = calculatedChainage,
-                offsetMetres = session.centrelineOffsetMetres,
-                offsetSide = session.offsetSide.name,
-                roadSide = session.roadSide.name,
-                lane = session.displayLaneName,
-                timestamp = System.currentTimeMillis(),
-                isRelocationBoundary = (session.currentSegmentIndex > 0 && lastPt == null)
-            )
-
-            repository.savePoint(surveyPoint)
-
-            val updatedSession = session.copy(
-                currentChainageMetres = calculatedChainage,
-                totalDistanceTravelledMetres = newTotalDist,
-                lastLatitude = point.latitude,
-                lastLongitude = point.longitude,
-                lastAltitude = point.altitude,
-                lastSpeedMps = speedMps,
-                lastBearing = bearing,
-                lastAccuracy = accuracy,
-                updatedAt = System.currentTimeMillis()
-            )
-            repository.updateSession(updatedSession)
-
-            // ------------------------------------------------------------------
-            // 1. Configurable Chainage Confirmation Checkpoint Trigger
-            // Triggered based strictly on actual accumulated surveyed distance
-            // ------------------------------------------------------------------
-            val interval = session.confirmationIntervalMetres
-            if (interval != null && interval > 0 && _checkpointPrompt.value == null) {
-                val nextCheckpointDist = (((session.lastConfirmedDistanceM / interval).toLong() + 1) * interval).toDouble()
-                if (newTotalDist >= nextCheckpointDist) {
-                    val checkpointCh = when (session.direction) {
-                        SurveyDirection.INCREASING -> session.startChainageMetres + nextCheckpointDist.toLong()
-                        SurveyDirection.DECREASING -> session.startChainageMetres - nextCheckpointDist.toLong()
-                        SurveyDirection.CUSTOM -> session.startChainageMetres + nextCheckpointDist.toLong()
-                    }
-                    val prompt = CheckpointPrompt(
-                        checkpointIndex = (nextCheckpointDist / interval).toInt(),
-                        targetDistanceM = nextCheckpointDist,
-                        calculatedChainageMetres = calculatedChainage,
-                        checkpointChainageMetres = checkpointCh,
-                        totalSurveyedDistanceM = newTotalDist,
-                        roadSide = session.roadSide.label,
-                        lane = session.displayLaneName,
-                        currentGps = point
+                // SURVEY MODE ISOLATION: COMPLETELY BYPASS ALL CHAINAGE CORRECTION CALIBRATIONS!
+                // Never read saved calibrations, never apply calibration offsets, never apply other projects' adjustments.
+                // Always use the original locked project chainage reference (or raw uncalibrated KMZ reference if passed).
+                val useRawCentralized = (centralizedPreciseMillimetres != null || centralizedChainageMetres != null)
+                val calculatedChainage = if (useRawCentralized) {
+                    centralizedChainageMetres ?: Chainage.millimetresToRoundedMetres(centralizedPreciseMillimetres!!)
+                } else {
+                    SurveyGeometryEngine.calculateChainageMetres(
+                        startChainageMetres = latestSession.originalChainageRefMetres.takeIf { it != 0L } ?: latestSession.startChainageMetres,
+                        distanceTravelledM = newTotalDist,
+                        direction = latestSession.direction,
+                        calibrations = emptyList() // STRICT: ZERO calibration in Survey Mode!
                     )
-                    _checkpointPrompt.value = prompt
                 }
-            }
+                _livePreciseChainageMillimetres.value = if (useRawCentralized) {
+                    centralizedPreciseMillimetres ?: (calculatedChainage * Chainage.MILLIMETRES_PER_METRE)
+                } else {
+                    calculatedChainage * Chainage.MILLIMETRES_PER_METRE
+                }
 
-            // ------------------------------------------------------------------
-            // 2. Planned Ending Chainage Reached Check
-            // Shows non-blocking alert with Finish / Continue. NEVER stops automatically!
-            // ------------------------------------------------------------------
-            val plannedEnd = session.plannedEndChainageMetres
-            if (plannedEnd != null && !_endingChainageReachedPrompt.value) {
-                val reached = when (session.direction) {
-                    SurveyDirection.INCREASING -> calculatedChainage >= plannedEnd
-                    SurveyDirection.DECREASING -> calculatedChainage <= plannedEnd
-                    SurveyDirection.CUSTOM -> abs(calculatedChainage - session.startChainageMetres) >= abs(plannedEnd - session.startChainageMetres)
+                // Live Smart Dynamic Survey Joint detection (strictly same-project, max 200 m)
+                if (_surveySettings.value.autoJointEnabled &&
+                    cachedSameProjectTracks.isNotEmpty() &&
+                    jointAttemptedForSessionId != latestSession.id &&
+                    newTotalDist >= 3.0
+                ) {
+                    _jointStatus.value = DynamicJointStatus.MATCHING
+                    val det = SmartDynamicSurveyJointEngine.detectBestJoint(
+                        lockedProjectId = latestSession.lockedProjectId,
+                        lockedRouteId = latestSession.lockedRouteId,
+                        currentPoint = acceptedPt,
+                        currentAccuracyM = accuracy,
+                        travelHeadingDeg = bearing,
+                        hasReliableHeading = hasBearing || speedMps >= 1.2f,
+                        surveyDirection = latestSession.direction,
+                        candidateTracks = cachedSameProjectTracks,
+                        maxSearchRadiusM = _surveySettings.value.maxJointSearchRadiusMetres,
+                        maxAllowedAccuracyM = _surveySettings.value.maxGpsAccuracyMetres
+                    )
+                    if (det.status != DynamicJointStatus.MATCHING) {
+                        jointAttemptedForSessionId = latestSession.id
+                        lastJointDetectionResult = det
+                        _jointStatus.value = det.status
+                        _jointStatusMessage.value = det.reason
+                        if (det.candidate != null) {
+                            _activeJointMetadata.value = DynamicJointMetadata(
+                                parentSessionId = det.candidate.parentTrack.session.id,
+                                childSessionId = latestSession.id,
+                                lockedProjectId = latestSession.lockedProjectId,
+                                connectionMode = det.mode,
+                                jointStatus = det.status,
+                                anchorLatitude = det.candidate.closestPoint.latitude,
+                                anchorLongitude = det.candidate.closestPoint.longitude,
+                                distanceToAnchorMetres = det.candidate.distanceMetres,
+                                headingDeltaDeg = det.candidate.headingDeltaDeg,
+                                mergedStartChainageMetres = det.candidate.parentTrack.session.startChainageMetres,
+                                mergedEndChainageMetres = calculatedChainage,
+                                reconciliationNotes = det.reason,
+                                requiresUserReview = det.requiresUserReview
+                            )
+                        }
+                    }
                 }
-                if (reached) {
-                    _endingChainageReachedPrompt.value = true
+
+                val surveyPoint = SurveyPoint(
+                    sessionId = latestSession.id,
+                    segmentIndex = latestSession.currentSegmentIndex,
+                    latitude = acceptedPt.latitude,
+                    longitude = acceptedPt.longitude,
+                    altitude = acceptedPt.altitude,
+                    accuracy = accuracy,
+                    speedMps = speedMps,
+                    bearing = bearing,
+                    calculatedChainageMetres = calculatedChainage,
+                    offsetMetres = latestSession.centrelineOffsetMetres,
+                    offsetSide = latestSession.offsetSide.name,
+                    roadSide = latestSession.roadSide.name,
+                    lane = latestSession.displayLaneName,
+                    timestamp = effectiveTs,
+                    isRelocationBoundary = isRelocationBoundaryPoint
+                )
+
+                repository.savePoint(surveyPoint)
+
+                val detSnap = lastJointDetectionResult
+                val updatedSession = latestSession.copy(
+                    currentChainageMetres = calculatedChainage,
+                    totalDistanceTravelledMetres = newTotalDist,
+                    lastLatitude = acceptedPt.latitude,
+                    lastLongitude = acceptedPt.longitude,
+                    lastAltitude = acceptedPt.altitude,
+                    lastSpeedMps = speedMps,
+                    lastBearing = bearing,
+                    lastAccuracy = accuracy,
+                    jointStatus = _jointStatus.value.name,
+                    jointConnectionMode = (detSnap?.mode ?: JointConnectionMode.NONE).name,
+                    parentSurveyId = detSnap?.candidate?.parentTrack?.session?.id ?: latestSession.parentSurveyId,
+                    pendingJointReview = detSnap?.requiresUserReview ?: latestSession.pendingJointReview,
+                    updatedAt = effectiveTs
+                )
+                repository.updateSession(updatedSession)
+
+                // Configurable Chainage Confirmation Checkpoint Trigger
+                val interval = latestSession.confirmationIntervalMetres
+                if (interval != null && interval > 0 && _checkpointPrompt.value == null) {
+                    val nextCheckpointDist = (((latestSession.lastConfirmedDistanceM / interval).toLong() + 1) * interval).toDouble()
+                    if (newTotalDist >= nextCheckpointDist) {
+                        val checkpointCh = when (latestSession.direction) {
+                            SurveyDirection.INCREASING -> latestSession.startChainageMetres + nextCheckpointDist.toLong()
+                            SurveyDirection.DECREASING -> latestSession.startChainageMetres - nextCheckpointDist.toLong()
+                            SurveyDirection.CUSTOM -> latestSession.startChainageMetres + nextCheckpointDist.toLong()
+                        }
+                        _checkpointPrompt.value = CheckpointPrompt(
+                            checkpointIndex = (nextCheckpointDist / interval).toInt(),
+                            targetDistanceM = nextCheckpointDist,
+                            calculatedChainageMetres = calculatedChainage,
+                            checkpointChainageMetres = checkpointCh,
+                            totalSurveyedDistanceM = newTotalDist,
+                            roadSide = latestSession.roadSide.label,
+                            lane = latestSession.displayLaneName,
+                            currentGps = acceptedPt
+                        )
+                    }
+                }
+
+                // Planned Ending Chainage Reached Check (never auto-stops!)
+                val plannedEnd = latestSession.plannedEndChainageMetres
+                if (plannedEnd != null && !_endingChainageReachedPrompt.value) {
+                    val reached = when (latestSession.direction) {
+                        SurveyDirection.INCREASING -> calculatedChainage >= plannedEnd
+                        SurveyDirection.DECREASING -> calculatedChainage <= plannedEnd
+                        SurveyDirection.CUSTOM -> abs(calculatedChainage - latestSession.startChainageMetres) >=
+                            abs(plannedEnd - latestSession.startChainageMetres)
+                    }
+                    if (reached) {
+                        _endingChainageReachedPrompt.value = true
+                    }
                 }
             }
         }
     }
 
+    private fun rawUncalibratedChainageMetres(session: SurveySession, distanceM: Double): Long {
+        return when (session.direction) {
+            SurveyDirection.INCREASING -> session.startChainageMetres + distanceM.toLong()
+            SurveyDirection.DECREASING -> session.startChainageMetres - distanceM.toLong()
+            SurveyDirection.CUSTOM -> session.startChainageMetres + distanceM.toLong()
+        }
+    }
+
     /**
-     * Confirms or edits chainage at a distance checkpoint.
-     * STRICT DATA INTEGRITY:
-     * - Coordinates (lat, lon, altitude) are NEVER changed.
-     * - The actual recorded GPS points and centreline remain 100% untouched.
-     * - Modifies only the calibration / chainage reference value.
-     * - Stores Original Chainage and Corrected Chainage separately in audit log.
+     * Confirms distance checkpoint in Survey Mode.
+     * SURVEY MODE ISOLATION: Never applies or modifies Chainage Correction Calibration records.
+     * Always maintains the locked project's original chainage reference.
      */
     suspend fun confirmCheckpoint(
         prompt: CheckpointPrompt,
@@ -290,28 +674,10 @@ class SurveyManager(
         _checkpointPrompt.value = null
 
         val effectiveTargetDist = prompt.targetDistanceM
-        val effectiveCh = correctedChainageMetres ?: prompt.calculatedChainageMetres
-        val isCorrected = correctedChainageMetres != null && correctedChainageMetres != prompt.calculatedChainageMetres
-
-        if (isCorrected) {
-            val drift = (correctedChainageMetres!! - prompt.calculatedChainageMetres).toDouble()
-            val cal = SurveyCalibrationPoint(
-                sessionId = session.id,
-                markerId = "CP_${prompt.checkpointIndex}",
-                checkpointName = "Checkpoint #${prompt.checkpointIndex} (${String.format(Locale.US, "%.0f km", prompt.targetDistanceM / 1000.0)})",
-                latitude = prompt.currentGps?.latitude ?: session.lastLatitude ?: 0.0,
-                longitude = prompt.currentGps?.longitude ?: session.lastLongitude ?: 0.0,
-                measuredDistanceMetres = session.totalDistanceTravelledMetres,
-                originalChainageMetres = prompt.calculatedChainageMetres,
-                knownChainageMetres = correctedChainageMetres,
-                driftMetres = drift,
-                timestamp = System.currentTimeMillis()
-            )
-            repository.saveCalibration(cal)
-        }
+        val rawCh = rawUncalibratedChainageMetres(session, session.totalDistanceTravelledMetres)
 
         val updated = session.copy(
-            currentChainageMetres = effectiveCh,
+            currentChainageMetres = rawCh,
             lastConfirmedDistanceM = effectiveTargetDist,
             updatedAt = System.currentTimeMillis()
         )
@@ -371,12 +737,19 @@ class SurveyManager(
         notes: String = ""
     ): SurveyMarker = withContext(Dispatchers.IO) {
         val session = activeSession.value ?: throw IllegalStateException("No active survey session")
-        val effectivePreciseMm = confirmedChainageMetres?.times(Chainage.MILLIMETRES_PER_METRE)
-            ?: _livePreciseChainageMillimetres.value
-            ?: (session.currentChainageMetres * Chainage.MILLIMETRES_PER_METRE)
-        val effectiveChainage = confirmedChainageMetres
-            ?: Chainage.millimetresToRoundedMetres(effectivePreciseMm)
-        val isCalibrated = confirmedChainageMetres != null && confirmedChainageMetres != session.currentChainageMetres
+        val effectivePreciseMm = _livePreciseChainageMillimetres.value
+            ?: (rawUncalibratedChainageMetres(session, session.totalDistanceTravelledMetres) * Chainage.MILLIMETRES_PER_METRE)
+        val effectiveChainage = Chainage.millimetresToRoundedMetres(effectivePreciseMm)
+
+        // SURVEY MODE ISOLATION: Record KM stone observation strictly against original chainage reference.
+        // Never write calibration overrides or alter saved calibration records.
+        val noteSuffix = if (confirmedChainageMetres != null && confirmedChainageMetres != effectiveChainage) {
+            val obsLabel = Chainage(confirmedChainageMetres).format()
+            if (notes.isBlank()) "Observed stone: $obsLabel (calibration disabled in Survey Mode)"
+            else "$notes | Observed stone: $obsLabel (calibration disabled)"
+        } else {
+            notes
+        }
 
         val marker = SurveyMarker(
             sessionId = session.id,
@@ -392,33 +765,12 @@ class SurveyManager(
             direction = session.direction.label,
             offsetMetres = session.centrelineOffsetMetres,
             offsetSide = session.offsetSide.name,
-            isManuallyCalibrated = isCalibrated,
+            isManuallyCalibrated = false,
             timestamp = System.currentTimeMillis(),
-            notes = notes
+            notes = noteSuffix
         )
 
         repository.saveMarker(marker)
-
-        if (isCalibrated) {
-            val drift = (confirmedChainageMetres!! - session.currentChainageMetres).toDouble()
-            val cal = SurveyCalibrationPoint(
-                sessionId = session.id,
-                markerId = marker.id,
-                checkpointName = "KM Stone Marker (${Chainage(confirmedChainageMetres).format()})",
-                latitude = point.latitude,
-                longitude = point.longitude,
-                measuredDistanceMetres = session.totalDistanceTravelledMetres,
-                originalChainageMetres = session.currentChainageMetres,
-                knownChainageMetres = confirmedChainageMetres,
-                driftMetres = drift,
-                timestamp = System.currentTimeMillis()
-            )
-            repository.saveCalibration(cal)
-
-            val updated = session.copy(currentChainageMetres = confirmedChainageMetres)
-            repository.updateSession(updated)
-        }
-
         marker
     }
 
@@ -472,11 +824,39 @@ class SurveyManager(
     }
 
     fun resumeExistingSession(session: SurveySession) {
+        synchronized(stateLock) {
+            trackedSessionId = session.id
+            trackedDistanceMetres = session.totalDistanceTravelledMetres
+            val seedPt = if (session.lastLatitude != null && session.lastLongitude != null) {
+                GeoPoint(session.lastLatitude, session.lastLongitude, session.lastAltitude ?: 0.0)
+            } else null
+            lastAcceptedPoint = seedPt
+            lastAcceptedTimestampMs = 0L
+            gpsQualityFilter.reset(
+                seedPoint = seedPt,
+                seedTimestampMs = 0L,
+                seedBearingDeg = session.lastBearing?.toDouble()
+            )
+            gpsQualityFilter.setRecordingState(CentrelineRecordingState.PAUSED)
+            _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
+        }
         scope.launch(Dispatchers.IO) {
+            val locked = session.lockedProjectId.isNotBlank() || session.lockedRouteId.isNotBlank()
             val toResume = session.copy(
                 status = SurveyStatus.READY_TO_RESUME,
+                isProjectLocked = locked,
                 updatedAt = System.currentTimeMillis()
             )
+            if (locked) {
+                _lockedProjectInfo.value = LockedSurveyProjectInfo(
+                    projectId = toResume.lockedProjectId,
+                    projectName = toResume.lockedProjectName.ifBlank { toResume.projectName },
+                    routeId = toResume.lockedRouteId,
+                    kmzFileName = toResume.lockedKmzFileName,
+                    originalChainageRefMetres = toResume.originalChainageRefMetres.takeIf { it != 0L } ?: toResume.startChainageMetres,
+                    isLocked = true
+                )
+            }
             repository.updateSession(toResume)
             repository.setActiveSession(toResume)
         }

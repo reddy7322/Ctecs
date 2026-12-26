@@ -27,7 +27,7 @@ import com.example.survey.data.SurveySessionEntity
         SurveyMarkerEntity::class,
         SurveyCalibrationEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -256,6 +256,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration adding Survey Mode project-lock and Smart Dynamic Joint columns.
+         * Preserves all existing survey sessions, points, markers, and calibration records intact.
+         */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN lockedProjectId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN lockedProjectName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN lockedRouteId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN lockedKmzFileName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN originalChainageRefMetres INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN isProjectLocked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN parentSurveyId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN jointStatus TEXT NOT NULL DEFAULT 'IDLE'")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN jointConnectionMode TEXT NOT NULL DEFAULT 'NONE'")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN jointMetadataJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN pendingJointReview INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE survey_sessions ADD COLUMN reconciledMasterCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -266,7 +287,7 @@ abstract class AppDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
+                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
                     )
                     .fallbackToDestructiveMigration()
                     .build()

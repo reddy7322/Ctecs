@@ -207,6 +207,13 @@ fun SurveyReviewScreen(
                             )
 
                             // Direct 1-tap route integration
+                            val mergedMasterState by viewModel.surveyManager.mergedMasterCentreline.collectAsStateWithLifecycle()
+                            val activeSurveySessionId = viewModel.surveyManager.activeSession.collectAsStateWithLifecycle().value?.id
+                            val masterForExport = remember(session.id, activeSurveySessionId, mergedMasterState) {
+                                if (activeSurveySessionId == session.id) {
+                                    mergedMasterState.takeIf { it.size >= 2 }
+                                } else null
+                            }
                             SurveyGlassButton(
                                 text = "Import Directly into CTECS Routes",
                                 icon = Icons.Default.AltRoute,
@@ -219,7 +226,8 @@ fun SurveyReviewScreen(
                                             points = points,
                                             markers = markers,
                                             calibrations = calibrations,
-                                            routeRepository = viewModel.routeRepository
+                                            routeRepository = viewModel.routeRepository,
+                                            overrideMasterCentreline = masterForExport
                                         )
                                         isExporting = false
                                         if (res.isSuccess) {
@@ -243,7 +251,9 @@ fun SurveyReviewScreen(
                                         coroutineScope.launch {
                                             isExporting = true
                                             try {
-                                                val file = KmzSurveyExporter.exportKmzFile(context, session, points, markers, calibrations)
+                                                val file = KmzSurveyExporter.exportKmzFile(
+                                                    context, session, points, markers, calibrations, masterForExport
+                                                )
                                                 KmzSurveyExporter.shareSurveyFile(context, file, isKmz = true)
                                                 viewModel.showToast("KMZ Exported: ${file.name}", ToastType.SUCCESS)
                                             } catch (e: Exception) {
@@ -265,7 +275,9 @@ fun SurveyReviewScreen(
                                         coroutineScope.launch {
                                             isExporting = true
                                             try {
-                                                val file = KmzSurveyExporter.exportKmlFile(context, session, points, markers, calibrations)
+                                                val file = KmzSurveyExporter.exportKmlFile(
+                                                    context, session, points, markers, calibrations, masterForExport
+                                                )
                                                 KmzSurveyExporter.shareSurveyFile(context, file, isKmz = false)
                                                 viewModel.showToast("KML Exported: ${file.name}", ToastType.SUCCESS)
                                             } catch (e: Exception) {
@@ -702,6 +714,93 @@ fun SurveySummaryDashboardCard(
                     colors = colors,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            // Single-Line Centreline & Quality Control Summary
+            val clResult = remember(points, session.centrelineOffsetMetres, session.offsetSide) {
+                com.example.survey.engine.SurveyGeometryEngine.buildCentrelinePipelineResult(
+                    points = points,
+                    offsetDistanceM = session.centrelineOffsetMetres,
+                    offsetSide = session.offsetSide
+                )
+            }
+            val qcReport = remember(session, points, clResult, calibrations) {
+                com.example.survey.engine.SurveyGeometryEngine.validateSurveyQuality(
+                    session = session,
+                    rawPoints = points,
+                    centrelineResult = clResult,
+                    calibrations = calibrations
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceHighlight,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Single Centreline: ${clResult.centrelineVertexCount} verts (${points.size} raw)",
+                            fontSize = 10.5.sp,
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.1f m", clResult.centrelineLengthMetres),
+                            fontSize = 10.5.sp,
+                            color = colors.gold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (!qcReport.calibrationAnalysis.isConsistent) {
+                        Text(
+                            text = "Calibration drift discrepancy detected — review references",
+                            fontSize = 10.sp,
+                            color = colors.red,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else if (clResult.removedDuplicatesCount + clResult.removedOscillationsCount + clResult.removedLoopsCount > 0) {
+                        Text(
+                            text = "Cleaned: ${clResult.removedDuplicatesCount} dup • ${clResult.removedOscillationsCount} osc • ${clResult.removedLoopsCount} loop",
+                            fontSize = 10.sp,
+                            color = colors.textSecondary
+                        )
+                    }
+                    if (clResult.disconnectedGapCount > 0) {
+                        Text(
+                            text = "${clResult.disconnectedGapCount} data gap(s) flagged for review",
+                            fontSize = 10.sp,
+                            color = colors.gold
+                        )
+                    }
+                    val jointMeta = remember(session.jointMetadataJson) {
+                        com.example.survey.model.DynamicJointMetadata.fromJsonString(session.jointMetadataJson)
+                    }
+                    if (session.lockedProjectId.isNotBlank() || session.lockedKmzFileName.isNotBlank()) {
+                        Text(
+                            text = "Project: ${session.lockedProjectName.ifBlank { session.projectName }} (${session.lockedProjectId.take(10)}) • ${session.lockedKmzFileName.ifBlank { "No KMZ" }}",
+                            fontSize = 9.5.sp,
+                            color = colors.sky
+                        )
+                    }
+                    Text(
+                        text = "Original Ref: ${Chainage(session.originalChainageRefMetres.takeIf { it != 0L } ?: session.startChainageMetres).format()} • CALIBRATION DISABLED IN SURVEY MODE",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.gold
+                    )
+                    if (jointMeta != null) {
+                        Text(
+                            text = "Dynamic Joint: ${jointMeta.jointStatus.label} (${jointMeta.connectionMode.label}, ${jointMeta.overlapPointCount} overlap pts)",
+                            fontSize = 9.5.sp,
+                            color = if (jointMeta.requiresUserReview) colors.gold else colors.green
+                        )
+                    }
+                }
             }
 
             // Chainage Progression Bar

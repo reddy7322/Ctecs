@@ -202,6 +202,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun evaluateAutoProjectForLocation(loc: LocationState) {
+        // SURVEY MODE LOCK: Never automatically switch projects while a survey is active/paused
+        if (surveyManager.isSurveyProjectLocked()) return
         if (!autoProjectSwitchInFlight.compareAndSet(false, true)) return
         try {
             val settings = _autoProjectSettings.value
@@ -3229,20 +3231,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (!sameFix) {
                         lastSurveyedTimeMs = loc.lastFixTime
                         lastSurveyedPoint = pt
-                        val isTrustedCentral = match.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                        // SURVEY MODE ISOLATION: Never forward calibrated (CUSTOM_CORRECTION) chainage to SurveyManager.
+                        // Forward ONLY raw uncalibrated KMZ chainage when it belongs strictly to the locked route.
+                        val lockedSurvey = surveyManager.activeSession.value
+                        val routeMatchesLock = lockedSurvey == null ||
+                            lockedSurvey.lockedRouteId.isBlank() ||
+                            activeRouteData.value?.id == lockedSurvey.lockedRouteId
+                        val isTrustedRawCentral = routeMatchesLock &&
+                            match.confidence != com.example.model.MatchConfidence.NO_MATCH &&
                             !match.isUncertain &&
-                            (match.source == ChainageSource.CUSTOM_CORRECTION ||
-                                match.source == ChainageSource.KMZ ||
-                                match.source == ChainageSource.MANUAL)
-                        val centralizedMetres = match.chainage?.metres?.takeIf { isTrustedCentral }
-                        val centralizedPreciseMm = match.effectivePreciseMillimetres?.takeIf { isTrustedCentral }
+                            (match.source == ChainageSource.KMZ || match.source == ChainageSource.CUSTOM_CORRECTION)
+                        val rawUncalibratedMm = match.effectiveRawPreciseMillimetres
+                            ?.takeIf { isTrustedRawCentral }
+                        val rawUncalibratedMetres = rawUncalibratedMm
+                            ?.let { Chainage.millimetresToRoundedMetres(it) }
+                            ?: match.rawUncorrectedChainage?.metres?.takeIf { isTrustedRawCentral }
                         surveyManager.processLocationUpdate(
                             point = pt,
                             accuracy = loc.accuracy,
                             speedMps = loc.speed ?: 0f,
                             bearing = loc.bearing ?: 0f,
-                            centralizedChainageMetres = centralizedMetres,
-                            centralizedPreciseMillimetres = centralizedPreciseMm
+                            centralizedChainageMetres = rawUncalibratedMetres,
+                            centralizedPreciseMillimetres = rawUncalibratedMm,
+                            timestampMs = loc.lastFixTime,
+                            hasBearing = loc.bearing != null,
+                            isAlignmentLocked = isTrustedRawCentral
                         )
                     }
                 }
@@ -3250,6 +3263,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             activeRouteData.collect { route ->
+                val lockedSurvey = surveyManager.activeSession.value
+                if (lockedSurvey != null &&
+                    surveyManager.isSurveyProjectLocked() &&
+                    lockedSurvey.lockedRouteId.isNotBlank() &&
+                    (route == null || route.id != lockedSurvey.lockedRouteId)
+                ) {
+                    surveyManager.pauseDueToUnavailableProject(
+                        "Locked KMZ alignment (${lockedSurvey.lockedKmzFileName.ifBlank { lockedSurvey.lockedRouteId }}) is unavailable. Recording paused — no project switch occurred."
+                    )
+                }
                 lastCalculatedMatchResult = null
                 lastActiveCalibrationIdForHysteresis = null
                 if (route != null && route.embeddedCalibrations.isNotEmpty()) {
@@ -3612,17 +3635,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Off-route Survey fallback collector ONLY when GPS is active without route chainage match
         // (When liveMatchResult updates on route, it synchronously feeds SurveyManager above)
         viewModelScope.launch {
+            var lastOffRouteFixTimeMs = -1L
             locationTracker.locationState.collect { state ->
                 val pt = state.point
                 if (pt != null && !isGpsLocationUnavailableOrInvalid(state) &&
+                    state.lastFixTime != lastOffRouteFixTimeMs &&
                     (activeRouteData.value == null || activeRouteData.value?.markers.isNullOrEmpty() && activeRouteData.value?.alignments.isNullOrEmpty())
                 ) {
+                    lastOffRouteFixTimeMs = state.lastFixTime
                     surveyManager.processLocationUpdate(
                         point = pt,
                         accuracy = state.accuracy,
                         speedMps = state.speed ?: 0f,
                         bearing = state.bearing ?: 0f,
-                        centralizedChainageMetres = null
+                        centralizedChainageMetres = null,
+                        timestampMs = state.lastFixTime,
+                        hasBearing = state.bearing != null,
+                        isAlignmentLocked = false
                     )
                 }
             }
@@ -7795,6 +7824,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectActiveRoute(id: String) {
+        val locked = surveyManager.activeSession.value
+        if (surveyManager.isSurveyProjectLocked() && locked?.lockedRouteId?.isNotBlank() == true && locked.lockedRouteId != id) {
+            showToast("Stop & Save Survey before switching KMZ alignment", ToastType.WARNING)
+            return
+        }
         viewModelScope.launch {
             selectedAlignmentId.value = null
             preferencesManager.updateSelectedAlignmentId(null)
@@ -7810,6 +7844,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteRoute(id: String) {
+        if (surveyManager.isSurveyProjectLocked() && surveyManager.activeSession.value?.lockedRouteId == id) {
+            showToast("Stop & Save Survey before removing the locked KMZ alignment", ToastType.WARNING)
+            return
+        }
         viewModelScope.launch {
             selectedAlignmentId.value = null
             preferencesManager.updateSelectedAlignmentId(null)
@@ -9340,6 +9378,137 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: ""
     }
 
+    data class CreateProjectFormDraft(
+        val projectId: String = "",
+        val projectName: String = "",
+        val stretchName: String = "",
+        val workType: String = "",
+        val natureOfWork: String = "",
+        val laneConfig: String = "",
+        val startChainage: String = "",
+        val endChainage: String = "",
+        val stagedRoutes: List<RouteData> = emptyList(),
+        val stagedUrls: List<String> = emptyList(),
+        val primaryRouteId: String? = null,
+        val generatedSurveyRouteIds: Set<String> = emptySet(),
+        val activateImmediately: Boolean = true,
+        val isReopenRequested: Boolean = false
+    )
+
+    private val _createProjectDraft = MutableStateFlow<CreateProjectFormDraft?>(null)
+    val createProjectDraft: StateFlow<CreateProjectFormDraft?> = _createProjectDraft.asStateFlow()
+
+    private val _newProjectSurveyDraft = MutableStateFlow<CreateProjectFormDraft?>(null)
+    val newProjectSurveyDraft: StateFlow<CreateProjectFormDraft?> = _newProjectSurveyDraft.asStateFlow()
+
+    private var newProjectSurveyReturnTab: AppTab? = null
+
+    fun saveCreateProjectDraft(draft: CreateProjectFormDraft) {
+        _createProjectDraft.value = draft
+    }
+
+    fun consumeCreateProjectReopenRequest() {
+        val current = _createProjectDraft.value ?: return
+        if (current.isReopenRequested) {
+            _createProjectDraft.value = current.copy(isReopenRequested = false)
+        }
+    }
+
+    fun clearCreateProjectDraft() {
+        _createProjectDraft.value = null
+        _newProjectSurveyDraft.value = null
+        newProjectSurveyReturnTab = null
+    }
+
+    fun launchSurveyForNewProject(draft: CreateProjectFormDraft) {
+        val saved = draft.copy(isReopenRequested = true)
+        _createProjectDraft.value = saved
+        _newProjectSurveyDraft.value = saved
+        newProjectSurveyReturnTab = _currentTab.value.takeIf { it == AppTab.PROJECTS || it == AppTab.ROUTES } ?: AppTab.PROJECTS
+        setTab(AppTab.SURVEY)
+    }
+
+    fun cancelNewProjectSurvey() {
+        val returnTab = newProjectSurveyReturnTab ?: AppTab.PROJECTS
+        _newProjectSurveyDraft.value = null
+        newProjectSurveyReturnTab = null
+        _createProjectDraft.value = _createProjectDraft.value?.copy(isReopenRequested = true)
+        setTab(returnTab)
+    }
+
+    fun completeNewProjectSurveyAndAttachKmz(
+        session: com.example.survey.model.SurveySession,
+        onComplete: (Result<RouteData>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isImportingRoute.value = true
+            _routeImportError.value = null
+            _routeImportStatus.value = "Generating KMZ from recorded survey..."
+            try {
+                val points = surveyManager.repository.getPointsSync(session.id)
+                if (points.size < 2) {
+                    val err = IllegalStateException("Record at least 2 GPS points before saving a survey KMZ.")
+                    _routeImportError.value = err.message
+                    showToast(err.message ?: "Insufficient GPS points", ToastType.WARNING)
+                    onComplete(Result.failure(err))
+                    return@launch
+                }
+                val markers = surveyManager.repository.getMarkersSync(session.id)
+                val overrideMaster = if (surveyManager.activeSession.value?.id == session.id ||
+                    surveyManager.mergedMasterCentreline.value.size >= 2
+                ) {
+                    surveyManager.mergedMasterCentreline.value.takeIf { it.size >= 2 }
+                } else null
+
+                val kmzFile = com.example.survey.export.KmzSurveyExporter.exportKmzFile(
+                    context = getApplication(),
+                    session = session,
+                    points = points,
+                    markers = markers,
+                    calibrations = emptyList(), // Survey Mode strictly applies ZERO calibration
+                    overrideMasterCentreline = overrideMaster
+                )
+
+                val importResult = routeRepository.importRouteFromUri(
+                    uri = Uri.fromFile(kmzFile),
+                    displayName = kmzFile.name,
+                    activateImmediately = false, // Never switch or activate a separate project
+                    forceNewId = true
+                )
+                if (importResult.isSuccess) {
+                    val generatedRoute = importResult.getOrThrow()
+                    val baseDraft = _createProjectDraft.value ?: _newProjectSurveyDraft.value ?: CreateProjectFormDraft()
+                    val updatedRoutes = baseDraft.stagedRoutes.filterNot { it.id == generatedRoute.id } + generatedRoute
+                    val updatedPrimary = baseDraft.primaryRouteId ?: generatedRoute.id
+                    _createProjectDraft.value = baseDraft.copy(
+                        stagedRoutes = updatedRoutes,
+                        primaryRouteId = updatedPrimary,
+                        generatedSurveyRouteIds = baseDraft.generatedSurveyRouteIds + generatedRoute.id,
+                        isReopenRequested = true
+                    )
+                    _routeImportStatus.value = "Survey KMZ attached: ${generatedRoute.fileName}"
+                    showToast("Survey KMZ attached: ${generatedRoute.fileName}", ToastType.SUCCESS)
+                    val returnTab = newProjectSurveyReturnTab ?: AppTab.PROJECTS
+                    _newProjectSurveyDraft.value = null
+                    newProjectSurveyReturnTab = null
+                    setTab(returnTab)
+                } else {
+                    val msg = importResult.exceptionOrNull()?.message ?: "Failed to attach generated KMZ"
+                    _routeImportError.value = msg
+                    showToast(msg, ToastType.ERROR)
+                }
+                onComplete(importResult)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to generate survey KMZ"
+                _routeImportError.value = msg
+                showToast(msg, ToastType.ERROR)
+                onComplete(Result.failure(e))
+            } finally {
+                _isImportingRoute.value = false
+            }
+        }
+    }
+
     fun isProjectIdAvailable(candidateId: String, excludeInternalId: String? = null): Boolean =
         centralizedProjectRepository.isProjectIdUnique(candidateId, excludeInternalId)
 
@@ -9440,6 +9609,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         projectId: String,
         fromAutoSwitch: Boolean = false
     ): com.example.model.ManagedProject? {
+        // SURVEY MODE LOCK: Block any automatic or manual switch to a different project while survey is locked
+        val lockedSurvey = surveyManager.activeSession.value
+        if (surveyManager.isSurveyProjectLocked() && lockedSurvey?.lockedProjectId != projectId) {
+            return null
+        }
         if (activeManagedProject.value?.id != projectId) {
             captureLiveStateIntoActiveProject()
         }
@@ -9462,6 +9636,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun activateManagedProject(projectId: String) {
+        if (surveyManager.isSurveyProjectLocked() && surveyManager.activeSession.value?.lockedProjectId != projectId) {
+            showToast("Stop & Save Survey before switching projects", ToastType.WARNING)
+            return
+        }
         viewModelScope.launch {
             val activated = activateManagedProjectSync(projectId, fromAutoSwitch = false)
             if (activated != null) {

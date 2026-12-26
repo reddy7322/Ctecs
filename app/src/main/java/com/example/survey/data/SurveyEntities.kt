@@ -46,7 +46,19 @@ data class SurveySessionEntity(
     val lastAccuracy: Float?,
     val createdAt: Long,
     val updatedAt: Long,
-    val lastSavedAt: Long
+    val lastSavedAt: Long,
+    val lockedProjectId: String = "",
+    val lockedProjectName: String = "",
+    val lockedRouteId: String = "",
+    val lockedKmzFileName: String = "",
+    val originalChainageRefMetres: Long = 0L,
+    val isProjectLocked: Boolean = false,
+    val parentSurveyId: String = "",
+    val jointStatus: String = "IDLE",
+    val jointConnectionMode: String = "NONE",
+    val jointMetadataJson: String = "",
+    val pendingJointReview: Boolean = false,
+    val reconciledMasterCount: Int = 0
 ) {
     fun toDomain(): SurveySession {
         return SurveySession(
@@ -80,7 +92,19 @@ data class SurveySessionEntity(
             lastAccuracy = lastAccuracy,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            lastSavedAt = lastSavedAt
+            lastSavedAt = lastSavedAt,
+            lockedProjectId = lockedProjectId,
+            lockedProjectName = lockedProjectName,
+            lockedRouteId = lockedRouteId,
+            lockedKmzFileName = lockedKmzFileName,
+            originalChainageRefMetres = if (originalChainageRefMetres != 0L) originalChainageRefMetres else startChainageMetres,
+            isProjectLocked = isProjectLocked,
+            parentSurveyId = parentSurveyId,
+            jointStatus = jointStatus,
+            jointConnectionMode = jointConnectionMode,
+            jointMetadataJson = jointMetadataJson,
+            pendingJointReview = pendingJointReview,
+            reconciledMasterCount = reconciledMasterCount
         )
     }
 
@@ -117,7 +141,19 @@ data class SurveySessionEntity(
                 lastAccuracy = s.lastAccuracy,
                 createdAt = s.createdAt,
                 updatedAt = s.updatedAt,
-                lastSavedAt = s.lastSavedAt
+                lastSavedAt = s.lastSavedAt,
+                lockedProjectId = s.lockedProjectId,
+                lockedProjectName = s.lockedProjectName,
+                lockedRouteId = s.lockedRouteId,
+                lockedKmzFileName = s.lockedKmzFileName,
+                originalChainageRefMetres = s.originalChainageRefMetres,
+                isProjectLocked = s.isProjectLocked,
+                parentSurveyId = s.parentSurveyId,
+                jointStatus = s.jointStatus,
+                jointConnectionMode = s.jointConnectionMode,
+                jointMetadataJson = s.jointMetadataJson,
+                pendingJointReview = s.pendingJointReview,
+                reconciledMasterCount = s.reconciledMasterCount
             )
         }
     }

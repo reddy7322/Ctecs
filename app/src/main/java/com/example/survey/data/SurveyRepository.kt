@@ -106,6 +106,27 @@ class SurveyRepository(
         surveyDao.getSessionById(id)?.toDomain()
     }
 
+    suspend fun getAllSessionsSync(): List<SurveySession> = withContext(Dispatchers.IO) {
+        surveyDao.getAllSessionsSync().map { it.toDomain() }
+    }
+
+    suspend fun getSessionsForProjectSync(
+        lockedProjectId: String,
+        lockedRouteId: String,
+        excludeSessionId: String? = null
+    ): List<SurveySession> = withContext(Dispatchers.IO) {
+        surveyDao.getAllSessionsSync()
+            .map { it.toDomain() }
+            .filter { s ->
+                (excludeSessionId == null || s.id != excludeSessionId) &&
+                    com.example.survey.engine.SmartDynamicSurveyJointEngine.belongsToSameLockedProject(
+                        lockedProjectId = lockedProjectId,
+                        lockedRouteId = lockedRouteId,
+                        candidateSession = s
+                    )
+            }
+    }
+
     suspend fun deleteSession(id: String) = withContext(Dispatchers.IO) {
         surveyDao.deletePointsForSession(id)
         surveyDao.deleteMarkersForSession(id)

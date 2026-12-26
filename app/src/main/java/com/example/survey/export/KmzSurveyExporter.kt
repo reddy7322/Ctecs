@@ -2,13 +2,10 @@ package com.example.survey.export
 
 import android.content.Context
 import android.content.Intent
-import android.os.Environment
 import androidx.core.content.FileProvider
-import com.example.data.RouteDao
 import com.example.data.RouteEntity
 import com.example.data.RouteRepository
-import com.example.model.GeoBounds
-import com.example.model.GeoPoint
+import com.example.model.Chainage
 import com.example.parser.KmzParser
 import com.example.survey.engine.SurveyGeometryEngine
 import com.example.survey.model.SurveyCalibrationPoint
@@ -27,15 +24,43 @@ import java.util.zip.ZipOutputStream
 
 object KmzSurveyExporter {
 
+    private fun formatCoord(lon: Double, lat: Double, alt: Double): String =
+        String.format(Locale.US, "%.7f,%.7f,%.2f", lon, lat, alt)
+
     /**
-     * Builds standard KML XML representation for the complete survey session.
+     * Builds standard, engineering-grade KML XML representation for the complete survey session.
+     *
+     * Guarantees:
+     * - ONE Highway = ONE Centreline = ONE continuous LineString (`Highway Centreline Alignment`).
+     * - Exact same geometry pipeline used for map display, 200 m labels, and KMZ export.
+     * - Zero consecutive duplicate vertices, zero artificial loops/cusps.
+     * - Distinct Lane Alignment ONLY when a real non-zero centreline offset is active (never raw GPS clones).
+     * - Original GPS Track retained separately for auditability.
+     * - Calibration Points include real <Point><coordinates> and drift consistency diagnostics.
      */
     fun buildKmlString(
         session: SurveySession,
         points: List<SurveyPoint>,
         markers: List<SurveyMarker>,
-        calibrations: List<SurveyCalibrationPoint>
+        calibrations: List<SurveyCalibrationPoint>,
+        overrideMasterCentreline: List<com.example.model.GeoPoint>? = null
     ): String {
+        val buildResult = SurveyGeometryEngine.buildCentrelinePipelineResult(
+            points = points,
+            offsetDistanceM = session.centrelineOffsetMetres,
+            offsetSide = session.offsetSide
+        )
+        val qualityReport = SurveyGeometryEngine.validateSurveyQuality(
+            session = session,
+            rawPoints = points,
+            centrelineResult = buildResult,
+            calibrations = calibrations
+        )
+        val centrelinePts = overrideMasterCentreline?.takeIf { it.size >= 2 } ?: buildResult.centrelinePoints
+        val effectiveMasterLengthM = SurveyGeometryEngine.calculatePolylineLengthMetres(centrelinePts)
+        val cleanedLanePts = buildResult.cleanedLanePoints
+        val jointMeta = com.example.survey.model.DynamicJointMetadata.fromJsonString(session.jointMetadataJson)
+
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""").append("\n")
         sb.append("""<kml xmlns="http://www.opengis.net/kml/2.2">""").append("\n")
@@ -73,13 +98,30 @@ object KmzSurveyExporter {
       </Icon>
     </IconStyle>
   </Style>
+  <Style id="calibrationStyle">
+    <IconStyle>
+      <scale>1.0</scale>
+      <Icon>
+        <href>http://maps.google.com/mapfiles/kml/paddle/blu-diamond.png</href>
+      </Icon>
+    </IconStyle>
+  </Style>
 """).append("\n")
 
-        // 1. Survey Information Folder
+        // 1. Survey Information Folder (with exact engineering QC metrics)
         sb.append("  <Folder>\n")
         sb.append("    <name>Survey Information</name>\n")
         sb.append("    <description>\n")
-        sb.append("      Project: ${escapeXml(session.projectName)}\n")
+        sb.append("      Project: ${escapeXml(session.lockedProjectName.ifBlank { session.projectName })}\n")
+        if (session.lockedProjectId.isNotBlank()) {
+            sb.append("      Project ID: ${escapeXml(session.lockedProjectId)}\n")
+        }
+        if (session.lockedKmzFileName.isNotBlank()) {
+            sb.append("      Source KMZ/KML: ${escapeXml(session.lockedKmzFileName)}\n")
+        }
+        val origRef = session.originalChainageRefMetres.takeIf { it != 0L } ?: session.startChainageMetres
+        sb.append("      Original Chainage Reference: ${Chainage(origRef).format()}\n")
+        sb.append("      Survey Mode Calibration: DISABLED (Original Reference Applied)\n")
         sb.append("      Highway: ${escapeXml(session.highwayName)}\n")
         sb.append("      Road Number: ${escapeXml(session.roadNumber)}\n")
         sb.append("      Stretch: ${escapeXml(session.stretchName)}\n")
@@ -94,41 +136,60 @@ object KmzSurveyExporter {
             sb.append("      Planned End Chainage: ${session.displayPlannedEndChainage}\n")
         }
         sb.append("      Confirmation Interval: ${session.confirmationIntervalMetres?.let { "Every ${it / 1000} KM" } ?: "Off"}\n")
-        sb.append("      Distance Travelled: ${String.format(Locale.US, "%.1f m", session.totalDistanceTravelledMetres)}\n")
-        sb.append("      Total Survey Points: ${points.size}\n")
+        sb.append("      Distance Travelled (Tracked): ${String.format(Locale.US, "%.1f m", session.totalDistanceTravelledMetres)}\n")
+        sb.append("      Calculated Centreline Length: ${String.format(Locale.US, "%.1f m", effectiveMasterLengthM)}\n")
+        sb.append("      Raw GPS Track Length: ${String.format(Locale.US, "%.1f m", buildResult.rawTrackLengthMetres)}\n")
+        sb.append("      Distance Delta (CL vs Tracked): ${String.format(Locale.US, "%.1f m", qualityReport.distanceMismatchMetres)}\n")
+        sb.append("      Total Survey Points (Raw): ${points.size}\n")
+        sb.append("      Centreline Vertices (Cleaned Single Line): ${centrelinePts.size}\n")
+        sb.append("      Removed Duplicates / Oscillations / Loops: ${buildResult.removedDuplicatesCount} / ${buildResult.removedOscillationsCount} / ${buildResult.removedLoopsCount}\n")
         sb.append("      Total KM Stones: ${markers.size}\n")
+        sb.append("      Dynamic Joint Status: ${escapeXml(session.jointStatus)} (${escapeXml(session.jointConnectionMode)})\n")
+        if (session.parentSurveyId.isNotBlank()) {
+            sb.append("      Connected Parent Survey ID: ${escapeXml(session.parentSurveyId)}\n")
+        }
+        if (jointMeta != null) {
+            sb.append("      Joint Overlap Reconciled Points: ${jointMeta.overlapPointCount}\n")
+            sb.append("      Joint Reconciliation Notes: ${escapeXml(jointMeta.reconciliationNotes)}\n")
+        }
+        sb.append("      Calibration Status: ${if (qualityReport.calibrationAnalysis.isConsistent) "CONSISTENT" else "DRIFT DISCREPANCY - REVIEW REQUIRED"}\n")
+        if (buildResult.disconnectedGapCount > 0) {
+            sb.append("      Disconnected Data Gaps Flagged: ${buildResult.disconnectedGapCount}\n")
+        }
+        if (qualityReport.issues.isNotEmpty()) {
+            sb.append("      Quality Flags:\n")
+            qualityReport.issues.forEach { issue ->
+                sb.append("        - [${issue.severity}] ${escapeXml(issue.message)}\n")
+            }
+        }
         sb.append("    </description>\n")
         sb.append("  </Folder>\n")
 
-        // 2. Highway Centreline (Generated)
-        val centrelinePts = SurveyGeometryEngine.generateCentrelineTrack(
-            points = points,
-            offsetDistanceM = session.centrelineOffsetMetres,
-            offsetSide = session.offsetSide
-        )
+        // 2. Highway Centreline — EXACTLY ONE continuous LineString Placemark
         if (centrelinePts.isNotEmpty()) {
             sb.append("  <Folder>\n")
             sb.append("    <name>Highway Centreline</name>\n")
             sb.append("    <Placemark>\n")
             sb.append("      <name>Highway Centreline Alignment</name>\n")
+            sb.append("      <description>${escapeXml("Single continuous highway centreline | Length: ${String.format(Locale.US, "%.1f m", effectiveMasterLengthM)} | Vertices: ${centrelinePts.size} | Offset Applied: ${session.centrelineOffsetMetres}m (${session.offsetSide.label})")}</description>\n")
             sb.append("      <styleUrl>#centrelineStyle</styleUrl>\n")
             sb.append("      <LineString>\n")
             sb.append("        <tessellate>1</tessellate>\n")
             sb.append("        <coordinates>\n")
             centrelinePts.forEach { pt ->
-                sb.append("          ${pt.longitude},${pt.latitude},${pt.altitude}\n")
+                sb.append("          ${formatCoord(pt.longitude, pt.latitude, pt.altitude)}\n")
             }
             sb.append("        </coordinates>\n")
             sb.append("      </LineString>\n")
             sb.append("    </Placemark>\n")
             sb.append("  </Folder>\n")
 
-            // 2b. Centreline Chainage Labels Every 200 Metres
+            // 2b. Centreline Chainage Labels Every 200 Metres (derived from exact same master centreline, ZERO calibration drift)
             val labels200m = SurveyGeometryEngine.generate200mChainageLabels(
                 centrelinePts = centrelinePts,
-                startChainageMetres = session.startChainageMetres,
+                startChainageMetres = origRef,
                 direction = session.direction,
-                calibrations = calibrations
+                calibrations = emptyList()
             )
             if (labels200m.isNotEmpty()) {
                 sb.append("  <Folder>\n")
@@ -138,7 +199,7 @@ object KmzSurveyExporter {
                     sb.append("      <name>${escapeXml(lbl.displayChainage)}</name>\n")
                     sb.append("      <description>${escapeXml("Chainage: ${lbl.displayChainage} (Bearing: ${String.format(Locale.US, "%.1f°", lbl.bearingDeg)})")}</description>\n")
                     sb.append("      <Point>\n")
-                    sb.append("        <coordinates>${lbl.position.longitude},${lbl.position.latitude},${lbl.position.altitude}</coordinates>\n")
+                    sb.append("        <coordinates>${formatCoord(lbl.position.longitude, lbl.position.latitude, lbl.position.altitude)}</coordinates>\n")
                     sb.append("      </Point>\n")
                     sb.append("    </Placemark>\n")
                 }
@@ -146,18 +207,20 @@ object KmzSurveyExporter {
             }
         }
 
-        // 3. Lane Alignment
-        if (points.isNotEmpty()) {
+        // 3. Optional Lane Alignment — ONLY emitted when distinct from centreline (non-zero offset)
+        // Uses cleaned non-duplicate lane track, NEVER cloning raw noisy GPS track coordinates.
+        if (buildResult.hasOffsetLaneDistinctFromRaw && cleanedLanePts.size >= 2) {
             sb.append("  <Folder>\n")
             sb.append("    <name>Lane Alignment</name>\n")
             sb.append("    <Placemark>\n")
             sb.append("      <name>${escapeXml(session.displayLaneName)} Alignment</name>\n")
+            sb.append("      <description>${escapeXml("Cleaned surveyed lane path | Offset: ${session.centrelineOffsetMetres}m ${session.offsetSide.label} from Highway Centreline | Vertices: ${cleanedLanePts.size}")}</description>\n")
             sb.append("      <styleUrl>#laneStyle</styleUrl>\n")
             sb.append("      <LineString>\n")
             sb.append("        <tessellate>1</tessellate>\n")
             sb.append("        <coordinates>\n")
-            points.forEach { p ->
-                sb.append("          ${p.longitude},${p.latitude},${p.altitude}\n")
+            cleanedLanePts.forEach { p ->
+                sb.append("          ${formatCoord(p.longitude, p.latitude, p.altitude)}\n")
             }
             sb.append("        </coordinates>\n")
             sb.append("      </LineString>\n")
@@ -165,29 +228,31 @@ object KmzSurveyExporter {
             sb.append("  </Folder>\n")
         }
 
-        // 4. Original GPS Track (with segment separation)
+        // 4. Original GPS Track (raw observations kept strictly separate from centreline & lane alignment)
         if (points.isNotEmpty()) {
             sb.append("  <Folder>\n")
             sb.append("    <name>Original GPS Track</name>\n")
-            val segments = points.groupBy { it.segmentIndex }
+            val segments = points.groupBy { it.segmentIndex }.toSortedMap()
             segments.forEach { (segIdx, segPoints) ->
-                sb.append("    <Placemark>\n")
-                sb.append("      <name>GPS Track Segment ${segIdx + 1}</name>\n")
-                sb.append("      <styleUrl>#gpsTrackStyle</styleUrl>\n")
-                sb.append("      <LineString>\n")
-                sb.append("        <tessellate>1</tessellate>\n")
-                sb.append("        <coordinates>\n")
-                segPoints.forEach { p ->
-                    sb.append("          ${p.longitude},${p.latitude},${p.altitude}\n")
+                if (segPoints.isNotEmpty()) {
+                    sb.append("    <Placemark>\n")
+                    sb.append("      <name>GPS Track Segment ${segIdx + 1}</name>\n")
+                    sb.append("      <styleUrl>#gpsTrackStyle</styleUrl>\n")
+                    sb.append("      <LineString>\n")
+                    sb.append("        <tessellate>1</tessellate>\n")
+                    sb.append("        <coordinates>\n")
+                    segPoints.forEach { p ->
+                        sb.append("          ${formatCoord(p.longitude, p.latitude, p.altitude)}\n")
+                    }
+                    sb.append("        </coordinates>\n")
+                    sb.append("      </LineString>\n")
+                    sb.append("    </Placemark>\n")
                 }
-                sb.append("        </coordinates>\n")
-                sb.append("      </LineString>\n")
-                sb.append("    </Placemark>\n")
             }
             sb.append("  </Folder>\n")
         }
 
-        // 5. KM Stone Markers (Placemarks with Chainage Names)
+        // 5. KM Stone Markers
         if (markers.isNotEmpty()) {
             sb.append("  <Folder>\n")
             sb.append("    <name>KM Stone Markers</name>\n")
@@ -197,21 +262,31 @@ object KmzSurveyExporter {
                 sb.append("      <description>${escapeXml("${m.markerType.label} | Chainage: ${m.displayChainage} | Lane: ${m.lane} | Accuracy: ±${m.accuracy.toInt()}m ${if (m.notes.isNotBlank()) " | " + m.notes else ""}")}</description>\n")
                 sb.append("      <styleUrl>#kmStoneStyle</styleUrl>\n")
                 sb.append("      <Point>\n")
-                sb.append("        <coordinates>${m.longitude},${m.latitude},${m.altitude}</coordinates>\n")
+                sb.append("        <coordinates>${formatCoord(m.longitude, m.latitude, m.altitude)}</coordinates>\n")
                 sb.append("      </Point>\n")
                 sb.append("    </Placemark>\n")
             }
             sb.append("  </Folder>\n")
         }
 
-        // 6. Calibration Points
+        // 6. Calibration Points (with real geographic Point coordinates & consistency status)
         if (calibrations.isNotEmpty()) {
+            val consistencyLabel = if (qualityReport.calibrationAnalysis.isConsistent) "CONSISTENT" else "INCONSISTENT DRIFT - REVIEW"
             sb.append("  <Folder>\n")
             sb.append("    <name>Calibration Points</name>\n")
             calibrations.forEachIndexed { idx, c ->
+                val knownLabel = Chainage(c.knownChainageMetres).format()
+                val origLabel = Chainage(c.originalChainageMetres).format()
+                val name = c.checkpointName.ifBlank { "Calibration #${idx + 1} ($knownLabel)" }
                 sb.append("    <Placemark>\n")
-                sb.append("      <name>Calibration #${idx + 1}</name>\n")
-                sb.append("      <description>Known: ${c.knownChainageMetres}m | Drift: ${String.format(Locale.US, "%.1f m", c.driftMetres)} | Measured Dist: ${String.format(Locale.US, "%.1f m", c.measuredDistanceMetres)}</description>\n")
+                sb.append("      <name>${escapeXml(name)}</name>\n")
+                sb.append("      <description>${escapeXml("Original: $origLabel | Known: $knownLabel | Drift: ${String.format(Locale.US, "%+.1f m", c.driftMetres)} | Measured Dist: ${String.format(Locale.US, "%.1f m", c.measuredDistanceMetres)} | Status: $consistencyLabel")}</description>\n")
+                sb.append("      <styleUrl>#calibrationStyle</styleUrl>\n")
+                if (c.latitude != 0.0 || c.longitude != 0.0) {
+                    sb.append("      <Point>\n")
+                    sb.append("        <coordinates>${formatCoord(c.longitude, c.latitude, 0.0)}</coordinates>\n")
+                    sb.append("      </Point>\n")
+                }
                 sb.append("    </Placemark>\n")
             }
             sb.append("  </Folder>\n")
@@ -223,16 +298,17 @@ object KmzSurveyExporter {
     }
 
     /**
-     * Generates a KMZ (ZIP containing doc.kml) file in app storage or public Downloads.
+     * Generates a KMZ (ZIP containing doc.kml) file in app storage.
      */
     suspend fun exportKmzFile(
         context: Context,
         session: SurveySession,
         points: List<SurveyPoint>,
         markers: List<SurveyMarker>,
-        calibrations: List<SurveyCalibrationPoint>
+        calibrations: List<SurveyCalibrationPoint>,
+        overrideMasterCentreline: List<com.example.model.GeoPoint>? = null
     ): File = withContext(Dispatchers.IO) {
-        val kmlContent = buildKmlString(session, points, markers, calibrations)
+        val kmlContent = buildKmlString(session, points, markers, calibrations, overrideMasterCentreline)
         val exportDir = File(context.filesDir, "survey_exports").apply { mkdirs() }
         val dateSuffix = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val sanitizedTitle = (session.highwayName.ifBlank { session.name }).replace("[^a-zA-Z0-9._-]".toRegex(), "_")
@@ -256,9 +332,10 @@ object KmzSurveyExporter {
         session: SurveySession,
         points: List<SurveyPoint>,
         markers: List<SurveyMarker>,
-        calibrations: List<SurveyCalibrationPoint>
+        calibrations: List<SurveyCalibrationPoint>,
+        overrideMasterCentreline: List<com.example.model.GeoPoint>? = null
     ): File = withContext(Dispatchers.IO) {
-        val kmlContent = buildKmlString(session, points, markers, calibrations)
+        val kmlContent = buildKmlString(session, points, markers, calibrations, overrideMasterCentreline)
         val exportDir = File(context.filesDir, "survey_exports").apply { mkdirs() }
         val dateSuffix = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val sanitizedTitle = (session.highwayName.ifBlank { session.name }).replace("[^a-zA-Z0-9._-]".toRegex(), "_")
@@ -299,16 +376,16 @@ object KmzSurveyExporter {
         points: List<SurveyPoint>,
         markers: List<SurveyMarker>,
         calibrations: List<SurveyCalibrationPoint>,
-        routeRepository: RouteRepository
+        routeRepository: RouteRepository,
+        overrideMasterCentreline: List<com.example.model.GeoPoint>? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val kmzFile = exportKmzFile(context, session, points, markers, calibrations)
+            val kmzFile = exportKmzFile(context, session, points, markers, calibrations, overrideMasterCentreline)
             val displayName = session.highwayName.ifBlank { session.name }
             val parsedRoute = kmzFile.inputStream().use { input ->
                 KmzParser.parse(input, kmzFile.name)
             }
 
-            // Save in CTECS routes folder
             val routesDir = File(context.filesDir, "imported_routes").apply { mkdirs() }
             val targetFile = File(routesDir, kmzFile.name)
             kmzFile.copyTo(targetFile, overwrite = true)

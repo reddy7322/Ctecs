@@ -23,6 +23,9 @@ interface SurveyDao {
     @Query("SELECT * FROM survey_sessions ORDER BY updatedAt DESC")
     fun getAllSessions(): Flow<List<SurveySessionEntity>>
 
+    @Query("SELECT * FROM survey_sessions ORDER BY updatedAt DESC")
+    suspend fun getAllSessionsSync(): List<SurveySessionEntity>
+
     @Query("SELECT * FROM survey_sessions WHERE status IN ('RECORDING', 'PAUSED', 'INTERRUPTED', 'READY_TO_RESUME') ORDER BY updatedAt DESC LIMIT 1")
     suspend fun getActiveOrUnfinishedSession(): SurveySessionEntity?
 

@@ -92,7 +92,15 @@ fun ProjectsHubScreen(
 ) {
     val selectedProjectId by viewModel.selectedProjectDashboardId.collectAsStateWithLifecycle()
     val projects by viewModel.managedProjects.collectAsStateWithLifecycle()
-    var showCreateProjectScreen by remember { mutableStateOf(false) }
+    val pendingDraft by viewModel.createProjectDraft.collectAsStateWithLifecycle()
+    var showCreateProjectScreen by remember { mutableStateOf(pendingDraft?.isReopenRequested == true) }
+
+    LaunchedEffect(pendingDraft?.isReopenRequested) {
+        if (pendingDraft?.isReopenRequested == true) {
+            showCreateProjectScreen = true
+            viewModel.consumeCreateProjectReopenRequest()
+        }
+    }
 
     val selectedProject = remember(selectedProjectId, projects) {
         selectedProjectId?.let { id -> projects.firstOrNull { it.id == id } }
@@ -102,8 +110,12 @@ fun ProjectsHubScreen(
         showCreateProjectScreen -> {
             CreateProjectScreen(
                 viewModel = viewModel,
-                onCancel = { showCreateProjectScreen = false },
+                onCancel = {
+                    viewModel.clearCreateProjectDraft()
+                    showCreateProjectScreen = false
+                },
                 onProjectCreated = {
+                    viewModel.clearCreateProjectDraft()
                     showCreateProjectScreen = false
                 },
                 modifier = modifier

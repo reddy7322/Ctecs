@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
@@ -116,6 +118,8 @@ fun SurveyScreen(
     val activeMarkers by surveyManager.activeMarkers.collectAsStateWithLifecycle()
     val saveStatus by surveyManager.saveStatus.collectAsStateWithLifecycle()
     val relocationPrompt by surveyManager.relocationPrompt.collectAsStateWithLifecycle()
+    val directionReversalPrompt by surveyManager.directionReversalPrompt.collectAsStateWithLifecycle()
+    val trackingTelemetry by surveyManager.trackingTelemetry.collectAsStateWithLifecycle()
     val checkpointPrompt by surveyManager.checkpointPrompt.collectAsStateWithLifecycle()
     val endingChainageReached by surveyManager.endingChainageReachedPrompt.collectAsStateWithLifecycle()
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
@@ -157,16 +161,74 @@ fun SurveyScreen(
     val miniMapViewDistance by viewModel.miniMapViewDistancePreference.collectAsStateWithLifecycle()
     val smartDirectionState by viewModel.smartDirectionState.collectAsStateWithLifecycle()
     val activeRoute by viewModel.activeRouteData.collectAsStateWithLifecycle()
+    val activeManagedProject by viewModel.activeManagedProject.collectAsStateWithLifecycle()
     val liveMatchResult by viewModel.liveMatchResult.collectAsStateWithLifecycle()
-    val activeKmzCalibration by viewModel.activeKmzCalibration.collectAsStateWithLifecycle()
-    val routeCalibrationsList by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
-    val smartCalibrationSummary by viewModel.smartCalibrationNavSummary.collectAsStateWithLifecycle()
-    val smartRefreshStatus by viewModel.smartRefreshStatus.collectAsStateWithLifecycle()
-    val savedCalibrationAutoReuseNotice by viewModel.savedCalibrationAutoReuseNotice.collectAsStateWithLifecycle()
-    val pendingImportedCalibrationReviews by viewModel.pendingImportedCalibrationReviews.collectAsStateWithLifecycle()
+    val lockedProjectInfo by surveyManager.lockedProjectInfo.collectAsStateWithLifecycle()
+    val projectUnavailableError by surveyManager.projectUnavailableError.collectAsStateWithLifecycle()
+    val jointStatus by surveyManager.jointStatus.collectAsStateWithLifecycle()
+    val jointStatusMessage by surveyManager.jointStatusMessage.collectAsStateWithLifecycle()
+    val surveySettings by surveyManager.surveySettings.collectAsStateWithLifecycle()
+    val livePreciseMm by surveyManager.livePreciseChainageMillimetres.collectAsStateWithLifecycle()
+    val newProjectDraft by viewModel.newProjectSurveyDraft.collectAsStateWithLifecycle()
+    val isNewProjectSurveyMode = newProjectDraft != null
+    var autoOpenedNewProjectDialog by remember(newProjectDraft) { mutableStateOf(false) }
 
-    var showQuickCalSwitchDialog by remember { mutableStateOf(false) }
-    var showFullCalManagerDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(newProjectDraft, activeSession?.status) {
+        if (newProjectDraft != null && !autoOpenedNewProjectDialog && (activeSession == null || activeSession?.status == SurveyStatus.COMPLETED || activeSession?.status == SurveyStatus.NOT_STARTED)) {
+            autoOpenedNewProjectDialog = true
+            showNewConfigDialog = true
+        }
+    }
+
+    val handleSurveyBack: () -> Unit = {
+        if (isNewProjectSurveyMode) {
+            viewModel.cancelNewProjectSurvey()
+        } else {
+            onNavigateBack()
+        }
+    }
+
+    val handleStopAndSave: () -> Unit = {
+        coroutineScope.launch {
+            val finalized = surveyManager.stopSurvey()
+            if (finalized != null) {
+                val activeDraft = viewModel.newProjectSurveyDraft.value
+                if (activeDraft != null) {
+                    viewModel.completeNewProjectSurveyAndAttachKmz(finalized) { res ->
+                        if (res.isFailure) {
+                            reviewSessionTarget = finalized
+                        }
+                    }
+                } else {
+                    reviewSessionTarget = finalized
+                    viewModel.showToast("Survey finalized & saved", ToastType.SUCCESS)
+                }
+            }
+        }
+    }
+
+    val isProjectCurrentlyLocked = activeSession?.isProjectLocked == true && (
+        activeSession?.status == SurveyStatus.RECORDING ||
+            activeSession?.status == SurveyStatus.PAUSED ||
+            activeSession?.status == SurveyStatus.READY_TO_RESUME ||
+            activeSession?.status == SurveyStatus.INTERRUPTED
+        )
+
+    // Live recording duration ticker (lightweight 1s tick only while recording)
+    var nowEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(activeSession?.status) {
+        if (activeSession?.status == SurveyStatus.RECORDING) {
+            while (true) {
+                nowEpochMs = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1000L)
+            }
+        }
+    }
+    val recordingDurationMs = remember(activeSession?.id, activeSession?.createdAt, activeSession?.updatedAt, activeSession?.status, nowEpochMs) {
+        val s = activeSession ?: return@remember 0L
+        val endMs = if (s.status == SurveyStatus.RECORDING) nowEpochMs else s.updatedAt
+        (endMs - s.createdAt).coerceAtLeast(0L)
+    }
 
     var previousSmartRangeM by remember(miniMapViewDistance.mode) { mutableStateOf<Double?>(null) }
     val resolvedGroundRangeMetres = remember(
@@ -261,7 +323,7 @@ fun SurveyScreen(
     }
 
     BackHandler {
-        onNavigateBack()
+        handleSurveyBack()
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(colors.background)) {
@@ -347,6 +409,22 @@ fun SurveyScreen(
             )
         }
 
+        val centrelineBuildResult = remember(
+            activePoints,
+            activeSession?.centrelineOffsetMetres,
+            activeSession?.offsetSide
+        ) {
+            if (activeSession != null && activePoints.isNotEmpty()) {
+                SurveyGeometryEngine.buildCentrelinePipelineResult(
+                    points = activePoints,
+                    offsetDistanceM = activeSession!!.centrelineOffsetMetres,
+                    offsetSide = activeSession!!.offsetSide
+                )
+            } else {
+                null
+            }
+        }
+
         // ----------------------------------------------------
         // 1. LIVE INTERACTIVE DIRECTION-UP OSM MAP CANVAS
         // ----------------------------------------------------
@@ -410,14 +488,7 @@ fun SurveyScreen(
                 )
             }
 
-            var centrelinePts: List<GeoPoint> = emptyList()
-            if (activeSession != null && activePoints.size >= 2) {
-                centrelinePts = SurveyGeometryEngine.generateCentrelineTrack(
-                    points = activePoints,
-                    offsetDistanceM = activeSession!!.centrelineOffsetMetres,
-                    offsetSide = activeSession!!.offsetSide
-                )
-            }
+            val centrelinePts: List<GeoPoint> = centrelineBuildResult?.centrelinePoints ?: emptyList()
 
             rotate(degrees = animatedMapRotation, pivot = Offset(cx, cy)) {
                 if (osmBitmap != null) {
@@ -475,13 +546,14 @@ fun SurveyScreen(
                     )
                 }
 
-                // 3. Lane Alignment (Cyan Line)
-                if (showLaneTrack && activePoints.size >= 2) {
+                // 3. Lane Alignment (Cyan Line — only when distinct offset from centreline)
+                val cleanedLane = centrelineBuildResult?.cleanedLanePoints ?: emptyList()
+                if (showLaneTrack && centrelineBuildResult?.hasOffsetLaneDistinctFromRaw == true && cleanedLane.size >= 2) {
                     val lanePath = Path()
-                    val startOff = toUnrotated(activePoints[0].geoPoint)
+                    val startOff = toUnrotated(cleanedLane[0])
                     lanePath.moveTo(startOff.x, startOff.y)
-                    for (i in 1 until activePoints.size) {
-                        val off = toUnrotated(activePoints[i].geoPoint)
+                    for (i in 1 until cleanedLane.size) {
+                        val off = toUnrotated(cleanedLane[i])
                         lanePath.lineTo(off.x, off.y)
                     }
                     drawPath(
@@ -491,93 +563,8 @@ fun SurveyScreen(
                     )
                 }
 
-                // 3b. Smart Calibration 5 KM Coverage Layers & Orange Reference Markers on Loaded Route
-                if (activeRoute != null && routeCalibrationsList.isNotEmpty()) {
-                    routeCalibrationsList.forEach { cal ->
-                        val align = activeRoute!!.alignments.firstOrNull {
-                            cal.alignmentId.isNotBlank() && it.id == cal.alignmentId
-                        } ?: activeRoute!!.alignments.firstOrNull()
-                        if (align != null && align.points.size >= 2) {
-                            val cached = com.example.geo.ChainageMatcher.getOrCreateCachedGeometry(
-                                align,
-                                activeRoute!!.markers
-                            )
-                            if (cached.totalLengthM > 0.0) {
-                                val isDisabledOrUnverified = !cal.isEnabled ||
-                                    cal.verificationStatus != com.example.model.CalibrationVerificationStatus.VERIFIED
-                                val isThisActive = smartCalibrationSummary.isSmartCalibrationActive &&
-                                    smartCalibrationSummary.activeCalibration?.id == cal.id &&
-                                    !isDisabledOrUnverified
-                                val isThisUpcoming = smartCalibrationSummary.upcomingCalibration?.id == cal.id &&
-                                    !isDisabledOrUnverified
-                                val layerColor = when {
-                                    isDisabledOrUnverified -> com.example.ui.calibration.SmartCalibrationColors.DisabledGrey
-                                    isThisActive -> com.example.ui.calibration.SmartCalibrationColors.ActiveGreen
-                                    isThisUpcoming -> com.example.ui.calibration.SmartCalibrationColors.UpcomingBlue
-                                    else -> com.example.ui.calibration.SmartCalibrationColors.SavedCyan
-                                }
-                                val covStart = (cal.anchorDistanceAlongMetres - cal.coverageBeforeMetres)
-                                    .coerceIn(0.0, cached.totalLengthM)
-                                val covEnd = (cal.anchorDistanceAlongMetres + cal.coverageAfterMetres)
-                                    .coerceIn(0.0, cached.totalLengthM)
-                                if (covEnd > covStart + 1.0) {
-                                    val calPath = Path()
-                                    val sGeo = com.example.geo.ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, covStart)
-                                    val sOff = toUnrotated(sGeo)
-                                    calPath.moveTo(sOff.x, sOff.y)
-                                    for (idx in 1 until cached.points.size - 1) {
-                                        val d = cached.cumulativeDistances[idx]
-                                        if (d in covStart..covEnd) {
-                                            val ptOff = toUnrotated(cached.points[idx])
-                                            calPath.lineTo(ptOff.x, ptOff.y)
-                                        }
-                                    }
-                                    val eGeo = com.example.geo.ChainageMatcher.interpolatePointAtDistanceAlongAlignment(cached, covEnd)
-                                    val eOff = toUnrotated(eGeo)
-                                    calPath.lineTo(eOff.x, eOff.y)
-
-                                    drawPath(
-                                        path = calPath,
-                                        color = layerColor.copy(alpha = if (isThisActive) 0.35f else 0.18f),
-                                        style = Stroke(width = if (isThisActive) 16f else 11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    )
-                                    drawPath(
-                                        path = calPath,
-                                        color = layerColor,
-                                        style = Stroke(width = if (isThisActive) 6.5f else 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    )
-                                }
-
-                                val refGeo = if (cal.anchorLatitude != null && cal.anchorLongitude != null) {
-                                    GeoPoint(cal.anchorLatitude, cal.anchorLongitude)
-                                } else {
-                                    com.example.geo.ChainageMatcher.interpolatePointAtDistanceAlongAlignment(
-                                        cached,
-                                        cal.anchorDistanceAlongMetres
-                                    )
-                                }
-                                val refOff = toUnrotated(refGeo)
-                                if (isThisActive) {
-                                    drawCircle(
-                                        color = com.example.ui.calibration.SmartCalibrationColors.ActiveGreen.copy(alpha = pulseAlpha * 0.45f),
-                                        radius = 18f,
-                                        center = refOff
-                                    )
-                                }
-                                drawCircle(color = Color.White, radius = 9f, center = refOff)
-                                drawCircle(
-                                    color = if (isDisabledOrUnverified) {
-                                        com.example.ui.calibration.SmartCalibrationColors.DisabledGrey
-                                    } else {
-                                        com.example.ui.calibration.SmartCalibrationColors.ReferenceOrange
-                                    },
-                                    radius = 6.5f,
-                                    center = refOff
-                                )
-                            }
-                        }
-                    }
-                }
+                // SURVEY MODE ISOLATION: Chainage Correction Calibration overlays & reference markers
+                // are strictly hidden and bypassed while in Survey Mode.
 
                 // 5. Live Vehicle Position Indicator (Accuracy Halo + Pulse Ring + Directional Navigation Arrow)
                 if (currentGps != null) {
@@ -780,34 +767,77 @@ fun SurveyScreen(
                         SurveyGlassIconButton(
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            onClick = onNavigateBack,
+                            onClick = handleSurveyBack,
                             variant = GlassButtonVariant.NEUTRAL,
                             size = 36.dp,
                             iconSize = 18.dp
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            val title = activeSession?.highwayName?.ifBlank { activeSession?.name } ?: "Highway Survey"
-                            Text(title, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val status = activeSession?.status ?: SurveyStatus.NOT_STARTED
-                                val statusColor = when (status) {
-                                    SurveyStatus.RECORDING -> colors.green
-                                    SurveyStatus.PAUSED -> colors.gold
-                                    SurveyStatus.READY_TO_RESUME -> colors.sky
-                                    SurveyStatus.COMPLETED -> Color(0xFFA855F7)
-                                    else -> colors.textMuted
+                            val surveyStateTitle = when (activeSession?.status) {
+                                SurveyStatus.RECORDING -> "SURVEY ACTIVE"
+                                SurveyStatus.PAUSED, SurveyStatus.READY_TO_RESUME, SurveyStatus.INTERRUPTED -> "SURVEY PAUSED"
+                                SurveyStatus.COMPLETED -> "SURVEY SAVED"
+                                else -> "SURVEY READY"
+                            }
+                            val status = activeSession?.status ?: SurveyStatus.NOT_STARTED
+                            val statusColor = when (status) {
+                                SurveyStatus.RECORDING -> colors.green
+                                SurveyStatus.PAUSED, SurveyStatus.READY_TO_RESUME, SurveyStatus.INTERRUPTED -> colors.gold
+                                SurveyStatus.COMPLETED -> colors.sky
+                                else -> colors.textMuted
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("SURVEY MODE", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 0.6.sp)
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = statusColor.copy(alpha = 0.16f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(statusColor)
+                                        )
+                                        Text(
+                                            text = surveyStateTitle,
+                                            color = statusColor,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val displayProj = if (isProjectCurrentlyLocked) {
+                                    lockedProjectInfo?.projectName?.ifBlank { activeSession?.lockedProjectName }
+                                } else {
+                                    activeManagedProject?.name
+                                } ?: activeSession?.highwayName?.ifBlank { "No Project" } ?: "No Project"
+                                Text(
+                                    text = displayProj,
+                                    color = colors.textSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
                                 )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(status.label, color = statusColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("• ±${currentAccuracy.toInt()}m", color = colors.textSecondary, fontSize = 10.sp)
+                                Icon(
+                                    imageVector = if (isProjectCurrentlyLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    contentDescription = if (isProjectCurrentlyLocked) "Project Locked" else "Project Unlocked",
+                                    tint = if (isProjectCurrentlyLocked) colors.sky else colors.textMuted,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = if (isProjectCurrentlyLocked) "PROJECT LOCKED" else "UNLOCKED",
+                                    color = if (isProjectCurrentlyLocked) colors.sky else colors.textMuted,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -858,6 +888,57 @@ fun SurveyScreen(
                             size = 36.dp,
                             iconSize = 18.dp
                         )
+                    }
+                }
+            }
+
+            // Direction Reversal Alert Banner (prevents corrupting centreline on sustained reversal)
+            if (directionReversalPrompt != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isDark) Color(0xEE2B1717) else Color(0xFFFEF2F2)
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                "Direction Reversal (${String.format(Locale.US, "%.0f m", directionReversalPrompt!!.distanceReversedM)})",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.red,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                "Centreline paused to prevent loops. Pause or accept new direction?",
+                                fontSize = 10.sp,
+                                color = colors.textPrimary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SurveyGlassButton(
+                                text = "Pause",
+                                onClick = { surveyManager.resolveDirectionReversal(pauseSurvey = true, acceptNewDirection = false) },
+                                variant = GlassButtonVariant.GOLD,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                height = 32.dp
+                            )
+                            SurveyGlassButton(
+                                text = "Continue",
+                                onClick = { surveyManager.resolveDirectionReversal(pauseSurvey = false, acceptNewDirection = false) },
+                                variant = GlassButtonVariant.SKY,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                height = 32.dp
+                            )
+                        }
                     }
                 }
             }
@@ -913,46 +994,130 @@ fun SurveyScreen(
                 }
             }
 
-            // Smart Calibration Active Mini-Map HUD & Quick Switch Strip (below top toolbar)
+            // Compact Project Lock Panel, Calibration Disabled Notice & Dynamic Joint Live Status
+            // (Strictly ZERO calibration controls or calibration status banners inside Survey Mode!)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 60.dp),
-                horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.headerBackground.copy(alpha = 0.90f),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (smartCalibrationSummary.isSmartCalibrationActive) {
-                        com.example.ui.calibration.SmartMiniMapCalibrationHud(
-                            summary = smartCalibrationSummary,
-                            currentChainageLabel = liveMatchResult.displayChainage,
-                            isDarkSurface = isDark,
-                            onClick = { showQuickCalSwitchDialog = true }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
-                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val projName = when {
+                            isNewProjectSurveyMode -> newProjectDraft?.projectName?.ifBlank { newProjectDraft?.projectId } ?: "New Project"
+                            isProjectCurrentlyLocked -> lockedProjectInfo?.projectName?.ifBlank { activeSession?.lockedProjectName } ?: "No Project Selected"
+                            else -> activeManagedProject?.name ?: "No Project Selected"
+                        }
+                        val kmzName = when {
+                            isNewProjectSurveyMode -> "NEW PROJECT KMZ"
+                            isProjectCurrentlyLocked -> lockedProjectInfo?.kmzFileName?.ifBlank { activeSession?.lockedKmzFileName } ?: "No KMZ/KML"
+                            else -> activeRoute?.fileName ?: "No KMZ/KML"
+                        }
+                        val projId = when {
+                            isNewProjectSurveyMode -> newProjectDraft?.projectId?.ifBlank { "DRAFT" } ?: "DRAFT"
+                            isProjectCurrentlyLocked -> lockedProjectInfo?.projectId?.ifBlank { activeSession?.lockedProjectId } ?: "--"
+                            else -> activeManagedProject?.id ?: "--"
+                        }
+                        val origRefText = when {
+                            activeSession != null -> Chainage(activeSession!!.originalChainageRefMetres.takeIf { it != 0L } ?: activeSession!!.startChainageMetres).format()
+                            isNewProjectSurveyMode -> newProjectDraft?.startChainage?.takeIf { it.isNotBlank() } ?: "--+---"
+                            else -> liveMatchResult.effectiveRawPreciseMillimetres?.let { Chainage.formatStandardFromMillimetres(it) } ?: "--+---"
+                        }
 
-                    if (activeRoute != null || routeCalibrationsList.isNotEmpty()) {
-                        com.example.ui.calibration.SmartCalibrationQuickSwitchPill(
-                            summary = smartCalibrationSummary,
-                            hasActiveRoute = activeRoute != null,
-                            isDarkSurface = isDark,
-                            onClick = { showQuickCalSwitchDialog = true }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$projName • $kmzName",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isProjectCurrentlyLocked) colors.sky.copy(alpha = 0.18f) else colors.surfaceHighlight
+                            ) {
+                                Text(
+                                    text = if (isProjectCurrentlyLocked) "ID: ${projId.take(8)} • LOCKED" else "ID: ${projId.take(8)} • UNLOCKED",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isProjectCurrentlyLocked) colors.sky else colors.textMuted,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Original Ref: $origRefText",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = "CALIBRATION DISABLED IN SURVEY MODE",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.gold
+                            )
+                        }
+
+                        if (activeSession != null && jointStatus != com.example.survey.model.DynamicJointStatus.IDLE) {
+                            val jointColor = when (jointStatus) {
+                                com.example.survey.model.DynamicJointStatus.CONNECTED -> colors.green
+                                com.example.survey.model.DynamicJointStatus.FORWARD_CONNECTION,
+                                com.example.survey.model.DynamicJointStatus.BACKWARD_CONNECTION,
+                                com.example.survey.model.DynamicJointStatus.JOINT_FOUND -> colors.sky
+                                com.example.survey.model.DynamicJointStatus.PENDING_REVIEW -> colors.gold
+                                else -> colors.textSecondary
+                            }
+                            Text(
+                                text = buildString {
+                                    append("Joint: ${jointStatus.label}")
+                                    if (jointStatusMessage.isNotBlank()) append(" — $jointStatusMessage")
+                                },
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = jointColor,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
-                com.example.ui.calibration.SavedCalibrationAutoReuseBanner(
-                    notice = savedCalibrationAutoReuseNotice,
-                    pendingReviewCount = pendingImportedCalibrationReviews.size,
-                    onOpenCalibrationManager = { showFullCalManagerDialog = true },
-                    onDismiss = { viewModel.dismissSavedCalibrationNotice() }
-                )
+                // Locked Project Unavailable Error Banner (auto-paused, never silently switched!)
+                if (projectUnavailableError != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isDark) Color(0xEE2B1717) else Color(0xFFFEF2F2),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = projectUnavailableError!!,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.red,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -1055,29 +1220,31 @@ fun SurveyScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    // Row 1: Large Prominent Current Chainage + Speed & Distance
+                    // Row 1: Large Prominent Live Chainage (STRICTLY ORIGINAL REFERENCE — NEVER CALIBRATED)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
+                            val rawRouteMm = liveMatchResult.effectiveRawPreciseMillimetres
+                                ?.takeIf {
+                                    liveMatchResult.confidence != com.example.model.MatchConfidence.NO_MATCH &&
+                                        (!isProjectCurrentlyLocked || activeRoute?.id == activeSession?.lockedRouteId)
+                                }
+                            val currentLivePreciseMm = livePreciseMm
+                            val currentSession = activeSession
                             val chainageDisplay = when {
-                                liveMatchResult.chainage != null && liveMatchResult.confidence != com.example.model.MatchConfidence.NO_MATCH ->
-                                    liveMatchResult.displayChainage
-                                activeSession != null -> Chainage(activeSession!!.currentChainageMetres).format()
-                                liveMatchResult.chainage != null -> liveMatchResult.displayChainage
+                                currentLivePreciseMm != null && currentSession != null -> Chainage.formatStandardFromMillimetres(currentLivePreciseMm)
+                                currentSession != null -> Chainage(currentSession.currentChainageMetres).format()
+                                rawRouteMm != null -> Chainage.formatStandardFromMillimetres(rawRouteMm)
                                 else -> "--+---"
                             }
                             Text(
                                 text = chainageDisplay,
-                                fontSize = 24.sp,
+                                fontSize = 26.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (smartCalibrationSummary.isSmartCalibrationActive) {
-                                    com.example.ui.calibration.SmartCalibrationColors.ActiveGreen
-                                } else {
-                                    colors.gold
-                                },
+                                color = colors.gold,
                                 letterSpacing = 0.5.sp
                             )
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1087,7 +1254,7 @@ fun SurveyScreen(
                                 ) {
                                     Text(
                                         text = "${activeSession?.displayRoadSide ?: smartDirectionState.confirmedBinarySide ?: "---"} • ${activeSession?.displayLaneName ?: "Fast Lane"}",
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         color = colors.sky,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1096,76 +1263,99 @@ fun SurveyScreen(
                                 val dirText = activeSession?.direction?.label?.substringBefore(" ") ?: "Increasing"
                                 Text(
                                     text = dirText,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     color = colors.textSecondary
                                 )
                             }
                         }
 
-                        // Speed & Surveyed Distance
+                        // Distance & Duration
                         Column(horizontalAlignment = Alignment.End) {
-                            val speedKmh = (currentSpeedMps * 3.6f).coerceAtLeast(0f)
-                            Text(
-                                text = String.format(Locale.US, "%.1f km/h", speedKmh),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
                             val distKm = ((activeSession?.totalDistanceTravelledMetres ?: 0.0) / 1000.0)
                             Text(
-                                text = String.format(Locale.US, "%.2f km surveyed", distKm),
-                                fontSize = 11.sp,
-                                color = colors.green,
-                                fontWeight = FontWeight.SemiBold
+                                text = String.format(Locale.US, "%.2f km", distKm),
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.green
+                            )
+                            val durSec = recordingDurationMs / 1000L
+                            val durText = if (durSec >= 3600L) {
+                                String.format(Locale.US, "%02d:%02d:%02d", durSec / 3600L, (durSec % 3600L) / 60L, durSec % 60L)
+                            } else {
+                                String.format(Locale.US, "%02d:%02d", durSec / 60L, durSec % 60L)
+                            }
+                            Text(
+                                text = "$durText • ${String.format(Locale.US, "%.0f", (currentSpeedMps * 3.6f).coerceAtLeast(0f))} km/h",
+                                fontSize = 10.5.sp,
+                                color = colors.textSecondary,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
                     SmartFadeDivider(modifier = Modifier.padding(vertical = 6.dp))
 
-                    // Row 2: Starting Chainage, Ending Chainage & Remaining Distance
+                    // Row 2: GPS Accuracy & Signal + Centreline Connection Status
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val gpsColor = when (trackingTelemetry.gpsQuality) {
+                            com.example.survey.engine.GpsSignalQuality.STABLE -> colors.green
+                            com.example.survey.engine.GpsSignalQuality.UNSTABLE,
+                            com.example.survey.engine.GpsSignalQuality.LOST -> colors.red
+                            else -> colors.gold
+                        }
+                        Text(
+                            text = "GPS: ${trackingTelemetry.gpsQuality.label} (±${String.format(Locale.US, "%.1f", currentAccuracy)}m)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = gpsColor
+                        )
+                        val clConnLabel = when {
+                            jointStatus == com.example.survey.model.DynamicJointStatus.CONNECTED -> "CONNECTED"
+                            jointStatus == com.example.survey.model.DynamicJointStatus.PENDING_REVIEW -> "PENDING REVIEW"
+                            activeSession?.status == SurveyStatus.RECORDING -> trackingTelemetry.centrelineState.label
+                            activeSession?.status == SurveyStatus.PAUSED -> "PAUSED"
+                            else -> "READY"
+                        }
+                        Text(
+                            text = "CL: $clConnLabel",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (clConnLabel == "CONNECTED" || clConnLabel == "RECORDING") colors.sky else colors.textSecondary
+                        )
+                    }
+
+                    // Row 3: Compact Survey Quality Telemetry Strip
+                    if (activeSession != null && activeSession?.status != SurveyStatus.NOT_STARTED) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val moveColor = when (trackingTelemetry.movementState) {
+                                com.example.survey.engine.VehicleMovementState.MOVING_STABLE -> colors.green
+                                com.example.survey.engine.VehicleMovementState.STATIONARY -> colors.textSecondary
+                                com.example.survey.engine.VehicleMovementState.OSCILLATING -> colors.gold
+                                com.example.survey.engine.VehicleMovementState.REVERSED_WARNING -> colors.red
+                            }
+                            Text(
+                                text = "Move: ${trackingTelemetry.movementState.label}",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = moveColor
+                            )
                             Text(
                                 text = "Start: ${activeSession?.displayStartChainage ?: "0+000"}",
-                                fontSize = 10.5.sp,
+                                fontSize = 9.5.sp,
                                 color = colors.textSecondary
                             )
-
-                            if (activeSession?.hasPlannedEndChainage == true) {
-                                Text(
-                                    text = "→ End: ${activeSession!!.displayPlannedEndChainage}",
-                                    fontSize = 10.5.sp,
-                                    color = colors.textPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        // Remaining distance badge (when planned ending chainage configured)
-                        val remMetres = activeSession?.remainingDistanceMetres
-                        if (remMetres != null) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (remMetres <= 500L) colors.gold.copy(alpha = 0.16f) else colors.sky.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = "Remaining: ${String.format(Locale.US, "%.2f km", remMetres / 1000.0)}",
-                                    fontSize = 10.5.sp,
-                                    color = if (remMetres <= 500L) colors.gold else colors.sky,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        } else {
-                            val intervalText = activeSession?.confirmationIntervalMetres?.let { "Auto-check: ${it / 1000}km" } ?: "Interval: Off"
                             Text(
-                                text = intervalText,
-                                fontSize = 10.sp,
+                                text = "${trackingTelemetry.acceptedPointCount} ok / ${trackingTelemetry.rejectedPointCount} rej",
+                                fontSize = 9.5.sp,
                                 color = colors.textMuted
                             )
                         }
@@ -1203,7 +1393,7 @@ fun SurveyScreen(
                                 },
                                 variant = GlassButtonVariant.SKY,
                                 modifier = Modifier.weight(1f),
-                                height = 44.dp
+                                height = 48.dp
                             )
                             when (status) {
                                 SurveyStatus.RECORDING -> {
@@ -1218,7 +1408,7 @@ fun SurveyScreen(
                                         },
                                         variant = GlassButtonVariant.GOLD,
                                         modifier = Modifier.weight(1f),
-                                        height = 44.dp
+                                        height = 48.dp
                                     )
                                 }
                                 SurveyStatus.PAUSED, SurveyStatus.READY_TO_RESUME -> {
@@ -1231,7 +1421,7 @@ fun SurveyScreen(
                                         },
                                         variant = GlassButtonVariant.SUCCESS,
                                         modifier = Modifier.weight(1f),
-                                        height = 44.dp
+                                        height = 48.dp
                                     )
                                 }
                                 else -> {
@@ -1241,7 +1431,7 @@ fun SurveyScreen(
                                         onClick = { showNewConfigDialog = true },
                                         variant = GlassButtonVariant.GOLD,
                                         modifier = Modifier.weight(1f),
-                                        height = 44.dp
+                                        height = 48.dp
                                     )
                                 }
                             }
@@ -1262,26 +1452,33 @@ fun SurveyScreen(
                                     }
                                 },
                                 variant = GlassButtonVariant.GOLD,
-                                modifier = Modifier.weight(1.2f),
-                                height = 44.dp
+                                modifier = Modifier.weight(1.1f),
+                                height = 48.dp
                             )
 
                             if (isRecordingOrPaused) {
                                 SurveyGlassButton(
-                                    text = "Stop",
+                                    text = "Stop & Save",
                                     icon = Icons.Default.Stop,
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            val finalized = surveyManager.stopSurvey()
-                                            if (finalized != null) {
-                                                reviewSessionTarget = finalized
-                                                viewModel.showToast("Survey finalized!", ToastType.SUCCESS)
-                                            }
-                                        }
-                                    },
+                                    onClick = handleStopAndSave,
                                     variant = GlassButtonVariant.DESTRUCTIVE,
-                                    modifier = Modifier.weight(0.8f),
-                                    height = 44.dp
+                                    modifier = Modifier.weight(1.0f),
+                                    height = 48.dp
+                                )
+                            } else {
+                                SurveyGlassButton(
+                                    text = "Map",
+                                    icon = Icons.Default.Map,
+                                    onClick = {
+                                        isFollowingLocation = true
+                                        exploredCenter = null
+                                        hasUserAdjustedZoom = false
+                                        continuousZoom = configuredSurveyZoom
+                                        lastAutoFitLat = gpsOrRoutePoint.latitude
+                                    },
+                                    variant = GlassButtonVariant.NEUTRAL,
+                                    modifier = Modifier.weight(0.9f),
+                                    height = 48.dp
                                 )
                             }
                         }
@@ -1293,9 +1490,9 @@ fun SurveyScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Settings / Offset Adjust Button
+                        // Settings Button
                         SurveyGlassButton(
-                            text = if (isCompact) "Settings" else "Survey Settings",
+                            text = if (isCompact) "Settings" else "Settings",
                             icon = Icons.Default.Tune,
                             onClick = {
                                 if (activeSession != null) {
@@ -1305,15 +1502,15 @@ fun SurveyScreen(
                                 }
                             },
                             variant = GlassButtonVariant.SKY,
-                            modifier = Modifier.weight(if (isCompact) 0.95f else 1.05f),
-                            height = 44.dp
+                            modifier = Modifier.weight(0.9f),
+                            height = 48.dp
                         )
 
-                        // Primary Action Button (Start / Pause / Resume)
+                        // Primary Action Button (Start Survey / Pause Survey / Resume Survey)
                         when (status) {
                             SurveyStatus.RECORDING -> {
                                 SurveyGlassButton(
-                                    text = "Pause",
+                                    text = if (isCompact) "Pause" else "Pause Survey",
                                     icon = Icons.Default.Pause,
                                     onClick = {
                                         coroutineScope.launch {
@@ -1323,12 +1520,12 @@ fun SurveyScreen(
                                     },
                                     variant = GlassButtonVariant.GOLD,
                                     modifier = Modifier.weight(1.15f),
-                                    height = 44.dp
+                                    height = 48.dp
                                 )
                             }
                             SurveyStatus.PAUSED, SurveyStatus.READY_TO_RESUME -> {
                                 SurveyGlassButton(
-                                    text = "Resume",
+                                    text = if (isCompact) "Resume" else "Resume Survey",
                                     icon = Icons.Default.PlayArrow,
                                     onClick = {
                                         surveyManager.requestResumeSurvey(currentGps)
@@ -1336,7 +1533,7 @@ fun SurveyScreen(
                                     },
                                     variant = GlassButtonVariant.SUCCESS,
                                     modifier = Modifier.weight(1.15f),
-                                    height = 44.dp
+                                    height = 48.dp
                                 )
                             }
                             else -> {
@@ -1345,8 +1542,8 @@ fun SurveyScreen(
                                     icon = Icons.Default.PlayArrow,
                                     onClick = { showNewConfigDialog = true },
                                     variant = GlassButtonVariant.GOLD,
-                                    modifier = Modifier.weight(1.25f),
-                                    height = 44.dp
+                                    modifier = Modifier.weight(1.2f),
+                                    height = 48.dp
                                 )
                             }
                         }
@@ -1363,27 +1560,34 @@ fun SurveyScreen(
                                 }
                             },
                             variant = GlassButtonVariant.GOLD,
-                            modifier = Modifier.weight(if (isCompact) 1.05f else 1.25f),
-                            height = 44.dp
+                            modifier = Modifier.weight(if (isCompact) 0.9f else 1.0f),
+                            height = 48.dp
                         )
 
-                        // Stop / Review Button
+                        // Stop & Save / View Survey Map Button
                         if (isRecordingOrPaused) {
                             SurveyGlassButton(
-                                text = "Stop",
+                                text = if (isCompact) "Save" else "Stop & Save",
                                 icon = Icons.Default.Stop,
-                                onClick = {
-                                    coroutineScope.launch {
-                                        val finalized = surveyManager.stopSurvey()
-                                        if (finalized != null) {
-                                            reviewSessionTarget = finalized
-                                            viewModel.showToast("Survey finalized!", ToastType.SUCCESS)
-                                        }
-                                    }
-                                },
+                                onClick = handleStopAndSave,
                                 variant = GlassButtonVariant.DESTRUCTIVE,
-                                modifier = Modifier.weight(0.85f),
-                                height = 44.dp
+                                modifier = Modifier.weight(1.05f),
+                                height = 48.dp
+                            )
+                        } else {
+                            SurveyGlassButton(
+                                text = if (isCompact) "Map" else "Survey Map",
+                                icon = Icons.Default.Map,
+                                onClick = {
+                                    isFollowingLocation = true
+                                    exploredCenter = null
+                                    hasUserAdjustedZoom = false
+                                    continuousZoom = configuredSurveyZoom
+                                    lastAutoFitLat = gpsOrRoutePoint.latitude
+                                },
+                                variant = GlassButtonVariant.NEUTRAL,
+                                modifier = Modifier.weight(0.95f),
+                                height = 48.dp
                             )
                         }
                     }
@@ -1396,19 +1600,39 @@ fun SurveyScreen(
     // DIALOGS & NOTIFICATION FLOWS
     // ----------------------------------------------------
 
-    // 1. New Survey Configuration Dialog
+    // 1. New Survey Configuration Dialog (captures & locks selected project + original chainage reference)
     if (showNewConfigDialog) {
+        val draft = newProjectDraft
+        val parsedDraftStartMetres = draft?.startChainage?.trim()?.let { Chainage.parse(it)?.metres }
         NewSurveyConfigDialog(
-            initialProjectName = viewModel.activeManagedProject.value?.name ?: viewModel.projectProfile.value.highwayId,
-            initialHighwayName = viewModel.activeManagedProject.value?.highwayName?.ifBlank { viewModel.projectProfile.value.highwayId }
+            initialProjectName = draft?.projectName?.ifBlank { draft.projectId }
+                ?: activeManagedProject?.name
                 ?: viewModel.projectProfile.value.highwayId,
+            initialHighwayName = draft?.stretchName?.ifBlank { draft.projectName.ifBlank { draft.projectId } }
+                ?: activeManagedProject?.highwayName?.ifBlank { viewModel.projectProfile.value.highwayId }
+                ?: viewModel.projectProfile.value.highwayId,
+            initialStretchName = draft?.stretchName ?: "",
+            lockedProjectId = draft?.projectId ?: activeManagedProject?.id ?: "",
+            lockedRouteId = if (draft != null) "" else (activeRoute?.id ?: ""),
+            lockedKmzFileName = if (draft != null) "" else (activeRoute?.fileName ?: ""),
+            isNewProjectSurveyMode = draft != null,
+            initialOriginalChainageRefMetres = parsedDraftStartMetres ?: if (draft == null) {
+                liveMatchResult.effectiveRawPreciseMillimetres?.let {
+                    Chainage.millimetresToRoundedMetres(it)
+                }
+            } else null,
             currentGpsLocation = currentGps,
             onDismiss = { showNewConfigDialog = false },
             onStartSurvey = { session ->
                 showNewConfigDialog = false
                 coroutineScope.launch {
                     surveyManager.startNewSurvey(session)
-                    viewModel.showToast("Live survey recording started!", ToastType.SUCCESS)
+                    val msg = if (draft != null) {
+                        "Recording new project KMZ (calibration disabled)"
+                    } else {
+                        "Survey locked to ${session.lockedProjectName.ifBlank { session.highwayName }}"
+                    }
+                    viewModel.showToast(msg, ToastType.SUCCESS)
                 }
             }
         )
@@ -1439,14 +1663,8 @@ fun SurveyScreen(
         EndingChainageReachedDialog(
             session = activeSession!!,
             onFinishSurvey = {
-                coroutineScope.launch {
-                    surveyManager.dismissEndingChainagePrompt()
-                    val finalized = surveyManager.stopSurvey()
-                    if (finalized != null) {
-                        reviewSessionTarget = finalized
-                        viewModel.showToast("Survey finished!", ToastType.SUCCESS)
-                    }
-                }
+                surveyManager.dismissEndingChainagePrompt()
+                handleStopAndSave()
             },
             onContinueSurvey = {
                 surveyManager.dismissEndingChainagePrompt()
@@ -1459,6 +1677,8 @@ fun SurveyScreen(
     if (showQuickSettingsDialog && activeSession != null) {
         SurveyQuickSettingsDialog(
             session = activeSession!!,
+            surveySettings = surveySettings,
+            onUpdateSurveySettings = { next -> surveyManager.updateSurveySettings(next) },
             onUpdateRoadSide = { side ->
                 coroutineScope.launch {
                     surveyManager.updateRoadSide(side)
@@ -1534,6 +1754,8 @@ fun SurveyScreen(
     if (showSavedSurveysDialog) {
         SavedSurveysDialog(
             sessions = allSessions,
+            isProjectLocked = isProjectCurrentlyLocked,
+            lockedProjectId = lockedProjectInfo?.projectId ?: activeSession?.lockedProjectId ?: "",
             onSelectSession = { s ->
                 showSavedSurveysDialog = false
                 if (s.status == SurveyStatus.COMPLETED) {
@@ -1574,42 +1796,6 @@ fun SurveyScreen(
         )
     }
 
-    // 10. Quick Calibration Switch Dialog (Survey Screen - Force Refresh never interrupts active recording)
-    if (showQuickCalSwitchDialog) {
-        com.example.ui.calibration.SmartCalibrationQuickSwitchDialog(
-            summary = smartCalibrationSummary,
-            calibrations = routeCalibrationsList,
-            currentChainageLabel = liveMatchResult.displayChainage,
-            refreshStatus = smartRefreshStatus,
-            currentDistanceAlongMetres = liveMatchResult.distanceAlongAlignmentMetres
-                .takeIf { liveMatchResult.confidence != com.example.model.MatchConfidence.NO_MATCH },
-            onSelectAutoMode = { viewModel.returnToAutoCalibrationMode() },
-            onSelectManualCalibration = { calId ->
-                viewModel.setCalibrationSelectionMode(
-                    mode = com.example.model.CalibrationSelectionMode.MANUAL,
-                    manualCalibrationId = calId
-                )
-            },
-            onSelectPrevious = { viewModel.selectPreviousCalibration() },
-            onSelectNext = { viewModel.selectNextCalibration() },
-            onToggleEnabled = { calId, enabled -> viewModel.toggleCalibrationEnabled(calId, enabled) },
-            onForceRefreshAll = { viewModel.forceRefreshAll(sourceTag = "survey_quick_switch") },
-            onAppendToKmlKmz = { viewModel.appendCalibrationsToActiveKmlKmz() },
-            onOpenFullCalibrationManager = { showFullCalManagerDialog = true },
-            onDismiss = { showQuickCalSwitchDialog = false }
-        )
-    }
-
-    // 11. Full Smart Calibration Manager Dialog (opened from Survey Quick Switch)
-    if (showFullCalManagerDialog) {
-        com.example.ui.dialogs.ChainageManagementDialog(
-            viewModel = viewModel,
-            matchResult = liveMatchResult,
-            activeRoute = activeRoute,
-            currentGpsPoint = locationState.point,
-            currentGpsAccuracy = locationState.accuracy,
-            activeCalibration = activeKmzCalibration,
-            onDismiss = { showFullCalManagerDialog = false }
-        )
-    }
+    // SURVEY MODE ISOLATION: Quick Calibration Switch Dialog and Full Calibration Manager Dialog
+    // are strictly disabled and omitted inside Survey Mode (available unchanged elsewhere in CTECS).
 }

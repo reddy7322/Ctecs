@@ -95,6 +95,12 @@ import java.util.Locale
 fun NewSurveyConfigDialog(
     initialProjectName: String = "",
     initialHighwayName: String = "",
+    initialStretchName: String = "",
+    lockedProjectId: String = "",
+    lockedRouteId: String = "",
+    lockedKmzFileName: String = "",
+    isNewProjectSurveyMode: Boolean = false,
+    initialOriginalChainageRefMetres: Long? = null,
     currentGpsLocation: GeoPoint?,
     onDismiss: () -> Unit,
     onStartSurvey: (SurveySession) -> Unit
@@ -105,7 +111,7 @@ fun NewSurveyConfigDialog(
     var surveyName by remember { mutableStateOf("Survey ${SimpleDateFormat("dd-MMM HH:mm", Locale.US).format(Date())}") }
     var projectName by remember { mutableStateOf(initialProjectName) }
     var roadNumber by remember { mutableStateOf("") }
-    var stretchName by remember { mutableStateOf("") }
+    var stretchName by remember { mutableStateOf(initialStretchName) }
 
     // Road Side & Lane
     var selectedRoadSide by remember { mutableStateOf(RoadSide.RHS) }
@@ -114,7 +120,9 @@ fun NewSurveyConfigDialog(
     var isLaneDropdownOpen by remember { mutableStateOf(false) }
 
     // Starting & Ending Chainage
-    var startChainageInput by remember { mutableStateOf("") }
+    var startChainageInput by remember {
+        mutableStateOf(initialOriginalChainageRefMetres?.let { Chainage(it).format() } ?: "")
+    }
     var endingChainageInput by remember { mutableStateOf("") }
     var selectedDirection by remember { mutableStateOf(SurveyDirection.INCREASING) }
 
@@ -199,6 +207,56 @@ fun NewSurveyConfigDialog(
                         .heightIn(max = 440.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // 0. Locked Project & Calibration Isolation Summary
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.sky.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = if (isNewProjectSurveyMode) {
+                                        "NEW PROJECT KMZ: ${initialProjectName.ifBlank { "Draft Project" }}"
+                                    } else {
+                                        "PROJECT LOCK ON START: ${initialProjectName.ifBlank { "Standalone Survey" }}"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.sky
+                                )
+                                if (isNewProjectSurveyMode) {
+                                    Text(
+                                        text = "No existing KMZ/KML required — Stop & Save attaches the recorded KMZ to your new project.",
+                                        fontSize = 10.sp,
+                                        color = colors.textSecondary
+                                    )
+                                } else if (lockedProjectId.isNotBlank() || lockedKmzFileName.isNotBlank()) {
+                                    Text(
+                                        text = buildString {
+                                            if (lockedProjectId.isNotBlank()) append("ID: ${lockedProjectId.take(12)}")
+                                            if (lockedKmzFileName.isNotBlank()) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append("KMZ: $lockedKmzFileName")
+                                            }
+                                        },
+                                        fontSize = 10.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                Text(
+                                    text = "CALIBRATION DISABLED IN SURVEY MODE — original chainage reference only.",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.gold
+                                )
+                            }
+                        }
+                    }
+
                     // 1. Highway & Survey Name
                     item {
                         Text("1. HIGHWAY & SURVEY NAME", style = MaterialTheme.typography.labelSmall, color = colors.sky, fontWeight = FontWeight.Bold)
@@ -549,7 +607,7 @@ fun NewSurveyConfigDialog(
 
                                 val session = SurveySession(
                                     name = surveyName.trim(),
-                                    projectName = projectName.trim(),
+                                    projectName = projectName.trim().ifBlank { initialProjectName },
                                     highwayName = highwayName.trim(),
                                     roadNumber = roadNumber.trim(),
                                     stretchName = stretchName.trim(),
@@ -564,7 +622,13 @@ fun NewSurveyConfigDialog(
                                     centrelineOffsetMetres = offsetParsed,
                                     offsetSide = selectedRoadSide.toOffsetSide(),
                                     isOffsetAuto = selectedRoadSide == RoadSide.AUTO,
-                                    confirmationIntervalMetres = intervalM
+                                    confirmationIntervalMetres = intervalM,
+                                    lockedProjectId = lockedProjectId,
+                                    lockedProjectName = initialProjectName.ifBlank { projectName.trim() },
+                                    lockedRouteId = lockedRouteId,
+                                    lockedKmzFileName = lockedKmzFileName,
+                                    originalChainageRefMetres = parsedStartChainage.metres,
+                                    isProjectLocked = true
                                 )
                                 onStartSurvey(session)
                             }
@@ -931,6 +995,8 @@ fun EndingChainageReachedDialog(
 @Composable
 fun SurveyQuickSettingsDialog(
     session: SurveySession,
+    surveySettings: com.example.survey.model.SurveySettings = com.example.survey.model.SurveySettings(),
+    onUpdateSurveySettings: ((com.example.survey.model.SurveySettings) -> Unit)? = null,
     onUpdateRoadSide: (RoadSide) -> Unit,
     onUpdateLane: (SurveyLane, String) -> Unit,
     onUpdateInterval: (Long?) -> Unit,
@@ -1070,6 +1136,43 @@ fun SurveyQuickSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                     textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.textPrimary),
                     colors = textFieldColors
+                )
+
+                // Compact Survey Accuracy & Smart Dynamic Joint Settings
+                if (onUpdateSurveySettings != null) {
+                    Text("GPS ACCURACY & AUTO-JOINT (MAX 200m)", style = MaterialTheme.typography.labelSmall, color = colors.sky, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(12f to "±12m", 16f to "±16m", 20f to "±20m").forEach { (acc, label) ->
+                            FilterChip(
+                                selected = surveySettings.maxGpsAccuracyMetres == acc,
+                                onClick = { onUpdateSurveySettings(surveySettings.copy(maxGpsAccuracyMetres = acc)) },
+                                label = { Text(label, fontSize = 10.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.sky,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                        FilterChip(
+                            selected = surveySettings.autoJointEnabled,
+                            onClick = { onUpdateSurveySettings(surveySettings.copy(autoJointEnabled = !surveySettings.autoJointEnabled)) },
+                            label = { Text(if (surveySettings.autoJointEnabled) "Joint ON" else "Joint OFF", fontSize = 10.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.green,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+
+                Text(
+                    text = "CALIBRATION DISABLED IN SURVEY MODE",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.gold
                 )
 
                 SurveyGlassButton(
@@ -1505,6 +1608,8 @@ fun ChangeOffsetDialog(
 @Composable
 fun SavedSurveysDialog(
     sessions: List<SurveySession>,
+    isProjectLocked: Boolean = false,
+    lockedProjectId: String = "",
     onSelectSession: (SurveySession) -> Unit,
     onDeleteSession: (String) -> Unit,
     onDismiss: () -> Unit
@@ -1538,6 +1643,23 @@ fun SavedSurveysDialog(
                     )
                 }
 
+                if (isProjectLocked) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.gold.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "PROJECT LOCKED — Stop & Save active survey before switching to another project.",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.gold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
                 SmartFadeDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                 if (sessions.isEmpty()) {
@@ -1547,15 +1669,18 @@ fun SavedSurveysDialog(
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(sessions) { s ->
+                            val isDifferentLockedProject = isProjectLocked &&
+                                lockedProjectId.isNotBlank() &&
+                                s.lockedProjectId != lockedProjectId
                             Card(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = CardDefaults.cardColors(
-                                    containerColor = colors.surfaceHighlight
+                                    containerColor = colors.surfaceHighlight.copy(alpha = if (isDifferentLockedProject) 0.55f else 1f)
                                 ),
                                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectSession(s) }
+                                    .clickable(enabled = !isDifferentLockedProject) { onSelectSession(s) }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1571,7 +1696,14 @@ fun SavedSurveysDialog(
                                             color = colors.gold,
                                             fontSize = 11.sp
                                         )
-                                        Text("${s.displayRoadSide} • ${s.displayLaneName} • ${s.status.label} • ${s.surveyDate}", color = colors.textSecondary, fontSize = 10.sp)
+                                        Text(
+                                            text = buildString {
+                                                append("${s.displayRoadSide} • ${s.displayLaneName} • ${s.status.label}")
+                                                if (s.lockedProjectId.isNotBlank()) append(" • ${s.lockedProjectName.ifBlank { s.lockedProjectId.take(8) }}")
+                                            },
+                                            color = colors.textSecondary,
+                                            fontSize = 10.sp
+                                        )
                                     }
                                     SurveyGlassIconButton(
                                         icon = Icons.Default.Delete,
