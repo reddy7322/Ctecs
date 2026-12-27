@@ -1,10 +1,29 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-27T03:02:31Z",
+  "last_updated": "2026-12-27T04:39:48Z",
   "stable": {
-    "latest_version": "1.0.45",
-    "latest_build": "100472",
+    "latest_version": "1.0.46",
+    "latest_build": "100477",
     "releases": [
+      {
+        "version": "1.0.46",
+        "build": "100477",
+        "previous_version": "1.0.45",
+        "previous_build": "100472",
+        "date": "2026-12-27",
+        "channel": "stable",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add stable WhatsApp release announcements and voice settings backup.",
+              "Add project-lock and smart dynamic joint support.",
+              "Add robust KMZ chainage calibration flow.",
+              "Improve distance-based chainage alarm engine and feedback."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.45",
         "build": "100472",
