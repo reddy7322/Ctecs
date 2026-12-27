@@ -17,6 +17,7 @@ import com.example.backup.PrefValueType
 import com.example.backup.TypedPrefEntry
 import com.example.model.CameraAutofocusMode
 import com.example.model.CameraCropMode
+import com.example.model.CameraFlashMode
 import com.example.model.CameraGridMode
 import com.example.model.CameraMode
 import com.example.model.CameraOutputFormat
@@ -298,6 +299,7 @@ class PreferencesManager(context: Context) {
 
         // Persisted Camera hardware & capture mode state
         val KEY_IS_FLASH_ON = booleanPreferencesKey("camera_is_flash_on")
+        val KEY_FLASH_MODE = stringPreferencesKey("camera_flash_mode")
         val KEY_IS_FRONT_CAMERA = booleanPreferencesKey("camera_is_front_camera")
         val KEY_CAPTURE_MODE = stringPreferencesKey("camera_capture_mode")
 
@@ -371,6 +373,7 @@ class PreferencesManager(context: Context) {
         val KEY_WIDGET_SETTINGS_JSON = stringPreferencesKey("widget_settings_config_json")
         val KEY_KM_STONE_ALERT_JSON = stringPreferencesKey("km_stone_alert_settings_json")
         val KEY_CHAINAGE_ALARM_JSON = stringPreferencesKey("chainage_alarm_settings_json")
+        val KEY_GLOBAL_VOICE_SETTINGS_JSON = stringPreferencesKey("global_voice_settings_json")
         val KEY_SMART_DIRECTION_PREFS_JSON = stringPreferencesKey("smart_direction_preferences_json")
         val KEY_AUTO_PROJECT_SETTINGS_JSON = stringPreferencesKey("auto_project_switching_settings_json")
         val KEY_CHAINAGE_INTEGRITY_HISTORY_JSON = stringPreferencesKey("chainage_integrity_history_json")
@@ -538,6 +541,9 @@ class PreferencesManager(context: Context) {
     fun getInitialChainageAlarmSettings(): ChainageAlarmSettings =
         ChainageAlarmSettings.fromJsonString(getInitialPreferences()[KEY_CHAINAGE_ALARM_JSON])
 
+    fun getInitialGlobalVoiceSettings(): com.example.model.GlobalVoiceSettings =
+        com.example.model.GlobalVoiceSettings.fromJsonString(getInitialPreferences()[KEY_GLOBAL_VOICE_SETTINGS_JSON])
+
     fun getInitialSmartDirectionPreferences(): SmartDirectionPreferences =
         SmartDirectionPreferences.fromJsonString(getInitialPreferences()[KEY_SMART_DIRECTION_PREFS_JSON])
 
@@ -638,7 +644,16 @@ class PreferencesManager(context: Context) {
         else raw.split("||").map { it.trim() }.filter { it.isNotBlank() }
     }
 
-    fun getInitialIsFlashOn(): Boolean = getInitialPreferences()[KEY_IS_FLASH_ON] ?: false
+    fun getInitialIsFlashOn(): Boolean = getInitialFlashMode() != CameraFlashMode.OFF
+    fun getInitialFlashMode(): CameraFlashMode {
+        val prefs = getInitialPreferences()
+        val raw = prefs[KEY_FLASH_MODE]
+        return if (!raw.isNullOrBlank()) {
+            CameraFlashMode.fromString(raw)
+        } else {
+            CameraFlashMode.fromLegacyBoolean(prefs[KEY_IS_FLASH_ON] ?: false)
+        }
+    }
     fun getInitialIsFrontCamera(): Boolean = getInitialPreferences()[KEY_IS_FRONT_CAMERA] ?: false
     fun getInitialCaptureMode(): CaptureMode {
         val raw = getInitialPreferences()[KEY_CAPTURE_MODE]
@@ -885,6 +900,30 @@ class PreferencesManager(context: Context) {
             val current = ChainageAlarmSettings.fromJsonString(prefs[KEY_CHAINAGE_ALARM_JSON])
             updated = transform(current)
             prefs[KEY_CHAINAGE_ALARM_JSON] = updated.toJsonString()
+        }
+        return updated
+    }
+
+    val globalVoiceSettingsFlow: Flow<com.example.model.GlobalVoiceSettings> =
+        observedDataFlow.map { prefs ->
+            com.example.model.GlobalVoiceSettings.fromJsonString(prefs[KEY_GLOBAL_VOICE_SETTINGS_JSON])
+        }.distinctUntilChanged()
+
+    suspend fun updateGlobalVoiceSettings(settings: com.example.model.GlobalVoiceSettings) {
+        val clean = settings.normalized()
+        safeEdit { prefs ->
+            prefs[KEY_GLOBAL_VOICE_SETTINGS_JSON] = clean.toJsonString()
+        }
+    }
+
+    suspend fun editGlobalVoiceSettings(
+        transform: (com.example.model.GlobalVoiceSettings) -> com.example.model.GlobalVoiceSettings
+    ): com.example.model.GlobalVoiceSettings {
+        var updated = com.example.model.GlobalVoiceSettings.defaultSettings()
+        safeEdit { prefs ->
+            val current = com.example.model.GlobalVoiceSettings.fromJsonString(prefs[KEY_GLOBAL_VOICE_SETTINGS_JSON])
+            updated = transform(current).normalized()
+            prefs[KEY_GLOBAL_VOICE_SETTINGS_JSON] = updated.toJsonString()
         }
         return updated
     }
@@ -1618,6 +1657,14 @@ class PreferencesManager(context: Context) {
     suspend fun updateIsFlashOn(enabled: Boolean) {
         safeEdit { prefs ->
             prefs[KEY_IS_FLASH_ON] = enabled
+            prefs[KEY_FLASH_MODE] = CameraFlashMode.fromLegacyBoolean(enabled).name
+        }
+    }
+
+    suspend fun updateFlashMode(mode: CameraFlashMode) {
+        safeEdit { prefs ->
+            prefs[KEY_FLASH_MODE] = mode.name
+            prefs[KEY_IS_FLASH_ON] = mode != CameraFlashMode.OFF
         }
     }
 

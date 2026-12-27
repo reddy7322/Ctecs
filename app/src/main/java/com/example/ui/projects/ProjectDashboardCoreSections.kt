@@ -139,8 +139,8 @@ fun ProjectInformationSection(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ProjectField("Project ID *", code, { code = it; validationError = null }, "project_info_code")
         idDuplicateError?.let { Text(it, fontSize = 11.5.sp, color = c.error) }
@@ -1460,14 +1460,16 @@ internal fun ProjectField(
     singleLine: Boolean = true
 ) {
     val c = CtecsTheme.colors
+    val fieldBg = if (c.isDark) androidx.compose.ui.graphics.Color(0xFF0E1217) else c.surface
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label) },
+        label = { Text(label, fontSize = 12.sp) },
         singleLine = singleLine,
         maxLines = if (singleLine) 1 else 4,
-        shape = RoundedCornerShape(12.dp),
-        colors = ctecsBorderlessInputColors(containerColor = c.surface, accentColor = c.accent),
+        shape = RoundedCornerShape(8.dp),
+        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp, color = c.textPrimary),
+        colors = ctecsBorderlessInputColors(containerColor = fieldBg, accentColor = c.accent),
         modifier = modifier.testTag(testTag)
     )
 }
@@ -1486,15 +1488,15 @@ internal fun ProjectSwitchRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp)
+            .padding(vertical = 2.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+            Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, fontSize = 11.sp, color = c.textSecondary)
+                Text(subtitle, fontSize = 10.5.sp, color = c.textSecondary)
             }
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)

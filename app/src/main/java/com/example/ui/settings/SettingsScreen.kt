@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
@@ -267,6 +268,8 @@ fun SettingsScreen(
     val navNotificationSettings by viewModel.navigationNotificationSettings.collectAsStateWithLifecycle()
     val widgetSettings by viewModel.widgetSettings.collectAsStateWithLifecycle()
     val kmStoneAlertSettings by viewModel.kmStoneAlertSettings.collectAsStateWithLifecycle()
+    val globalVoiceSettings by viewModel.globalVoiceSettings.collectAsStateWithLifecycle()
+    val voiceEngineState by viewModel.voiceEngineState.collectAsStateWithLifecycle()
     val compassState by viewModel.compassState.collectAsStateWithLifecycle()
     val mapThemePreference by viewModel.mapThemePreference.collectAsStateWithLifecycle()
     val mapTypePreference by viewModel.mapTypePreference.collectAsStateWithLifecycle()
@@ -3464,6 +3467,19 @@ fun SettingsScreen(
                             // ====================================================
                             // KM STONE ALERTS
                             // ====================================================
+                            SettingsDestination.GLOBAL_VOICE -> {
+                                GlobalVoiceSettingsSectionContent(
+                                    settings = globalVoiceSettings,
+                                    engineState = voiceEngineState,
+                                    accentColor = primaryAccent,
+                                    onUpdateSettings = { transform -> viewModel.updateGlobalVoiceSettings(transform) },
+                                    onPreview = { viewModel.previewGlobalVoice() },
+                                    onStopPreview = { com.example.voice.CtecsVoiceManager.stop() },
+                                    onRetryEngine = { viewModel.retryVoiceEngine() },
+                                    onResetDefaults = { viewModel.resetGlobalVoiceSettings() }
+                                )
+                            }
+
                             SettingsDestination.KM_STONE_ALERTS -> {
                                 val isKmStoneServiceRunning by viewModel.isKmStoneServiceRunning.collectAsStateWithLifecycle()
                                 val kmStoneServiceStatusNote by viewModel.kmStoneServiceStatusNote.collectAsStateWithLifecycle()
@@ -4317,6 +4333,7 @@ private fun settingsDestinationIcon(destination: SettingsDestination): androidx.
         SettingsDestination.GPS_COORDINATES -> Icons.Default.MyLocation
         SettingsDestination.MINI_MAP -> Icons.Default.Map
         SettingsDestination.NAVIGATION_NOTIFICATIONS -> Icons.Default.NotificationsActive
+        SettingsDestination.GLOBAL_VOICE -> Icons.Default.RecordVoiceOver
         SettingsDestination.KM_STONE_ALERTS -> Icons.Default.Vibration
         SettingsDestination.APPEARANCE -> Icons.Default.Palette
         SettingsDestination.SCREENSAVER -> Icons.Default.Bedtime

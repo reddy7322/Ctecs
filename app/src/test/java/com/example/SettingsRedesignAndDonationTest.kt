@@ -68,7 +68,7 @@ class SettingsRedesignAndDonationTest {
     fun settingsCategories_coverAllUniqueSettingsWithZeroDuplicates() {
         assertEquals(5, SettingsCategory.entries.size)
         val mapped = SettingsCategory.entries.flatMap { it.destinations }
-        assertEquals(12, SettingsDestination.entries.size)
+        assertEquals(13, SettingsDestination.entries.size)
         assertEquals(SettingsDestination.entries.size, mapped.size)
         assertEquals(SettingsDestination.entries.toSet(), mapped.toSet())
     }
@@ -138,13 +138,13 @@ class SettingsRedesignAndDonationTest {
             .assertTextContains("Made with ❤️ madhureddyainala")
         composeRule.onAllNodesWithTag("buy_me_a_coffee_button").assertCountEquals(0)
 
-        // 4. Instant Search shows zero voice results and opens non-voice settings directly
-        composeRule.onNodeWithTag("settings_category_index").performScrollToIndex(0)
+        // 4. Instant Search surfaces unified Global Voice Settings and keeps legacy voice assistant absent
+        composeRule.onNodeWithTag("settings_search_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_search_input").assertIsDisplayed().performTextInput("voice")
         composeRule.waitForIdle()
         composeRule.onAllNodesWithTag("settings_item_voice_assistant").assertCountEquals(0)
-        composeRule.onNodeWithText("No matching settings").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_item_global_voice").assertIsDisplayed()
     }
 
     @Test

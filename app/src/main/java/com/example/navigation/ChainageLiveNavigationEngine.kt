@@ -1048,6 +1048,21 @@ object ChainageArrivalNotifier {
         context: Context,
         target: ActiveChainageNavigationTarget
     ) {
+        val destSpoken = com.example.model.VoiceAnnouncementFormatter.formatChainageForSpeech(
+            target.destinationChainage.format()
+        )
+        com.example.voice.CtecsVoiceManager.announce(
+            context = context,
+            request = com.example.model.VoiceAnnouncementRequest(
+                text = "Destination reached. Arrived at chainage $destSpoken.",
+                priority = com.example.model.VoicePriority.NAVIGATION,
+                sourceModule = "navigation",
+                dedupKey = "nav_arrival_${target.destinationChainage.metres}",
+                cooldownMs = 10_000L,
+                replaceCategoryKey = "nav_arrival"
+            )
+        )
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,

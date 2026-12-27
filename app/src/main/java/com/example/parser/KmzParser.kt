@@ -114,7 +114,7 @@ object KmzParser {
      * Prevents ZIP Slip path traversal and rejects unsafe archive entry names.
      */
     internal fun isSafeZipEntryName(rawName: String): Boolean {
-        if (rawName.isBlank()) return false
+        if (rawName.isBlank() || rawName.contains('\u0000')) return false
         val norm = rawName.replace('\\', '/')
         if (norm.startsWith("/") || norm.contains("../") || norm.contains("/..") || norm == "..") {
             return false

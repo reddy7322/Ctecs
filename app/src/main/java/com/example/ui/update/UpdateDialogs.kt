@@ -77,6 +77,18 @@ import com.example.update.ChangelogSourceStatus
 import com.example.update.ReleaseChangeCategory
 import com.example.update.StableReleaseNoteEntry
 import com.example.update.WhatsNewFeature
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
+import com.example.community.WhatsAppCommunityInvitationManager
+import com.example.update.WhatsAppUpdateAnnouncementBuilder
 import com.example.update.WhatsNewManager
 
 @Composable
@@ -349,6 +361,89 @@ fun UpdateAvailableDialog(
                                 .height(6.dp)
                                 .clip(CircleShape)
                         )
+                    }
+                }
+                if (!isBetaUpdate) {
+                    val context = LocalContext.current
+                    val stableAnnouncement = remember(releaseInfo) {
+                        WhatsAppUpdateAnnouncementBuilder.buildFromReleaseInfo(releaseInfo)
+                    }
+                    if (!stableAnnouncement.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("CTECS Update", stableAnnouncement))
+                                    val launched = WhatsAppCommunityInvitationManager.shareAnnouncementOnWhatsApp(
+                                        context = context,
+                                        message = stableAnnouncement
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        if (launched) {
+                                            "Announcement ready to share in WhatsApp"
+                                        } else {
+                                            "Announcement copied to clipboard"
+                                        },
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.8.dp, Color(0xFF25D366).copy(alpha = 0.65f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("share_whatsapp_announcement_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share announcement on WhatsApp",
+                                    tint = Color(0xFF25D366),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Share on WhatsApp",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = dialogColors.titleColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    WhatsAppCommunityInvitationManager.openWhatsAppGroupInvite(context)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.8.dp, dialogColors.textSecondaryColor.copy(alpha = 0.35f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("open_whatsapp_group_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInNew,
+                                    contentDescription = "Open WhatsApp group",
+                                    tint = dialogColors.textSecondaryColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Group",
+                                    fontSize = 11.5.sp,
+                                    color = dialogColors.textSecondaryColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }

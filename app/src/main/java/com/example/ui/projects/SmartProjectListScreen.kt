@@ -1,6 +1,10 @@
 package com.example.ui.projects
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -13,8 +17,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -29,29 +35,22 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LinearScale
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
-import android.net.Uri
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,7 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,7 +79,7 @@ import com.example.ui.theme.rememberDialogColors
 /**
  * Top-level Centralized Project Management hub.
  * Always opens directly into [SmartProjectListScreen].
- * Navigates to [CreateProjectScreen] only when "+ Create New Project" is tapped,
+ * Navigates to [CreateProjectScreen] only when "+ New Project" is tapped,
  * or to [ProjectDashboardScreen] when a project row is clicked.
  */
 @Composable
@@ -144,7 +145,6 @@ fun ProjectsHubScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SmartProjectListScreen(
     viewModel: MainViewModel,
@@ -156,6 +156,10 @@ fun SmartProjectListScreen(
     BackHandler(onBack = onNavigateBack)
 
     val c = CtecsTheme.colors
+    val screenBg = if (c.isDark) Color(0xFF000000) else c.background
+    val headerBg = if (c.isDark) Color(0xFF05070A) else c.background
+    val surfaceBg = if (c.isDark) Color(0xFF0E1217) else c.surface
+
     val projects by viewModel.managedProjects.collectAsStateWithLifecycle()
     val allRoutes by viewModel.allRoutes.collectAsStateWithLifecycle()
 
@@ -163,6 +167,17 @@ fun SmartProjectListScreen(
     var sortOrder by remember { mutableStateOf(ProjectSortOrder.ACTIVE_FIRST) }
     var showArchived by remember { mutableStateOf(false) }
     var projectToDelete by remember { mutableStateOf<ManagedProject?>(null) }
+    var pendingExportProjectId by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        val projectId = pendingExportProjectId
+        pendingExportProjectId = null
+        if (uri != null && projectId != null) {
+            viewModel.exportManagedProjectToUri(projectId, uri)
+        }
+    }
 
     val orderedProjects = remember(projects, searchQuery, sortOrder, showArchived) {
         viewModel.centralizedProjectRepository.getOrderedProjects(
@@ -172,32 +187,28 @@ fun SmartProjectListScreen(
         )
     }
     val archivedCount = remember(projects) { projects.count { it.isArchived } }
+    val activeCount = remember(projects) { projects.count { !it.isArchived } }
     val routesById = remember(allRoutes) { allRoutes.associateBy { it.id } }
 
-    Scaffold(
-        containerColor = c.background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Projects",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = c.textPrimary
-                        )
-                        Text(
-                            text = if (projects.isEmpty()) {
-                                "No projects yet"
-                            } else {
-                                "${projects.count { !it.isArchived }} project(s) • Active project pinned first"
-                            },
-                            fontSize = 11.sp,
-                            color = c.textSecondary
-                        )
-                    }
-                },
-                navigationIcon = {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(screenBg)
+    ) {
+        // Ultra-compact fixed header
+        Surface(
+            color = headerBg,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.statusBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(start = 4.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
                         onClick = onNavigateBack,
                         modifier = Modifier.testTag("projects_back_button")
@@ -205,210 +216,225 @@ fun SmartProjectListScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = c.textPrimary
+                            tint = c.textPrimary,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
-                },
-                actions = {
-                    Button(
-                        onClick = onCreateNewProject,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.accent,
-                            contentColor = c.onAccent
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .padding(end = 10.dp)
-                            .defaultMinSize(minHeight = 40.dp)
-                            .testTag("add_project_button")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("New Project", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.background,
-                    titleContentColor = c.textPrimary
-                )
-            )
-        },
-        modifier = modifier
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            if (projects.isNotEmpty()) {
-                // Search bar & compact sort/archive strip
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = {
-                            Text(
-                                "Search Project ID, name, stretch, work type...",
-                                fontSize = 13.sp,
-                                color = c.textMuted
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = null,
-                                tint = c.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Clear search",
-                                        tint = c.textSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ctecsBorderlessInputColors(containerColor = c.surface, accentColor = c.accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("project_search_input")
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ProjectSortOrder.entries.forEach { order ->
-                            val selected = sortOrder == order
-                            FilterChip(
-                                selected = selected,
-                                onClick = { sortOrder = order },
-                                label = {
-                                    Text(
-                                        order.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                border = null,
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = c.accent.copy(alpha = 0.18f),
-                                    selectedLabelColor = c.accent,
-                                    containerColor = c.surface,
-                                    labelColor = c.textSecondary
-                                ),
-                                modifier = Modifier.testTag("project_sort_${order.name.lowercase()}")
-                            )
-                        }
-                        if (archivedCount > 0) {
-                            FilterChip(
-                                selected = showArchived,
-                                onClick = { showArchived = !showArchived },
-                                label = { Text("Archived ($archivedCount)", fontSize = 11.sp) },
-                                border = null,
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = c.warning.copy(alpha = 0.18f),
-                                    selectedLabelColor = c.warning,
-                                    containerColor = c.surface,
-                                    labelColor = c.textSecondary
-                                ),
-                                modifier = Modifier.testTag("project_toggle_archived")
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider(color = c.subtleSeparator)
-            }
-
-            if (orderedProjects.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = null,
-                            tint = c.textMuted,
-                            modifier = Modifier.size(44.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Projects",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (searchQuery.isBlank()) "No projects created yet" else "No projects match \"$searchQuery\"",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.textPrimary
+                            text = if (projects.isEmpty()) {
+                                "No projects yet"
+                            } else {
+                                "$activeCount project(s) · Active first"
+                            },
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                            maxLines = 1
                         )
-                        if (searchQuery.isBlank()) {
-                            Text(
-                                text = "Create your first project to configure alignments, chainage calibration, camera stamping, and records.",
-                                fontSize = 12.5.sp,
-                                color = c.textSecondary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = c.accent,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onCreateNewProject)
+                            .testTag("add_project_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "New Project",
+                                tint = c.onAccent,
+                                modifier = Modifier.size(15.dp)
                             )
-                            Button(
-                                onClick = onCreateNewProject,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("empty_create_project_button")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Create New Project", fontWeight = FontWeight.Bold)
-                            }
+                            Text(
+                                text = "New Project",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.onAccent,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
-            } else {
-                LazyColumn(
+                HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
+            }
+        }
+
+        if (projects.isNotEmpty()) {
+            // Compact search input & horizontal sort strip
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(screenBg)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            "Search projects...",
+                            fontSize = 12.5.sp,
+                            color = c.textMuted
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                    tint = c.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    textStyle = TextStyle(fontSize = 13.sp, color = c.textPrimary),
+                    colors = ctecsBorderlessInputColors(containerColor = surfaceBg, accentColor = c.accent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("smart_project_list"),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                        .testTag("project_search_input")
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(orderedProjects, key = { _, p -> p.id }) { index, project ->
-                        val primaryRoute = project.primaryRouteId?.let { routesById[it] }
-                            ?: project.associatedRouteIds.firstOrNull()?.let { routesById[it] }
-
-                        if (index > 0) {
-                            HorizontalDivider(
-                                color = c.subtleSeparator,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                        }
-
-                        ProjectListRow(
-                            project = project,
-                            primaryRoute = primaryRoute,
-                            onOpen = { onOpenProject(project) },
-                            onActivate = { viewModel.activateManagedProject(project.id) },
-                            onToggleArchive = { viewModel.archiveManagedProject(project.id, !project.isArchived) },
-                            onDelete = { projectToDelete = project }
+                    ProjectSortOrder.entries.forEach { order ->
+                        val selected = sortOrder == order
+                        CompactSortPill(
+                            label = order.label,
+                            selected = selected,
+                            selectedColor = c.accent,
+                            surfaceBg = surfaceBg,
+                            onClick = { sortOrder = order },
+                            testTag = "project_sort_${order.name.lowercase()}"
                         )
                     }
+                    if (archivedCount > 0) {
+                        CompactSortPill(
+                            label = "Archived ($archivedCount)",
+                            selected = showArchived,
+                            selectedColor = c.warning,
+                            surfaceBg = surfaceBg,
+                            onClick = { showArchived = !showArchived },
+                            testTag = "project_toggle_archived"
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
+        }
+
+        if (orderedProjects.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = c.textMuted,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = if (searchQuery.isBlank()) "No projects yet" else "No matches for \"$searchQuery\"",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary
+                    )
+                    if (searchQuery.isBlank()) {
+                        Text(
+                            text = "Create a project to manage alignments, calibration, camera settings, and records.",
+                            fontSize = 12.sp,
+                            color = c.textSecondary
+                        )
+                        Button(
+                            onClick = onCreateNewProject,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("empty_create_project_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Create New Project", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("smart_project_list"),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                itemsIndexed(orderedProjects, key = { _, p -> p.id }) { index, project ->
+                    val primaryRoute = project.primaryRouteId?.let { routesById[it] }
+                        ?: project.associatedRouteIds.firstOrNull()?.let { routesById[it] }
+
+                    if (index > 0) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = c.subtleSeparator,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                    }
+
+                    ProjectListRow(
+                        project = project,
+                        primaryRoute = primaryRoute,
+                        screenBg = screenBg,
+                        surfaceBg = surfaceBg,
+                        onOpen = { onOpenProject(project) },
+                        onActivate = { viewModel.activateManagedProject(project.id) },
+                        onExport = {
+                            pendingExportProjectId = project.id
+                            val fileName = viewModel.projectPackageBackupManager.buildDefaultExportFileName(project)
+                            exportLauncher.launch(fileName)
+                        },
+                        onToggleArchive = { viewModel.archiveManagedProject(project.id, !project.isArchived) },
+                        onDelete = { projectToDelete = project }
+                    )
                 }
             }
         }
@@ -453,24 +479,62 @@ fun SmartProjectListScreen(
     }
 }
 
+@Composable
+private fun CompactSortPill(
+    label: String,
+    selected: Boolean,
+    selectedColor: Color,
+    surfaceBg: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val c = CtecsTheme.colors
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) selectedColor.copy(alpha = 0.16f) else surfaceBg,
+        border = BorderStroke(
+            width = 0.6.dp,
+            color = if (selected) selectedColor.copy(alpha = 0.55f) else c.subtleSeparator
+        ),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) selectedColor else c.textSecondary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
 /**
- * Clean, borderless project list row showing all 6 required fields:
- * Project ID, Project Name, Stretch Name, Work Type, Nature of Work, Start–End Chainage.
+ * Ultra-compact, pure-black minimalist project row (~110–138dp).
+ * Displays status dot, Project ID, Active badge, nav arrow, project name,
+ * work type · nature of work, stretch, chainage range, KMZ count, and compact actions.
  */
 @Composable
 private fun ProjectListRow(
     project: ManagedProject,
     primaryRoute: RouteEntity?,
+    screenBg: Color,
+    surfaceBg: Color,
     onOpen: () -> Unit,
     onActivate: () -> Unit,
+    onExport: () -> Unit,
     onToggleArchive: () -> Unit,
     onDelete: () -> Unit
 ) {
     val c = CtecsTheme.colors
     val rowBg = if (project.isActive) {
-        c.accent.copy(alpha = if (c.isDark) 0.10f else 0.06f)
+        c.accent.copy(alpha = if (c.isDark) 0.08f else 0.05f)
     } else {
-        c.background
+        screenBg
     }
 
     val displayProjectId = project.projectCode.ifBlank { project.id }
@@ -484,49 +548,60 @@ private fun ProjectListRow(
         project.endChainage.isNotBlank() -> "To ${project.endChainage}"
         else -> ""
     }
+    val classificationLine = listOfNotNull(
+        displayWorkType.takeIf { it.isNotBlank() },
+        displayNature.takeIf { it.isNotBlank() },
+        displayStretch.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBg)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp)
             .testTag("project_card_${project.id}"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        // Line 1: Project ID + Status Pill + Chevron
+        // Top row: status dot, Project ID, badge, nav chevron
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                if (project.isActive) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(c.success)
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                project.isActive -> c.success
+                                project.isArchived -> c.warning
+                                else -> c.textMuted.copy(alpha = 0.55f)
+                            }
+                        )
+                )
                 Text(
                     text = displayProjectId,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.accent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(4.dp),
                     color = when {
-                        project.isActive -> c.success.copy(alpha = 0.18f)
-                        project.isArchived -> c.warning.copy(alpha = 0.16f)
-                        else -> c.surface
+                        project.isActive -> c.success.copy(alpha = 0.16f)
+                        project.isArchived -> c.warning.copy(alpha = 0.14f)
+                        else -> surfaceBg
                     }
                 ) {
                     Text(
@@ -535,91 +610,78 @@ private fun ProjectListRow(
                             project.isArchived -> "ARCHIVED"
                             else -> "INACTIVE"
                         },
-                        fontSize = 9.5.sp,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = when {
                             project.isActive -> c.success
                             project.isArchived -> c.warning
                             else -> c.textMuted
                         },
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                     )
                 }
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Open project settings",
+                contentDescription = "Open project",
                 tint = c.textMuted,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
 
-        // Line 2: Project Name
+        // Middle: Project Name + Work type · Nature of Work · Stretch
         Text(
             text = project.name,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
             color = c.textPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(end = 10.dp)
         )
-
-        // Line 3: Stretch Name
-        if (displayStretch.isNotBlank()) {
-            Text(
-                text = displayStretch,
-                fontSize = 13.sp,
-                color = c.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        // Line 4: Work Type & Nature of Work
-        val classificationLine = listOfNotNull(
-            displayWorkType.takeIf { it.isNotBlank() },
-            displayNature.takeIf { it.isNotBlank() }
-        ).joinToString("  •  ")
         if (classificationLine.isNotBlank()) {
             Text(
                 text = classificationLine,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = c.textPrimary.copy(alpha = 0.85f),
+                fontSize = 11.5.sp,
+                color = c.textSecondary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 10.dp)
             )
         }
 
-        // Line 5: Start Chainage – End Chainage & KMZ alignment indicator
+        // Metadata line: chainage range & KMZ count
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 10.dp, top = 1.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = if (displayChainage.isNotBlank()) "Ch. $displayChainage" else "Chainage not set",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (displayChainage.isNotBlank()) c.textPrimary else c.textMuted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (displayChainage.isNotBlank()) c.textPrimary.copy(alpha = 0.9f) else c.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (primaryRoute != null) {
+            val kmzCount = project.associatedRouteIds.size
+            if (primaryRoute != null || kmzCount > 0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.LinearScale,
                         contentDescription = null,
                         tint = c.success,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(12.dp)
                     )
                     Text(
-                        text = "${project.associatedRouteIds.size} KMZ",
-                        fontSize = 11.sp,
+                        text = "$kmzCount KMZ",
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = c.success
                     )
@@ -627,83 +689,103 @@ private fun ProjectListRow(
             }
         }
 
-        // Line 6: Compact Action Strip
+        // Bottom: Compact actions row (48.dp touch targets preserved on all clickables)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (!project.isActive) {
-                    Button(
-                        onClick = onActivate,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.accent.copy(alpha = 0.16f),
-                            contentColor = c.accent
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = c.accent.copy(alpha = 0.14f),
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onActivate)
                             .testTag("activate_project_${project.id}")
                     ) {
-                        Icon(Icons.Default.RadioButtonUnchecked, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Set Active", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Set Active",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.accent,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
                     }
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(vertical = 4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(end = 6.dp)
                     ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(15.dp))
-                        Text("Active Project", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.success)
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = c.success,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Active",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.success
+                        )
                     }
                 }
 
                 TextButton(
                     onClick = onOpen,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .testTag("open_project_dashboard_${project.id}")
                 ) {
-                    Text("Details & Settings", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
+                    Text(
+                        text = "Details",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary
+                    )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
+                    onClick = onExport,
+                    modifier = Modifier.testTag("export_project_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "Export project backup",
+                        tint = c.accent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                IconButton(
                     onClick = onToggleArchive,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("archive_project_${project.id}")
+                    modifier = Modifier.testTag("archive_project_${project.id}")
                 ) {
                     Icon(
                         imageVector = if (project.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
                         contentDescription = if (project.isArchived) "Unarchive project" else "Archive project",
                         tint = c.textSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("delete_project_${project.id}")
+                    modifier = Modifier.testTag("delete_project_${project.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Delete project",
                         tint = c.error.copy(alpha = 0.85f),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }

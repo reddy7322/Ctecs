@@ -185,12 +185,18 @@ class KmStoneMonitoringForegroundService : Service() {
     private var collectorJob: Job? = null
     private var lastSignature: KmStoneMonitoringRenderSignature? = null
     private var lastNotificationPostMs: Long = 0L
+    private var lastAnnouncedSide: String? = null
+    private var lastGpsUsableForVoice: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         CtecsNavigationTelemetryHub.ensureInitialized(applicationContext)
+        com.example.voice.CtecsVoiceManager.ensureInitialized(
+            applicationContext,
+            CtecsNavigationTelemetryHub.globalVoiceSettings.value
+        )
         ensureNotificationChannel()
     }
 
@@ -460,6 +466,51 @@ class KmStoneMonitoringForegroundService : Service() {
                     locationName = locName,
                     is24HourFormat = CtecsNavigationTelemetryHub.is24HourFormat.value
                 )
+                if (route != null && !isRec) {
+                    val isUsableNow = loc.point != null && loc.isUsable
+                    val prevGps = lastGpsUsableForVoice
+                    if (prevGps != null && prevGps != isUsableNow) {
+                        com.example.voice.CtecsVoiceManager.announce(
+                            context = applicationContext,
+                            request = com.example.model.VoiceAnnouncementRequest(
+                                text = com.example.model.VoiceAnnouncementFormatter.formatGpsSignalAlert(
+                                    acquired = isUsableNow,
+                                    accuracyMetres = loc.accuracy?.toInt()
+                                ),
+                                priority = com.example.model.VoicePriority.NAVIGATION,
+                                sourceModule = "navigation_gps",
+                                dedupKey = "gps_usable_$isUsableNow",
+                                cooldownMs = 15_000L,
+                                replaceCategoryKey = "gps_status"
+                            )
+                        )
+                    }
+                    lastGpsUsableForVoice = isUsableNow
+
+                    val confirmedSide = uiState.reliableSide?.trim()?.uppercase()
+                        ?.takeIf { it == "LHS" || it == "RHS" }
+                    val prevSide = lastAnnouncedSide
+                    if (confirmedSide != null && prevSide != null && prevSide != confirmedSide) {
+                        com.example.voice.CtecsVoiceManager.announce(
+                            context = applicationContext,
+                            request = com.example.model.VoiceAnnouncementRequest(
+                                text = com.example.model.VoiceAnnouncementFormatter.formatDirectionChange(
+                                    newSide = confirmedSide,
+                                    currentChainage = uiState.chainageText
+                                ),
+                                priority = com.example.model.VoicePriority.NAVIGATION,
+                                sourceModule = "navigation_direction",
+                                dedupKey = "nav_side_$confirmedSide",
+                                cooldownMs = 20_000L,
+                                replaceCategoryKey = "nav_direction",
+                                gpsTimestampMs = loc.lastFixTime
+                            )
+                        )
+                    }
+                    if (confirmedSide != null) {
+                        lastAnnouncedSide = confirmedSide
+                    }
+                }
                 Triple(uiState, loc, route != null)
             }
 

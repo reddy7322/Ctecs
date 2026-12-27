@@ -808,18 +808,10 @@ fun DistanceGradientCalculatorScreen(context: Context) {
         val lat2 = lat2Str.toDoubleOrNull() ?: 0.0
         val lon2 = lon2Str.toDoubleOrNull() ?: 0.0
 
-        val phi1 = Math.toRadians(lat1)
-        val phi2 = Math.toRadians(lat2)
-        val deltaPhi = Math.toRadians(lat2 - lat1)
-        val deltaLambda = Math.toRadians(lon2 - lon1)
-        val aHaversine = sin(deltaPhi / 2.0).pow(2.0) + cos(phi1) * cos(phi2) * sin(deltaLambda / 2.0).pow(2.0)
-        val cHaversine = 2.0 * atan2(sqrt(aHaversine), sqrt(1.0 - aHaversine))
-        val earthRadiusM = 6371000.0
-        val gpsDistM = earthRadiusM * cHaversine
-
-        val yAz = sin(deltaLambda) * cos(phi2)
-        val xAz = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(deltaLambda)
-        val bearingDeg = (Math.toDegrees(atan2(yAz, xAz)) + 360.0) % 360.0
+        val pt1 = com.example.model.GeoPoint(lat1, lon1)
+        val pt2 = com.example.model.GeoPoint(lat2, lon2)
+        val gpsDistM = com.example.geo.GeoUtils.distanceMetres(pt1, pt2)
+        val bearingDeg = com.example.geo.GeoUtils.bearingDegrees(pt1, pt2)
 
         val buildGpsDistReport: () -> CalculationReportData = {
             CalculationReportData(

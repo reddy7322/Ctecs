@@ -85,5 +85,45 @@ class WhatsAppCommunityInvitationManager(
                 true
             }.getOrDefault(false)
         }
+
+        /**
+         * Opens WhatsApp (or the standard Android share sheet fallback) with the prepared
+         * announcement text so the user can share it manually into the community group.
+         * Never claims automatic delivery succeeded.
+         */
+        fun shareAnnouncementOnWhatsApp(context: Context, message: String): Boolean {
+            if (message.isBlank()) return false
+            val pm = context.packageManager
+            val preferredPackages = listOf("com.whatsapp", "com.whatsapp.w4b")
+            for (pkg in preferredPackages) {
+                val targetIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val canHandle = runCatching { targetIntent.resolveActivity(pm) != null }.getOrDefault(false)
+                if (canHandle) {
+                    val launched = runCatching {
+                        context.startActivity(targetIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (launched) return true
+                }
+            }
+            val chooser = Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                },
+                "Share update announcement"
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                context.startActivity(chooser)
+                true
+            }.getOrDefault(false)
+        }
     }
 }

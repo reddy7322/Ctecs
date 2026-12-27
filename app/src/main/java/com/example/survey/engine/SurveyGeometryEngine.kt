@@ -75,7 +75,7 @@ data class SurveyQualityReport(
 
 object SurveyGeometryEngine {
 
-    const val EARTH_RADIUS_M = 6371000.0
+    const val EARTH_RADIUS_M = GeoUtils.EARTH_RADIUS_METRES
     const val DEFAULT_MIN_VERTEX_SPACING_M = 1.5
     const val DEFAULT_SIMPLIFY_TOLERANCE_M = 0.25
     const val DEFAULT_MAX_SMOOTH_SHIFT_M = 2.0

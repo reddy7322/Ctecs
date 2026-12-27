@@ -372,6 +372,8 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
 
     // Global Alarm Settings compact popup
     if (showGlobalSettings) {
+        val globalVoiceSettings by viewModel.globalVoiceSettings.collectAsStateWithLifecycle()
+        val voiceEngineState by viewModel.voiceEngineState.collectAsStateWithLifecycle()
         GlobalChainageAlarmSettingsDialog(
             initialSettings = settings,
             isMonitoringServiceRunning = isServiceRunning,
@@ -379,6 +381,10 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
             sampleTargetText = displayAlarms.firstOrNull { it.enabled }?.formattedTargetChainage
                 ?: displayAlarms.firstOrNull()?.formattedTargetChainage
                 ?: "168+400",
+            globalVoiceSettings = globalVoiceSettings,
+            voiceEngineState = voiceEngineState,
+            onUpdateGlobalVoiceSettings = { transform -> viewModel.updateGlobalVoiceSettings(transform) },
+            onRetryVoiceEngine = { viewModel.retryVoiceEngine() },
             onDismiss = { showGlobalSettings = false },
             onSave = { intervalM, voiceOn, src, uri, title, vol, vibrate ->
                 val err = viewModel.saveGlobalChainageAlarmSettings(

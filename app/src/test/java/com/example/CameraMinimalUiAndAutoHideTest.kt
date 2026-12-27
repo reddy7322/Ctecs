@@ -118,8 +118,9 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("portrait_video_record_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("camera_document_scanner_button").assertDoesNotExist()
 
+        // Flashlight icon must ALWAYS remain visible even in minimal mode
+        composeTestRule.onNodeWithTag("flash_toggle_button").assertIsDisplayed()
         // Secondary UI controls must be hidden initially in minimal mode
-        composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("gps_sim_button").assertDoesNotExist()
@@ -180,7 +181,7 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()
 
         // Interact with a visible control -> resets 10s inactivity timer
-        composeTestRule.onNodeWithTag("flash_toggle_button").performClick()
+        composeTestRule.onNodeWithTag("audio_toggle_button").performClick()
         advanceAndIdle(200L)
 
         // Advance 6 seconds after interaction -> still visible
@@ -188,10 +189,10 @@ class CameraMinimalUiAndAutoHideTest {
         composeTestRule.onNodeWithTag("settings_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("flash_toggle_button").assertIsDisplayed()
 
-        // Advance past remaining 4 seconds -> auto-hides secondary controls cleanly
+        // Advance past remaining 4 seconds -> auto-hides secondary controls cleanly, keeps flashlight always visible
         advanceAndIdle(4_500L)
         composeTestRule.onNodeWithTag("settings_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("flash_toggle_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("flash_toggle_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("portrait_highway_functions_bar").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recent_thumbnail_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("capture_mode_selector").assertDoesNotExist()

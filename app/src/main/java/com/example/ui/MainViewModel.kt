@@ -307,6 +307,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setTab(AppTab.SURVEY)
             _interruptedSurveySession.value = null
             showToast("Survey resumed at ${session.displayCurrentChainage}", ToastType.SUCCESS)
+            com.example.voice.CtecsVoiceManager.speak(
+                context = getApplication(),
+                text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                    "Survey resumed",
+                    session.displayCurrentChainage
+                ),
+                priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+                sourceModule = "survey",
+                dedupKey = "survey_resume_${session.id}",
+                replaceCategoryKey = "survey_status"
+            )
         }
     }
 
@@ -1322,6 +1333,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastChainageAlarmEvent = MutableStateFlow<com.example.navigation.ChainageAlarmTriggerEvent?>(null)
     val lastChainageAlarmEvent: StateFlow<com.example.navigation.ChainageAlarmTriggerEvent?> = _lastChainageAlarmEvent.asStateFlow()
 
+    private val _globalVoiceSettings = MutableStateFlow(preferencesManager.getInitialGlobalVoiceSettings())
+    val globalVoiceSettings: StateFlow<com.example.model.GlobalVoiceSettings> = _globalVoiceSettings.asStateFlow()
+
+    val voiceEngineState: StateFlow<com.example.model.VoiceEngineState> =
+        com.example.voice.CtecsVoiceManager.engineState
+
+    fun updateGlobalVoiceSettings(
+        transform: (com.example.model.GlobalVoiceSettings) -> com.example.model.GlobalVoiceSettings
+    ) {
+        val updated = transform(_globalVoiceSettings.value).normalized()
+        _globalVoiceSettings.value = updated
+        CtecsNavigationTelemetryHub.updateTelemetry(globalVoiceSettings = updated)
+        com.example.voice.CtecsVoiceManager.applySettings(updated)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { preferencesManager.updateGlobalVoiceSettings(updated) }
+                .onFailure { android.util.Log.e("MainViewModel", "Failed persisting global voice settings", it) }
+        }
+        // Keep Chainage Alarm voice toggle aligned with the single global voice setting
+        if (_chainageAlarmSettings.value.voiceEnabled != updated.enabled) {
+            updateChainageAlarmState { current ->
+                current.withGlobalSettings(
+                    alertIntervalMetres = current.alertIntervalMetres,
+                    voiceEnabled = updated.enabled,
+                    soundSource = current.soundSource,
+                    soundUri = current.soundUri,
+                    soundTitle = current.soundTitle,
+                    volumePercent = current.volumePercent,
+                    vibrateEnabled = current.vibrateEnabled
+                )
+            }
+        }
+    }
+
+    fun resetGlobalVoiceSettings() {
+        val defaults = com.example.model.GlobalVoiceSettings.defaultSettings()
+        updateGlobalVoiceSettings { defaults }
+        showToast("Voice settings reset to default", ToastType.SETTINGS_SAVED)
+    }
+
+    fun previewGlobalVoice(
+        sampleText: String? = null,
+        settingsOverride: com.example.model.GlobalVoiceSettings? = null
+    ) {
+        val target = _chainageAlarmSettings.value.alarms.firstOrNull()?.formattedTargetChainage
+        val currentCh = liveMatchResult.value.chainage?.format()
+        val message = sampleText?.takeIf { it.isNotBlank() }
+            ?: com.example.model.VoiceAnnouncementFormatter.formatPreviewSample(
+                currentChainage = currentCh,
+                targetChainage = target
+            )
+        val result = com.example.voice.CtecsVoiceManager.preview(
+            context = getApplication(),
+            sampleText = message,
+            settingsOverride = settingsOverride ?: _globalVoiceSettings.value
+        )
+        if (result != com.example.model.VoiceEnqueueResult.ACCEPTED) {
+            showToast(
+                com.example.voice.CtecsVoiceManager.engineState.value.lastError
+                    ?: "Voice preview could not be played. Check TTS engine.",
+                ToastType.ERROR
+            )
+        }
+    }
+
+    fun retryVoiceEngine() {
+        com.example.voice.CtecsVoiceManager.retryEngine(getApplication())
+        showToast("Reinitializing voice engine...", ToastType.INFO)
+    }
+
     private fun updateWidgetSettingsState(
         transform: (com.example.model.CtecsWidgetSettings) -> com.example.model.CtecsWidgetSettings
     ) {
@@ -1645,6 +1725,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     volumePercent = volumePercent,
                     vibrateEnabled = vibrateEnabled
                 )
+            }
+            if (_globalVoiceSettings.value.enabled != voiceEnabled) {
+                updateGlobalVoiceSettings { it.copy(enabled = voiceEnabled) }
             }
             null
         } catch (t: Throwable) {
@@ -3045,7 +3128,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     // Camera settings in UI
-    private val _isFlashOn = MutableStateFlow(preferencesManager.getInitialIsFlashOn())
+    private val _flashMode = MutableStateFlow(preferencesManager.getInitialFlashMode())
+    val flashMode: StateFlow<com.example.model.CameraFlashMode> = _flashMode.asStateFlow()
+
+    private val _isFlashOn = MutableStateFlow(_flashMode.value != com.example.model.CameraFlashMode.OFF)
     val isFlashOn: StateFlow<Boolean> = _isFlashOn.asStateFlow()
 
     private val _isFrontCamera = MutableStateFlow(preferencesManager.getInitialIsFrontCamera())
@@ -3183,14 +3269,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Track active Camera or Survey recording so KM Stone alerts never interrupt recording
+        // Initialize central Voice Manager & synchronize Global Voice Settings with DataStore/Hub
+        com.example.voice.CtecsVoiceManager.ensureInitialized(
+            context = getApplication(),
+            initialSettings = _globalVoiceSettings.value
+        )
         viewModelScope.launch {
-            combine(_isRecording, surveyManager.activeSession) { isRec, surveySession ->
+            preferencesManager.globalVoiceSettingsFlow.collect { savedVoice ->
+                _globalVoiceSettings.value = savedVoice
+                CtecsNavigationTelemetryHub.updateTelemetry(globalVoiceSettings = savedVoice)
+            }
+        }
+        viewModelScope.launch {
+            com.example.voice.CtecsVoiceManager.lastErrorEvent.collect { err ->
+                if (!err.isNullOrBlank()) {
+                    android.util.Log.w("MainViewModel", "Voice engine error: $err")
+                }
+            }
+        }
+
+        // Track active Camera or Survey recording so KM Stone alerts & voice never leak into mic audio
+        viewModelScope.launch {
+            combine(_isRecording, cameraSettings, surveyManager.activeSession) { isRec, camSettings, surveySession ->
                 val isSurveyActive = surveySession != null &&
                     surveySession.status == com.example.survey.model.SurveyStatus.RECORDING
-                isRec || isSurveyActive
-            }.distinctUntilChanged().collect { recordingActive ->
-                CtecsNavigationTelemetryHub.updateTelemetry(isCameraOrSurveyRecording = recordingActive)
+                val micActive = isRec && camSettings.recordAudio
+                (isRec || isSurveyActive) to micActive
+            }.distinctUntilChanged().collect { (recordingActive, micActive) ->
+                CtecsNavigationTelemetryHub.updateTelemetry(
+                    isCameraOrSurveyRecording = recordingActive,
+                    isMicAudioRecordingActive = micActive
+                )
             }
         }
 
@@ -3467,6 +3576,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Unit
             }.collect {
                 com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
+            }
+        }
+
+        // Foreground live GPS & travel-direction voice announcements (skipped when FGS already owns them)
+        viewModelScope.launch(Dispatchers.Default) {
+            var lastForegroundGpsUsable: Boolean? = null
+            var lastForegroundSide: String? = null
+            combine(
+                locationTracker.locationState,
+                liveMatchResult,
+                activeRouteData
+            ) { loc, match, route ->
+                Triple(loc, match, route)
+            }.collect { (loc, match, route) ->
+                if (CtecsNavigationTelemetryHub.isServiceRunning.value ||
+                    CtecsNavigationTelemetryHub.isKmStoneServiceRunning.value ||
+                    CtecsNavigationTelemetryHub.isCameraOrSurveyRecording.value ||
+                    route == null
+                ) {
+                    return@collect
+                }
+                val isUsable = loc.point != null && loc.isUsable
+                val prevUsable = lastForegroundGpsUsable
+                if (prevUsable != null && prevUsable != isUsable) {
+                    com.example.voice.CtecsVoiceManager.announce(
+                        context = getApplication(),
+                        request = com.example.model.VoiceAnnouncementRequest(
+                            text = com.example.model.VoiceAnnouncementFormatter.formatGpsSignalAlert(
+                                acquired = isUsable,
+                                accuracyMetres = loc.accuracy?.toInt()
+                            ),
+                            priority = com.example.model.VoicePriority.NAVIGATION,
+                            sourceModule = "navigation_gps",
+                            dedupKey = "gps_usable_$isUsable",
+                            cooldownMs = 15_000L,
+                            replaceCategoryKey = "gps_status"
+                        )
+                    )
+                }
+                lastForegroundGpsUsable = isUsable
+
+                val side = match.smartDirectionState?.confirmedSide
+                    ?.trim()?.uppercase()
+                    ?.takeIf { it == "LHS" || it == "RHS" }
+                val prevSide = lastForegroundSide
+                if (side != null && prevSide != null && prevSide != side) {
+                    com.example.voice.CtecsVoiceManager.announce(
+                        context = getApplication(),
+                        request = com.example.model.VoiceAnnouncementRequest(
+                            text = com.example.model.VoiceAnnouncementFormatter.formatDirectionChange(
+                                newSide = side,
+                                currentChainage = match.chainage?.format()
+                            ),
+                            priority = com.example.model.VoicePriority.NAVIGATION,
+                            sourceModule = "navigation_direction",
+                            dedupKey = "nav_side_$side",
+                            cooldownMs = 20_000L,
+                            replaceCategoryKey = "nav_direction",
+                            gpsTimestampMs = loc.lastFixTime
+                        )
+                    )
+                }
+                if (side != null) {
+                    lastForegroundSide = side
+                }
             }
         }
 
@@ -4973,12 +5147,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleFlash() {
-        val next = !_isFlashOn.value
-        _isFlashOn.value = next
+    fun setFlashMode(mode: com.example.model.CameraFlashMode) {
+        _flashMode.value = mode
+        _isFlashOn.value = mode != com.example.model.CameraFlashMode.OFF
         preferencesManager.launchSafeEdit {
-            preferencesManager.updateIsFlashOn(next)
+            preferencesManager.updateFlashMode(mode)
         }
+    }
+
+    fun toggleFlash() {
+        val nextMode = if (_flashMode.value == com.example.model.CameraFlashMode.OFF) {
+            com.example.model.CameraFlashMode.ON
+        } else {
+            com.example.model.CameraFlashMode.OFF
+        }
+        setFlashMode(nextMode)
     }
 
     fun toggleCameraFacing() {
@@ -5827,6 +6010,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val msg = "${calibration.displayCode} Calibrated ${calibration.formattedManualReference} (${calibration.formattedOffset} • ${calibration.formattedBoundarySpan})"
         showToast(msg, ToastType.SUCCESS)
+        com.example.voice.CtecsVoiceManager.speak(
+            context = getApplication(),
+            text = com.example.model.VoiceAnnouncementFormatter.formatCalibrationApplied(calibration.formattedManualReference),
+            priority = com.example.model.VoicePriority.INFO,
+            sourceModule = "calibration",
+            dedupKey = "cal_${calibration.displayCode}_${calibration.formattedManualReference}",
+            replaceCategoryKey = "calibration"
+        )
         onResult?.invoke(true, msg)
     }
 
@@ -6392,6 +6583,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         recomputeCalibrationImmediately()
         showToast("Verified & applied ${bound.displayCode} (${bound.formattedBoundarySpan})", ToastType.SUCCESS)
+        com.example.voice.CtecsVoiceManager.speak(
+            context = getApplication(),
+            text = com.example.model.VoiceAnnouncementFormatter.formatCalibrationApplied(bound.manualReferenceChainage.format()),
+            priority = com.example.model.VoicePriority.INFO,
+            sourceModule = "calibration",
+            dedupKey = "cal_imp_${bound.displayCode}",
+            replaceCategoryKey = "calibration"
+        )
     }
 
     fun dismissPendingImportedCalibration(calibrationId: String) {
@@ -7202,6 +7401,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         videoRecordingActiveElapsedMs = 0L
         videoSegmentStartWallMs = nowMs
         CtecsNavigationTelemetryHub.sharedDirectionManager.onVideoRecordingStateChanged(true)
+        val micEnabled = cameraSettings.value.recordAudio
+        CtecsNavigationTelemetryHub.updateTelemetry(
+            isCameraOrSurveyRecording = true,
+            isMicAudioRecordingActive = micEnabled
+        )
+        if (!micEnabled) {
+            com.example.voice.CtecsVoiceManager.speak(
+                context = getApplication(),
+                text = com.example.model.VoiceAnnouncementFormatter.formatCameraEvent("Video recording started"),
+                priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+                sourceModule = "camera",
+                dedupKey = "camera_video_start",
+                cooldownMs = 2_000L,
+                replaceCategoryKey = "camera_status"
+            )
+        }
         synchronized(videoSnapshotsTimeline) {
             videoSnapshotsTimeline.clear()
         }
@@ -7284,6 +7499,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         videoTickerJob?.cancel()
         videoChainageCollectorJob?.cancel()
         CtecsNavigationTelemetryHub.sharedDirectionManager.onVideoRecordingStateChanged(false)
+        CtecsNavigationTelemetryHub.updateTelemetry(
+            isCameraOrSurveyRecording = false,
+            isMicAudioRecordingActive = false
+        )
+        com.example.voice.CtecsVoiceManager.speak(
+            context = getApplication(),
+            text = com.example.model.VoiceAnnouncementFormatter.formatCameraEvent("Video recording stopped"),
+            priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+            sourceModule = "camera",
+            dedupKey = "camera_video_stop",
+            cooldownMs = 2_000L,
+            replaceCategoryKey = "camera_status"
+        )
     }
 
     fun processRecordedVideo(
@@ -7515,6 +7743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastPersistedManualCalibrated = false
             progressionTracker.resetManualProgressionSession()
             selectedAlignmentId.value = null
+            _flashMode.value = com.example.model.CameraFlashMode.OFF
             _isFlashOn.value = false
             _isFrontCamera.value = false
             _captureMode.value = com.example.model.CaptureMode.PHOTO
@@ -8069,6 +8298,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     CtecsNavigationTelemetryHub.sharedDirectionManager.onPhotoCaptured()
                     localUsageAnalytics.recordCameraCapture()
                     _uiMessages.emit(UiMessage.Success("Photo saved: ${record?.fileName}"))
+                    com.example.voice.CtecsVoiceManager.speak(
+                        context = getApplication(),
+                        text = com.example.model.VoiceAnnouncementFormatter.formatCameraEvent("Photo saved"),
+                        priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+                        sourceModule = "camera",
+                        dedupKey = "camera_photo_saved",
+                        cooldownMs = 2_000L,
+                        replaceCategoryKey = "camera_status"
+                    )
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Save error"
                     _uiMessages.emit(UiMessage.Error("Failed to save: $err"))
@@ -9645,6 +9883,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activated != null) {
                 showToast("Active project: ${activated.name}", ToastType.SUCCESS)
                 _uiMessages.emit(UiMessage.Success("Activated project '${activated.name}'"))
+                com.example.voice.CtecsVoiceManager.speak(
+                    context = getApplication(),
+                    text = com.example.model.VoiceAnnouncementFormatter.formatProjectEvent(activated.name),
+                    priority = com.example.model.VoicePriority.INFO,
+                    sourceModule = "project",
+                    dedupKey = "project_switch_${activated.id}",
+                    replaceCategoryKey = "project_status"
+                )
             }
         }
     }

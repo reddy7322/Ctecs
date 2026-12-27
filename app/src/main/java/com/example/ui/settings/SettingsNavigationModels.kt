@@ -31,6 +31,7 @@ enum class SettingsCategory(
         id = "navigation_alerts",
         title = "Navigation & Alerts",
         destinations = listOf(
+            SettingsDestination.GLOBAL_VOICE,
             SettingsDestination.NAVIGATION_NOTIFICATIONS,
             SettingsDestination.KM_STONE_ALERTS
         )
@@ -100,6 +101,12 @@ enum class SettingsDestination(
         title = "Navigation Notifications",
         sectionKey = "navigation_notifications",
         searchKeywords = "navigation notifications lock screen status bar now bar live update chainage speed location"
+    ),
+    GLOBAL_VOICE(
+        id = "global_voice",
+        title = "Voice Announcements",
+        sectionKey = "global_voice",
+        searchKeywords = "voice announcement speech tts text to speech language rate pitch volume preview alarm navigation milestone survey camera"
     ),
     KM_STONE_ALERTS(
         id = "km_stone_alerts",

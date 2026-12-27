@@ -300,12 +300,12 @@ class CameraChainageBulbsAndQuickOverlayTest {
         val commentBounds = composeTestRule.onNodeWithTag("landscape_comment_pill").getBoundsInRoot()
         assertTrue("Comment pill bottom (${commentBounds.bottom.value}) should stay within 411dp", commentBounds.bottom.value <= 411f)
 
-        // Top hardware toolbar toggle starts expanded and toggles independently without hiding Highway Functions
+        // Top hardware toolbar toggle starts expanded; flashlight icon ALWAYS stays visible even when collapsed
         composeTestRule.onNodeWithTag("landscape_toolbar_toggle").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_flash_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_toolbar_toggle").performClick()
         advanceAndIdle(600L)
-        composeTestRule.onNodeWithTag("landscape_flash_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("landscape_flash_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("landscape_toolbar_toggle").performClick()
         advanceAndIdle(600L)
         composeTestRule.onNodeWithTag("landscape_flash_button").assertIsDisplayed()

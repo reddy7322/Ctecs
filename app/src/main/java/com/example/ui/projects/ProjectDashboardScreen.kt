@@ -137,10 +137,13 @@ fun ProjectDashboardScreen(
         }
     }
 
+    val screenBg = if (c.isDark) androidx.compose.ui.graphics.Color(0xFF000000) else c.background
+    val headerBg = if (c.isDark) androidx.compose.ui.graphics.Color(0xFF05070A) else c.background
+
     Scaffold(
-        containerColor = c.background,
+        containerColor = screenBg,
         topBar = {
-            Column(modifier = Modifier.background(c.background)) {
+            Column(modifier = Modifier.background(headerBg)) {
                 TopAppBar(
                     title = {
                         Text(
@@ -209,11 +212,11 @@ fun ProjectDashboardScreen(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = c.background,
+                        containerColor = headerBg,
                         titleContentColor = c.textPrimary
                     )
                 )
-                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+                HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
             }
         },
         modifier = modifier
@@ -221,7 +224,7 @@ fun ProjectDashboardScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.background)
+                .background(screenBg)
                 .padding(innerPadding)
         ) {
             when (selectedSection) {
@@ -357,20 +360,22 @@ private fun ProjectDashboardCategoryIndex(
         )
     }
 
+    val screenBg = if (c.isDark) androidx.compose.ui.graphics.Color(0xFF000000) else c.background
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.background)
+            .background(screenBg)
             .testTag("project_dashboard_index"),
-        contentPadding = PaddingValues(bottom = 20.dp)
+        contentPadding = PaddingValues(bottom = 16.dp)
     ) {
         // Compact 4-count Summary Strip: Alignments | Calibrations | Routes | Documents
         item(key = "summary_strip") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(c.background)
-                    .padding(horizontal = 8.dp, vertical = 12.dp)
+                    .background(screenBg)
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
                     .testTag("project_dashboard_summary_strip"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -382,7 +387,7 @@ private fun ProjectDashboardCategoryIndex(
                 SummaryVerticalDivider()
                 SummaryStatCell("Documents", documentsCount, Modifier.weight(1f))
             }
-            HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+            HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
         }
 
         item(key = "morth_compliance_strip") {
@@ -412,10 +417,10 @@ private fun ProjectDashboardCategoryIndex(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .background(c.background)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .background(screenBg)
                         .clickable { onToggleCategory(category) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                         .testTag("project_category_${category.name.lowercase()}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -424,11 +429,11 @@ private fun ProjectDashboardCategoryIndex(
                         imageVector = categoryIcon(category),
                         contentDescription = null,
                         tint = c.accent,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                     Text(
                         text = category.title,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.textPrimary,
                         maxLines = 1,
@@ -440,7 +445,7 @@ private fun ProjectDashboardCategoryIndex(
                         contentDescription = if (isExpanded) "Collapse ${category.title}" else "Expand ${category.title}",
                         tint = c.textSecondary,
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(19.dp)
                             .rotate(arrowRotation)
                     )
                 }
@@ -453,20 +458,20 @@ private fun ProjectDashboardCategoryIndex(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(c.background)
+                            .background(screenBg)
                     ) {
                         category.sections.forEach { section ->
                             HorizontalDivider(
-                                thickness = 1.dp,
+                                thickness = 0.5.dp,
                                 color = c.subtleSeparator,
-                                modifier = Modifier.padding(start = 48.dp, end = 16.dp)
+                                modifier = Modifier.padding(start = 46.dp, end = 16.dp)
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 46.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clickable { onSelectSection(section) }
-                                    .padding(start = 48.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)
+                                    .padding(start = 46.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
                                     .testTag("project_section_${section.name.lowercase()}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -475,11 +480,11 @@ private fun ProjectDashboardCategoryIndex(
                                     imageVector = sectionIcon(section),
                                     contentDescription = null,
                                     tint = c.accent,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = section.title,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = c.textPrimary,
                                     maxLines = 1,
@@ -490,14 +495,14 @@ private fun ProjectDashboardCategoryIndex(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = null,
                                     tint = c.textMuted,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                HorizontalDivider(thickness = 1.dp, color = c.subtleSeparator)
+                HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
             }
         }
     }

@@ -173,6 +173,15 @@ class SurveyManager(
             gpsQualityFilter.setRecordingState(CentrelineRecordingState.PAUSED)
             _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
             repository.updateSession(current.copy(status = SurveyStatus.PAUSED))
+            com.example.voice.CtecsVoiceManager.speak(
+                context = context,
+                text = "Survey paused. $reason",
+                priority = com.example.model.VoicePriority.CRITICAL,
+                sourceModule = "survey",
+                dedupKey = "survey_project_unavailable",
+                cooldownMs = 10_000L,
+                replaceCategoryKey = "survey_status"
+            )
         }
     }
 
@@ -275,6 +284,17 @@ class SurveyManager(
             _jointStatus.value = DynamicJointStatus.IDLE
             _jointStatusMessage.value = "Auto-joint disabled"
         }
+        com.example.voice.CtecsVoiceManager.speak(
+            context = context,
+            text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                "Survey started",
+                Chainage.fromMetres(created.startChainageMetres).format()
+            ),
+            priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+            sourceModule = "survey",
+            dedupKey = "survey_start_${created.id}",
+            replaceCategoryKey = "survey_status"
+        )
         created
     }
 
@@ -284,6 +304,17 @@ class SurveyManager(
         gpsQualityFilter.setRecordingState(CentrelineRecordingState.PAUSED)
         _trackingTelemetry.value = gpsQualityFilter.snapshotTelemetry()
         repository.updateSession(updated)
+        com.example.voice.CtecsVoiceManager.speak(
+            context = context,
+            text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                "Survey paused",
+                Chainage.fromMetres(updated.currentChainageMetres).format()
+            ),
+            priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+            sourceModule = "survey",
+            dedupKey = "survey_pause_${updated.id}_${updated.currentChainageMetres}",
+            replaceCategoryKey = "survey_status"
+        )
     }
 
     fun requestResumeSurvey(currentGps: GeoPoint?) {
@@ -312,6 +343,17 @@ class SurveyManager(
         scope.launch(Dispatchers.IO) {
             repository.updateSession(current.copy(status = SurveyStatus.RECORDING))
         }
+        com.example.voice.CtecsVoiceManager.speak(
+            context = context,
+            text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                "Survey resumed",
+                Chainage.fromMetres(current.currentChainageMetres).format()
+            ),
+            priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+            sourceModule = "survey",
+            dedupKey = "survey_resume_${current.id}_${current.currentChainageMetres}",
+            replaceCategoryKey = "survey_status"
+        )
     }
 
     fun resolveRelocation(startNewSegment: Boolean) {
@@ -440,6 +482,17 @@ class SurveyManager(
                     .recordSurveyDuration(elapsedMs)
             }
         }
+        com.example.voice.CtecsVoiceManager.speak(
+            context = context,
+            text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                "Survey stopped and saved",
+                Chainage.fromMetres(finalized.currentChainageMetres).format()
+            ),
+            priority = com.example.model.VoicePriority.SURVEY_CAMERA,
+            sourceModule = "survey",
+            dedupKey = "survey_stop_${finalized.id}",
+            replaceCategoryKey = "survey_status"
+        )
         finalized
     }
 
@@ -633,6 +686,19 @@ class SurveyManager(
                             lane = latestSession.displayLaneName,
                             currentGps = acceptedPt
                         )
+                        com.example.voice.CtecsVoiceManager.speak(
+                            context = context,
+                            text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                                "Survey checkpoint reached",
+                                Chainage.fromMetres(checkpointCh).format()
+                            ),
+                            priority = com.example.model.VoicePriority.MILESTONE,
+                            sourceModule = "survey",
+                            dedupKey = "survey_cp_${latestSession.id}_$checkpointCh",
+                            cooldownMs = 10_000L,
+                            replaceCategoryKey = "survey_checkpoint",
+                            gpsTimestampMs = effectiveTs
+                        )
                     }
                 }
 
@@ -647,6 +713,19 @@ class SurveyManager(
                     }
                     if (reached) {
                         _endingChainageReachedPrompt.value = true
+                        com.example.voice.CtecsVoiceManager.speak(
+                            context = context,
+                            text = com.example.model.VoiceAnnouncementFormatter.formatSurveyEvent(
+                                "Planned ending chainage reached",
+                                Chainage.fromMetres(plannedEnd).format()
+                            ),
+                            priority = com.example.model.VoicePriority.CRITICAL,
+                            sourceModule = "survey",
+                            dedupKey = "survey_end_${latestSession.id}_$plannedEnd",
+                            cooldownMs = 15_000L,
+                            replaceCategoryKey = "survey_ending",
+                            gpsTimestampMs = effectiveTs
+                        )
                     }
                 }
             }

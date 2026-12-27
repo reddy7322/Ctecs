@@ -96,6 +96,12 @@ internal fun GlobalChainageAlarmSettingsDialog(
     isMonitoringServiceRunning: Boolean,
     currentChainageText: String,
     sampleTargetText: String,
+    globalVoiceSettings: com.example.model.GlobalVoiceSettings = com.example.voice.CtecsVoiceManager.settings.value,
+    voiceEngineState: com.example.model.VoiceEngineState = com.example.voice.CtecsVoiceManager.engineState.value,
+    onUpdateGlobalVoiceSettings: ((com.example.model.GlobalVoiceSettings) -> com.example.model.GlobalVoiceSettings) -> Unit = { transform ->
+        com.example.voice.CtecsVoiceManager.applySettings(transform(com.example.voice.CtecsVoiceManager.settings.value))
+    },
+    onRetryVoiceEngine: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         alertIntervalMetres: Int,
@@ -110,6 +116,7 @@ internal fun GlobalChainageAlarmSettingsDialog(
     val context = LocalContext.current
     val c = CtecsTheme.colors
     val isPreviewPlaying by ChainageAlarmSoundManager.isPreviewPlaying.collectAsStateWithLifecycle()
+    var showVoiceTuner by remember { mutableStateOf(false) }
 
     var soundSource by remember { mutableStateOf(initialSettings.soundSource) }
     var soundUri by remember { mutableStateOf(initialSettings.soundUri) }
@@ -408,63 +415,106 @@ internal fun GlobalChainageAlarmSettingsDialog(
 
                     HorizontalDivider(color = c.subtleSeparator)
 
-                    // B. Voice Announcement
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Voice Announcement",
-                                color = c.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Speaks current and target chainage",
-                                color = c.textSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val sampleCurrent = currentChainageText.takeIf { it.isNotBlank() && it != "--+---" }
-                                    ?: "167+900"
-                                val sampleTarget = sampleTargetText.takeIf { it.isNotBlank() && it != "--+---" }
-                                    ?: "168+400"
-                                val interval = if (selectedPresetMetres > 0) {
-                                    selectedPresetMetres.toLong()
-                                } else {
-                                    customIntervalText.toLongOrNull() ?: initialInterval.toLong()
-                                }
-                                ChainageAlarmFeedbackManager.previewVoiceAnnouncement(
-                                    context = context,
-                                    currentChainageFormatted = sampleCurrent,
-                                    targetChainageFormatted = sampleTarget,
-                                    remainingMetres = interval
-                                )
-                            },
-                            modifier = Modifier.testTag("global_voice_preview_button")
+                    // B. Global Voice Announcement (shared across entire app)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.RecordVoiceOver,
-                                contentDescription = "Preview voice announcement",
-                                tint = c.accent,
-                                modifier = Modifier.size(22.dp)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showVoiceTuner = !showVoiceTuner }
+                            ) {
+                                Text(
+                                    text = "Voice Announcement",
+                                    color = c.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (showVoiceTuner) "Hide global voice options" else "Tap to tune global language, voice, rate & pitch",
+                                    color = c.textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val sampleCurrent = currentChainageText.takeIf { it.isNotBlank() && it != "--+---" }
+                                        ?: "167+900"
+                                    val sampleTarget = sampleTargetText.takeIf { it.isNotBlank() && it != "--+---" }
+                                        ?: "168+400"
+                                    val interval = if (selectedPresetMetres > 0) {
+                                        selectedPresetMetres.toLong()
+                                    } else {
+                                        customIntervalText.toLongOrNull() ?: initialInterval.toLong()
+                                    }
+                                    ChainageAlarmFeedbackManager.previewVoiceAnnouncement(
+                                        context = context,
+                                        currentChainageFormatted = sampleCurrent,
+                                        targetChainageFormatted = sampleTarget,
+                                        remainingMetres = interval
+                                    )
+                                },
+                                modifier = Modifier.testTag("global_voice_preview_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RecordVoiceOver,
+                                    contentDescription = "Preview voice announcement",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Switch(
+                                checked = voiceEnabled,
+                                onCheckedChange = {
+                                    voiceEnabled = it
+                                    onUpdateGlobalVoiceSettings { current -> current.copy(enabled = it) }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = c.accent
+                                ),
+                                modifier = Modifier.testTag("global_voice_switch")
                             )
                         }
-                        Switch(
-                            checked = voiceEnabled,
-                            onCheckedChange = { voiceEnabled = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = c.accent
-                            ),
-                            modifier = Modifier.testTag("global_voice_switch")
-                        )
+
+                        if (showVoiceTuner) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            com.example.ui.settings.GlobalVoiceTunerControls(
+                                settings = globalVoiceSettings.copy(enabled = voiceEnabled),
+                                engineState = voiceEngineState,
+                                accentColor = c.accent,
+                                onUpdateSettings = { transform ->
+                                    val updated = transform(globalVoiceSettings.copy(enabled = voiceEnabled))
+                                    voiceEnabled = updated.enabled
+                                    onUpdateGlobalVoiceSettings { updated }
+                                },
+                                onPreview = {
+                                    val sampleCurrent = currentChainageText.takeIf { it.isNotBlank() && it != "--+---" }
+                                        ?: "167+900"
+                                    val sampleTarget = sampleTargetText.takeIf { it.isNotBlank() && it != "--+---" }
+                                        ?: "168+400"
+                                    val interval = if (selectedPresetMetres > 0) {
+                                        selectedPresetMetres.toLong()
+                                    } else {
+                                        customIntervalText.toLongOrNull() ?: initialInterval.toLong()
+                                    }
+                                    ChainageAlarmFeedbackManager.previewVoiceAnnouncement(
+                                        context = context,
+                                        currentChainageFormatted = sampleCurrent,
+                                        targetChainageFormatted = sampleTarget,
+                                        remainingMetres = interval
+                                    )
+                                },
+                                onRetryEngine = onRetryVoiceEngine,
+                                onInstallVoiceData = { com.example.voice.CtecsVoiceManager.openInstallTtsData(context) },
+                                onOpenSystemTtsSettings = { com.example.voice.CtecsVoiceManager.openSystemTtsSettings(context) }
+                            )
+                        }
                     }
 
                     HorizontalDivider(color = c.subtleSeparator)

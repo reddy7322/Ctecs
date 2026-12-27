@@ -527,6 +527,7 @@ fun CameraScreen(
     }
 
     val isFlashOn by viewModel.isFlashOn.collectAsStateWithLifecycle()
+    val flashMode by viewModel.flashMode.collectAsStateWithLifecycle()
     val isFrontCamera by viewModel.isFrontCamera.collectAsStateWithLifecycle()
     val isCapturing by viewModel.isCapturing.collectAsStateWithLifecycle()
     val captureMode by viewModel.captureMode.collectAsStateWithLifecycle()
@@ -567,6 +568,39 @@ fun CameraScreen(
                 zoomCapabilities = zoomCapabilities
             )
         )
+    }
+    var flashHardwareState by remember {
+        mutableStateOf(
+            com.example.model.CameraFlashHardwareState(
+                hasFlashUnit = !isFrontCamera,
+                selectedMode = flashMode,
+                appliedMode = if (!isFrontCamera) flashMode else com.example.model.CameraFlashMode.OFF,
+                isTorchPhysicallyOn = false,
+                isFrontCamera = isFrontCamera
+            )
+        )
+    }
+    var isFlashMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(deviceCameraProfile.hasFlashUnit, isFrontCamera, flashMode) {
+        val hwSupported = deviceCameraProfile.hasFlashUnit
+        if (!hwSupported) {
+            isFlashMenuOpen = false
+            flashHardwareState = flashHardwareState.copy(
+                hasFlashUnit = false,
+                appliedMode = com.example.model.CameraFlashMode.OFF,
+                isTorchPhysicallyOn = false,
+                isFrontCamera = isFrontCamera
+            )
+        } else if (!flashHardwareState.hasFlashUnit || flashHardwareState.isFrontCamera != isFrontCamera) {
+            flashHardwareState = flashHardwareState.copy(
+                hasFlashUnit = true,
+                selectedMode = flashMode,
+                appliedMode = flashMode,
+                isFrontCamera = isFrontCamera,
+                errorMessage = null
+            )
+        }
     }
     var minZoomRatio by remember { mutableFloatStateOf(zoomCapabilities.minZoomRatio) }
     var maxZoomRatio by remember { mutableFloatStateOf(zoomCapabilities.maxZoomRatio) }
@@ -808,6 +842,7 @@ fun CameraScreen(
         showManualActivityDialog ||
         showCustomCommentDialog ||
         showLaneMenu ||
+        isFlashMenuOpen ||
         showLocalDocumentScanner
 
     fun revealCameraControls() {
@@ -818,6 +853,20 @@ fun CameraScreen(
     fun recordControlsInteraction() {
         if (areCameraControlsVisible) {
             controlsInteractionToken++
+        }
+    }
+
+    val onSelectFlashMode: (com.example.model.CameraFlashMode) -> Unit = { targetMode ->
+        val unsupportedReason = com.example.model.CameraFlashLogic.resolveVideoModeUnsupportedReason(
+            mode = targetMode,
+            hasFlashUnit = deviceCameraProfile.hasFlashUnit && flashHardwareState.hasFlashUnit,
+            isVideoRecording = isRecording
+        )
+        if (unsupportedReason != null) {
+            viewModel.showToast(unsupportedReason, ToastType.INFO)
+        } else {
+            viewModel.setFlashMode(targetMode)
+            recordControlsInteraction()
         }
     }
 
@@ -1111,6 +1160,7 @@ fun CameraScreen(
         CameraPreview(
             isFrontCamera = isFrontCamera,
             isFlashOn = isFlashOn,
+            flashMode = flashMode,
             zoomRatio = currentZoomRatio,
             exposureIndex = exposureCompensation,
             isVideoMode = (captureMode == CaptureMode.VIDEO),
@@ -1154,6 +1204,13 @@ fun CameraScreen(
             onZoomCapabilitiesChanged = { caps -> zoomCapabilities = caps },
             onPreviewViewportChanged = { rect -> previewViewportRect = rect },
             onDeviceCapabilitiesChanged = { profile -> deviceCameraProfile = profile },
+            onFlashHardwareStateChanged = { hwState -> flashHardwareState = hwState },
+            onFlashModeRejected = { fallbackMode, reason ->
+                if (viewModel.flashMode.value != fallbackMode) {
+                    viewModel.setFlashMode(fallbackMode)
+                }
+                viewModel.showToast(reason, ToastType.INFO)
+            },
             modifier = Modifier.fillMaxSize()
         )
 
@@ -1449,22 +1506,48 @@ fun CameraScreen(
                 }
             }
 
-            // 1. TOP BAR: Collapsible Smart Minimalist Glass Toolbar (Left) & Status Checkmark (Right)
-            AnimatedVisibility(
-                visible = areCameraControlsVisible,
-                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // 1. TOP BAR: Always-Visible Flashlight Icon + Collapsible Smart Minimalist Glass Toolbar & Status Checkmark
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Transparent)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
                     .resetControlsTimerOnInteraction { recordControlsInteraction() },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Always-visible Dynamic Flashlight Control (never hidden in minimal mode or toolbar collapse)
+                CameraFlashControlAnchor(
+                    selectedMode = flashMode,
+                    hardwareState = flashHardwareState.copy(hasFlashUnit = deviceCameraProfile.hasFlashUnit && flashHardwareState.hasFlashUnit),
+                    isVideoRecording = isRecording,
+                    expanded = isFlashMenuOpen,
+                    onExpandedChange = { open ->
+                        isFlashMenuOpen = open
+                        recordControlsInteraction()
+                    },
+                    onSelectMode = onSelectFlashMode,
+                    onUnavailableTap = {
+                        viewModel.showToast("Flashlight not available on this camera lens", ToastType.INFO)
+                    },
+                    rotationDegrees = 0f,
+                    visualDiameter = 36.dp,
+                    pillBackgroundColor = hudPillBg,
+                    buttonTestTag = "landscape_flash_button",
+                    popupTestTag = "landscape_flash_mode_popup"
+                )
+
+                AnimatedVisibility(
+                    visible = areCameraControlsVisible,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
+                    modifier = Modifier.weight(1f)
+                ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 // Left: Chevron Toggle + Expandable Minimalist Glass Toolbar Buttons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1497,33 +1580,6 @@ fun CameraScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // 1. Flash Toggle Button (adapts automatically to hardware flash availability)
-                            val flashSupported = deviceCameraProfile.hasFlashUnit
-                            IconButton(
-                                onClick = {
-                                    if (flashSupported) {
-                                        viewModel.toggleFlash()
-                                    } else {
-                                        viewModel.showToast("Flash not available on this lens", ToastType.INFO)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isFlashOn && flashSupported) hudPillActiveBg else hudPillBg)
-                                    .testTag("landscape_flash_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isFlashOn && flashSupported) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                                    contentDescription = "Toggle Flash",
-                                    tint = when {
-                                        !flashSupported -> PrimaryText.copy(alpha = 0.35f)
-                                        isFlashOn -> HighlightYellow
-                                        else -> PrimaryText
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
 
                             // 2. HDR Toggle Button
                             Box(
@@ -1684,6 +1740,7 @@ fun CameraScreen(
                         modifier = Modifier.size(19.dp)
                     )
                 }
+            }
             }
             }
 
@@ -2584,29 +2641,57 @@ fun CameraScreen(
                 }
             }
 
-            // 6. Modern Glassmorphism Top Bar & HUD (PORTRAIT — hidden in minimal mode, revealed on double-tap)
-            AnimatedVisibility(
-                visible = areCameraControlsVisible,
-                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // 6. Always-Visible Flashlight Icon + Modern Glassmorphism Top Bar & HUD (PORTRAIT)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Transparent)
-                    .padding(top = 6.dp, bottom = 4.dp)
+                    .padding(top = 4.dp, bottom = 2.dp)
                     .resetControlsTimerOnInteraction { recordControlsInteraction() }
             ) {
-                // Top Controls Toolbar: 3 Tiny Floating Glass Pills (8dp margin, 20dp icons, 4dp blur, 10% opacity)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // Always-visible Dynamic Flashlight Control (never hidden by auto-hide or overlay toggles)
+                    CameraFlashControlAnchor(
+                        selectedMode = flashMode,
+                        hardwareState = flashHardwareState.copy(hasFlashUnit = deviceCameraProfile.hasFlashUnit && flashHardwareState.hasFlashUnit),
+                        isVideoRecording = isRecording,
+                        expanded = isFlashMenuOpen,
+                        onExpandedChange = { open ->
+                            isFlashMenuOpen = open
+                            recordControlsInteraction()
+                        },
+                        onSelectMode = onSelectFlashMode,
+                        onUnavailableTap = {
+                            viewModel.showToast("Flashlight not available on this camera lens", ToastType.INFO)
+                        },
+                        rotationDegrees = animatedRotation,
+                        visualDiameter = 34.dp,
+                        pillBackgroundColor = Color(0x38101726),
+                        buttonTestTag = "flash_toggle_button",
+                        popupTestTag = "flash_mode_popup"
+                    )
+
+                    AnimatedVisibility(
+                        visible = areCameraControlsVisible,
+                        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
+                        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                // Top Controls Toolbar: 3 Tiny Floating Glass Pills (remaining controls)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Pill 1: Flash, Audio Mic, Timer
+                    // Pill 1: Audio Mic, Timer
                     FloatingGlassCard(
                         shape = RoundedCornerShape(16.dp),
                         backgroundColor = Color(0x1A101726),
@@ -2617,33 +2702,6 @@ fun CameraScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            // Flash cycle button (adapts automatically to detected hardware flash unit)
-                            val portraitFlashSupported = deviceCameraProfile.hasFlashUnit
-                            IconButton(
-                                onClick = {
-                                    if (portraitFlashSupported) {
-                                        viewModel.toggleFlash()
-                                    } else {
-                                        viewModel.showToast("Flash not available on this lens", ToastType.INFO)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .graphicsLayer { rotationZ = -animatedRotation }
-                                    .testTag("flash_toggle_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isFlashOn && portraitFlashSupported) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                                    contentDescription = "Flash",
-                                    tint = when {
-                                        !portraitFlashSupported -> Color.White.copy(alpha = 0.35f)
-                                        isFlashOn -> HighlightYellow
-                                        else -> Color.White
-                                    },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
                             // Audio mic toggle
                             IconButton(
                                 onClick = { viewModel.toggleRecordAudio() },
@@ -2791,14 +2849,23 @@ fun CameraScreen(
                                 )
                             }
                         }
+                }
                     }
                 }
+                }
 
+                AnimatedVisibility(
+                    visible = areCameraControlsVisible,
+                    enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 3 },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 // Status Row: Minimal Tiny GPS Status Capsule (Left) & Tap-to-Switch Crop Mode Pill (Right)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp, start = 8.dp, end = 8.dp),
+                        .padding(top = 6.dp, start = 8.dp, end = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3023,8 +3090,8 @@ fun CameraScreen(
                         }
                     }
                 }
-
-            }
+                }
+                }
             }
 
             // 6b. OPEN VIEWFINDER REGION: Thermal Overlay + Always-Visible Timestamp Card (Zero Overlap)
@@ -4756,8 +4823,12 @@ fun CameraScreen(
                 cameraSettings = cameraSettings,
                 overlayConfig = overlayConfig,
                 isFlashOn = isFlashOn,
+                flashMode = flashMode,
+                hasFlashUnit = deviceCameraProfile.hasFlashUnit && flashHardwareState.hasFlashUnit,
+                isVideoRecording = isRecording,
                 captureExposureEvStops = captureExposureEvStops,
                 onToggleFlash = { viewModel.toggleFlash() },
+                onSelectFlashMode = onSelectFlashMode,
                 onUpdateCameraSettings = { updated -> viewModel.saveCameraSettingsSilent(updated) },
                 onUpdateOverlayConfig = { updated -> viewModel.saveOverlayConfigSilent(updated) },
                 onNavigateToFullSettings = { onNavigateToSettings() },
@@ -4872,8 +4943,14 @@ fun CameraQuickSettingsDialog(
     cameraSettings: com.example.model.CameraSettings,
     overlayConfig: OverlayConfig,
     isFlashOn: Boolean,
+    flashMode: com.example.model.CameraFlashMode = com.example.model.CameraFlashMode.fromLegacyBoolean(isFlashOn),
+    hasFlashUnit: Boolean = true,
+    isVideoRecording: Boolean = false,
     captureExposureEvStops: Float = 0f,
     onToggleFlash: () -> Unit,
+    onSelectFlashMode: (com.example.model.CameraFlashMode) -> Unit = { mode ->
+        if ((mode == com.example.model.CameraFlashMode.OFF) == isFlashOn) onToggleFlash()
+    },
     onUpdateCameraSettings: (com.example.model.CameraSettings) -> Unit,
     onUpdateOverlayConfig: (OverlayConfig) -> Unit,
     onNavigateToFullSettings: () -> Unit,
@@ -4924,19 +5001,14 @@ fun CameraQuickSettingsDialog(
                 // Section 1: Capture Controls
                 Text("HARDWARE & CAPTURE", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
 
-                // Flash Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onToggleFlash() },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Camera Flash", color = dialogColors.textColor, fontSize = 13.sp)
-                    Switch(
-                        checked = isFlashOn,
-                        onCheckedChange = { onToggleFlash() },
-                        colors = SwitchDefaults.colors(checkedThumbColor = onAccentColor, checkedTrackColor = accentColor)
-                    )
-                }
+                // Synchronized Dynamic Flashlight Mode Selector (OFF | AUTO | ON | TORCH)
+                FlashModeCompactSelectorRow(
+                    activeMode = flashMode,
+                    hasFlashUnit = hasFlashUnit,
+                    isVideoRecording = isVideoRecording,
+                    textColor = dialogColors.textColor,
+                    onSelectMode = onSelectFlashMode
+                )
 
                 // Auto Exposure / Capture Brightness (returns smoothly to automatic camera exposure when ON)
                 val evDisplay = CameraBrightnessEngine.formatEvStops(captureExposureEvStops)

@@ -329,8 +329,8 @@ fun CreateProjectScreen(
                     .fillMaxWidth()
                     .widthIn(max = 620.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 // 2. Basic Project Details
                 CompactSectionLabel("BASIC PROJECT DETAILS")
@@ -605,7 +605,7 @@ fun CreateProjectScreen(
                                 letterSpacing = 0.6.sp
                             )
                             Text(
-                                text = "Record a new highway alignment using GPS",
+                                text = "Create new highway alignment using GPS",
                                 fontSize = 11.sp,
                                 color = c.textSecondary,
                                 maxLines = 1,
@@ -852,19 +852,19 @@ fun CreateProjectScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
                         .testTag("create_project_save_button")
                 ) {
                     Text(
                         text = "Create Project",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.5.sp,
+                        fontSize = 14.sp,
                         letterSpacing = 0.2.sp
                     )
                 }
 
                 // Breathing room so the bottom navigation bar never covers the final button
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
             }
         }
     }

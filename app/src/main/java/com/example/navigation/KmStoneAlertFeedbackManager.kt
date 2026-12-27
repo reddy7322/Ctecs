@@ -140,6 +140,27 @@ object KmStoneAlertFeedbackManager {
             false
         }
 
+        if (alertsActive && !isRecordingActive) {
+            val spoken = com.example.model.VoiceAnnouncementFormatter.formatKmStoneAnnouncement(
+                stoneChainage = event.stoneFormattedChainage,
+                directionSide = event.directionSide,
+                isArrival = !isAdvance,
+                distanceMetres = event.distanceMetres
+            )
+            com.example.voice.CtecsVoiceManager.announce(
+                context = context,
+                request = com.example.model.VoiceAnnouncementRequest(
+                    text = spoken,
+                    priority = com.example.model.VoicePriority.MILESTONE,
+                    sourceModule = "km_stone_alert",
+                    dedupKey = "km_${event.kind.name}_${event.stoneChainageMetres}_${event.directionSide}",
+                    cooldownMs = 8_000L,
+                    replaceCategoryKey = "km_stone_milestone",
+                    gpsTimestampMs = event.timestampMs
+                )
+            )
+        }
+
         val record = KmStoneAlertDispatchRecord(
             eventKind = event.kind,
             stoneChainage = event.stoneFormattedChainage,

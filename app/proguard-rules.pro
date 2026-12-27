@@ -35,8 +35,7 @@
 -dontwarn org.openjsse.**
 -dontwarn javax.annotation.**
 
-# Keep Google Play Services Location & CameraX reflection-safe
--keep class com.google.android.gms.location.** { *; }
+# Allow R8 to shrink Google Play Services Location & CameraX while silencing optional refs
 -dontwarn com.google.android.gms.**
 -dontwarn androidx.camera.**
 
@@ -49,7 +48,6 @@
     public static ** valueOf(java.lang.String);
 }
 
-# Keep app data models safely (used across JSON serialization, Room, and updates)
--keep class com.example.model.** { *; }
--keep class com.example.update.** { *; }
--keep class com.example.survey.model.** { *; }
+# App models use manual org.json serialization (no Gson/Moshi reflection), so R8 may
+# safely shrink and optimize unused members in com.example.model, update, and survey.model.
+# Room entities/DAOs, Parcelables, and Enums remain explicitly kept above.

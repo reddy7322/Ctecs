@@ -9,6 +9,7 @@ import com.example.model.ChainageSource
 import com.example.model.CtecsWidgetSettings
 import com.example.model.DirectionDetectionState
 import com.example.model.GeoPoint
+import com.example.model.GlobalVoiceSettings
 import com.example.model.HomeScreensaverSettings
 import com.example.model.KmStoneAlertSettings
 import com.example.model.KmzManualCalibration
@@ -66,6 +67,7 @@ object CtecsNavigationTelemetryHub {
                 val widgets = prefsManager.getInitialWidgetSettings()
                 val alerts = prefsManager.getInitialKmStoneAlertSettings()
                 val chainageAlarms = prefsManager.getInitialChainageAlarmSettings()
+                val globalVoice = prefsManager.getInitialGlobalVoiceSettings()
                 val directionPrefs = prefsManager.getInitialSmartDirectionPreferences()
                 val cam = prefsManager.getInitialCameraSettings()
                 val overlay = prefsManager.getInitialOverlayConfig()
@@ -77,6 +79,11 @@ object CtecsNavigationTelemetryHub {
                 _widgetSettings.value = widgets
                 _kmStoneAlertSettings.value = alerts
                 _chainageAlarmSettings.value = chainageAlarms
+                _globalVoiceSettings.value = globalVoice
+                com.example.voice.CtecsVoiceManager.ensureInitialized(context.applicationContext, globalVoice)
+                com.example.voice.CtecsVoiceManager.setMicRecordingStateProvider {
+                    _isMicAudioRecordingActive.value
+                }
                 _directionPreferences.value = directionPrefs
                 _kmzCalibrations.value = calibrations
                 _is24HourFormat.value = cam.is24HourFormat
@@ -119,8 +126,14 @@ object CtecsNavigationTelemetryHub {
     private val _chainageAlarmSettings = MutableStateFlow(ChainageAlarmSettings())
     val chainageAlarmSettings: StateFlow<ChainageAlarmSettings> = _chainageAlarmSettings.asStateFlow()
 
+    private val _globalVoiceSettings = MutableStateFlow(GlobalVoiceSettings.defaultSettings())
+    val globalVoiceSettings: StateFlow<GlobalVoiceSettings> = _globalVoiceSettings.asStateFlow()
+
     private val _isCameraOrSurveyRecording = MutableStateFlow(false)
     val isCameraOrSurveyRecording: StateFlow<Boolean> = _isCameraOrSurveyRecording.asStateFlow()
+
+    private val _isMicAudioRecordingActive = MutableStateFlow(false)
+    val isMicAudioRecordingActive: StateFlow<Boolean> = _isMicAudioRecordingActive.asStateFlow()
 
     private val _is24HourFormat = MutableStateFlow(true)
     val is24HourFormat: StateFlow<Boolean> = _is24HourFormat.asStateFlow()
@@ -168,7 +181,9 @@ object CtecsNavigationTelemetryHub {
         widgetSettings: CtecsWidgetSettings? = null,
         kmStoneAlertSettings: KmStoneAlertSettings? = null,
         chainageAlarmSettings: ChainageAlarmSettings? = null,
+        globalVoiceSettings: GlobalVoiceSettings? = null,
         isCameraOrSurveyRecording: Boolean? = null,
+        isMicAudioRecordingActive: Boolean? = null,
         is24HourFormat: Boolean? = null,
         directionState: SmartDirectionState? = null,
         directionPreferences: SmartDirectionPreferences? = null,
@@ -187,7 +202,13 @@ object CtecsNavigationTelemetryHub {
         if (widgetSettings != null) _widgetSettings.value = widgetSettings
         if (kmStoneAlertSettings != null) _kmStoneAlertSettings.value = kmStoneAlertSettings
         if (chainageAlarmSettings != null) _chainageAlarmSettings.value = chainageAlarmSettings
+        if (globalVoiceSettings != null) {
+            val clean = globalVoiceSettings.normalized()
+            _globalVoiceSettings.value = clean
+            com.example.voice.CtecsVoiceManager.applySettings(clean)
+        }
         if (isCameraOrSurveyRecording != null) _isCameraOrSurveyRecording.value = isCameraOrSurveyRecording
+        if (isMicAudioRecordingActive != null) _isMicAudioRecordingActive.value = isMicAudioRecordingActive
         if (is24HourFormat != null) _is24HourFormat.value = is24HourFormat
         if (directionState != null) _directionState.value = directionState
         if (directionPreferences != null) _directionPreferences.value = directionPreferences

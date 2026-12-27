@@ -1198,3 +1198,288 @@ jobs:
 
           echo "::warning::Could not push changelog.json after 3 attempts; skipping without blocking release."
 
+  # ========================================================================
+  # STABLE WHATSAPP UPDATE ANNOUNCEMENT (Post-publish, Verified, No Duplicates)
+  # ========================================================================
+  prepare-whatsapp-announcement:
+    name: Prepare Stable WhatsApp Announcement
+    needs: [build-release, update-changelog]
+    runs-on: ubuntu-latest
+    if: >-
+      ${{
+        always() &&
+        needs.build-release.result == 'success' &&
+        needs.build-release.outputs.channel == 'stable' &&
+        needs.build-release.outputs.is_prerelease == 'false' &&
+        (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
+      }}
+    permissions:
+      contents: read
+      actions: read
+    env:
+      NEW_VERSION: ${{ needs.build-release.outputs.new_version }}
+      NEW_TAG: ${{ needs.build-release.outputs.new_tag }}
+      CHANNEL: ${{ needs.build-release.outputs.channel }}
+      IS_PRERELEASE: ${{ needs.build-release.outputs.is_prerelease }}
+      WHATSAPP_GROUP_URL: "https://chat.whatsapp.com/EJf6SqAjuBMEIs3cuNyrVY?s=cl&p=a&iam=2"
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+
+      - name: Verify Published Stable Release & Generate Announcement
+        id: announce
+        run: |
+          mkdir -p release_artifacts
+          python3 - <<'PYEOF'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          token = os.environ.get("GITHUB_TOKEN", "").strip()
+          new_version = os.environ.get("NEW_VERSION", "").strip().lstrip("vV.")
+          new_tag = os.environ.get("NEW_TAG", "").strip()
+          channel = os.environ.get("CHANNEL", "").strip().lower()
+          is_prerelease = os.environ.get("IS_PRERELEASE", "").strip().lower()
+          group_url = os.environ.get("WHATSAPP_GROUP_URL", "").strip()
+
+          summary_path = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None
+          output_path = pathlib.Path(os.environ["GITHUB_OUTPUT"]) if os.environ.get("GITHUB_OUTPUT") else None
+
+          def set_output(key, value):
+              if output_path:
+                  with output_path.open("a", encoding="utf-8") as fh:
+                      fh.write(f"{key}={value}\n")
+
+          def write_summary(text):
+              if summary_path:
+                  with summary_path.open("a", encoding="utf-8") as fh:
+                      fh.write(text + "\n")
+
+          # Hard safety guard: strictly stable, non-prerelease, non-beta versions only
+          if (
+              channel != "stable"
+              or is_prerelease != "false"
+              or not new_version
+              or any(k in new_version.lower() for k in ("beta", "alpha", "dev", "rc"))
+              or any(k in new_tag.lower() for k in ("beta", "alpha", "dev"))
+          ):
+              print(f"Skipping announcement: non-stable target ({channel}, {new_tag}, {new_version}).")
+              set_output("generated", "false")
+              sys.exit(0)
+
+          def gh_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          artifact_name = f"whatsapp-announcement-v{new_version}"
+
+          # Duplicate check: skip if an announcement artifact already exists for this version
+          if repo and token:
+              try:
+                  artifacts = gh_get(f"https://api.github.com/repos/{repo}/actions/artifacts?name={artifact_name}")
+                  existing = [a for a in artifacts.get("artifacts", []) if not a.get("expired", False)]
+                  if existing:
+                      print(f"Duplicate guard: announcement artifact '{artifact_name}' already exists; skipping.")
+                      write_summary(f"### WhatsApp Announcement Skipped\n\nAn announcement for **CTECS V. {new_version}** was already prepared previously (duplicate guard).")
+                      set_output("generated", "false")
+                      sys.exit(0)
+              except Exception as exc:
+                  print(f"::warning::Artifact duplicate check failed ({exc}); continuing cautiously.")
+
+          # Verify the stable GitHub Release is actually published and non-draft
+          release_body = ""
+          if repo and token and new_tag:
+              try:
+                  rel = gh_get(f"https://api.github.com/repos/{repo}/releases/tags/{new_tag}")
+                  if rel.get("draft") or rel.get("prerelease"):
+                      print(f"Skipping announcement: release '{new_tag}' is draft or prerelease.")
+                      set_output("generated", "false")
+                      sys.exit(0)
+                  release_body = (rel.get("body") or "").strip()
+              except urllib.error.HTTPError as exc:
+                  print(f"Skipping announcement: published release '{new_tag}' not verified (HTTP {exc.code}).")
+                  set_output("generated", "false")
+                  sys.exit(0)
+              except Exception as exc:
+                  print(f"Skipping announcement: unable to verify release '{new_tag}' ({exc}).")
+                  set_output("generated", "false")
+                  sys.exit(0)
+
+          # Sanitization helpers (mirroring WhatsAppUpdateAnnouncementBuilder.kt)
+          URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+          APK_RE = re.compile(r"\b[\w.\-]+\.apk\b", re.IGNORECASE)
+          SHA_LABEL_RE = re.compile(r"\bsha-?256\b\s*[:=]?\s*[0-9a-fA-F]{8,}", re.IGNORECASE)
+          HEX_HASH_RE = re.compile(r"\b[0-9a-fA-F]{16,64}\b")
+          PAREN_REF_RE = re.compile(r"\s*[\(\[]\s*(?:#\d+|[0-9a-fA-F]{7,40})\s*[\)\]]")
+          COMMIT_REF_RE = re.compile(r"\b(?:commit|sha|build(?:\s+number|\s+code)?|version\s*code)\s*[:=#]?\s*[0-9a-fA-F]{5,40}\b", re.IGNORECASE)
+          PR_SUFFIX_RE = re.compile(r"\s+(?:in\s+#\d+|by\s+@[A-Za-z0-9_\-]+(?:\s+in\s+\S*)?)", re.IGNORECASE)
+          MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+          CONV_PREFIX_RE = re.compile(r"^(?:feat|feature|fix|fixed|bugfix|hotfix|perf|improve|improved|enhancement|refactor|ui|ux|update)(?:\([^)]*\))?:\s*", re.IGNORECASE)
+          BULLET_RE = re.compile(r"^(?:[-*•]+|\d+[.)])\s+")
+          INTERNAL_RE = re.compile(r"^(?:chore|ci|build|style|test|tests|docs|workflow|release-please|merge\s+pull\s+request|merge\s+branch|revert|bump|co-authored-by:|signed-off-by:|github\s+actions)\b", re.IGNORECASE)
+          TECH_RE = re.compile(r"(?:\bsha-?256\b|\.github/workflows|\bgradlew\b|\bkeystore\b|\bapk\s+(?:size|hash|url|checksum|file)\b|\bdownload\s+link\b|\bversion\s*code\b|\bcommit\s+id\b|\bworkflow\s+log\b|\bactions/runs\b)", re.IGNORECASE)
+          MULTI_SPACE_RE = re.compile(r"\s{2,}")
+
+          def clean_line(raw):
+              t = (raw or "").strip()
+              if not t or INTERNAL_RE.search(t) or TECH_RE.search(t):
+                  return None
+              t = MD_LINK_RE.sub(r"\1", t)
+              t = URL_RE.sub("", t)
+              t = APK_RE.sub("", t)
+              t = SHA_LABEL_RE.sub("", t)
+              t = HEX_HASH_RE.sub("", t)
+              t = PAREN_REF_RE.sub("", t)
+              t = COMMIT_REF_RE.sub("", t)
+              t = PR_SUFFIX_RE.sub("", t)
+              t = BULLET_RE.sub("", t)
+              t = t.replace("**", "").replace("__", "").replace("`", "")
+              t = CONV_PREFIX_RE.sub("", t)
+              t = MULTI_SPACE_RE.sub(" ", t).strip().strip("-–—:;,")
+              if len(t) < 4 or INTERNAL_RE.search(t):
+                  return None
+              if re.match(r"^v?\d+(?:\.\d+)+(?:\s*\(\d+\))?$", t, re.IGNORECASE):
+                  return None
+              if t.lower().startswith("full changelog"):
+                  return None
+              return t[0].upper() + t[1:] if t[0].islower() else t
+
+          def classify_heading(h):
+              l = h.strip().lower()
+              if any(k in l for k in ("fix", "bug", "patch")):
+                  return "fixes"
+              if any(k in l for k in ("improv", "enhanc", "optim", "ui/ux", "ui ", "perf")):
+                  return "improvements"
+              if any(k in l for k in ("new feature", "feature", "added", "what's new", "whats new")):
+                  return "features"
+              return None
+
+          def classify_item(t):
+              l = t.lower()
+              if l.startswith("fix") or "fixed " in l or "resolved " in l or "bug" in l or "crash" in l:
+                  return "fixes"
+              if any(l.startswith(p) for p in ("improv", "enhanc", "optim", "refin", "updat", "redesign", "compact", "streamlin", "better ")):
+                  return "improvements"
+              return "features"
+
+          sections = {"features": [], "improvements": [], "fixes": []}
+
+          # 1. Prefer verified stable entry from changelog.json for this exact version
+          cl_path = pathlib.Path("changelog.json")
+          matched_entry = None
+          if cl_path.exists():
+              try:
+                  cl = json.loads(cl_path.read_text(encoding="utf-8"))
+                  for entry in cl.get("stable", {}).get("releases", []):
+                      if str(entry.get("version", "")).strip().lstrip("vV.") == new_version:
+                          matched_entry = entry
+                          break
+              except Exception as exc:
+                  print(f"::warning::Failed to read changelog.json ({exc}).")
+
+          if matched_entry:
+              for group in matched_entry.get("changes", []):
+                  kind = classify_heading(group.get("category", ""))
+                  for item in group.get("items", []):
+                      cleaned = clean_line(item)
+                      if not cleaned:
+                          continue
+                      target = kind or classify_item(cleaned)
+                      if cleaned not in sections[target]:
+                          sections[target].append(cleaned)
+          elif release_body:
+              cur = None
+              for ln in release_body.splitlines():
+                  s = ln.strip()
+                  if not s:
+                      continue
+                  if s.startswith("#") or (s.endswith(":") and len(s) < 40):
+                      heading = s.lstrip("#").strip("#*: ")
+                      hk = classify_heading(heading)
+                      if hk:
+                          cur = hk
+                          continue
+                      if any(k in heading.lower() for k in ("download", "checksum", "metadata", "artifact", "build info")):
+                          cur = "skip"
+                          continue
+                  if cur == "skip":
+                      continue
+                  cleaned = clean_line(s)
+                  if not cleaned:
+                      continue
+                  target = cur or classify_item(cleaned)
+                  if cleaned not in sections[target]:
+                      sections[target].append(cleaned)
+
+          lines = [
+              "New Update Available! 🎉",
+              "",
+              f"CTECS V. {new_version}",
+          ]
+          if sections["features"]:
+              lines.extend(["", "What's New"])
+              lines.extend(f"• {x}" for x in sections["features"])
+          if sections["improvements"]:
+              lines.extend(["", "Improvements"])
+              lines.extend(f"• {x}" for x in sections["improvements"])
+          if sections["fixes"]:
+              lines.extend(["", "Fixes"])
+              lines.extend(f"• {x}" for x in sections["fixes"])
+
+          lines.extend([
+              "",
+              "💡 Smart Suggestion",
+              "",
+              "Go to Settings → Check Update → Download and Install to get the latest version.",
+              "",
+              "Enjoy the improved CTECS experience!",
+          ])
+          message = "\n".join(lines)
+
+          out_file = pathlib.Path(f"release_artifacts/{artifact_name}.txt")
+          out_file.write_text(message + "\n", encoding="utf-8")
+          print(f"Prepared WhatsApp announcement file: {out_file}")
+          print(message)
+
+          write_summary(
+              f"### WhatsApp Stable Update Announcement Ready — V. {new_version}\n\n"
+              "No official automated posting API is available for consumer WhatsApp group invites, "
+              "so this announcement has **not** been posted automatically. Copy and share it in the "
+              f"[CTECS WhatsApp Group]({group_url}):\n\n"
+              "```text\n"
+              f"{message}\n"
+              "```\n"
+          )
+          set_output("generated", "true")
+          set_output("artifact_name", artifact_name)
+          set_output("file_path", str(out_file))
+          PYEOF
+
+      - name: Upload WhatsApp Announcement Artifact
+        if: steps.announce.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.announce.outputs.artifact_name }}
+          path: ${{ steps.announce.outputs.file_path }}
+          if-no-files-found: error
+          retention-days: 90
+
+

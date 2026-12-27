@@ -68,6 +68,98 @@ enum class CaptureMode(val label: String) {
     SCAN("Scan")
 }
 
+/**
+ * Dynamic camera flashlight / flash modes supported on CTECS Camera.
+ * - [OFF]: Flash and torch completely disabled.
+ * - [AUTO]: Hardware auto-flash for still photo capture (torch off).
+ * - [ON]: Forced flash for still photo capture (torch off to prevent conflict).
+ * - [TORCH]: Continuous flashlight illumination for photo preview and video recording.
+ */
+enum class CameraFlashMode(val label: String, val badgeText: String) {
+    OFF("OFF", ""),
+    AUTO("AUTO", "AUTO"),
+    ON("ON", ""),
+    TORCH("TORCH", "ON");
+
+    companion object {
+        fun fromString(raw: String?): CameraFlashMode {
+            return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: OFF
+        }
+
+        fun fromLegacyBoolean(enabled: Boolean): CameraFlashMode {
+            return if (enabled) ON else OFF
+        }
+    }
+}
+
+/**
+ * Real-time synchronized state reported by the active Android CameraX hardware controller.
+ */
+data class CameraFlashHardwareState(
+    val hasFlashUnit: Boolean = true,
+    val selectedMode: CameraFlashMode = CameraFlashMode.OFF,
+    val appliedMode: CameraFlashMode = CameraFlashMode.OFF,
+    val isTorchPhysicallyOn: Boolean = false,
+    val isFrontCamera: Boolean = false,
+    val errorMessage: String? = null
+) {
+    /** True when UI should display a confirmed active illumination state. */
+    val isTorchConfirmedOn: Boolean
+        get() = hasFlashUnit && appliedMode == CameraFlashMode.TORCH && isTorchPhysicallyOn
+}
+
+/**
+ * Pure Kotlin hardware-mapping rules for CameraX photo flash and continuous torch control.
+ */
+object CameraFlashLogic {
+    // Mirrors androidx.camera.core.ImageCapture constants so pure JVM tests need no Android runtime.
+    const val FLASH_MODE_AUTO = 0
+    const val FLASH_MODE_ON = 1
+    const val FLASH_MODE_OFF = 2
+
+    fun resolveImageCaptureFlashMode(
+        mode: CameraFlashMode,
+        hasFlashUnit: Boolean,
+        isVideoRecording: Boolean
+    ): Int {
+        if (!hasFlashUnit || isVideoRecording) return FLASH_MODE_OFF
+        return when (mode) {
+            CameraFlashMode.OFF -> FLASH_MODE_OFF
+            CameraFlashMode.AUTO -> FLASH_MODE_AUTO
+            CameraFlashMode.ON -> FLASH_MODE_ON
+            // Torch keeps the LED continuously illuminated; avoid conflicting preflash bursts.
+            CameraFlashMode.TORCH -> FLASH_MODE_OFF
+        }
+    }
+
+    fun resolveShouldEnableTorch(
+        mode: CameraFlashMode,
+        hasFlashUnit: Boolean
+    ): Boolean {
+        return hasFlashUnit && mode == CameraFlashMode.TORCH
+    }
+
+    fun resolveVideoModeUnsupportedReason(
+        mode: CameraFlashMode,
+        hasFlashUnit: Boolean,
+        isVideoRecording: Boolean
+    ): String? {
+        if (!hasFlashUnit) {
+            return "Flashlight is not available on this camera lens."
+        }
+        if (isVideoRecording) {
+            return when (mode) {
+                CameraFlashMode.AUTO ->
+                    "Auto photo flash isn't supported during video recording. Select TORCH for continuous light."
+                CameraFlashMode.ON ->
+                    "Photo flash isn't supported during video recording. Select TORCH for continuous light."
+                CameraFlashMode.OFF, CameraFlashMode.TORCH -> null
+            }
+        }
+        return null
+    }
+}
+
 enum class CameraMode(val label: String) {
     HIGHWAY("Highway"),
     NORMAL("Normal"),

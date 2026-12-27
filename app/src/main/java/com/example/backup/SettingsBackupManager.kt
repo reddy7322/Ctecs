@@ -12,6 +12,7 @@ import com.example.model.Chainage
 import com.example.model.DefinedProject
 import com.example.model.KmzManualCalibration
 import com.example.model.MiniMapStyleConfig
+import com.example.parser.KmzParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -254,6 +255,7 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name,
                 PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name,
                 PreferencesManager.KEY_KM_STONE_ALERT_JSON.name,
+                PreferencesManager.KEY_GLOBAL_VOICE_SETTINGS_JSON.name,
                 PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name,
                 PreferencesManager.KEY_PREFERRED_EXTERNAL_NAV_APP_ID.name,
                 PreferencesManager.KEY_SURVEY_SHOW_200M_LABELS.name,
@@ -459,6 +461,7 @@ class SettingsBackupManager(
         PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name,
         PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name,
         PreferencesManager.KEY_KM_STONE_ALERT_JSON.name,
+        PreferencesManager.KEY_GLOBAL_VOICE_SETTINGS_JSON.name,
         PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name,
         PreferencesManager.KEY_PREFERRED_EXTERNAL_NAV_APP_ID.name,
         PreferencesManager.KEY_WEATHER_INTELLIGENCE_SETTINGS_JSON.name -> BackupCategory.GENERAL
@@ -712,12 +715,14 @@ class SettingsBackupManager(
         val navNotifSettings = preferencesManager.navigationNotificationSettingsFlow.first()
         val widgetSettings = preferencesManager.widgetSettingsFlow.first()
         val kmStoneAlertSettings = preferencesManager.kmStoneAlertSettingsFlow.first()
+        val globalVoiceSettings = preferencesManager.globalVoiceSettingsFlow.first()
         val smartDirectionPrefs = preferencesManager.smartDirectionPreferencesFlow.first()
         val weatherIntelSettings = preferencesManager.weatherIntelligenceSettingsFlow.first()
         putEntry(PreferencesManager.KEY_HOME_SCREENSAVER_JSON.name, PrefValueType.STRING, screensaverSettings.toJsonString())
         putEntry(PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name, PrefValueType.STRING, navNotifSettings.toJsonString())
         putEntry(PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name, PrefValueType.STRING, widgetSettings.toJsonString())
         putEntry(PreferencesManager.KEY_KM_STONE_ALERT_JSON.name, PrefValueType.STRING, kmStoneAlertSettings.toJsonString())
+        putEntry(PreferencesManager.KEY_GLOBAL_VOICE_SETTINGS_JSON.name, PrefValueType.STRING, globalVoiceSettings.toJsonString())
         putEntry(PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name, PrefValueType.STRING, smartDirectionPrefs.toJsonString())
         putEntry(PreferencesManager.KEY_WEATHER_INTELLIGENCE_SETTINGS_JSON.name, PrefValueType.STRING, weatherIntelSettings.toJsonString())
         preferencesManager.getInitialPreferredExternalNavAppId()?.let {
@@ -1883,7 +1888,7 @@ class SettingsBackupManager(
     }
 
     private fun isSafeZipEntryName(name: String): Boolean {
-        if (name.isBlank() || name.startsWith("/") || name.contains("\\") || name.contains("..") || name.contains('\u0000')) {
+        if (name.contains("\\") || !KmzParser.isSafeZipEntryName(name)) {
             return false
         }
         if (name == ENTRY_MANIFEST || name == ENTRY_SETTINGS || name == ENTRY_CALIBRATION) {

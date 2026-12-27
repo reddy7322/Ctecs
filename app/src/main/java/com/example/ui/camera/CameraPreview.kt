@@ -19,9 +19,11 @@ import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.TorchState
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.lifecycle.Observer
 import androidx.camera.view.video.AudioConfig
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -141,6 +143,7 @@ enum class CameraFocusStatus {
 fun CameraPreview(
     isFrontCamera: Boolean,
     isFlashOn: Boolean,
+    flashMode: com.example.model.CameraFlashMode = com.example.model.CameraFlashMode.fromLegacyBoolean(isFlashOn),
     zoomRatio: Float,
     exposureIndex: Int,
     isVideoMode: Boolean,
@@ -181,6 +184,8 @@ fun CameraPreview(
     onZoomCapabilitiesChanged: ((com.example.camera.CameraLensZoomCapabilities) -> Unit)? = null,
     onPreviewViewportChanged: ((com.example.camera.FramingPreviewRect) -> Unit)? = null,
     onDeviceCapabilitiesChanged: ((com.example.camera.DeviceCameraProfile) -> Unit)? = null,
+    onFlashHardwareStateChanged: ((com.example.model.CameraFlashHardwareState) -> Unit)? = null,
+    onFlashModeRejected: ((com.example.model.CameraFlashMode, String) -> Unit)? = null,
     cameraSettings: CameraSettings? = null,
     modifier: Modifier = Modifier
 ) {
@@ -193,6 +198,8 @@ fun CameraPreview(
     val latestOnTouchToCapture by rememberUpdatedState(onTouchToCapture)
     val latestOnSwipeUpRevealControls by rememberUpdatedState(onSwipeUpRevealControls)
     val latestOnSwipeDownHideControls by rememberUpdatedState(onSwipeDownHideControls)
+    val latestOnFlashHardwareStateChanged by rememberUpdatedState(onFlashHardwareStateChanged)
+    val latestOnFlashModeRejected by rememberUpdatedState(onFlashModeRejected)
     val latestOnZoomCapabilitiesChanged by rememberUpdatedState(onZoomCapabilitiesChanged)
     val latestOnPreviewViewportChanged by rememberUpdatedState(onPreviewViewportChanged)
     val latestOnDeviceCapabilitiesChanged by rememberUpdatedState(onDeviceCapabilitiesChanged)
@@ -432,6 +439,10 @@ fun CameraPreview(
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    // Always release torch hardware when camera stops/backgrounds
+                    try {
+                        controller.enableTorch(false)
+                    } catch (_: Throwable) {}
                     if (videoManager?.isPreparingOrRecording() == true) {
                         videoManager.stop()
                     }
@@ -460,6 +471,9 @@ fun CameraPreview(
             }
         }
         onDispose {
+            try {
+                controller.enableTorch(false)
+            } catch (_: Throwable) {}
             if (videoManager?.isPreparingOrRecording() == true) {
                 videoManager.stop()
             }
@@ -477,12 +491,15 @@ fun CameraPreview(
     var lastAppliedStandaloneUltraWide by remember { mutableStateOf(false) }
     var lastAppliedLogicalWideCameraId by remember { mutableStateOf<String?>(null) }
 
+    val effectiveFlashForCaptureMode = flashMode == com.example.model.CameraFlashMode.ON ||
+        flashMode == com.example.model.CameraFlashMode.AUTO
+
     LaunchedEffect(
         hasCameraPermission,
         isVideoMode,
         isVideoRecording,
         isLandscape,
-        isFlashOn,
+        effectiveFlashForCaptureMode,
         isFrontCamera,
         useStandaloneUltraWide,
         standaloneUltraWideCameraId,
@@ -508,12 +525,12 @@ fun CameraPreview(
             val shouldEnableVideoPipeline = isVideoMode || isVideoRecording
             try {
                 val zslSupported = !shouldEnableVideoPipeline &&
-                    !isFlashOn &&
+                    !effectiveFlashForCaptureMode &&
                     android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
                     try { controller.cameraInfo?.isZslSupported == true } catch (_: Throwable) { false }
                 val desiredCaptureMode = resolveDesiredImageCaptureMode(
                     shouldEnableVideoPipeline = shouldEnableVideoPipeline,
-                    isFlashOn = isFlashOn,
+                    isFlashOn = effectiveFlashForCaptureMode,
                     zslSupported = zslSupported,
                     preferMaxQuality = true
                 )
@@ -755,19 +772,18 @@ fun CameraPreview(
     // OIS/EIS Stabilization, Video Target FPS) non-destructively without restarting the camera session.
     LaunchedEffect(
         hasCameraPermission,
+        effectiveFlashForCaptureMode,
         isFrontCamera,
-        useStandaloneUltraWide,
+        cameraBindEpoch,
         isVideoMode,
         isVideoRecording,
         isHdrEnabled,
-        isFlashOn,
         targetVideoFps,
         videoStabilizationMode,
         autofocusMode,
         photoEnhancementEnabled,
         videoNoiseReductionEnabled,
-        lifecycleResumeVersion,
-        cameraBindEpoch
+        lifecycleResumeVersion
     ) {
         if (!hasCameraPermission) return@LaunchedEffect
         delay(200L)
@@ -787,22 +803,189 @@ fun CameraPreview(
                 photoEnhancementEnabled = photoEnhancementEnabled,
                 videoNoiseReductionEnabled = videoNoiseReductionEnabled,
                 isHdrEnabled = isHdrEnabled,
-                isFlashOn = isFlashOn
+                isFlashOn = effectiveFlashForCaptureMode
             )
         } catch (ignored: Throwable) {}
     }
 
-    LaunchedEffect(hasCameraPermission, isFlashOn, isFrontCamera, cameraBindEpoch) {
-        if (!hasCameraPermission) return@LaunchedEffect
-        try {
+    // Track last hardware-confirmed valid flash mode across torch/flash updates & recording
+    var lastAppliedFlashMode by remember { mutableStateOf(com.example.model.CameraFlashMode.OFF) }
+    var liveHardwareTorchOn by remember { mutableStateOf(false) }
+
+    // Observe actual CameraX hardware torchState so UI never shows a false ON state
+    DisposableEffect(controller, cameraBindEpoch, hasCameraPermission) {
+        val torchLiveData = if (hasCameraPermission) {
+            try { controller.cameraInfo?.torchState } catch (_: Throwable) { null }
+        } else {
+            null
+        }
+        val torchObserver = Observer<Int> { state ->
+            val physicallyOn = state == TorchState.ON
+            liveHardwareTorchOn = physicallyOn
             val hasFlash = try { controller.cameraInfo?.hasFlashUnit() == true } catch (_: Throwable) { false }
-            controller.imageCaptureFlashMode = if (isFlashOn && hasFlash) {
-                ImageCapture.FLASH_MODE_ON
-            } else {
-                ImageCapture.FLASH_MODE_OFF
-            }
-            controller.enableTorch(isFlashOn && hasFlash)
-        } catch (ignored: Exception) {}
+            latestOnFlashHardwareStateChanged?.invoke(
+                com.example.model.CameraFlashHardwareState(
+                    hasFlashUnit = hasFlash,
+                    selectedMode = flashMode,
+                    appliedMode = if (hasFlash) lastAppliedFlashMode else com.example.model.CameraFlashMode.OFF,
+                    isTorchPhysicallyOn = hasFlash && physicallyOn,
+                    isFrontCamera = isFrontCamera,
+                    errorMessage = null
+                )
+            )
+        }
+        torchLiveData?.observe(lifecycleOwner, torchObserver)
+        onDispose {
+            torchLiveData?.removeObserver(torchObserver)
+        }
+    }
+
+    // Synchronize selected flash mode (OFF / AUTO / ON / TORCH) with actual camera hardware
+    // without restarting the camera session or interrupting active video recording.
+    LaunchedEffect(
+        hasCameraPermission,
+        flashMode,
+        isFrontCamera,
+        isVideoRecording,
+        cameraBindEpoch,
+        lifecycleResumeVersion
+    ) {
+        if (!hasCameraPermission) {
+            liveHardwareTorchOn = false
+            lastAppliedFlashMode = com.example.model.CameraFlashMode.OFF
+            latestOnFlashHardwareStateChanged?.invoke(
+                com.example.model.CameraFlashHardwareState(
+                    hasFlashUnit = false,
+                    selectedMode = flashMode,
+                    appliedMode = com.example.model.CameraFlashMode.OFF,
+                    isTorchPhysicallyOn = false,
+                    isFrontCamera = isFrontCamera,
+                    errorMessage = "Camera permission is required for flashlight control."
+                )
+            )
+            return@LaunchedEffect
+        }
+
+        // Wait briefly for cameraInfo after initial bind or lens switch
+        var readyAttempts = 0
+        while (controller.cameraInfo == null && readyAttempts < 20) {
+            delay(50L)
+            readyAttempts++
+        }
+
+        val info = controller.cameraInfo
+        val hasFlash = try { info?.hasFlashUnit() == true } catch (_: Throwable) { false }
+        if (!hasFlash) {
+            lastAppliedFlashMode = com.example.model.CameraFlashMode.OFF
+            liveHardwareTorchOn = false
+            try {
+                controller.imageCaptureFlashMode = ImageCapture.FLASH_MODE_OFF
+                controller.enableTorch(false)
+            } catch (_: Throwable) {}
+            latestOnFlashHardwareStateChanged?.invoke(
+                com.example.model.CameraFlashHardwareState(
+                    hasFlashUnit = false,
+                    selectedMode = flashMode,
+                    appliedMode = com.example.model.CameraFlashMode.OFF,
+                    isTorchPhysicallyOn = false,
+                    isFrontCamera = isFrontCamera
+                )
+            )
+            return@LaunchedEffect
+        }
+
+        // During active video recording, preserve the last valid hardware state if user picks photo-only AUTO/ON
+        val unsupportedReason = com.example.model.CameraFlashLogic.resolveVideoModeUnsupportedReason(
+            mode = flashMode,
+            hasFlashUnit = true,
+            isVideoRecording = isVideoRecording
+        )
+        if (unsupportedReason != null) {
+            latestOnFlashModeRejected?.invoke(lastAppliedFlashMode, unsupportedReason)
+            latestOnFlashHardwareStateChanged?.invoke(
+                com.example.model.CameraFlashHardwareState(
+                    hasFlashUnit = true,
+                    selectedMode = lastAppliedFlashMode,
+                    appliedMode = lastAppliedFlashMode,
+                    isTorchPhysicallyOn = liveHardwareTorchOn,
+                    isFrontCamera = isFrontCamera,
+                    errorMessage = unsupportedReason
+                )
+            )
+            return@LaunchedEffect
+        }
+
+        val desiredImageFlash = com.example.model.CameraFlashLogic.resolveImageCaptureFlashMode(
+            mode = flashMode,
+            hasFlashUnit = true,
+            isVideoRecording = isVideoRecording
+        )
+        val shouldEnableTorch = com.example.model.CameraFlashLogic.resolveShouldEnableTorch(
+            mode = flashMode,
+            hasFlashUnit = true
+        )
+
+        try {
+            controller.imageCaptureFlashMode = desiredImageFlash
+            val torchFuture = controller.enableTorch(shouldEnableTorch)
+            val mainExec = ContextCompat.getMainExecutor(context)
+            torchFuture.addListener(
+                {
+                    try {
+                        torchFuture.get()
+                        lastAppliedFlashMode = flashMode
+                        liveHardwareTorchOn = shouldEnableTorch
+                        latestOnFlashHardwareStateChanged?.invoke(
+                            com.example.model.CameraFlashHardwareState(
+                                hasFlashUnit = true,
+                                selectedMode = flashMode,
+                                appliedMode = flashMode,
+                                isTorchPhysicallyOn = shouldEnableTorch,
+                                isFrontCamera = isFrontCamera,
+                                errorMessage = null
+                            )
+                        )
+                    } catch (e: Throwable) {
+                        val fallbackMode = if (shouldEnableTorch) {
+                            com.example.model.CameraFlashMode.OFF
+                        } else {
+                            lastAppliedFlashMode
+                        }
+                        lastAppliedFlashMode = fallbackMode
+                        liveHardwareTorchOn = false
+                        val errMsg = "Unable to activate ${flashMode.label} flash mode on this device."
+                        Log.w("CameraPreview", "$errMsg (${e.message})")
+                        latestOnFlashHardwareStateChanged?.invoke(
+                            com.example.model.CameraFlashHardwareState(
+                                hasFlashUnit = true,
+                                selectedMode = fallbackMode,
+                                appliedMode = fallbackMode,
+                                isTorchPhysicallyOn = false,
+                                isFrontCamera = isFrontCamera,
+                                errorMessage = errMsg
+                            )
+                        )
+                        latestOnFlashModeRejected?.invoke(fallbackMode, errMsg)
+                    }
+                },
+                mainExec
+            )
+        } catch (e: Throwable) {
+            liveHardwareTorchOn = false
+            val errMsg = "Flash control failed (${e.localizedMessage ?: "hardware unavailable"})."
+            Log.w("CameraPreview", errMsg)
+            latestOnFlashHardwareStateChanged?.invoke(
+                com.example.model.CameraFlashHardwareState(
+                    hasFlashUnit = true,
+                    selectedMode = com.example.model.CameraFlashMode.OFF,
+                    appliedMode = com.example.model.CameraFlashMode.OFF,
+                    isTorchPhysicallyOn = false,
+                    isFrontCamera = isFrontCamera,
+                    errorMessage = errMsg
+                )
+            )
+            latestOnFlashModeRejected?.invoke(com.example.model.CameraFlashMode.OFF, errMsg)
+        }
     }
 
     // Rebind-safe hardware zoom application: waits for active CameraControl, reads live sensor ZoomState

@@ -6,9 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
 import android.os.Build
-import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
@@ -16,8 +14,9 @@ import com.example.data.PreferencesManager
 import com.example.model.ChainageAlarmItem
 import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageAlarmSoundSource
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicReference
+import com.example.model.VoiceAnnouncementRequest
+import com.example.model.VoicePriority
+import com.example.voice.CtecsVoiceManager
 
 /**
  * Handles sound, vibration, TextToSpeech voice announcements, and Android notifications
@@ -37,12 +36,7 @@ object ChainageAlarmFeedbackManager {
     private const val REQUEST_SALT_OPEN = 1
     private const val REQUEST_SALT_DISMISS = 2
     private const val REQUEST_SALT_SNOOZE = 3
-
-    private val ttsRef = AtomicReference<TextToSpeech?>(null)
-    @Volatile
-    private var ttsReady = false
-    @Volatile
-    private var pendingUtterance: String? = null
+    private const val VOICE_MODULE = "chainage_alarm"
 
     fun notificationIdForAlarm(alarmId: String): Int {
         return NOTIFICATION_ID_BASE + (alarmId.hashCode() and 0x7F)
@@ -210,7 +204,13 @@ object ChainageAlarmFeedbackManager {
         }
 
         if (settings.alertMode.speaksVoice) {
-            speakAnnouncement(context, event.voiceAnnouncementText)
+            speakAnnouncement(
+                context = context,
+                message = event.voiceAnnouncementText,
+                alarmId = event.alarm.id,
+                isPreview = isTestDispatch,
+                gpsTimestampMs = if (isTestDispatch) null else event.timestampMs
+            )
         }
     }
 
@@ -255,8 +255,7 @@ object ChainageAlarmFeedbackManager {
     fun stopActiveAlertPlayback() {
         runCatching {
             ChainageAlarmSoundManager.stopPlayback()
-            pendingUtterance = null
-            ttsRef.get()?.stop()
+            CtecsVoiceManager.stop(VOICE_MODULE)
         }
     }
 
@@ -300,7 +299,7 @@ object ChainageAlarmFeedbackManager {
             isArrival = remainingMetres <= 0L,
             currentFormatted = currentChainageFormatted
         )
-        speakAnnouncement(context, message)
+        CtecsVoiceManager.preview(context, message)
     }
 
     suspend fun dismissAlarm(
@@ -348,81 +347,35 @@ object ChainageAlarmFeedbackManager {
         return updated
     }
 
-    fun speakAnnouncement(context: Context, message: String) {
+    fun speakAnnouncement(
+        context: Context,
+        message: String,
+        alarmId: String? = null,
+        isPreview: Boolean = false,
+        gpsTimestampMs: Long? = null
+    ) {
         if (message.isBlank()) return
-        try {
-            val appCtx = context.applicationContext
-            val existing = ttsRef.get()
-            if (existing != null && ttsReady) {
-                val rc = existing.speak(message, TextToSpeech.QUEUE_FLUSH, null, "ctecs_chainage_alarm")
-                if (rc == TextToSpeech.ERROR) {
-                    android.util.Log.w("ChainageAlarmFeedback", "TTS speak returned ERROR; resetting engine")
-                    resetTtsEngine()
-                }
-                return
-            }
-            pendingUtterance = message
-            if (existing == null) {
-                val created = TextToSpeech(appCtx) { status ->
-                    try {
-                        if (status == TextToSpeech.SUCCESS) {
-                            val engine = ttsRef.get() ?: return@TextToSpeech
-                            runCatching { engine.language = Locale.US }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                                runCatching {
-                                    engine.setAudioAttributes(
-                                        AudioAttributes.Builder()
-                                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                            .build()
-                                    )
-                                }
-                            }
-                            ttsReady = true
-                            val pending = pendingUtterance
-                            pendingUtterance = null
-                            if (!pending.isNullOrBlank()) {
-                                engine.speak(pending, TextToSpeech.QUEUE_FLUSH, null, "ctecs_chainage_alarm")
-                            }
-                        } else {
-                            android.util.Log.w("ChainageAlarmFeedback", "TTS init failed with status=$status")
-                            resetTtsEngine()
-                        }
-                    } catch (t: Throwable) {
-                        android.util.Log.w("ChainageAlarmFeedback", "TTS onInit callback failed", t)
-                        resetTtsEngine()
-                    }
-                }
-                if (!ttsRef.compareAndSet(null, created)) {
-                    runCatching { created.shutdown() }
-                }
-            }
-        } catch (t: Throwable) {
-            android.util.Log.w("ChainageAlarmFeedback", "TTS unavailable", t)
-            resetTtsEngine()
-        }
-    }
-
-    private fun resetTtsEngine() {
-        runCatching {
-            ttsReady = false
-            pendingUtterance = null
-            ttsRef.getAndSet(null)?.let {
-                runCatching { it.stop() }
-                runCatching { it.shutdown() }
-            }
-        }
+        val categoryKey = if (!alarmId.isNullOrBlank()) "chainage_alarm_$alarmId" else "chainage_alarm"
+        CtecsVoiceManager.announce(
+            context = context,
+            request = VoiceAnnouncementRequest(
+                text = message,
+                priority = VoicePriority.CRITICAL,
+                sourceModule = VOICE_MODULE,
+                dedupKey = "${categoryKey}_$message",
+                cooldownMs = if (isPreview) 0L else 3_000L,
+                replaceCategoryKey = categoryKey,
+                gpsTimestampMs = gpsTimestampMs,
+                isPreview = isPreview,
+                ignoreMicRecordingGuard = isPreview
+            )
+        )
     }
 
     fun shutdown() {
         runCatching {
             ChainageAlarmSoundManager.stopPlayback()
-            ttsRef.getAndSet(null)?.let {
-                it.stop()
-                it.shutdown()
-            }
-            ttsReady = false
-            pendingUtterance = null
+            CtecsVoiceManager.stop(VOICE_MODULE)
         }
     }
 
