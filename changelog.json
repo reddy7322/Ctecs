@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-26T23:19:57Z",
+  "last_updated": "2026-12-27T03:02:31Z",
   "stable": {
     "latest_version": "1.0.45",
     "latest_build": "100472",
@@ -318,9 +318,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.46-beta.3",
-    "latest_build": "100475",
+    "latest_version": "1.0.46-beta.4",
+    "latest_build": "100476",
     "releases": [
+      {
+        "version": "1.0.46-beta.4",
+        "build": "100476",
+        "previous_version": "1.0.46-beta.3",
+        "previous_build": "100475",
+        "date": "2026-12-27",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add stable WhatsApp release announcements and voice settings backup."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.46-beta.3",
         "build": "100475",
