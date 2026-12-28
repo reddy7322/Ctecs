@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-27T04:39:48Z",
+  "last_updated": "2026-12-28T08:48:36Z",
   "stable": {
     "latest_version": "1.0.46",
     "latest_build": "100477",
@@ -337,9 +337,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.46-beta.4",
-    "latest_build": "100476",
+    "latest_version": "1.0.47-beta.1",
+    "latest_build": "100478",
     "releases": [
+      {
+        "version": "1.0.47-beta.1",
+        "build": "100478",
+        "previous_version": "1.0.46-beta.4",
+        "previous_build": "100476",
+        "date": "2026-12-28",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Enhance Text-to-Speech engine selection and diagnostics."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.46-beta.4",
         "build": "100476",
