@@ -3474,6 +3474,9 @@ fun SettingsScreen(
                                     accentColor = primaryAccent,
                                     onUpdateSettings = { transform -> viewModel.updateGlobalVoiceSettings(transform) },
                                     onPreview = { viewModel.previewGlobalVoice() },
+                                    onRunVoiceTest = { viewModel.runVoiceDiagnosticTest() },
+                                    onRefreshVoiceData = { viewModel.refreshVoiceEnvironment() },
+                                    onAcceptFallbackEngine = { pkg -> viewModel.acceptSuggestedVoiceEngine(pkg) },
                                     onStopPreview = { com.example.voice.CtecsVoiceManager.stop() },
                                     onRetryEngine = { viewModel.retryVoiceEngine() },
                                     onResetDefaults = { viewModel.resetGlobalVoiceSettings() }

@@ -1402,6 +1402,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Reinitializing voice engine...", ToastType.INFO)
     }
 
+    fun runVoiceDiagnosticTest() {
+        val result = com.example.voice.CtecsVoiceManager.runVoiceTest(getApplication())
+        if (result != com.example.model.VoiceEnqueueResult.ACCEPTED) {
+            showToast(
+                com.example.voice.CtecsVoiceManager.engineState.value.lastError
+                    ?: "Voice test could not start. Check TTS engine.",
+                ToastType.ERROR
+            )
+        }
+    }
+
+    fun refreshVoiceEnvironment() {
+        com.example.voice.CtecsVoiceManager.refreshVoiceEnvironment(getApplication())
+        showToast("Refreshing TTS engines and voice data...", ToastType.INFO)
+    }
+
+    fun acceptSuggestedVoiceEngine(enginePackage: String) {
+        val updated = com.example.voice.CtecsVoiceManager.confirmFallbackEngine(
+            context = getApplication(),
+            enginePackage = enginePackage
+        )
+        _globalVoiceSettings.value = updated
+        CtecsNavigationTelemetryHub.updateTelemetry(globalVoiceSettings = updated)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { preferencesManager.updateGlobalVoiceSettings(updated) }
+                .onFailure { android.util.Log.e("MainViewModel", "Failed persisting selected TTS engine", it) }
+        }
+        val label = com.example.voice.CtecsVoiceManager.engineState.value.installedEngines
+            .firstOrNull { it.packageName.equals(enginePackage, ignoreCase = true) }?.label
+            ?: enginePackage
+        showToast("Switched speech engine to $label", ToastType.SETTINGS_SAVED)
+    }
+
     private fun updateWidgetSettingsState(
         transform: (com.example.model.CtecsWidgetSettings) -> com.example.model.CtecsWidgetSettings
     ) {

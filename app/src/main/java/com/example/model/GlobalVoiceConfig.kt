@@ -25,8 +25,66 @@ enum class VoiceEngineStatus {
     READY,
     LANGUAGE_MISSING,
     VOICE_UNSUPPORTED,
+    ENGINE_UNAVAILABLE,
+    AUDIO_OUTPUT_ERROR,
     ERROR
 }
+
+/**
+ * Installed Text-to-Speech engine discovered on the device (e.g., Samsung TTS or Google Speech Services).
+ */
+data class VoiceEngineOption(
+    val packageName: String,
+    val label: String,
+    val isInstalled: Boolean = true,
+    val isEnabled: Boolean = true,
+    val isSystemDefault: Boolean = false,
+    val isSamsungEngine: Boolean = packageName.equals(SAMSUNG_TTS_PACKAGE, ignoreCase = true),
+    val isGoogleEngine: Boolean = packageName.equals(GOOGLE_TTS_PACKAGE, ignoreCase = true)
+) {
+    companion object {
+        const val SAMSUNG_TTS_PACKAGE = "com.samsung.SMT"
+        const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
+    }
+}
+
+/**
+ * Real playback lifecycle status — never reports COMPLETED merely because speak() returned SUCCESS.
+ */
+enum class VoicePlaybackOutcome(val label: String) {
+    NONE("Not tested"),
+    QUEUED("Accepted by engine"),
+    PLAYING("Playing audio"),
+    COMPLETED("Completed playback"),
+    INTERRUPTED("Interrupted"),
+    TIMED_OUT("Timed out (no callback)"),
+    FAILED("Playback failed")
+}
+
+/**
+ * Current Android AudioFocus status observed by the shared voice manager.
+ */
+enum class VoiceAudioFocusStatus(val label: String) {
+    IDLE("Idle"),
+    GRANTED("Granted"),
+    DENIED("Denied"),
+    LOST("Lost")
+}
+
+/**
+ * Read-only hardware, OS, One UI, and audio routing snapshot for voice diagnostics.
+ */
+data class VoiceDeviceDiagnostics(
+    val manufacturer: String = "",
+    val model: String = "",
+    val androidVersion: String = "",
+    val sdkInt: Int = 0,
+    val oneUiVersion: String = "",
+    val mediaVolume: Int = -1,
+    val mediaMaxVolume: Int = -1,
+    val isMediaMuted: Boolean = false,
+    val audioRouteLabel: String = "Default"
+)
 
 /**
  * Language choice discovered from the active Android TTS engine.
@@ -53,6 +111,7 @@ data class VoiceOption(
 data class GlobalVoiceSettings(
     val enabled: Boolean = true,
     val criticalAlertsBypassVoiceOff: Boolean = true,
+    val preferredEnginePackage: String = "",
     val languageTag: String = "",
     val voiceName: String = "",
     val speechRate: Float = DEFAULT_SPEECH_RATE,
@@ -60,6 +119,7 @@ data class GlobalVoiceSettings(
     val volumePercent: Int = DEFAULT_VOLUME_PERCENT
 ) {
     fun normalized(): GlobalVoiceSettings = copy(
+        preferredEnginePackage = preferredEnginePackage.trim(),
         languageTag = languageTag.trim(),
         voiceName = voiceName.trim(),
         speechRate = speechRate.takeIf { it.isFinite() }?.coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE) ?: DEFAULT_SPEECH_RATE,
@@ -72,6 +132,7 @@ data class GlobalVoiceSettings(
         return JSONObject().apply {
             put("enabled", clean.enabled)
             put("criticalAlertsBypassVoiceOff", clean.criticalAlertsBypassVoiceOff)
+            put("preferredEnginePackage", clean.preferredEnginePackage)
             put("languageTag", clean.languageTag)
             put("voiceName", clean.voiceName)
             put("speechRate", clean.speechRate.toDouble())
@@ -104,6 +165,7 @@ data class GlobalVoiceSettings(
                         "criticalAlertsBypassVoiceOff",
                         defaults.criticalAlertsBypassVoiceOff
                     ),
+                    preferredEnginePackage = obj.optString("preferredEnginePackage", defaults.preferredEnginePackage),
                     languageTag = obj.optString("languageTag", defaults.languageTag),
                     voiceName = obj.optString("voiceName", defaults.voiceName),
                     speechRate = obj.optDouble("speechRate", defaults.speechRate.toDouble()).toFloat(),
@@ -123,17 +185,29 @@ data class GlobalVoiceSettings(
  */
 data class VoiceEngineState(
     val status: VoiceEngineStatus = VoiceEngineStatus.UNINITIALIZED,
+    val installedEngines: List<VoiceEngineOption> = emptyList(),
+    val selectedEnginePackage: String = "",
+    val activeEnginePackage: String = "",
+    val activeEngineLabel: String = "",
     val activeLanguageTag: String = "",
     val activeVoiceName: String = "",
     val availableLanguages: List<VoiceLanguageOption> = emptyList(),
     val availableVoices: List<VoiceOption> = emptyList(),
+    val suggestedFallbackEngine: VoiceEngineOption? = null,
+    val suggestedFallbackReason: String? = null,
     val isSpeaking: Boolean = false,
     val queuedCount: Int = 0,
+    val audioFocusStatus: VoiceAudioFocusStatus = VoiceAudioFocusStatus.IDLE,
+    val lastPlaybackOutcome: VoicePlaybackOutcome = VoicePlaybackOutcome.NONE,
     val lastSpokenText: String? = null,
     val lastSpokenAtMs: Long = 0L,
+    val lastConfirmedSpokenText: String? = null,
+    val lastConfirmedSpokenAtMs: Long = 0L,
+    val lastTestResultSummary: String? = null,
     val lastError: String? = null,
     val missingLanguageTag: String? = null,
-    val recoveryAttempts: Int = 0
+    val recoveryAttempts: Int = 0,
+    val deviceDiagnostics: VoiceDeviceDiagnostics = VoiceDeviceDiagnostics()
 )
 
 /**
@@ -269,4 +343,7 @@ object VoiceAnnouncementFormatter {
             "CTECS voice announcements are active and ready."
         }
     }
+
+    fun formatDiagnosticTestSample(): String =
+        "CTECS audio test. Speech output is working properly."
 }

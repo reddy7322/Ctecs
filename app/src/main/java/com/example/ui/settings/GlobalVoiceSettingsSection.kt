@@ -1,6 +1,8 @@
 package com.example.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +19,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -53,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.GlobalVoiceSettings
 import com.example.model.VoiceEngineState
 import com.example.model.VoiceEngineStatus
+import com.example.model.VoicePlaybackOutcome
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.voice.CtecsVoiceManager
@@ -62,7 +69,8 @@ import kotlin.math.roundToInt
 /**
  * Full Global Voice Settings page inside Settings -> Navigation & Alerts -> Voice Announcements.
  * One shared configuration applied immediately across Home, Camera, GPS/Chainage, Survey Mode,
- * Chainage Alarm, Navigation, and Project notifications.
+ * Chainage Alarm, Navigation, and Project notifications. Supports explicit Samsung TTS and
+ * Google Speech Services selection plus full runtime diagnostics.
  */
 @Composable
 fun GlobalVoiceSettingsSectionContent(
@@ -71,12 +79,18 @@ fun GlobalVoiceSettingsSectionContent(
     accentColor: Color,
     onUpdateSettings: ((GlobalVoiceSettings) -> GlobalVoiceSettings) -> Unit,
     onPreview: () -> Unit,
+    onRunVoiceTest: () -> Unit = { onPreview() },
+    onRefreshVoiceData: () -> Unit = {},
+    onAcceptFallbackEngine: (String) -> Unit = { pkg ->
+        onUpdateSettings { it.copy(preferredEnginePackage = pkg, voiceName = "") }
+    },
     onStopPreview: () -> Unit,
     onRetryEngine: () -> Unit,
     onResetDefaults: () -> Unit
 ) {
     val context = LocalContext.current
     val c = CtecsTheme.colors
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -158,17 +172,32 @@ fun GlobalVoiceSettingsSectionContent(
 
         SmartFadeDivider()
 
-        // Shared Language, Voice, Rate, Pitch, Volume Controls
+        // Shared Engine, Language, Voice, Rate, Pitch, Volume & Test Controls
         GlobalVoiceTunerControls(
             settings = settings,
             engineState = engineState,
             accentColor = accentColor,
             onUpdateSettings = onUpdateSettings,
             onPreview = onPreview,
+            onRunVoiceTest = onRunVoiceTest,
+            onRefreshVoiceData = onRefreshVoiceData,
+            onAcceptFallbackEngine = onAcceptFallbackEngine,
             onStopPreview = onStopPreview,
             onRetryEngine = onRetryEngine,
             onInstallVoiceData = { CtecsVoiceManager.openInstallTtsData(context) },
             onOpenSystemTtsSettings = { CtecsVoiceManager.openSystemTtsSettings(context) }
+        )
+
+        SmartFadeDivider()
+
+        // Voice Diagnostics Panel (Samsung Galaxy / One UI + Engine & Audio Route)
+        VoiceDiagnosticsCard(
+            settings = settings,
+            engineState = engineState,
+            accentColor = accentColor,
+            expanded = showDiagnostics,
+            onToggleExpanded = { showDiagnostics = !showDiagnostics },
+            onRunVoiceTest = onRunVoiceTest
         )
 
         SmartFadeDivider()
@@ -212,14 +241,38 @@ fun GlobalVoiceTunerControls(
     accentColor: Color,
     onUpdateSettings: ((GlobalVoiceSettings) -> GlobalVoiceSettings) -> Unit,
     onPreview: () -> Unit,
-    onStopPreview: () -> Unit = { CtecsVoiceManager.stop() },
+    onRunVoiceTest: () -> Unit = onPreview,
     onRetryEngine: () -> Unit = {},
+    onRefreshVoiceData: () -> Unit = onRetryEngine,
+    onAcceptFallbackEngine: (String) -> Unit = { pkg ->
+        onUpdateSettings { it.copy(preferredEnginePackage = pkg, voiceName = "") }
+    },
+    onStopPreview: () -> Unit = { CtecsVoiceManager.stop() },
     onInstallVoiceData: () -> Unit = {},
     onOpenSystemTtsSettings: () -> Unit = {}
 ) {
     val c = CtecsTheme.colors
+    var showEngineMenu by remember { mutableStateOf(false) }
     var showLanguageMenu by remember { mutableStateOf(false) }
     var showVoiceMenu by remember { mutableStateOf(false) }
+
+    val selectedEngineLabel = remember(
+        settings.preferredEnginePackage,
+        engineState.installedEngines,
+        engineState.activeEngineLabel
+    ) {
+        when {
+            settings.preferredEnginePackage.isBlank() -> {
+                val activeSuffix = engineState.activeEngineLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                "System Default$activeSuffix"
+            }
+            else -> {
+                engineState.installedEngines.firstOrNull {
+                    it.packageName.equals(settings.preferredEnginePackage, ignoreCase = true)
+                }?.label ?: settings.preferredEnginePackage
+            }
+        }
+    }
 
     val selectedLanguageLabel = remember(settings.languageTag, engineState.availableLanguages) {
         if (settings.languageTag.isBlank()) {
@@ -256,7 +309,7 @@ fun GlobalVoiceTunerControls(
             "Engine Default Voice"
         } else {
             engineState.availableVoices.firstOrNull { it.name == settings.voiceName }?.displayLabel
-                ?: settings.voiceName
+                ?: "${settings.voiceName} (Unavailable)"
         }
     }
 
@@ -266,16 +319,20 @@ fun GlobalVoiceTunerControls(
     ) {
         // Engine Status / Recovery Banner
         val statusText = when (engineState.status) {
-            VoiceEngineStatus.READY -> if (engineState.isSpeaking) "Speaking announcement…" else "Voice engine ready"
-            VoiceEngineStatus.INITIALIZING -> "Initializing voice engine…"
-            VoiceEngineStatus.LANGUAGE_MISSING -> engineState.lastError ?: "Selected language data missing"
+            VoiceEngineStatus.READY -> if (engineState.isSpeaking) "Speaking announcement…" else "Voice Ready"
+            VoiceEngineStatus.INITIALIZING -> "Initializing…"
+            VoiceEngineStatus.LANGUAGE_MISSING -> engineState.lastError ?: "Language Data Missing"
             VoiceEngineStatus.VOICE_UNSUPPORTED -> engineState.lastError ?: "Selected voice unsupported"
-            VoiceEngineStatus.ERROR -> engineState.lastError ?: "Voice engine error"
+            VoiceEngineStatus.ENGINE_UNAVAILABLE -> engineState.lastError ?: "Engine Unavailable"
+            VoiceEngineStatus.AUDIO_OUTPUT_ERROR -> engineState.lastError ?: "Audio Output Error"
+            VoiceEngineStatus.ERROR -> engineState.lastError ?: "Audio Output Error"
             VoiceEngineStatus.UNINITIALIZED -> "Voice engine idle"
         }
         val isWarningOrError = engineState.status == VoiceEngineStatus.ERROR ||
             engineState.status == VoiceEngineStatus.LANGUAGE_MISSING ||
-            engineState.status == VoiceEngineStatus.VOICE_UNSUPPORTED
+            engineState.status == VoiceEngineStatus.VOICE_UNSUPPORTED ||
+            engineState.status == VoiceEngineStatus.ENGINE_UNAVAILABLE ||
+            engineState.status == VoiceEngineStatus.AUDIO_OUTPUT_ERROR
 
         Surface(
             color = if (isWarningOrError) Color(0x28FF5252) else c.surface,
@@ -318,51 +375,162 @@ fun GlobalVoiceTunerControls(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (isWarningOrError || engineState.status == VoiceEngineStatus.UNINITIALIZED) {
-                        IconButton(
-                            onClick = onRetryEngine,
-                            modifier = Modifier.testTag("global_voice_retry_button")
+                    IconButton(
+                        onClick = onRefreshVoiceData,
+                        modifier = Modifier.testTag("global_voice_retry_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh voice engine and data",
+                            tint = accentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                // Warn honestly if device media volume is muted
+                if (engineState.deviceDiagnostics.isMediaMuted) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("global_voice_muted_warning")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VolumeOff,
+                            contentDescription = "Device media muted",
+                            tint = Color(0xFFFFC107),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Device media volume is muted (0%). Turn up media volume to hear voice.",
+                            color = Color(0xFFFFDF80),
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                // User-confirmed fallback suggestion (never switches silently!)
+                val fallback = engineState.suggestedFallbackEngine
+                if (fallback != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = engineState.suggestedFallbackReason ?: "Switch to ${fallback.label}?",
+                            color = c.textPrimary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { onAcceptFallbackEngine(fallback.packageName) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("global_voice_accept_fallback_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Retry voice engine",
-                                tint = accentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Text("Use ${fallback.label.substringBefore(' ')}", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                if (engineState.status == VoiceEngineStatus.LANGUAGE_MISSING ||
-                    engineState.status == VoiceEngineStatus.ERROR
+
+                // Latest diagnostic test result (only shows COMPLETED after real onDone callback!)
+                val testSummary = engineState.lastTestResultSummary
+                if (!testSummary.isNullOrBlank()) {
+                    Text(
+                        text = testSummary,
+                        color = when (engineState.lastPlaybackOutcome) {
+                            VoicePlaybackOutcome.COMPLETED -> Color(0xFF7CE89A)
+                            VoicePlaybackOutcome.FAILED, VoicePlaybackOutcome.TIMED_OUT -> Color(0xFFFF9B9B)
+                            else -> c.textSecondary
+                        },
+                        fontSize = 10.sp,
+                        modifier = Modifier.testTag("global_voice_test_result")
+                    )
+                }
+            }
+        }
+
+        // Speech Engine Picker (Samsung TTS / Google Speech Services / System Default)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                onClick = { showEngineMenu = true },
+                color = c.surface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, c.subtleSeparator),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("global_voice_engine_picker")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = onInstallVoiceData,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = "Install voice data",
-                                tint = accentColor,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Install Data", color = accentColor, fontSize = 11.sp)
-                        }
-                        TextButton(
-                            onClick = onOpenSystemTtsSettings,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Open Android TTS settings",
-                                tint = c.textSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("TTS Settings", color = c.textSecondary, fontSize = 11.sp)
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Speech Engine", color = c.textSecondary, fontSize = 10.sp)
+                        Text(
+                            text = selectedEngineLabel,
+                            color = c.textPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Choose speech engine",
+                        tint = c.textSecondary
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = showEngineMenu,
+                onDismissRequest = { showEngineMenu = false },
+                containerColor = c.surface
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "System Default",
+                            color = if (settings.preferredEnginePackage.isBlank()) accentColor else c.textPrimary
+                        )
+                    },
+                    onClick = {
+                        showEngineMenu = false
+                        onUpdateSettings { it.copy(preferredEnginePackage = "", voiceName = "") }
+                    }
+                )
+                engineState.installedEngines.forEach { eng ->
+                    val statusTag = when {
+                        !eng.isEnabled -> " (Disabled)"
+                        eng.isSystemDefault -> " (Default)"
+                        else -> ""
+                    }
+                    DropdownMenuItem(
+                        enabled = eng.isEnabled,
+                        text = {
+                            Text(
+                                text = "${eng.label}$statusTag",
+                                color = when {
+                                    !eng.isEnabled -> c.textSecondary
+                                    eng.packageName.equals(settings.preferredEnginePackage, ignoreCase = true) -> accentColor
+                                    else -> c.textPrimary
+                                }
+                            )
+                        },
+                        onClick = {
+                            showEngineMenu = false
+                            onUpdateSettings { it.copy(preferredEnginePackage = eng.packageName, voiceName = "") }
+                        }
+                    )
                 }
             }
         }
@@ -416,7 +584,7 @@ fun GlobalVoiceTunerControls(
                         onUpdateSettings { it.copy(languageTag = "", voiceName = "") }
                     }
                 )
-                engineState.availableLanguages.take(24).forEach { lang ->
+                engineState.availableLanguages.take(30).forEach { lang ->
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -486,7 +654,7 @@ fun GlobalVoiceTunerControls(
                         onUpdateSettings { it.copy(voiceName = "") }
                     }
                 )
-                filteredVoices.take(24).forEach { voice ->
+                filteredVoices.take(30).forEach { voice ->
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -583,7 +751,7 @@ fun GlobalVoiceTunerControls(
             )
         }
 
-        // Preview / Stop Row
+        // Primary Actions: Preview Voice / Test Audio / Stop
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -603,7 +771,25 @@ fun GlobalVoiceTunerControls(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Preview Voice", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Preview Voice", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onRunVoiceTest,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("global_voice_test_audio_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.GraphicEq,
+                    contentDescription = "Test audio output",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Test Audio", color = c.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
             if (engineState.isSpeaking) {
                 OutlinedButton(
@@ -623,6 +809,215 @@ fun GlobalVoiceTunerControls(
                 }
             }
         }
+
+        // Utility Actions: Refresh Voice Data / Install Data / Android TTS Settings
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TextButton(
+                onClick = onRefreshVoiceData,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("global_voice_refresh_data_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Refresh voice data",
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Refresh", color = accentColor, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = onInstallVoiceData,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("global_voice_install_data_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Install voice data",
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Install Data", color = c.textSecondary, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = onOpenSystemTtsSettings,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("global_voice_system_tts_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Open Android TTS settings",
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("TTS Settings", color = c.textSecondary, fontSize = 11.sp)
+            }
+        }
         Spacer(modifier = Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun VoiceDiagnosticsCard(
+    settings: GlobalVoiceSettings,
+    engineState: VoiceEngineState,
+    accentColor: Color,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onRunVoiceTest: () -> Unit
+) {
+    val c = CtecsTheme.colors
+    val diag = engineState.deviceDiagnostics
+
+    Surface(
+        color = c.surface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, c.subtleSeparator),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("global_voice_diagnostics_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("global_voice_diagnostics_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Voice Diagnostics",
+                        color = c.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Device, Samsung One UI, engines, audio route & test playback",
+                        color = c.textSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse diagnostics" else "Expand diagnostics",
+                    tint = c.textSecondary
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val deviceLabel = listOf(diag.manufacturer, diag.model)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                        .ifBlank { "Unknown" }
+                    val androidLabel = if (diag.androidVersion.isNotBlank()) {
+                        "Android ${diag.androidVersion} (API ${diag.sdkInt})"
+                    } else {
+                        "API ${diag.sdkInt}"
+                    }
+                    val oneUiLabel = diag.oneUiVersion.ifBlank { "Not applicable" }
+                    val enginesSummary = if (engineState.installedEngines.isEmpty()) {
+                        "None detected"
+                    } else {
+                        engineState.installedEngines.joinToString(", ") {
+                            if (it.isEnabled) it.label else "${it.label} [Disabled]"
+                        }
+                    }
+                    val volLabel = if (diag.mediaVolume >= 0 && diag.mediaMaxVolume > 0) {
+                        "${diag.mediaVolume}/${diag.mediaMaxVolume}" + if (diag.isMediaMuted) " (Muted)" else ""
+                    } else {
+                        "Unknown"
+                    }
+                    val voiceAvail = when {
+                        settings.voiceName.isBlank() -> "Engine default (${engineState.availableVoices.size} available)"
+                        engineState.availableVoices.any { it.name == settings.voiceName } -> "Available"
+                        else -> "Unavailable on active engine"
+                    }
+
+                    DiagnosticRow("Device", deviceLabel)
+                    DiagnosticRow("OS", androidLabel)
+                    DiagnosticRow("One UI", oneUiLabel)
+                    DiagnosticRow("Installed Engines", enginesSummary)
+                    DiagnosticRow(
+                        "Selected Engine",
+                        settings.preferredEnginePackage.ifBlank { "System Default" }
+                    )
+                    DiagnosticRow(
+                        "Active Engine",
+                        engineState.activeEngineLabel.ifBlank { engineState.activeEnginePackage.ifBlank { "Not bound" } }
+                    )
+                    DiagnosticRow("Engine Status", engineState.status.name)
+                    DiagnosticRow("Language", engineState.activeLanguageTag.ifBlank { settings.languageTag.ifBlank { "Default" } })
+                    DiagnosticRow("Voice Availability", voiceAvail)
+                    DiagnosticRow("Audio Route", diag.audioRouteLabel)
+                    DiagnosticRow("Media Volume", volLabel)
+                    DiagnosticRow("Audio Focus", engineState.audioFocusStatus.label)
+                    DiagnosticRow("Playback Result", engineState.lastPlaybackOutcome.label)
+                    DiagnosticRow("Last TTS Error", engineState.lastError ?: "None")
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = onRunVoiceTest,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, accentColor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("global_voice_run_diagnostic_test_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = "Run voice test",
+                            tint = accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Run Voice Test", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String) {
+    val c = CtecsTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            color = c.textSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.width(118.dp)
+        )
+        Text(
+            text = value,
+            color = c.textPrimary,
+            fontSize = 11.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

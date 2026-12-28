@@ -51,6 +51,25 @@ class GlobalVoiceSystemTest {
         val spokenCalls = mutableListOf<SpokenCall>()
         var lastAppliedSettings: GlobalVoiceSettings? = null
 
+        var autoStartOnSpeak: Boolean = true
+        var installedEnginesForTest: List<com.example.model.VoiceEngineOption> = listOf(
+            com.example.model.VoiceEngineOption(
+                packageName = com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE,
+                label = "Samsung Text-to-Speech",
+                isInstalled = true,
+                isEnabled = true,
+                isSystemDefault = true
+            ),
+            com.example.model.VoiceEngineOption(
+                packageName = com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE,
+                label = "Google Speech Services",
+                isInstalled = true,
+                isEnabled = true,
+                isSystemDefault = false
+            )
+        )
+        var activeEnginePkg: String = com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE
+
         override fun initialize(
             context: android.content.Context,
             settings: GlobalVoiceSettings,
@@ -60,17 +79,23 @@ class GlobalVoiceSystemTest {
             initCount += 1
             initialized = true
             lastAppliedSettings = settings
+            activeEnginePkg = settings.preferredEnginePackage.ifBlank {
+                com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE
+            }
             listener.onEngineReady(
                 languages = listOf(
                     VoiceLanguageOption("en-IN", "English (India)"),
-                    VoiceLanguageOption("en-US", "English (United States)")
+                    VoiceLanguageOption("en-US", "English (United States)"),
+                    VoiceLanguageOption("te-IN", "Telugu (India)")
                 ),
                 voices = listOf(
                     VoiceOption("en-in-voice-a", "English (India) · A", "en-IN"),
-                    VoiceOption("en-us-voice-b", "English (US) · B", "en-US")
+                    VoiceOption("en-us-voice-b", "English (US) · B", "en-US"),
+                    VoiceOption("te-in-voice-c", "Telugu (India) · C", "te-IN")
                 ),
                 activeLanguageTag = settings.languageTag.ifBlank { "en-IN" },
-                activeVoiceName = settings.voiceName.ifBlank { "en-in-voice-a" }
+                activeVoiceName = settings.voiceName.ifBlank { "en-in-voice-a" },
+                activeEnginePackage = activeEnginePkg
             )
         }
 
@@ -99,7 +124,9 @@ class GlobalVoiceSystemTest {
                 return false
             }
             spokenCalls.add(SpokenCall(text, utteranceId, flushQueue, settings))
-            listener?.onUtteranceStarted(utteranceId)
+            if (autoStartOnSpeak) {
+                listener?.onUtteranceStarted(utteranceId)
+            }
             return true
         }
 
@@ -113,9 +140,24 @@ class GlobalVoiceSystemTest {
 
         override fun isInitialized(): Boolean = initialized
 
+        override fun getActiveEnginePackage(): String = activeEnginePkg
+
+        override fun getInstalledEngines(context: android.content.Context): List<com.example.model.VoiceEngineOption> =
+            installedEnginesForTest
+
+        fun startLast() {
+            val last = spokenCalls.lastOrNull() ?: return
+            listener?.onUtteranceStarted(last.utteranceId)
+        }
+
         fun completeLast() {
             val last = spokenCalls.lastOrNull() ?: return
             listener?.onUtteranceCompleted(last.utteranceId)
+        }
+
+        fun interruptLast() {
+            val last = spokenCalls.lastOrNull() ?: return
+            listener?.onUtteranceInterrupted(last.utteranceId)
         }
     }
 
@@ -356,6 +398,123 @@ class GlobalVoiceSystemTest {
         assertEquals(
             "Chainage calibration applied at 144 plus 80.",
             VoiceAnnouncementFormatter.formatCalibrationApplied("144+080")
+        )
+    }
+
+    @Test
+    fun preferredEngine_persistsInJsonAndReinitializesOnSwitch() {
+        val original = GlobalVoiceSettings(
+            preferredEnginePackage = com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE,
+            languageTag = "te-IN"
+        )
+        val restored = GlobalVoiceSettings.fromJsonString(original.toJsonString())
+        assertEquals(com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE, restored.preferredEnginePackage)
+        assertEquals("te-IN", restored.languageTag)
+
+        // Legacy JSON without preferredEnginePackage remains backward compatible
+        val legacy = GlobalVoiceSettings.fromJsonString("""{"enabled":true,"speechRate":1.2}""")
+        assertEquals("", legacy.preferredEnginePackage)
+        assertEquals(1.2f, legacy.speechRate, 0.001f)
+
+        val initBefore = fakeBackend.initCount
+        CtecsVoiceManager.applySettings(
+            original.copy(preferredEnginePackage = com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE)
+        )
+        assertEquals(initBefore + 1, fakeBackend.initCount)
+        assertEquals(
+            com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE,
+            CtecsVoiceManager.engineState.value.activeEnginePackage
+        )
+    }
+
+    @Test
+    fun missingLanguage_suggestsGoogleFallbackWithoutSilentSwitch() {
+        // Active engine defaults to Samsung TTS
+        assertEquals(
+            com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE,
+            CtecsVoiceManager.engineState.value.activeEnginePackage
+        )
+        CtecsVoiceManager.applySettings(
+            GlobalVoiceSettings(
+                preferredEnginePackage = com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE,
+                languageTag = "xx-MISSING",
+                voiceName = "samsung-old-voice"
+            )
+        )
+        val state = CtecsVoiceManager.engineState.value
+        assertEquals(VoiceEngineStatus.LANGUAGE_MISSING, state.status)
+        // Must NOT silently mutate the user's saved engine
+        assertEquals(
+            com.example.model.VoiceEngineOption.SAMSUNG_TTS_PACKAGE,
+            CtecsVoiceManager.settings.value.preferredEnginePackage
+        )
+        assertEquals(
+            com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE,
+            state.suggestedFallbackEngine?.packageName
+        )
+
+        // Only after explicit confirmation does the engine switch (clearing old incompatible voiceName)
+        val updated = CtecsVoiceManager.confirmFallbackEngine(
+            app,
+            com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE
+        )
+        assertEquals(com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE, updated.preferredEnginePackage)
+        assertEquals("", updated.voiceName)
+        assertEquals(
+            com.example.model.VoiceEngineOption.GOOGLE_TTS_PACKAGE,
+            CtecsVoiceManager.engineState.value.activeEnginePackage
+        )
+    }
+
+    @Test
+    fun runVoiceTest_onlyReportsCompletedAfterRealDoneCallback_andHandlesInterrupts() {
+        fakeBackend.autoStartOnSpeak = false
+        val res = CtecsVoiceManager.runVoiceTest(app)
+        assertEquals(VoiceEnqueueResult.ACCEPTED, res)
+
+        // Engine accepted speak(), NOT yet started or completed
+        assertEquals(
+            com.example.model.VoicePlaybackOutcome.QUEUED,
+            CtecsVoiceManager.engineState.value.lastPlaybackOutcome
+        )
+        assertNull(CtecsVoiceManager.engineState.value.lastConfirmedSpokenText)
+
+        fakeBackend.startLast()
+        assertEquals(
+            com.example.model.VoicePlaybackOutcome.PLAYING,
+            CtecsVoiceManager.engineState.value.lastPlaybackOutcome
+        )
+        assertNull(CtecsVoiceManager.engineState.value.lastConfirmedSpokenText)
+
+        fakeBackend.completeLast()
+        assertEquals(
+            com.example.model.VoicePlaybackOutcome.COMPLETED,
+            CtecsVoiceManager.engineState.value.lastPlaybackOutcome
+        )
+        assertEquals(
+            VoiceAnnouncementFormatter.formatDiagnosticTestSample(),
+            CtecsVoiceManager.engineState.value.lastConfirmedSpokenText
+        )
+
+        // Interrupted test MUST report INTERRUPTED, never COMPLETED
+        CtecsVoiceManager.runVoiceTest(app)
+        fakeBackend.startLast()
+        fakeBackend.interruptLast()
+        assertEquals(
+            com.example.model.VoicePlaybackOutcome.INTERRUPTED,
+            CtecsVoiceManager.engineState.value.lastPlaybackOutcome
+        )
+    }
+
+    @Test
+    fun friendlyEngineLabels_identifySamsungAndGoogleCorrectly() {
+        assertEquals(
+            "Samsung Text-to-Speech",
+            com.example.voice.VoiceSystemInspector.friendlyEngineLabel("com.samsung.SMT", null)
+        )
+        assertEquals(
+            "Google Speech Services",
+            com.example.voice.VoiceSystemInspector.friendlyEngineLabel("com.google.android.tts", null)
         )
     }
 }
