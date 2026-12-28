@@ -84,7 +84,6 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -266,7 +265,6 @@ fun SettingsScreen(
     val liveMatchResult by viewModel.liveMatchResult.collectAsStateWithLifecycle()
     val screensaverSettings by viewModel.homeScreensaverSettings.collectAsStateWithLifecycle()
     val navNotificationSettings by viewModel.navigationNotificationSettings.collectAsStateWithLifecycle()
-    val widgetSettings by viewModel.widgetSettings.collectAsStateWithLifecycle()
     val kmStoneAlertSettings by viewModel.kmStoneAlertSettings.collectAsStateWithLifecycle()
     val globalVoiceSettings by viewModel.globalVoiceSettings.collectAsStateWithLifecycle()
     val voiceEngineState by viewModel.voiceEngineState.collectAsStateWithLifecycle()
@@ -3443,28 +3441,6 @@ fun SettingsScreen(
                             }
 
                             // ====================================================
-                            // HOME WIDGETS
-                            // ====================================================
-                            SettingsDestination.WIDGETS -> {
-                                WidgetSettingsSectionContent(
-                                    widgetSettings = widgetSettings,
-                                    matchResult = liveMatchResult,
-                                    locationState = locationState,
-                                    activeRoute = activeRoute,
-                                    projectProfile = currentProject,
-                                    currentLocationName = currentLocationName,
-                                    compassHeading = compassState.azimuthDegrees,
-                                    isTrackingActive = navNotificationSettings.enabled,
-                                    accentColor = primaryAccent,
-                                    onUpdateSettings = { transform -> viewModel.updateWidgetSettings(transform) },
-                                    onUpdateInstanceConfig = { cfg -> viewModel.updateWidgetInstanceConfig(cfg) },
-                                    onRemoveInstanceOverride = { id -> viewModel.removeWidgetInstanceOverride(id) },
-                                    onRefreshWidgetsNow = { viewModel.refreshHomeScreenWidgetsNow() },
-                                    onResetDefaults = { viewModel.resetWidgetSettings() }
-                                )
-                            }
-
-                            // ====================================================
                             // KM STONE ALERTS
                             // ====================================================
                             SettingsDestination.GLOBAL_VOICE -> {
@@ -4340,7 +4316,6 @@ private fun settingsDestinationIcon(destination: SettingsDestination): androidx.
         SettingsDestination.KM_STONE_ALERTS -> Icons.Default.Vibration
         SettingsDestination.APPEARANCE -> Icons.Default.Palette
         SettingsDestination.SCREENSAVER -> Icons.Default.Bedtime
-        SettingsDestination.WIDGETS -> Icons.Default.Widgets
         SettingsDestination.BACKUP_RESTORE -> Icons.Default.Backup
     }
 

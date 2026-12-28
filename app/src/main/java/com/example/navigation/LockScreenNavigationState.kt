@@ -6,7 +6,6 @@ import com.example.location.LocationTracker
 import com.example.model.ChainageAlarmSettings
 import com.example.model.ChainageMatchResult
 import com.example.model.ChainageSource
-import com.example.model.CtecsWidgetSettings
 import com.example.model.DirectionDetectionState
 import com.example.model.GeoPoint
 import com.example.model.GlobalVoiceSettings
@@ -32,8 +31,8 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 /**
- * Process-wide singleton telemetry hub so MainViewModel, LockScreenNavigationService,
- * and Home-Screen Widgets share the EXACT same single [LocationTracker]
+ * Process-wide singleton telemetry hub so MainViewModel and LockScreenNavigationService
+ * share the EXACT same single [LocationTracker]
  * instance without creating duplicate GPS listeners or conflicting location callbacks.
  */
 object CtecsNavigationTelemetryHub {
@@ -64,7 +63,6 @@ object CtecsNavigationTelemetryHub {
                 val profile = prefsManager.getInitialProjectProfile()
                 val screensaver = prefsManager.getInitialHomeScreensaverSettings()
                 val notif = prefsManager.getInitialNavigationNotificationSettings()
-                val widgets = prefsManager.getInitialWidgetSettings()
                 val alerts = prefsManager.getInitialKmStoneAlertSettings()
                 val chainageAlarms = prefsManager.getInitialChainageAlarmSettings()
                 val globalVoice = prefsManager.getInitialGlobalVoiceSettings()
@@ -76,7 +74,6 @@ object CtecsNavigationTelemetryHub {
                 _projectProfile.value = profile
                 _screensaverSettings.value = screensaver
                 _navigationNotificationSettings.value = notif
-                _widgetSettings.value = widgets
                 _kmStoneAlertSettings.value = alerts
                 _chainageAlarmSettings.value = chainageAlarms
                 _globalVoiceSettings.value = globalVoice
@@ -116,9 +113,6 @@ object CtecsNavigationTelemetryHub {
     private val _navigationNotificationSettings = MutableStateFlow(NavigationNotificationSettings())
     val navigationNotificationSettings: StateFlow<NavigationNotificationSettings> =
         _navigationNotificationSettings.asStateFlow()
-
-    private val _widgetSettings = MutableStateFlow(CtecsWidgetSettings())
-    val widgetSettings: StateFlow<CtecsWidgetSettings> = _widgetSettings.asStateFlow()
 
     private val _kmStoneAlertSettings = MutableStateFlow(KmStoneAlertSettings())
     val kmStoneAlertSettings: StateFlow<KmStoneAlertSettings> = _kmStoneAlertSettings.asStateFlow()
@@ -178,7 +172,6 @@ object CtecsNavigationTelemetryHub {
         compassState: CompassState? = null,
         screensaverSettings: HomeScreensaverSettings? = null,
         navigationNotificationSettings: NavigationNotificationSettings? = null,
-        widgetSettings: CtecsWidgetSettings? = null,
         kmStoneAlertSettings: KmStoneAlertSettings? = null,
         chainageAlarmSettings: ChainageAlarmSettings? = null,
         globalVoiceSettings: GlobalVoiceSettings? = null,
@@ -199,7 +192,6 @@ object CtecsNavigationTelemetryHub {
         if (compassState != null) _compassState.value = compassState
         if (screensaverSettings != null) _screensaverSettings.value = screensaverSettings
         if (navigationNotificationSettings != null) _navigationNotificationSettings.value = navigationNotificationSettings
-        if (widgetSettings != null) _widgetSettings.value = widgetSettings
         if (kmStoneAlertSettings != null) _kmStoneAlertSettings.value = kmStoneAlertSettings
         if (chainageAlarmSettings != null) _chainageAlarmSettings.value = chainageAlarmSettings
         if (globalVoiceSettings != null) {

@@ -1086,17 +1086,19 @@ object ChainageArrivalNotifier {
             }
         }
 
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context,
-            NOTIFICATION_ID,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val destText = target.destinationChainage.format()
+        val pi = NotificationNavigationManager.createPendingIntent(
+            context = context,
+            request = NotificationNavigationRequest(
+                notificationId = NOTIFICATION_ID,
+                notificationType = "navigation_arrival",
+                destination = NotificationDestination.NAVIGATION,
+                chainageText = destText,
+                actionLabel = "view_details"
+            ),
+            requestCode = NOTIFICATION_ID
         )
 
-        val destText = target.destinationChainage.format()
         val notification = CtecsNotificationBranding.applyBranding(
             NotificationCompat.Builder(context, CHANNEL_ID),
             context,
@@ -1107,6 +1109,7 @@ object ChainageArrivalNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)
+            .addAction(0, "View Details", pi)
             .build()
 
         runCatching {

@@ -254,7 +254,7 @@ class SmartDirectionManager {
 
     /**
      * Centralized evaluation entry point shared across Camera, Home, Survey, Routes,
-     * Weather, Calibration, DPR/Notes, Overlays, Foreground Services, and Widgets.
+     * Weather, Calibration, DPR/Notes, Overlays, and Foreground Services.
      */
     @Synchronized
     fun evaluate(

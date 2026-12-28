@@ -861,7 +861,7 @@ object BundledBeginnerGuideCatalog {
         title = "Appearance, Local Backup & Updates",
         description = "Switches AMOLED Dark/Light theme, manages local ZIP backup/restore and checks Stable/Beta updates.",
         howToUse = listOf(
-          "Open Display & Widgets for AMOLED theme, Screensaver HUD or Home Widgets.",
+          "Open Display for AMOLED theme or Screensaver HUD.",
           "Use Backup & System for local backups and App Info for software updates.",
         ),
         screenId = GuideScreenId.SETTINGS,

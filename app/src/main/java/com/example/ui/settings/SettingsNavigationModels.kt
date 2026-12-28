@@ -38,11 +38,10 @@ enum class SettingsCategory(
     ),
     DISPLAY_WIDGETS(
         id = "display_widgets",
-        title = "Display & Widgets",
+        title = "Display",
         destinations = listOf(
             SettingsDestination.APPEARANCE,
-            SettingsDestination.SCREENSAVER,
-            SettingsDestination.WIDGETS
+            SettingsDestination.SCREENSAVER
         )
     ),
     BACKUP_SYSTEM(
@@ -125,12 +124,6 @@ enum class SettingsDestination(
         title = "Screensaver & HUD",
         sectionKey = "screensaver",
         searchKeywords = "screensaver hud mirror portrait landscape speedometer chainage direction mini map amoled always on display aod burn-in dim brightness timeout"
-    ),
-    WIDGETS(
-        id = "widgets",
-        title = "Home Widgets",
-        sectionKey = "widgets",
-        searchKeywords = "widgets home screen compact navigation mini map dashboard flat theme accent chainage speed"
     ),
     BACKUP_RESTORE(
         id = "backup_restore",

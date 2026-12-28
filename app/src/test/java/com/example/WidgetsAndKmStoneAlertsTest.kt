@@ -1,6 +1,5 @@
 package com.example
 
-import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Paint
@@ -17,9 +16,6 @@ import com.example.location.LocationStatus
 import com.example.model.Chainage
 import com.example.model.ChainageMatchResult
 import com.example.model.ChainageSource
-import com.example.model.CtecsWidgetInstanceConfig
-import com.example.model.CtecsWidgetSettings
-import com.example.model.CtecsWidgetType
 import com.example.model.GeoBounds
 import com.example.model.GeoPoint
 import com.example.model.KmAdvanceWarningOption
@@ -32,23 +28,12 @@ import com.example.model.RoadSide
 import com.example.model.RouteAlignment
 import com.example.model.RouteData
 import com.example.model.RouteMarker
-import com.example.model.WidgetAccentColorPreset
-import com.example.model.WidgetBackgroundStyle
-import com.example.model.WidgetSizeTier
-import com.example.model.WidgetThemeMode
 import com.example.navigation.KmStoneAlertEvent
 import com.example.navigation.KmStoneAlertFeedbackManager
 import com.example.navigation.KmStoneAlertKind
 import com.example.navigation.KmStoneArrivalDetector
 import com.example.navigation.LockScreenNavUiState
 import com.example.ui.settings.KmStoneAlertSettingsSectionContent
-import com.example.ui.settings.WidgetSettingsSectionContent
-import com.example.widget.CtecsCompactWidgetProvider
-import com.example.widget.CtecsDashboardWidgetProvider
-import com.example.widget.CtecsMiniMapWidgetProvider
-import com.example.widget.CtecsNavigationWidgetProvider
-import com.example.widget.CtecsWidgetRenderer
-import com.example.widget.CtecsWidgetUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -121,172 +106,6 @@ class WidgetsAndKmStoneAlertsTest {
             detectedSide = side,
             source = if (isManual) ChainageSource.MANUAL else ChainageSource.CUSTOM_CORRECTION
         )
-    }
-
-    @Test
-    fun widgetRenderer_rendersAllFourWidgetTypesAcrossSizeTiersWithoutClipping() {
-        val route = buildSampleRouteWithKmStones()
-        val navState = LockScreenNavUiState(
-            chainageText = "196+494",
-            reliableSide = "RHS",
-            directionArrow = "↓",
-            isIncreasingTrend = false,
-            directionInstruction = "Decreasing Chainage (RHS)",
-            roadOrStretchName = "NH-65 Corridor",
-            nextMarkerLabel = "Next KM 196+000",
-            distanceToNextText = "494 m",
-            distanceToNextMetres = 494L,
-            speedKmh = 0,
-            speedText = "0 km/h",
-            locationName = "Badrabad-Rajputna Road",
-            isLiveGpsValid = true,
-            hasRouteData = true
-        )
-
-        val sizeDims = listOf(
-            WidgetSizeTier.COMPACT to (160 to 88),
-            WidgetSizeTier.MEDIUM to (260 to 125),
-            WidgetSizeTier.LARGE to (340 to 200)
-        )
-
-        for (type in CtecsWidgetType.entries) {
-            for ((tier, dims) in sizeDims) {
-                val cfg = CtecsWidgetInstanceConfig(
-                    appWidgetId = 101,
-                    widgetType = type,
-                    themeMode = WidgetThemeMode.DARK,
-                    backgroundStyle = WidgetBackgroundStyle.SOLID,
-                    accentColor = WidgetAccentColorPreset.CYAN
-                )
-                val renderResult = CtecsWidgetRenderer.renderWidgetBitmap(
-                    context = context,
-                    navState = navState,
-                    instanceConfig = cfg,
-                    widthDp = dims.first,
-                    heightDp = dims.second,
-                    location = GeoPoint(17.4100, 78.4100),
-                    bearing = 90f,
-                    routeData = route,
-                    isTrackingActive = true
-                )
-                val bmp = renderResult.bitmap
-                assertNotNull("Bitmap for $type ($tier) must not be null", bmp)
-                assertTrue("Bitmap width > 0", bmp.width > 0)
-                assertTrue("Bitmap height > 0", bmp.height > 0)
-            }
-        }
-
-        // Verify dynamic chainage fitting never exceeds available width even for long chainages
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        for (chainageSample in listOf("0+000", "196+494", "1458+925")) {
-            val availableWidthPx = 110f
-            val fittedSize = CtecsWidgetRenderer.computeFittedTextSizePx(
-                text = chainageSample,
-                paint = paint,
-                maxWidthPx = availableWidthPx,
-                maxHeightPx = 42f,
-                preferredMaxPx = 40f,
-                minPx = 10f
-            )
-            paint.textSize = fittedSize
-            val measured = paint.measureText(chainageSample)
-            assertTrue(
-                "Measured width ($measured) for $chainageSample must fit inside $availableWidthPx",
-                measured <= availableWidthPx + 0.5f
-            )
-        }
-    }
-
-    @Test
-    fun widgetSettings_retainsPerWidgetInstanceConfigAndSupportsTransparentAndLightThemes() {
-        var settings = CtecsWidgetSettings.defaultSettings()
-        val instance42 = settings.resolveForInstance(42, CtecsWidgetType.DASHBOARD).copy(
-            themeMode = WidgetThemeMode.LIGHT,
-            backgroundStyle = WidgetBackgroundStyle.TRANSPARENT,
-            accentColor = WidgetAccentColorPreset.EMERALD,
-            showMiniMap = false
-        )
-        settings = settings.withInstanceConfig(instance42)
-
-        val roundTrip = CtecsWidgetSettings.fromJsonString(settings.toJsonString())
-        val resolved42 = roundTrip.resolveForInstance(42, CtecsWidgetType.DASHBOARD)
-        val resolved99 = roundTrip.resolveForInstance(99, CtecsWidgetType.COMPACT)
-
-        assertEquals(WidgetThemeMode.LIGHT, resolved42.themeMode)
-        assertEquals(WidgetBackgroundStyle.TRANSPARENT, resolved42.backgroundStyle)
-        assertEquals(WidgetAccentColorPreset.EMERALD, resolved42.accentColor)
-        assertFalse(resolved42.showMiniMap)
-
-        // Widget 99 still uses default settings
-        assertEquals(WidgetThemeMode.DARK, resolved99.themeMode)
-        assertEquals(WidgetBackgroundStyle.SOLID, resolved99.backgroundStyle)
-
-        // Transparent background renders transparent corner pixels
-        val transparentResult = CtecsWidgetRenderer.renderWidgetBitmap(
-            context = context,
-            navState = LockScreenNavUiState(chainageText = "168+400", speedText = "0 km/h", isLiveGpsValid = true),
-            instanceConfig = resolved42,
-            widthDp = 260,
-            heightDp = 130
-        )
-        assertEquals(Color.TRANSPARENT, transparentResult.bitmap.getPixel(0, 0))
-    }
-
-    @Test
-    fun widgetUpdater_retainsChainageAcrossGpsLossAndBuildsRemoteViewsForAllProviders() {
-        val liveNav = LockScreenNavUiState(
-            chainageText = "168+850",
-            reliableSide = "LHS",
-            directionArrow = "↑",
-            roadOrStretchName = "NH-65",
-            nextMarkerLabel = "Next KM 170+000",
-            distanceToNextText = "1.15 km",
-            distanceToNextMetres = 1150L,
-            speedKmh = 0,
-            speedText = "0 km/h",
-            locationName = "Sangareddy Corridor",
-            isLiveGpsValid = true,
-            hasRouteData = true
-        )
-        CtecsWidgetUpdater.cacheTelemetryState(context, liveNav, GeoPoint(17.4085, 78.4085))
-
-        val (cached, cachedPoint) = CtecsWidgetUpdater.resolveCurrentNavState(context)
-        assertNotNull(cached)
-        assertNotNull(cachedPoint)
-        assertEquals("168+850", cached.chainageText)
-        assertEquals("LHS", cached.reliableSide)
-
-        // Build RemoteViews for all 4 widget types
-        val defaults = CtecsWidgetSettings.defaultSettings()
-        for (type in CtecsWidgetType.entries) {
-            val instanceCfg = defaults.resolveForInstance(77 + type.ordinal, type)
-            val rv = CtecsWidgetUpdater.buildRemoteViewsForInstance(
-                context = context,
-                appWidgetId = 77 + type.ordinal,
-                instanceConfig = instanceCfg,
-                navState = cached,
-                widthDp = 250,
-                heightDp = 120,
-                location = cachedPoint,
-                bearing = 85f,
-                routeData = buildSampleRouteWithKmStones(),
-                isTrackingActive = true
-            )
-            assertNotNull("RemoteViews for $type must be constructed", rv)
-        }
-
-        // Verify all 4 AppWidgetProviders handle onAppWidgetOptionsChanged and onDeleted cleanly
-        val providers = listOf(
-            CtecsCompactWidgetProvider(),
-            CtecsNavigationWidgetProvider(),
-            CtecsMiniMapWidgetProvider(),
-            CtecsDashboardWidgetProvider()
-        )
-        val mgr = AppWidgetManager.getInstance(context)
-        providers.forEachIndexed { idx, provider ->
-            provider.onAppWidgetOptionsChanged(context, mgr, 200 + idx, Bundle())
-            provider.onDeleted(context, intArrayOf(200 + idx))
-        }
     }
 
     @Test
@@ -460,14 +279,10 @@ class WidgetsAndKmStoneAlertsTest {
     }
 
     @Test
-    fun widgetAndKmStoneAlertSettingsUi_rendersAndSupportsCustomisationAndReset() {
-        var currentWidgetSettings = CtecsWidgetSettings.defaultSettings()
+    fun kmStoneAlertSettingsUi_rendersAndSupportsCustomisationAndReset() {
         var currentAlertSettings = KmStoneAlertSettings.defaultSettings()
 
         composeRule.setContent {
-            val widgetState = androidx.compose.runtime.remember {
-                androidx.compose.runtime.mutableStateOf(currentWidgetSettings)
-            }
             val alertState = androidx.compose.runtime.remember {
                 androidx.compose.runtime.mutableStateOf(currentAlertSettings)
             }
@@ -476,27 +291,6 @@ class WidgetsAndKmStoneAlertsTest {
                     androidx.compose.foundation.rememberScrollState()
                 )
             ) {
-                WidgetSettingsSectionContent(
-                    widgetSettings = widgetState.value,
-                    accentColor = androidx.compose.ui.graphics.Color(0xFF38BDF8),
-                    onUpdateSettings = { transform ->
-                        currentWidgetSettings = transform(currentWidgetSettings)
-                        widgetState.value = currentWidgetSettings
-                    },
-                    onUpdateInstanceConfig = { cfg ->
-                        currentWidgetSettings = currentWidgetSettings.withInstanceConfig(cfg)
-                        widgetState.value = currentWidgetSettings
-                    },
-                    onRemoveInstanceOverride = { id ->
-                        currentWidgetSettings = currentWidgetSettings.withoutInstanceConfig(id)
-                        widgetState.value = currentWidgetSettings
-                    },
-                    onRefreshWidgetsNow = {},
-                    onResetDefaults = {
-                        currentWidgetSettings = CtecsWidgetSettings.defaultSettings()
-                        widgetState.value = currentWidgetSettings
-                    }
-                )
                 KmStoneAlertSettingsSectionContent(
                     settings = alertState.value,
                     accentColor = androidx.compose.ui.graphics.Color(0xFF38BDF8),
@@ -512,19 +306,7 @@ class WidgetsAndKmStoneAlertsTest {
             }
         }
 
-        composeRule.onNodeWithTag("widget_settings_root").assertExists()
         composeRule.onNodeWithTag("km_stone_alert_settings_root").assertExists()
-
-        // Scroll to and switch widget theme to Light & background to Soft Flat
-        composeRule.onNodeWithTag("widget_theme_light")
-            .performScrollTo()
-            .performClick()
-        assertEquals(WidgetThemeMode.LIGHT, currentWidgetSettings.themeMode)
-
-        composeRule.onNodeWithTag("widget_bg_soft_flat")
-            .performScrollTo()
-            .performClick()
-        assertEquals(WidgetBackgroundStyle.SOFT_FLAT, currentWidgetSettings.backgroundStyle)
 
         // Test vibration button in KM Stone Alert Settings
         composeRule.onNodeWithTag("km_alert_test_vibration_btn")

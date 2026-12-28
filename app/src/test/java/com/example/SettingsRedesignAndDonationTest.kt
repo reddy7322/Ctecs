@@ -68,7 +68,7 @@ class SettingsRedesignAndDonationTest {
     fun settingsCategories_coverAllUniqueSettingsWithZeroDuplicates() {
         assertEquals(5, SettingsCategory.entries.size)
         val mapped = SettingsCategory.entries.flatMap { it.destinations }
-        assertEquals(13, SettingsDestination.entries.size)
+        assertEquals(12, SettingsDestination.entries.size)
         assertEquals(SettingsDestination.entries.size, mapped.size)
         assertEquals(SettingsDestination.entries.toSet(), mapped.toSet())
     }

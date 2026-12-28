@@ -96,16 +96,17 @@ object ChainageAlarmFeedbackManager {
             detailLine
         }
 
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_OPEN_CHAINAGE_ALARM, true)
-            putExtra(EXTRA_ALARM_ID, event.alarm.id)
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            requestCodeFor(event.alarm.id, REQUEST_SALT_OPEN),
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openPending = NotificationNavigationManager.createPendingIntent(
+            context = context,
+            request = NotificationNavigationRequest(
+                notificationId = notificationIdForAlarm(event.alarm.id),
+                notificationType = if (event.isArrival) "target_chainage_reached" else "target_chainage_alert",
+                destination = NotificationDestination.TARGET_CHAINAGE_ALERT,
+                alarmId = event.alarm.id,
+                chainageText = event.alarm.formattedTargetChainage,
+                actionLabel = "view_alarm"
+            ),
+            requestCode = requestCodeFor(event.alarm.id, REQUEST_SALT_OPEN)
         )
 
         val dismissIntent = Intent(context, ChainageAlarmActionReceiver::class.java).apply {
@@ -146,6 +147,7 @@ object ChainageAlarmFeedbackManager {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .addAction(0, "View Alarm", openPending)
             .addAction(0, "Dismiss", dismissPending)
             .build()
     }

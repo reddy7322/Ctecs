@@ -105,20 +105,26 @@ object UpdateNotificationManager {
     private fun createOpenAppPendingIntent(
         context: Context,
         requestCode: Int,
-        openDetails: Boolean
+        openDetails: Boolean,
+        destination: com.example.navigation.NotificationDestination = if (openDetails) {
+            com.example.navigation.NotificationDestination.APP_UPDATE_AVAILABLE
+        } else {
+            com.example.navigation.NotificationDestination.UPDATE_SETTINGS
+        },
+        notificationId: Int = if (openDetails) NOTIFICATION_ID_UPDATE_AVAILABLE else NOTIFICATION_ID_DOWNLOAD,
+        filePath: String? = null,
+        actionLabel: String = if (openDetails) "check_update" else "open"
     ): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_OPEN_UPDATE_SETTINGS, true)
-            if (openDetails) {
-                putExtra(EXTRA_OPEN_UPDATE_DETAILS, true)
-            }
-        }
-        return PendingIntent.getActivity(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return com.example.navigation.NotificationNavigationManager.createPendingIntent(
+            context = context,
+            request = com.example.navigation.NotificationNavigationRequest(
+                notificationId = notificationId,
+                notificationType = destination.wireValue,
+                destination = destination,
+                filePath = filePath,
+                actionLabel = actionLabel
+            ),
+            requestCode = requestCode
         )
     }
 
@@ -208,7 +214,7 @@ object UpdateNotificationManager {
                 if (!release.apkDownloadUrl.isNullOrBlank()) {
                     addAction(0, "Download", downloadPi)
                 }
-                addAction(0, "View Details", openDetailsPi)
+                addAction(0, "Check Update", openDetailsPi)
             }
             .build()
 
@@ -351,7 +357,15 @@ object UpdateNotificationManager {
             if (sha256Verified == true) append(" · SHA-256 verified")
             append(". Tap Install to open Android installer.")
         }
-        val openSettingsPi = createOpenAppPendingIntent(context, 41301, openDetails = false)
+        val openSettingsPi = createOpenAppPendingIntent(
+            context = context,
+            requestCode = 41301,
+            openDetails = false,
+            destination = com.example.navigation.NotificationDestination.DOWNLOAD_COMPLETE,
+            notificationId = NOTIFICATION_ID_READY,
+            filePath = apkFile.absolutePath,
+            actionLabel = "install_screen"
+        )
         val installPi = createActionBroadcastIntent(context, ACTION_INSTALL_UPDATE, 41302) {
             putExtra(EXTRA_APK_PATH, apkFile.absolutePath)
             putExtra(EXTRA_RELEASE_TAG, releaseTag)
@@ -394,7 +408,14 @@ object UpdateNotificationManager {
         cancelNotification(context, NOTIFICATION_ID_DOWNLOAD)
         if (!canPostNotifications(context)) return
 
-        val openSettingsPi = createOpenAppPendingIntent(context, 41401, openDetails = false)
+        val openSettingsPi = createOpenAppPendingIntent(
+            context = context,
+            requestCode = 41401,
+            openDetails = false,
+            destination = com.example.navigation.NotificationDestination.UPDATE_SETTINGS,
+            notificationId = NOTIFICATION_ID_FAILED,
+            actionLabel = "open"
+        )
         val safeReason = sanitizeNotificationMessage(reason)
         val builder = com.example.navigation.CtecsNotificationBranding.applyBranding(
             NotificationCompat.Builder(context, CHANNEL_UPDATES),

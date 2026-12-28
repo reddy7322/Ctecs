@@ -40,6 +40,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +106,18 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
     var pendingBgCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
     val displayAlarms = remember(settings.alarms) { settings.alarms.distinctBy { it.id } }
+    val focusedAlarmId by viewModel.focusedChainageAlarmId.collectAsStateWithLifecycle()
+
+    LaunchedEffect(focusedAlarmId, displayAlarms) {
+        val targetId = focusedAlarmId ?: return@LaunchedEffect
+        val match = displayAlarms.firstOrNull { it.id == targetId }
+        if (match != null) {
+            alarmPopupTarget = AlarmPopupTarget.Edit(match)
+        } else {
+            viewModel.showToast("That chainage alarm is no longer available.", ToastType.WARNING)
+        }
+        viewModel.consumeFocusedChainageAlarm()
+    }
     val currentChText = matchResult.chainage?.format() ?: "--+---"
     val hasLocPerm = KmStoneMonitoringForegroundService.hasLocationPermission(context)
     val hasNotifPerm = KmStoneMonitoringForegroundService.hasNotificationPermission(context)

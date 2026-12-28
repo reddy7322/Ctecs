@@ -439,14 +439,16 @@ object KmStoneAlertFeedbackManager {
             append("\nDistance: ${event.distanceMetres} m")
         }
 
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            ALERT_NOTIFICATION_ID,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openPending = NotificationNavigationManager.createPendingIntent(
+            context = context,
+            request = NotificationNavigationRequest(
+                notificationId = ALERT_NOTIFICATION_ID,
+                notificationType = if (isArrival) "km_stone_arrival" else "km_stone_warning",
+                destination = NotificationDestination.KM_STONE_ALERT,
+                chainageText = event.stoneFormattedChainage,
+                actionLabel = "open"
+            ),
+            requestCode = ALERT_NOTIFICATION_ID
         )
 
         val visibility = if (settings.lockScreenNotificationsEnabled) {
@@ -485,6 +487,7 @@ object KmStoneAlertFeedbackManager {
             .setVisibility(visibility)
             .setPriority(priority)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .addAction(0, "View Details", openPending)
             .build()
     }
 

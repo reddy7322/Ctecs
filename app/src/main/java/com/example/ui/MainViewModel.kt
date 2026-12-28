@@ -1307,13 +1307,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var navNotifFlushedVersion = 0L
     private var navNotifWriteJob: Job? = null
 
-    private val _widgetSettings = MutableStateFlow(preferencesManager.getInitialWidgetSettings())
-    val widgetSettings: StateFlow<com.example.model.CtecsWidgetSettings> = _widgetSettings.asStateFlow()
-    private val widgetSettingsMutationLock = Any()
-    private var widgetSettingsWriteVersion = 0L
-    private var widgetSettingsFlushedVersion = 0L
-    private var widgetSettingsWriteJob: Job? = null
-
     private val _kmStoneAlertSettings = MutableStateFlow(preferencesManager.getInitialKmStoneAlertSettings())
     val kmStoneAlertSettings: StateFlow<com.example.model.KmStoneAlertSettings> = _kmStoneAlertSettings.asStateFlow()
     private val kmStoneAlertMutationLock = Any()
@@ -1332,6 +1325,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lastChainageAlarmEvent = MutableStateFlow<com.example.navigation.ChainageAlarmTriggerEvent?>(null)
     val lastChainageAlarmEvent: StateFlow<com.example.navigation.ChainageAlarmTriggerEvent?> = _lastChainageAlarmEvent.asStateFlow()
+
+    private val _focusedChainageAlarmId = MutableStateFlow<String?>(null)
+    val focusedChainageAlarmId: StateFlow<String?> = _focusedChainageAlarmId.asStateFlow()
+
+    fun requestFocusChainageAlarm(alarmId: String?) {
+        _focusedChainageAlarmId.value = alarmId?.takeIf { it.isNotBlank() }
+    }
+
+    fun consumeFocusedChainageAlarm() {
+        _focusedChainageAlarmId.value = null
+    }
 
     private val _globalVoiceSettings = MutableStateFlow(preferencesManager.getInitialGlobalVoiceSettings())
     val globalVoiceSettings: StateFlow<com.example.model.GlobalVoiceSettings> = _globalVoiceSettings.asStateFlow()
@@ -1433,68 +1437,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .firstOrNull { it.packageName.equals(enginePackage, ignoreCase = true) }?.label
             ?: enginePackage
         showToast("Switched speech engine to $label", ToastType.SETTINGS_SAVED)
-    }
-
-    private fun updateWidgetSettingsState(
-        transform: (com.example.model.CtecsWidgetSettings) -> com.example.model.CtecsWidgetSettings
-    ) {
-        val (myVersion, snapshot) = synchronized(widgetSettingsMutationLock) {
-            widgetSettingsWriteVersion += 1L
-            val updated = transform(_widgetSettings.value)
-            _widgetSettings.value = updated
-            widgetSettingsWriteVersion to updated
-        }
-        CtecsNavigationTelemetryHub.updateTelemetry(widgetSettings = snapshot)
-        com.example.widget.CtecsWidgetUpdater.cacheWidgetSettings(getApplication(), snapshot)
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
-        settingsAutoSaveCoordinator.saveSetting(
-            settingKey = "widget_settings",
-            sectionKey = "widgets",
-            valueSignature = snapshot.hashCode()
-        ) {
-            preferencesManager.executeSafeEdit {
-                val (targetVersion, targetSnapshot) = synchronized(widgetSettingsMutationLock) {
-                    if (widgetSettingsWriteVersion <= widgetSettingsFlushedVersion) return@executeSafeEdit
-                    widgetSettingsWriteVersion to _widgetSettings.value
-                }
-                preferencesManager.updateWidgetSettings(targetSnapshot)
-                synchronized(widgetSettingsMutationLock) {
-                    if (targetVersion > widgetSettingsFlushedVersion) {
-                        widgetSettingsFlushedVersion = targetVersion
-                    }
-                }
-            }
-        }
-    }
-
-    fun updateWidgetSettings(
-        transform: (com.example.model.CtecsWidgetSettings) -> com.example.model.CtecsWidgetSettings
-    ) {
-        updateWidgetSettingsState(transform)
-    }
-
-    fun updateWidgetInstanceConfig(config: com.example.model.CtecsWidgetInstanceConfig) {
-        updateWidgetSettingsState { current ->
-            current.withInstanceConfig(config)
-        }
-    }
-
-    fun removeWidgetInstanceOverride(appWidgetId: Int) {
-        updateWidgetSettingsState { current ->
-            current.withoutInstanceConfig(appWidgetId)
-        }
-    }
-
-    fun resetWidgetSettings() {
-        val defaults = com.example.model.CtecsWidgetSettings.defaultSettings()
-        updateWidgetSettingsState { defaults }
-        showToast("Widget settings reset to default", ToastType.SUCCESS)
-    }
-
-    fun refreshHomeScreenWidgetsNow() {
-        refreshLocation()
-        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
-        showToast("Home-screen widgets refreshed", ToastType.SUCCESS)
     }
 
     private fun updateKmStoneAlertState(
@@ -3250,24 +3192,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Synchronize Widget settings with DataStore, Hub, and Native AppWidgets
-        viewModelScope.launch {
-            preferencesManager.widgetSettingsFlow.collect { savedWidgets ->
-                var resolvedWidgets: com.example.model.CtecsWidgetSettings? = null
-                synchronized(widgetSettingsMutationLock) {
-                    if (widgetSettingsFlushedVersion == widgetSettingsWriteVersion) {
-                        _widgetSettings.value = savedWidgets
-                        resolvedWidgets = savedWidgets
-                    }
-                }
-                resolvedWidgets?.let { snap ->
-                    CtecsNavigationTelemetryHub.updateTelemetry(widgetSettings = snap)
-                    com.example.widget.CtecsWidgetUpdater.cacheWidgetSettings(getApplication(), snap)
-                    com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
-                }
-            }
-        }
-
         // Synchronize KM Stone Arrival Alert settings with DataStore & Hub
         viewModelScope.launch {
             preferencesManager.kmStoneAlertSettingsFlow.collect { savedAlerts ->
@@ -3438,7 +3362,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncKmzCalibrationDerivedState(route = route)
                 CtecsNavigationTelemetryHub.updateTelemetry(routeData = route)
                 syncBackgroundNavigationService()
-                com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
             }
         }
         // Immediately synchronize persisted manual direction lock (or AUTO) on ViewModel startup
@@ -3508,13 +3431,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _projectProfile.collect { profile ->
                 CtecsNavigationTelemetryHub.updateTelemetry(projectProfile = profile)
-                com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
             }
         }
         viewModelScope.launch {
             _currentLocationName.collect { locName ->
                 CtecsNavigationTelemetryHub.updateTelemetry(locationName = locName)
-                com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
             }
         }
         viewModelScope.launch {
@@ -3528,7 +3449,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Evaluate KM Stone Arrival Alerts, Chainage Alarms & update Home-Screen Widgets on GPS/Chainage changes
+        // Evaluate KM Stone Arrival Alerts & Chainage Alarms on GPS/Chainage changes
         viewModelScope.launch(Dispatchers.Default) {
             combine(
                 locationTracker.locationState,
@@ -3607,9 +3528,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 Unit
-            }.collect {
-                com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
-            }
+            }.collect { }
         }
 
         // Foreground live GPS & travel-direction voice announcements (skipped when FGS already owns them)
@@ -4166,7 +4085,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsAutoSaveCoordinator.seedPersistedSignature("overlay_config", overlayConfig.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("screensaver_settings", _homeScreensaverSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("navigation_notifications", _navigationNotificationSettings.value.hashCode())
-        settingsAutoSaveCoordinator.seedPersistedSignature("widget_settings", _widgetSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("km_stone_alerts", _kmStoneAlertSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("chainage_alarms", _chainageAlarmSettings.value.hashCode())
         settingsAutoSaveCoordinator.seedPersistedSignature("offline_auto_preload", offlineMapAutoPreload.value.hashCode())
@@ -4213,7 +4131,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         projectProfile = _projectProfile.value,
                         screensaverSettings = _homeScreensaverSettings.value,
                         navigationNotificationSettings = _navigationNotificationSettings.value,
-                        widgetSettings = _widgetSettings.value,
                         kmStoneAlertSettings = _kmStoneAlertSettings.value,
                         chainageAlarmSettings = _chainageAlarmSettings.value
                     )
@@ -4264,11 +4181,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openAvailableUpdateDialog() {
         val candidate = _updateUiState.value.availableRelease
             ?: _updateUiState.value.lastKnownValidRelease?.takeIf { it.isUpdateAvailable }
-            ?: return
+        if (candidate == null) {
+            checkForAppUpdate(isManual = false, forceBypassCache = false)
+            return
+        }
         if (appUpdateManager.isStableBuild() && (candidate.isBeta || candidate.isPrerelease)) {
             return
         }
         _availableUpdate.value = candidate
+    }
+
+    fun openDownloadedUpdateInstaller(filePath: String?) {
+        val path = filePath?.takeIf { it.isNotBlank() }
+        if (path != null) {
+            val file = java.io.File(path)
+            if (file.exists() && file.length() > 0L) {
+                appUpdateManager.installApk(file)
+                return
+            }
+        }
+        installDownloadedApkIfReady()
     }
 
     fun checkForAppUpdate(isManual: Boolean = false, forceBypassCache: Boolean = false) {
@@ -7763,7 +7695,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _projectProfile.value = ProjectProfile()
             _homeScreensaverSettings.value = HomeScreensaverSettings()
             _navigationNotificationSettings.value = com.example.model.NavigationNotificationSettings()
-            _widgetSettings.value = com.example.model.CtecsWidgetSettings()
             _kmStoneAlertSettings.value = com.example.model.KmStoneAlertSettings()
             _chainageAlarmSettings.value = com.example.model.ChainageAlarmSettings()
             CtecsNavigationTelemetryHub.sharedChainageAlarmEngine.reset()
@@ -7787,16 +7718,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 projectProfile = ProjectProfile(),
                 screensaverSettings = HomeScreensaverSettings(),
                 navigationNotificationSettings = com.example.model.NavigationNotificationSettings(),
-                widgetSettings = com.example.model.CtecsWidgetSettings(),
                 kmStoneAlertSettings = com.example.model.KmStoneAlertSettings(),
                 chainageAlarmSettings = com.example.model.ChainageAlarmSettings(),
                 is24HourFormat = false
             )
-            com.example.widget.CtecsWidgetUpdater.cacheWidgetSettings(
-                getApplication(),
-                com.example.model.CtecsWidgetSettings()
-            )
-            com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
             _uiMessages.emit(UiMessage.Info("All settings reset to defaults"))
         }
     }
@@ -8500,7 +8425,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             calibrations = _kmzCalibrationsMap.value
                         )
                         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-                        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
                         _chainageCardRefreshState.value = ChainageCardRefreshState.SUCCESS
                         _smartRefreshStatus.value = com.example.model.SmartRefreshStatus(
                             stage = com.example.model.SmartRefreshStage.COMPLETED,
@@ -8563,7 +8487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Unified Home Page Swipe-Down Global Refresh:
      * Coordinates GPS, reverse-geocoded location name, dynamic chainage / KMZ / calibration,
-     * live weather (bypassing caches), telemetry hub, and widgets with single in-flight locking,
+     * live weather (bypassing caches), and telemetry hub with single in-flight locking,
      * monotonic generation checks, and non-blocking partial-failure resilience.
      */
     fun refreshHomeAll(sourceTag: String = "home_pull_to_refresh") {
@@ -8652,7 +8576,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                                 if (effectiveRoute == null || !routeOutcome.isValidGeometry) {
                                     CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-                                    com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
                                     ChainageRefreshOutcome(hasRoute = false, success = true)
                                 } else if (!gpsValidAndFresh || locState.point == null) {
                                     if (previousReliable?.chainage != null) {
@@ -8672,7 +8595,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         )
                                     }
                                     CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-                                    com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
                                     ChainageRefreshOutcome(hasRoute = true, success = false, detail = gpsValidation.reason)
                                 } else {
                                     progressionTracker.resetAutoChainageFilterOnly()
@@ -8696,7 +8618,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             calibrations = _kmzCalibrationsMap.value
                                         )
                                         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-                                        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
                                         ChainageRefreshOutcome(
                                             hasRoute = true,
                                             success = true,
@@ -8717,7 +8638,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                             )
                                         }
                                         CtecsNavigationTelemetryHub.updateTelemetry(matchResult = liveMatchResult.value)
-                                        com.example.widget.CtecsWidgetUpdater.updateAllWidgets(getApplication())
                                         ChainageRefreshOutcome(hasRoute = true, success = false, detail = "Off alignment")
                                     }
                                 }

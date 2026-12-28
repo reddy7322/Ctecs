@@ -31,12 +31,10 @@ import com.example.ui.MainScreen
 import com.example.ui.MainViewModel
 import com.example.ui.home.ScreensaverSensorPosture
 import com.example.ui.theme.MyApplicationTheme
-import com.example.widget.CtecsWidgetUpdater
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
-    private var showWidgetTrackingConfirmDialog by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,7 +66,7 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (_: Throwable) {}
         }
-        handleWidgetLaunchIntent(intent)
+        handleIncomingIntent(intent)
         setContent {
             val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
             val deviceOrientation by viewModel.deviceOrientation.collectAsStateWithLifecycle()
@@ -146,56 +144,6 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(themeMode = themeMode) {
                 Surface(modifier = Modifier.fillMaxSize(), color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
                     MainScreen(viewModel = viewModel)
-
-                    if (showWidgetTrackingConfirmDialog) {
-                        val isCurrentlyTracking = navNotifSettings.enabled
-                        val c = com.example.ui.theme.CtecsTheme.colors
-                        AlertDialog(
-                            onDismissRequest = { showWidgetTrackingConfirmDialog = false },
-                            containerColor = c.surface,
-                            titleContentColor = c.textPrimary,
-                            textContentColor = c.textSecondary,
-                            tonalElevation = androidx.compose.ui.unit.Dp(0f),
-                            title = {
-                                Text(
-                                    text = if (isCurrentlyTracking) "Stop Live Navigation Tracking?" else "Start Live Navigation Tracking?",
-                                    fontWeight = FontWeight.Bold,
-                                    color = c.textPrimary
-                                )
-                            },
-                            text = {
-                                Text(
-                                    text = if (isCurrentlyTracking) {
-                                        "This will stop background chainage navigation updates for widgets and the status bar."
-                                    } else {
-                                        "This will enable live GPS & chainage tracking for home-screen widgets and navigation notifications."
-                                    },
-                                    color = c.textSecondary
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        showWidgetTrackingConfirmDialog = false
-                                        viewModel.setNavigationNotificationEnabled(!isCurrentlyTracking)
-                                        CtecsWidgetUpdater.updateAllWidgets(applicationContext)
-                                    },
-                                    modifier = Modifier.testTag("widget_tracking_confirm_btn")
-                                ) {
-                                    Text(
-                                        text = if (isCurrentlyTracking) "Stop Tracking" else "Start Tracking",
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isCurrentlyTracking) c.error else c.accent
-                                    )
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showWidgetTrackingConfirmDialog = false }) {
-                                    Text("Cancel", color = c.textSecondary)
-                                }
-                            }
-                        )
-                    }
                 }
             }
         }
@@ -204,10 +152,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleWidgetLaunchIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    fun handleWidgetLaunchIntent(intent: Intent?) {
+    fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         if (com.example.parser.ExternalKmzKmlImportHandler.isExternalImportIntent(intent)) {
             val uris = com.example.parser.ExternalKmzKmlImportHandler.extractIncomingUris(intent)
@@ -218,46 +166,7 @@ class MainActivity : ComponentActivity() {
             com.example.parser.ExternalKmzKmlImportHandler.clearHandledIntent(intent)
             return
         }
-        val openUpdateDetails = intent.getBooleanExtra(
-            com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_DETAILS,
-            false
-        )
-        val openUpdateSettings = intent.getBooleanExtra(
-            com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_SETTINGS,
-            false
-        )
-        if (openUpdateDetails || openUpdateSettings) {
-            viewModel.setTab(AppTab.SETTINGS)
-            if (openUpdateDetails) {
-                viewModel.openAvailableUpdateDialog()
-            }
-            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_DETAILS)
-            intent.removeExtra(com.example.update.UpdateNotificationManager.EXTRA_OPEN_UPDATE_SETTINGS)
-        }
-        val openChainageAlarm = intent.getBooleanExtra(
-            com.example.navigation.ChainageAlarmFeedbackManager.EXTRA_OPEN_CHAINAGE_ALARM,
-            false
-        )
-        if (openChainageAlarm) {
-            viewModel.setTab(AppTab.HIGHWAY_TOOLS)
-            intent.removeExtra(com.example.navigation.ChainageAlarmFeedbackManager.EXTRA_OPEN_CHAINAGE_ALARM)
-            intent.removeExtra(com.example.navigation.ChainageAlarmFeedbackManager.EXTRA_ALARM_ID)
-        }
-        val target = intent.getStringExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET) ?: return
-        when (target) {
-            CtecsWidgetUpdater.TARGET_CHAINAGE,
-            CtecsWidgetUpdater.TARGET_DASHBOARD -> {
-                viewModel.setTab(AppTab.HOME)
-            }
-            CtecsWidgetUpdater.TARGET_MINI_MAP -> {
-                viewModel.setTab(AppTab.ROUTES)
-            }
-            CtecsWidgetUpdater.TARGET_CONFIRM_TRACKING_TOGGLE -> {
-                viewModel.setTab(AppTab.HOME)
-                showWidgetTrackingConfirmDialog = true
-            }
-        }
-        intent.removeExtra(CtecsWidgetUpdater.EXTRA_WIDGET_OPEN_TARGET)
+        com.example.navigation.NotificationNavigationManager.submitFromIntent(intent)
     }
 
     override fun onTrimMemory(level: Int) {

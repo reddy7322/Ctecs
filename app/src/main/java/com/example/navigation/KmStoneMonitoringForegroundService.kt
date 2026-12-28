@@ -533,11 +533,6 @@ class KmStoneMonitoringForegroundService : Service() {
                     return@collect
                 }
 
-                // Keep home-screen widgets synced while monitoring runs
-                runCatching {
-                    com.example.widget.CtecsWidgetUpdater.updateAllWidgets(applicationContext)
-                }
-
                 val powerState = DevicePowerThermalMonitor.snapshot(applicationContext)
                 val chainageAlarmOnly = !alertCfg.shouldRunBackgroundForegroundService(hasRoute) &&
                     alarmCfg.shouldRunBackgroundMonitoring(hasRoute)
@@ -601,14 +596,30 @@ class KmStoneMonitoringForegroundService : Service() {
         content: KmStoneMonitoringNotificationContent,
         settings: KmStoneAlertSettings
     ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPendingIntent = PendingIntent.getActivity(
-            this,
-            5101,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val isAlarmFocus = content.title.contains("Alarm", ignoreCase = true)
+        val openPendingIntent = NotificationNavigationManager.createPendingIntent(
+            context = this,
+            request = NotificationNavigationRequest(
+                notificationId = NOTIFICATION_ID,
+                notificationType = if (isAlarmFocus) "chainage_alarm_monitoring" else "km_stone_monitoring",
+                destination = if (isAlarmFocus) {
+                    NotificationDestination.CHAINAGE_ALARM
+                } else {
+                    NotificationDestination.KM_STONE_ALERT
+                },
+                actionLabel = "open"
+            ),
+            requestCode = 5101
+        )
+        val viewAlarmPendingIntent = NotificationNavigationManager.createPendingIntent(
+            context = this,
+            request = NotificationNavigationRequest(
+                notificationId = NOTIFICATION_ID,
+                notificationType = "chainage_alarm",
+                destination = NotificationDestination.CHAINAGE_ALARM,
+                actionLabel = "view_alarm"
+            ),
+            requestCode = 5103
         )
 
         val stopIntent = Intent(this, KmStoneMonitoringForegroundService::class.java).apply {
@@ -651,6 +662,7 @@ class KmStoneMonitoringForegroundService : Service() {
             .setVisibility(visibility)
             .setContentIntent(openPendingIntent)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(0, "View Alarm", viewAlarmPendingIntent)
             .addAction(0, "Stop", stopPendingIntent)
             .build()
     }

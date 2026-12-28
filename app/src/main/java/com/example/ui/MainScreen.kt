@@ -245,6 +245,126 @@ fun MainScreen(
         viewModel.beginnerGuideController.consumePendingNavigation()
     }
 
+    var toolsBackStack by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val pendingNotificationRequest by com.example.navigation.NotificationNavigationManager.pendingRequest.collectAsStateWithLifecycle()
+    val notificationProjects by viewModel.managedProjects.collectAsStateWithLifecycle()
+    val notificationAlarms by viewModel.chainageAlarmSettings.collectAsStateWithLifecycle()
+    val activeSurveySession by viewModel.surveyManager.activeSession.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingNotificationRequest) {
+        val req = pendingNotificationRequest ?: return@LaunchedEffect
+        val validation = com.example.navigation.NotificationNavigationManager.validateRequest(
+            request = req,
+            existingProjectIds = notificationProjects.map { it.id }.toSet(),
+            existingAlarmIds = notificationAlarms.alarms.map { it.id }.toSet(),
+            activeSurveySessionId = activeSurveySession?.id
+        )
+
+        fun openDestination(dest: com.example.navigation.NotificationDestination, projectId: String?, alarmId: String?, filePath: String?) {
+            when (dest) {
+                com.example.navigation.NotificationDestination.CHAINAGE_ALARM -> {
+                    toolsBackStack = listOf("chainage_alarm")
+                    viewModel.setTab(AppTab.HIGHWAY_TOOLS)
+                }
+                com.example.navigation.NotificationDestination.TARGET_CHAINAGE_ALERT -> {
+                    toolsBackStack = listOf("chainage_alarm")
+                    viewModel.requestFocusChainageAlarm(alarmId)
+                    viewModel.setTab(AppTab.HIGHWAY_TOOLS)
+                }
+                com.example.navigation.NotificationDestination.GPS_LOCATION_ALERT -> {
+                    pendingSettingsDestination = SettingsDestination.GPS_COORDINATES
+                    viewModel.setTab(AppTab.SETTINGS)
+                }
+                com.example.navigation.NotificationDestination.KM_STONE_ALERT -> {
+                    pendingSettingsDestination = SettingsDestination.KM_STONE_ALERTS
+                    viewModel.setTab(AppTab.SETTINGS)
+                }
+                com.example.navigation.NotificationDestination.SURVEY_ACTIVE -> {
+                    viewModel.setTab(AppTab.SURVEY)
+                }
+                com.example.navigation.NotificationDestination.SURVEY_SAVED -> {
+                    if (!projectId.isNullOrBlank()) {
+                        viewModel.openProjectManagement(
+                            projectId = projectId,
+                            section = com.example.model.ProjectDashboardSection.SURVEY_DPR
+                        )
+                    } else {
+                        viewModel.setTab(AppTab.SURVEY)
+                    }
+                }
+                com.example.navigation.NotificationDestination.CAMERA -> {
+                    viewModel.setTab(AppTab.CAMERA)
+                }
+                com.example.navigation.NotificationDestination.GALLERY -> {
+                    viewModel.setTab(AppTab.PHOTOS)
+                }
+                com.example.navigation.NotificationDestination.NAVIGATION -> {
+                    if (!projectId.isNullOrBlank()) {
+                        viewModel.openProjectManagement(
+                            projectId = projectId,
+                            section = com.example.model.ProjectDashboardSection.ROUTES
+                        )
+                    } else {
+                        viewModel.setTab(AppTab.ROUTES)
+                    }
+                }
+                com.example.navigation.NotificationDestination.PROJECT_DETAILS -> {
+                    if (!projectId.isNullOrBlank()) {
+                        viewModel.openProjectManagement(
+                            projectId = projectId,
+                            section = com.example.model.ProjectDashboardSection.PROJECT_INFO
+                        )
+                    }
+                }
+                com.example.navigation.NotificationDestination.APP_UPDATE_AVAILABLE -> {
+                    viewModel.setTab(AppTab.SETTINGS)
+                    viewModel.openAvailableUpdateDialog()
+                }
+                com.example.navigation.NotificationDestination.DOWNLOAD_COMPLETE -> {
+                    viewModel.setTab(AppTab.SETTINGS)
+                    viewModel.openDownloadedUpdateInstaller(filePath)
+                }
+                com.example.navigation.NotificationDestination.UPDATE_SETTINGS -> {
+                    viewModel.setTab(AppTab.SETTINGS)
+                    viewModel.checkForAppUpdate(isManual = false, forceBypassCache = false)
+                }
+                com.example.navigation.NotificationDestination.VOICE_SYSTEM_ALERT -> {
+                    pendingSettingsDestination = SettingsDestination.GLOBAL_VOICE
+                    viewModel.setTab(AppTab.SETTINGS)
+                }
+                com.example.navigation.NotificationDestination.WEATHER_ALERT -> {
+                    viewModel.setTab(AppTab.WEATHER)
+                }
+                com.example.navigation.NotificationDestination.BACKUP_RESTORE -> {
+                    pendingSettingsDestination = SettingsDestination.BACKUP_RESTORE
+                    viewModel.setTab(AppTab.SETTINGS)
+                }
+                com.example.navigation.NotificationDestination.GENERAL -> {
+                    viewModel.setTab(AppTab.HOME)
+                }
+            }
+        }
+
+        when (validation) {
+            is com.example.navigation.NotificationValidationResult.Valid -> {
+                openDestination(
+                    dest = validation.destination,
+                    projectId = validation.projectId,
+                    alarmId = validation.alarmId,
+                    filePath = validation.filePath
+                )
+            }
+            is com.example.navigation.NotificationValidationResult.Fallback -> {
+                viewModel.showToast(validation.message, ToastType.WARNING)
+                validation.fallbackDestination?.let { fallback ->
+                    openDestination(fallback, null, null, null)
+                }
+            }
+        }
+        com.example.navigation.NotificationNavigationManager.consumePendingRequest(req.requestId)
+    }
+
     // True lifecycle-aware GPS, sensor & local usage session management:
     // starts on ON_START and cleanly pauses hardware sensors, idle GPS & analytics session on ON_STOP.
     DisposableEffect(lifecycleOwner) {
@@ -291,7 +411,6 @@ fun MainScreen(
     var previousTabBeforeTools by remember { mutableStateOf<AppTab?>(null) }
     var previousTabBeforePhotos by remember { mutableStateOf<AppTab?>(null) }
     var previousTabBeforeQuickTarget by remember { mutableStateOf<AppTab?>(null) }
-    var toolsBackStack by remember { mutableStateOf<List<String>>(emptyList()) }
     var toolsSearchQuery by remember { mutableStateOf("") }
     var toolsSearchExpanded by remember { mutableStateOf(false) }
     val toolsScrollState = rememberScrollState()

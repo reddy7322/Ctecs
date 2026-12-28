@@ -438,9 +438,6 @@ class LockScreenNavigationService : Service() {
             ) { (uiState, hasRoute), notifSettings, alertSettings ->
                 Triple(uiState, notifSettings, shouldNotificationServiceStayActive(notifSettings, alertSettings, hasRoute))
             }.collect { (uiState, notifSettings, stayActive) ->
-                // Keep home-screen widgets synced while foreground service is active
-                com.example.widget.CtecsWidgetUpdater.updateAllWidgets(applicationContext)
-
                 if (!stayActive) {
                     stopNavigationService()
                     return@collect
@@ -510,14 +507,18 @@ class LockScreenNavigationService : Service() {
     ): Notification {
         val summary = precomputedSummary ?: LockScreenNotificationFormatter.format(navState, settings)
 
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val openPending = PendingIntent.getActivity(
-            this,
-            1001,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val activeRouteId = CtecsNavigationTelemetryHub.activeRoute.value?.id
+        val openPending = NotificationNavigationManager.createPendingIntent(
+            context = this,
+            request = NotificationNavigationRequest(
+                notificationId = NOTIFICATION_ID,
+                notificationType = "navigation_live",
+                destination = NotificationDestination.NAVIGATION,
+                projectId = activeRouteId,
+                chainageText = navState.chainageText.takeIf { it.isNotBlank() && it != "--+---" },
+                actionLabel = "open"
+            ),
+            requestCode = 1001
         )
 
         val stopIntent = Intent(this, LockScreenNavigationService::class.java).apply {
@@ -557,6 +558,7 @@ class LockScreenNavigationService : Service() {
                 else NotificationCompat.PRIORITY_LOW
             )
             .setContentIntent(openPending)
+            .addAction(0, "Open", openPending)
             .addAction(0, "Stop", stopPending)
 
         if (!summary.expandedText.isNullOrBlank()) {

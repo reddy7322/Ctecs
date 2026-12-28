@@ -180,6 +180,16 @@ object BackupWorkScheduler {
             } else {
                 com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
             }
+            val openBackupPi = com.example.navigation.NotificationNavigationManager.createPendingIntent(
+                context = context,
+                request = com.example.navigation.NotificationNavigationRequest(
+                    notificationId = NOTIFICATION_ID,
+                    notificationType = if (isSuccess) "backup_complete" else "backup_failed",
+                    destination = com.example.navigation.NotificationDestination.BACKUP_RESTORE,
+                    actionLabel = "open"
+                ),
+                requestCode = NOTIFICATION_ID
+            )
             val notif = com.example.navigation.CtecsNotificationBranding.applyBranding(
                 NotificationCompat.Builder(context, NOTIFICATION_CHANNEL_ID),
                 context,
@@ -188,6 +198,7 @@ object BackupWorkScheduler {
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setContentIntent(openBackupPi)
                 .setAutoCancel(true)
                 .build()
             nm.notify(NOTIFICATION_ID, notif)

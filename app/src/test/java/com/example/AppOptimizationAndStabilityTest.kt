@@ -14,7 +14,6 @@ import com.example.overlay.MiniMapRenderer
 import com.example.parser.KmzParser
 import com.example.sensor.CompassAndOrientationTracker
 import com.example.update.AppUpdateManager
-import com.example.widget.CtecsWidgetUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -30,7 +29,7 @@ import java.io.File
 
 /**
  * Regression & stability test suite covering CTECS battery, memory, network,
- * GPS adaptive polling, sensor throttling, widget IPC caching, and parser resilience optimizations.
+ * GPS adaptive polling, sensor throttling, and parser resilience optimizations.
  */
 @RunWith(RobolectricTestRunner::class)
 class AppOptimizationAndStabilityTest {
@@ -45,7 +44,6 @@ class AppOptimizationAndStabilityTest {
         LogoProvider.clearCache()
         MiniMapRenderer.clearCache()
         LocationNameResolver.invalidateCache()
-        CtecsWidgetUpdater.invalidateWidgetInstanceCache()
     }
 
     @Test
@@ -207,15 +205,6 @@ class AppOptimizationAndStabilityTest {
         val third = LogoProvider.getProcessedLogo(context, cfg, 160)
         assertNotNull(third)
         assertFalse("After clearCache a fresh bitmap should be generated", first === third)
-    }
-
-    @Test
-    fun `CtecsWidgetUpdater short-circuits cleanly when no widgets are installed`() {
-        val instances = CtecsWidgetUpdater.getActiveWidgetInstances(context, bypassCache = true)
-        assertTrue(instances.isEmpty())
-        // Should return cleanly without throwing or doing heavy rendering
-        CtecsWidgetUpdater.updateAllWidgets(context, force = false)
-        assertTrue(CtecsWidgetUpdater.getActiveWidgetInstances(context, bypassCache = false).isEmpty())
     }
 
     @Test

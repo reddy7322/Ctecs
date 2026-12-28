@@ -15,9 +15,6 @@ import com.example.model.CaptureTimer
 import com.example.geo.KmzCalibrationEngine
 import com.example.model.Chainage
 import com.example.model.CoordinateFormat
-import com.example.model.CtecsWidgetInstanceConfig
-import com.example.model.CtecsWidgetSettings
-import com.example.model.CtecsWidgetType
 import com.example.model.DefinedProject
 import com.example.model.HomeScreensaverSettings
 import com.example.model.KmAdvanceWarningOption
@@ -42,12 +39,8 @@ import com.example.model.ScreensaverDisplayMode
 import com.example.model.ScreensaverThemeMode
 import com.example.model.SpeedUnit
 import com.example.model.VideoQualityOption
-import com.example.model.WidgetAccentColorPreset
-import com.example.model.WidgetBackgroundStyle
-import com.example.model.WidgetThemeMode
 import com.example.navigation.CtecsNavigationTelemetryHub
 import com.example.ui.MainViewModel
-import com.example.widget.CtecsCompactWidgetProvider
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -114,7 +107,6 @@ class GlobalSettingsPersistenceTest {
         assertEquals(ProjectProfile(), vm.projectProfile.value)
         assertEquals(HomeScreensaverSettings.defaultSettings(), vm.homeScreensaverSettings.value)
         assertEquals(NavigationNotificationSettings.defaultSettings(), vm.navigationNotificationSettings.value)
-        assertEquals(CtecsWidgetSettings.defaultSettings(), vm.widgetSettings.value)
         assertEquals(KmStoneAlertSettings.defaultSettings(), vm.kmStoneAlertSettings.value)
         assertNull(vm.preferredExternalNavAppId.value)
         assertNull(vm.selectedAlignmentId.value)
@@ -301,7 +293,7 @@ class GlobalSettingsPersistenceTest {
             )
         }
 
-        // 6. Navigation Notifications, KM Stone Alerts, Widgets (+ instance override)
+        // 6. Navigation Notifications & KM Stone Alerts
         vm1.updateNavigationNotificationSettings {
             it.copy(enabled = true, showSpeed = false, showOnLockScreen = false, liveNotificationEnabled = false)
         }
@@ -318,24 +310,6 @@ class GlobalSettingsPersistenceTest {
                 advanceWarningSoundEnabled = false
             )
         }
-        vm1.updateWidgetSettings {
-            it.copy(
-                themeMode = WidgetThemeMode.LIGHT,
-                backgroundStyle = WidgetBackgroundStyle.TRANSPARENT,
-                accentColor = WidgetAccentColorPreset.AMBER,
-                showSpeed = false,
-                mapOrientation = MiniMapOrientationMode.NORTH_UP
-            )
-        }
-        vm1.updateWidgetInstanceConfig(
-            CtecsWidgetInstanceConfig(
-                appWidgetId = 77,
-                widgetType = CtecsWidgetType.NAVIGATION,
-                themeMode = WidgetThemeMode.DARK,
-                accentColor = WidgetAccentColorPreset.EMERALD,
-                showLocation = false
-            )
-        )
 
         // 7. Chainage Calibration, Manual Override & Custom Chainages
         vm1.setManualChainage("196+494")
@@ -422,10 +396,6 @@ class GlobalSettingsPersistenceTest {
         assertEquals(45, vm2.kmStoneAlertSettings.value.alertVolumePercent)
         assertEquals(KmAdvanceWarningOption.M_200, vm2.kmStoneAlertSettings.value.advanceWarningOption)
 
-        assertEquals(WidgetThemeMode.LIGHT, vm2.widgetSettings.value.themeMode)
-        assertEquals(WidgetAccentColorPreset.AMBER, vm2.widgetSettings.value.accentColor)
-        assertEquals(WidgetAccentColorPreset.EMERALD, vm2.widgetSettings.value.resolveForInstance(77).accentColor)
-
         assertEquals(Chainage(196_494L), vm2.manualChainage.value)
         assertEquals("196+494", vm2.manualChainageText.value)
         assertTrue(vm2.savedCustomChainages.value.contains("201+500"))
@@ -445,7 +415,6 @@ class GlobalSettingsPersistenceTest {
         // Verify CtecsNavigationTelemetryHub cold hydration matches persisted settings too
         assertEquals(customProfile, CtecsNavigationTelemetryHub.projectProfile.value)
         assertEquals(restoredScreensaver, CtecsNavigationTelemetryHub.screensaverSettings.value)
-        assertEquals(vm2.widgetSettings.value, CtecsNavigationTelemetryHub.widgetSettings.value)
     }
 
     @Test
@@ -524,20 +493,7 @@ class GlobalSettingsPersistenceTest {
     }
 
     @Test
-    fun widgetDeletionPersistsAcrossReopenAndLegacyUpgradeMigrationPreservesValues() = runBlocking {
-        val vm1 = MainViewModel(application)
-        vm1.updateWidgetInstanceConfig(
-            CtecsWidgetInstanceConfig(appWidgetId = 101, widgetType = CtecsWidgetType.COMPACT)
-        )
-        vm1.updateWidgetInstanceConfig(
-            CtecsWidgetInstanceConfig(appWidgetId = 102, widgetType = CtecsWidgetType.DASHBOARD)
-        )
-        awaitPersistenceDrain()
-
-        // Delete widget 101 via AppWidgetProvider callback
-        CtecsCompactWidgetProvider().onDeleted(context, intArrayOf(101))
-        awaitPersistenceDrain()
-
+    fun legacyUpgradeMigrationPreservesValues() = runBlocking {
         // Seed legacy APK DataStore state: only camera_save_original_and_stamped (no save_original_image)
         // plus partial screensaver JSON missing newer fields
         preferencesManager.applyBackupEntriesTransaction(
@@ -561,8 +517,6 @@ class GlobalSettingsPersistenceTest {
 
         PreferencesManager.clearMemoryCacheForProcessRestart()
         val vm2 = MainViewModel(application)
-        assertFalse(vm2.widgetSettings.value.instanceOverrides.containsKey(101))
-        assertTrue(vm2.widgetSettings.value.instanceOverrides.containsKey(102))
         assertTrue(vm2.overlayConfig.value.saveOriginalImage)
         assertTrue(vm2.cameraSettings.value.saveOriginalAndStamped)
         assertEquals(ScreensaverDisplayMode.LANDSCAPE, vm2.homeScreensaverSettings.value.displayMode)

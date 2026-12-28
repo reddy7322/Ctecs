@@ -27,7 +27,6 @@ import com.example.model.CaptureTimer
 import com.example.model.Chainage
 import com.example.model.ChainageAlarmSettings
 import com.example.model.CoordinateFormat
-import com.example.model.CtecsWidgetSettings
 import com.example.model.DefinedProject
 import com.example.model.HomeScreensaverSettings
 import com.example.model.KmStoneAlertSettings
@@ -370,7 +369,6 @@ class PreferencesManager(context: Context) {
         val KEY_SAVED_CUSTOM_CHAINAGES = stringPreferencesKey("saved_custom_chainages")
         val KEY_HOME_SCREENSAVER_JSON = stringPreferencesKey("home_screensaver_settings_json")
         val KEY_NAV_NOTIFICATION_JSON = stringPreferencesKey("nav_notification_settings_json")
-        val KEY_WIDGET_SETTINGS_JSON = stringPreferencesKey("widget_settings_config_json")
         val KEY_KM_STONE_ALERT_JSON = stringPreferencesKey("km_stone_alert_settings_json")
         val KEY_CHAINAGE_ALARM_JSON = stringPreferencesKey("chainage_alarm_settings_json")
         val KEY_GLOBAL_VOICE_SETTINGS_JSON = stringPreferencesKey("global_voice_settings_json")
@@ -531,9 +529,6 @@ class PreferencesManager(context: Context) {
 
     fun getInitialNavigationNotificationSettings(): NavigationNotificationSettings =
         NavigationNotificationSettings.fromJsonString(getInitialPreferences()[KEY_NAV_NOTIFICATION_JSON])
-
-    fun getInitialWidgetSettings(): CtecsWidgetSettings =
-        CtecsWidgetSettings.fromJsonString(getInitialPreferences()[KEY_WIDGET_SETTINGS_JSON])
 
     fun getInitialKmStoneAlertSettings(): KmStoneAlertSettings =
         KmStoneAlertSettings.fromJsonString(getInitialPreferences()[KEY_KM_STONE_ALERT_JSON])
@@ -837,27 +832,6 @@ class PreferencesManager(context: Context) {
             val current = NavigationNotificationSettings.fromJsonString(prefs[KEY_NAV_NOTIFICATION_JSON])
             updated = transform(current)
             prefs[KEY_NAV_NOTIFICATION_JSON] = updated.toJsonString()
-        }
-        return updated
-    }
-
-    val widgetSettingsFlow: Flow<CtecsWidgetSettings> =
-        observedDataFlow.map { prefs ->
-            CtecsWidgetSettings.fromJsonString(prefs[KEY_WIDGET_SETTINGS_JSON])
-        }.distinctUntilChanged()
-
-    suspend fun updateWidgetSettings(settings: CtecsWidgetSettings) {
-        safeEdit { prefs ->
-            prefs[KEY_WIDGET_SETTINGS_JSON] = settings.toJsonString()
-        }
-    }
-
-    suspend fun editWidgetSettings(transform: (CtecsWidgetSettings) -> CtecsWidgetSettings): CtecsWidgetSettings {
-        var updated = CtecsWidgetSettings()
-        safeEdit { prefs ->
-            val current = CtecsWidgetSettings.fromJsonString(prefs[KEY_WIDGET_SETTINGS_JSON])
-            updated = transform(current)
-            prefs[KEY_WIDGET_SETTINGS_JSON] = updated.toJsonString()
         }
         return updated
     }

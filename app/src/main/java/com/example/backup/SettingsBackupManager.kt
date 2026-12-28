@@ -250,10 +250,9 @@ class SettingsBackupManager(
                 PreferencesManager.KEY_MANUAL_CHAINAGE_OVERRIDE.name,
                 PreferencesManager.KEY_MANUAL_CHAINAGE_CUSTOM_TEXT.name,
                 PreferencesManager.KEY_SAVED_CUSTOM_CHAINAGES.name,
-                // Screensaver, Navigation Notifications, Widgets, KM Stone Alerts, Nav & Survey
+                // Screensaver, Navigation Notifications, KM Stone Alerts, Nav & Survey
                 PreferencesManager.KEY_HOME_SCREENSAVER_JSON.name,
                 PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name,
-                PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name,
                 PreferencesManager.KEY_KM_STONE_ALERT_JSON.name,
                 PreferencesManager.KEY_GLOBAL_VOICE_SETTINGS_JSON.name,
                 PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name,
@@ -459,7 +458,6 @@ class SettingsBackupManager(
 
         PreferencesManager.KEY_HOME_SCREENSAVER_JSON.name,
         PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name,
-        PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name,
         PreferencesManager.KEY_KM_STONE_ALERT_JSON.name,
         PreferencesManager.KEY_GLOBAL_VOICE_SETTINGS_JSON.name,
         PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name,
@@ -713,14 +711,12 @@ class SettingsBackupManager(
         putEntry(PreferencesManager.KEY_GALLERY_SORT_OPTION.name, PrefValueType.STRING, gallerySort)
         putEntry(PreferencesManager.KEY_GALLERY_GROUP_OPTION.name, PrefValueType.STRING, galleryGroup)
         val navNotifSettings = preferencesManager.navigationNotificationSettingsFlow.first()
-        val widgetSettings = preferencesManager.widgetSettingsFlow.first()
         val kmStoneAlertSettings = preferencesManager.kmStoneAlertSettingsFlow.first()
         val globalVoiceSettings = preferencesManager.globalVoiceSettingsFlow.first()
         val smartDirectionPrefs = preferencesManager.smartDirectionPreferencesFlow.first()
         val weatherIntelSettings = preferencesManager.weatherIntelligenceSettingsFlow.first()
         putEntry(PreferencesManager.KEY_HOME_SCREENSAVER_JSON.name, PrefValueType.STRING, screensaverSettings.toJsonString())
         putEntry(PreferencesManager.KEY_NAV_NOTIFICATION_JSON.name, PrefValueType.STRING, navNotifSettings.toJsonString())
-        putEntry(PreferencesManager.KEY_WIDGET_SETTINGS_JSON.name, PrefValueType.STRING, widgetSettings.toJsonString())
         putEntry(PreferencesManager.KEY_KM_STONE_ALERT_JSON.name, PrefValueType.STRING, kmStoneAlertSettings.toJsonString())
         putEntry(PreferencesManager.KEY_GLOBAL_VOICE_SETTINGS_JSON.name, PrefValueType.STRING, globalVoiceSettings.toJsonString())
         putEntry(PreferencesManager.KEY_SMART_DIRECTION_PREFS_JSON.name, PrefValueType.STRING, smartDirectionPrefs.toJsonString())

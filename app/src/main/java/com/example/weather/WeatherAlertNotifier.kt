@@ -224,6 +224,17 @@ class WeatherAlertNotifier {
                     WeatherAlertSeverity.WARNING -> com.example.navigation.CtecsNotificationBranding.ALERT_WARNING_COLOR
                     WeatherAlertSeverity.ADVISORY -> com.example.navigation.CtecsNotificationBranding.BRAND_ACCENT_COLOR
                 }
+                val notifId = NOTIFICATION_ID_BASE + (alert.category.hashCode() and 0x3FF)
+                val openWeatherPi = com.example.navigation.NotificationNavigationManager.createPendingIntent(
+                    context = context,
+                    request = com.example.navigation.NotificationNavigationRequest(
+                        notificationId = notifId,
+                        notificationType = "weather_alert_${alert.category.lowercase()}",
+                        destination = com.example.navigation.NotificationDestination.WEATHER_ALERT,
+                        actionLabel = "open"
+                    ),
+                    requestCode = notifId
+                )
                 val notification = com.example.navigation.CtecsNotificationBranding.applyBranding(
                     NotificationCompat.Builder(context, CHANNEL_ID),
                     context,
@@ -232,10 +243,11 @@ class WeatherAlertNotifier {
                     .setContentTitle(alert.title)
                     .setContentText(alert.description)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(alert.description))
+                    .setContentIntent(openWeatherPi)
                     .setPriority(priority)
                     .setAutoCancel(true)
                     .build()
-                manager.notify(NOTIFICATION_ID_BASE + (alert.category.hashCode() and 0x3FF), notification)
+                manager.notify(notifId, notification)
                 posted++
             } catch (_: SecurityException) {
                 // Gracefully skip if notification permission revoked

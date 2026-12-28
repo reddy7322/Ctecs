@@ -46,9 +46,7 @@ import com.example.ui.components.SmartDirectionIndicatorBadge
 import com.example.ui.home.AmoledAlwaysOnDisplay
 import com.example.ui.home.NextKmStoneTracker
 import com.example.ui.home.ScreensaverChainageStateHolder
-import com.example.model.CtecsWidgetInstanceConfig
 import com.example.navigation.LockScreenNavUiState
-import com.example.widget.CtecsWidgetRenderer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -709,49 +707,10 @@ class SmartDirectionEnhancementTest {
     }
 
     // ------------------------------------------------------------------
-    // Scenario 19: Android Widgets & Manual Override Preferences Persistence
+    // Scenario 19: Manual Override Preferences Persistence
     // ------------------------------------------------------------------
     @Test
-    fun scenario19_widgetsRenderAuthoritativeDirectionAndPreferencesPersistWithoutStaleGps() = runBlocking {
-        val widgetCfg = CtecsWidgetInstanceConfig(appWidgetId = 1, showRoadSide = true, showChainage = true)
-        val confirmedNav = LockScreenNavUiState(
-            chainageText = "198+420",
-            reliableSide = "LHS",
-            directionArrow = "↑",
-            directionState = DirectionDetectionState.LHS_CONFIRMED,
-            isDirectionManual = false,
-            isLiveGpsValid = true,
-            hasRouteData = true
-        )
-        val confirmedRender = CtecsWidgetRenderer.renderWidgetBitmap(
-            context = context,
-            navState = confirmedNav,
-            instanceConfig = widgetCfg,
-            widthDp = 280,
-            heightDp = 120
-        )
-        assertTrue(confirmedRender.displayedDirection.contains("LHS"))
-
-        val uncertainNav = LockScreenNavUiState(
-            chainageText = "198+420",
-            reliableSide = null,
-            directionArrow = "",
-            directionState = DirectionDetectionState.DIRECTION_UNCERTAIN,
-            isDirectionManual = false,
-            isLiveGpsValid = true,
-            hasRouteData = true
-        )
-        val uncertainRender = CtecsWidgetRenderer.renderWidgetBitmap(
-            context = context,
-            navState = uncertainNav,
-            instanceConfig = widgetCfg,
-            widthDp = 280,
-            heightDp = 120
-        )
-        assertFalse(
-            "Widget must not guess LHS/RHS when uncertain",
-            uncertainRender.displayedDirection.contains("LHS") || uncertainRender.displayedDirection.contains("RHS")
-        )
+    fun scenario19_manualOverridePreferencesPersistWithoutStaleGps() = runBlocking {
 
         // Preferences persistence round-trip (only user preferences, never stale GPS direction)
         val customPrefs = SmartDirectionPreferences(

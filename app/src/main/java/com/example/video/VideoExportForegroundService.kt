@@ -60,6 +60,17 @@ class VideoExportForegroundService : Service() {
                     } else {
                         com.example.navigation.CtecsNotificationBranding.ALERT_ERROR_COLOR
                     }
+                    val openGalleryPi = com.example.navigation.NotificationNavigationManager.createPendingIntent(
+                        context = context,
+                        request = com.example.navigation.NotificationNavigationRequest(
+                            notificationId = RESULT_NOTIFICATION_ID,
+                            notificationType = if (finalState.status == VideoExportStatus.COMPLETED) "video_export_complete" else "video_export_failed",
+                            destination = com.example.navigation.NotificationDestination.GALLERY,
+                            filePath = finalState.outputFilePath?.takeIf { it.isNotBlank() },
+                            actionLabel = "open"
+                        ),
+                        requestCode = RESULT_NOTIFICATION_ID
+                    )
                     val resultNotification = com.example.navigation.CtecsNotificationBranding.applyBranding(
                         NotificationCompat.Builder(context, CHANNEL_ID),
                         context,
@@ -67,8 +78,10 @@ class VideoExportForegroundService : Service() {
                     )
                         .setContentTitle(title)
                         .setContentText(text)
+                        .setContentIntent(openGalleryPi)
                         .setAutoCancel(true)
                         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                        .addAction(0, "Open", openGalleryPi)
                         .build()
                     nm.notify(RESULT_NOTIFICATION_ID, resultNotification)
                 }
@@ -113,6 +126,16 @@ class VideoExportForegroundService : Service() {
                 "${state.method.displayLabel} • ${state.progressPercent}% • ${state.formatElapsedAndEta()}"
             }
 
+            val openGalleryPi = com.example.navigation.NotificationNavigationManager.createPendingIntent(
+                context = context,
+                request = com.example.navigation.NotificationNavigationRequest(
+                    notificationId = NOTIFICATION_ID,
+                    notificationType = "video_export_progress",
+                    destination = com.example.navigation.NotificationDestination.GALLERY,
+                    actionLabel = "open"
+                ),
+                requestCode = NOTIFICATION_ID
+            )
             return com.example.navigation.CtecsNotificationBranding.applyBranding(
                 NotificationCompat.Builder(context, CHANNEL_ID),
                 context,
@@ -120,6 +143,7 @@ class VideoExportForegroundService : Service() {
             )
                 .setContentTitle("Exporting Highway Video")
                 .setContentText(subText)
+                .setContentIntent(openGalleryPi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
