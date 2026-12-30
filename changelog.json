@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-28T08:48:36Z",
+  "last_updated": "2026-12-30T23:09:07Z",
   "stable": {
     "latest_version": "1.0.46",
     "latest_build": "100477",
@@ -337,9 +337,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.47-beta.1",
-    "latest_build": "100478",
+    "latest_version": "1.0.47-beta.3",
+    "latest_build": "100480",
     "releases": [
+      {
+        "version": "1.0.47-beta.3",
+        "build": "100480",
+        "previous_version": "1.0.47-beta.2",
+        "previous_build": "100472",
+        "date": "2026-12-30",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add pencil art theme styling and weather icon support."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.47-beta.1",
         "build": "100478",
