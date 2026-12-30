@@ -282,13 +282,15 @@ fun WeatherPdfReportPreviewDialog(
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
+            val pdfColors = com.example.ui.theme.CtecsTheme.colors
+            val pdfShape = RoundedCornerShape(if (pdfColors.isPencilArt) 8.dp else 20.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 860.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF070D18))
-                    .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(20.dp))
+                    .clip(pdfShape)
+                    .background(if (pdfColors.isPencilArt) pdfColors.surface else Color(0xFF070D18))
+                    .border(1.dp, if (pdfColors.isPencilArt) pdfColors.outline else Color(0xFF1E3252), pdfShape)
                     .padding(14.dp)
                     .testTag("weather_pdf_preview_dialog"),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

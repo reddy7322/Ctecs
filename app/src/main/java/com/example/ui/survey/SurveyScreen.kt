@@ -98,6 +98,7 @@ import com.example.ui.map.MiniMapOfflineCoverageBadge
 import com.example.ui.map.MiniMapViewportMath
 import com.example.ui.map.miniMapNavigationGestures
 import com.example.ui.theme.SmartFadeDivider
+import com.example.ui.theme.pencilPaperBackground
 import com.example.ui.theme.smartMapEdgeFade
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -326,7 +327,17 @@ fun SurveyScreen(
         handleSurveyBack()
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize().background(colors.background)) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (com.example.ui.theme.isAppPencilArtTheme()) {
+                    Modifier.pencilPaperBackground()
+                } else {
+                    Modifier.background(colors.background)
+                }
+            )
+    ) {
         val density = LocalDensity.current
         val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)

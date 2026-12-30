@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
@@ -103,6 +104,7 @@ import com.example.R
 import com.example.network.CtecsWorkerConfig
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
+import com.example.ui.theme.pencilOutline
 import com.example.ui.theme.rememberDialogColors
 import com.example.ui.update.ReleaseHistoryDialog
 import com.example.update.AppReleaseChannel
@@ -129,65 +131,167 @@ fun MinimalistThemeSelectorBar(
 ) {
     val c = CtecsTheme.colors
     val normalized = themeMode.trim().lowercase()
-    val isDarkSelected = normalized == "dark" || normalized == "amoled" || (normalized == "system" && isCurrentlyDark)
-    val isLightSelected = !isDarkSelected
+    val isPencilArtLight = normalized == "pencil_art" || normalized == "pencil" || normalized == "pencil_art_light"
+    val isPencilArtDark = normalized == "pencil_art_dark"
+    val isPencilArtSelected = isPencilArtLight || isPencilArtDark
+    val isSystemSelected = normalized == "system" || normalized.isBlank()
+    val isDarkSelected = normalized == "dark" || normalized == "amoled"
+    val isLightSelected = normalized == "light"
+
+    val description = when {
+        isPencilArtDark -> "Pencil Art – Dark Graphite on charcoal paper"
+        isPencilArtLight -> "Pencil Art – Graphite Sketch on ivory paper"
+        isDarkSelected -> "True Black AMOLED Dark"
+        isLightSelected -> "Clean Minimalist Light"
+        else -> if (isCurrentlyDark) "System Default (Dark)" else "System Default (Light)"
+    }
+
+    val containerShape = RoundedCornerShape(if (c.isPencilArt) 8.dp else 16.dp)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(containerShape)
             .background(c.surface)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilOutline(
+                        color = c.outline,
+                        strokeWidth = 1.dp,
+                        cornerRadius = 8.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("settings_appearance_section"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Appearance",
-                        color = c.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    ScopedSettingSaveBadge(settingKey = "theme_mode")
-                }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = if (isDarkSelected) "True Black AMOLED Dark" else "Clean Minimalist Light",
-                    color = c.textSecondary,
-                    fontSize = 11.5.sp
+                    text = "Appearance",
+                    color = c.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
+                ScopedSettingSaveBadge(settingKey = "theme_mode")
             }
-            // Compact Dark / Light toggle pill
+            Text(
+                text = description,
+                color = c.textSecondary,
+                fontSize = 11.5.sp
+            )
+        }
+
+        // Row 1: System Default / Light / Dark
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(if (c.isPencilArt) 6.dp else 12.dp))
+                .background(c.secondarySurface)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ThemeModePillButton(
+                label = "System",
+                icon = Icons.Rounded.SettingsBrightness,
+                selected = isSystemSelected,
+                onClick = { onSelectThemeMode("system") },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_mode_system")
+            )
+            ThemeModePillButton(
+                label = "Light",
+                icon = Icons.Rounded.LightMode,
+                selected = isLightSelected,
+                onClick = { onSelectThemeMode("light") },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_mode_light")
+            )
+            ThemeModePillButton(
+                label = "Dark",
+                icon = Icons.Rounded.DarkMode,
+                selected = isDarkSelected,
+                onClick = { onSelectThemeMode("dark") },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_mode_dark")
+            )
+        }
+
+        // Row 2: Pencil Art – Graphite Sketch (Ivory Paper & Dark Graphite)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(if (c.isPencilArt) 6.dp else 12.dp))
+                .background(c.secondarySurface)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ThemeModePillButton(
+                label = "Pencil Art",
+                icon = com.example.ui.theme.PencilArtIcons.Pencil,
+                selected = isPencilArtLight,
+                onClick = { onSelectThemeMode("pencil_art") },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_mode_pencil_art")
+            )
+            ThemeModePillButton(
+                label = "Dark Graphite",
+                icon = com.example.ui.theme.PencilArtIcons.Pencil,
+                selected = isPencilArtDark,
+                onClick = { onSelectThemeMode("pencil_art_dark") },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_mode_pencil_art_dark")
+            )
+        }
+
+        // Subtle swatch strip confirming Pencil Art paper & accent palette
+        if (isPencilArtSelected) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.secondarySurface)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ThemeModePillButton(
-                    label = "Dark",
-                    icon = Icons.Rounded.DarkMode,
-                    selected = isDarkSelected,
-                    onClick = { onSelectThemeMode("dark") },
-                    modifier = Modifier.testTag("theme_mode_dark")
-                )
-                ThemeModePillButton(
-                    label = "Light",
-                    icon = Icons.Rounded.LightMode,
-                    selected = isLightSelected,
-                    onClick = { onSelectThemeMode("light") },
-                    modifier = Modifier.testTag("theme_mode_light")
-                )
+                listOf(
+                    com.example.ui.theme.PencilPaperIvory to "Ivory",
+                    com.example.ui.theme.PencilGraphite to "Graphite",
+                    com.example.ui.theme.PencilSketchOrange to "Sketch",
+                    com.example.ui.theme.PencilCalibrationGreen to "Calibrated",
+                    com.example.ui.theme.PencilNavigationBlue to "Nav"
+                ).forEach { (swatchColor, label) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(swatchColor)
+                                .pencilOutline(c.outline, strokeWidth = 0.75.dp, cornerRadius = 2.dp)
+                        )
+                        Text(
+                            text = label,
+                            color = c.textMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }
@@ -213,24 +317,32 @@ private fun ThemeModePillButton(
         label = "theme_pill_fg_$label"
     )
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1f else 0.96f,
+        targetValue = if (selected) 1f else 0.97f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "theme_pill_scale_$label"
     )
+    val pillRadius = if (c.isPencilArt) 4.dp else 9.dp
 
     Row(
         modifier = modifier
             .scale(scale)
-            .defaultMinSize(minWidth = 70.dp, minHeight = 40.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .defaultMinSize(minWidth = 64.dp, minHeight = 42.dp)
+            .clip(RoundedCornerShape(pillRadius))
             .background(containerColor)
+            .then(
+                if (c.isPencilArt && selected) {
+                    Modifier.pencilOutline(c.textPrimary.copy(alpha = 0.45f), strokeWidth = 0.9.dp, cornerRadius = pillRadius)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(role = Role.RadioButton, onClick = onClick)
             .semantics {
                 stateDescription = if (selected) "Selected" else "Not selected"
             }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
@@ -238,10 +350,11 @@ private fun ThemeModePillButton(
             tint = contentColor,
             modifier = Modifier.size(15.dp)
         )
+        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
             color = contentColor,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1
         )

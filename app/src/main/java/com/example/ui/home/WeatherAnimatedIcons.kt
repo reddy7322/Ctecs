@@ -103,6 +103,11 @@ fun AnimatedWeatherIcon(
             targetCondition.defaultLabel
         }
 
+        val isPencilArt = com.example.ui.theme.isAppPencilArtTheme()
+        val pencilInk = com.example.ui.theme.CtecsTheme.colors.textPrimary
+        val pencilAccent = com.example.ui.theme.CtecsTheme.colors.accent
+        val pencilBlue = com.example.ui.theme.CtecsTheme.colors.accentSecondary
+
         Canvas(
             modifier = Modifier
                 .size(size)
@@ -112,17 +117,89 @@ fun AnimatedWeatherIcon(
             val fastPhase = fastPhaseState?.value ?: 0.35f
             val pulsePhase = pulsePhaseState?.value ?: 0.5f
 
-            when (targetCondition) {
-                WeatherConditionType.SUNNY -> drawSunny(slowPhase, pulsePhase)
-                WeatherConditionType.PARTLY_CLOUDY -> drawPartlyCloudy(slowPhase, pulsePhase, isDark)
-                WeatherConditionType.CLOUDY -> drawCloudy(pulsePhase, isDark)
-                WeatherConditionType.RAINY -> drawRainy(fastPhase, pulsePhase, isDark, heavyRain)
-                WeatherConditionType.THUNDERSTORM -> drawThunderstorm(fastPhase, pulsePhase, isDark)
-                WeatherConditionType.FOGGY -> drawFoggy(pulsePhase, isDark)
-                WeatherConditionType.NIGHT -> drawNight(pulsePhase, slowPhase)
-                WeatherConditionType.SNOWY -> drawSnowy(fastPhase, pulsePhase, isDark)
-                WeatherConditionType.CLOUDY_NIGHT -> drawCloudyNight(pulsePhase, slowPhase, isDark)
-                WeatherConditionType.WINDY -> drawWindy(fastPhase, pulsePhase, isDark)
+            if (isPencilArt) {
+                val sw = (this.size.minDimension * 0.065f).coerceAtLeast(1.4f)
+                val cx = this.size.width * 0.5f
+                val cy = this.size.height * 0.5f
+                val r = this.size.minDimension * 0.22f
+                when (targetCondition) {
+                    WeatherConditionType.SUNNY -> {
+                        drawCircle(color = pencilAccent, radius = r, center = Offset(cx, cy), style = Stroke(width = sw, cap = StrokeCap.Round))
+                        for (i in 0 until 8) {
+                            val angle = Math.toRadians((i * 45.0) + slowPhase * 18.0)
+                            val cA = kotlin.math.cos(angle).toFloat()
+                            val sA = kotlin.math.sin(angle).toFloat()
+                            drawLine(
+                                color = pencilInk,
+                                start = Offset(cx + cA * r * 1.38f, cy + sA * r * 1.38f),
+                                end = Offset(cx + cA * r * 1.78f, cy + sA * r * 1.78f),
+                                strokeWidth = sw * 0.9f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                    WeatherConditionType.NIGHT, WeatherConditionType.CLOUDY_NIGHT -> {
+                        drawCircle(color = pencilInk, radius = r * 1.15f, center = Offset(cx, cy), style = Stroke(width = sw, cap = StrokeCap.Round))
+                        drawCircle(color = pencilAccent, radius = sw * 0.65f, center = Offset(cx + r * 1.1f, cy - r * 0.85f))
+                    }
+                    WeatherConditionType.RAINY, WeatherConditionType.THUNDERSTORM -> {
+                        drawRoundRect(
+                            color = pencilInk,
+                            topLeft = Offset(cx - r * 1.35f, cy - r * 0.85f),
+                            size = androidx.compose.ui.geometry.Size(r * 2.7f, r * 1.25f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(r * 0.65f, r * 0.65f),
+                            style = Stroke(width = sw, cap = StrokeCap.Round)
+                        )
+                        val dropShift = fastPhase * r * 0.35f
+                        listOf(-0.7f, 0f, 0.7f).forEach { dx ->
+                            drawLine(
+                                color = if (targetCondition == WeatherConditionType.THUNDERSTORM && dx == 0f) pencilAccent else pencilBlue,
+                                start = Offset(cx + r * dx, cy + r * 0.65f + dropShift * 0.5f),
+                                end = Offset(cx + r * dx - r * 0.16f, cy + r * 1.28f + dropShift * 0.5f),
+                                strokeWidth = sw * 0.95f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                    WeatherConditionType.WINDY, WeatherConditionType.FOGGY -> {
+                        listOf(-0.5f, 0f, 0.5f).forEachIndexed { idx, dy ->
+                            val shift = (pulsePhase - 0.5f) * r * (if (idx % 2 == 0) 0.25f else -0.2f)
+                            drawLine(
+                                color = if (idx == 1) pencilAccent else pencilInk,
+                                start = Offset(cx - r * 1.2f + shift, cy + r * dy),
+                                end = Offset(cx + r * 1.2f + shift, cy + r * dy),
+                                strokeWidth = sw,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                    else -> {
+                        // Partly cloudy / cloudy / snowy clean drafted cloud outline with subtle sun dot
+                        if (targetCondition == WeatherConditionType.PARTLY_CLOUDY) {
+                            drawCircle(color = pencilAccent, radius = r * 0.68f, center = Offset(cx - r * 0.6f, cy - r * 0.52f), style = Stroke(width = sw * 0.95f))
+                        }
+                        drawRoundRect(
+                            color = pencilInk,
+                            topLeft = Offset(cx - r * 1.25f, cy - r * 0.35f),
+                            size = androidx.compose.ui.geometry.Size(r * 2.5f, r * 1.25f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(r * 0.65f, r * 0.65f),
+                            style = Stroke(width = sw, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+            } else {
+                when (targetCondition) {
+                    WeatherConditionType.SUNNY -> drawSunny(slowPhase, pulsePhase)
+                    WeatherConditionType.PARTLY_CLOUDY -> drawPartlyCloudy(slowPhase, pulsePhase, isDark)
+                    WeatherConditionType.CLOUDY -> drawCloudy(pulsePhase, isDark)
+                    WeatherConditionType.RAINY -> drawRainy(fastPhase, pulsePhase, isDark, heavyRain)
+                    WeatherConditionType.THUNDERSTORM -> drawThunderstorm(fastPhase, pulsePhase, isDark)
+                    WeatherConditionType.FOGGY -> drawFoggy(pulsePhase, isDark)
+                    WeatherConditionType.NIGHT -> drawNight(pulsePhase, slowPhase)
+                    WeatherConditionType.SNOWY -> drawSnowy(fastPhase, pulsePhase, isDark)
+                    WeatherConditionType.CLOUDY_NIGHT -> drawCloudyNight(pulsePhase, slowPhase, isDark)
+                    WeatherConditionType.WINDY -> drawWindy(fastPhase, pulsePhase, isDark)
+                }
             }
         }
     }

@@ -442,14 +442,17 @@ fun SurveyThemeSelectorDialog(
                 SmartFadeDivider()
 
                 listOf(
-                    Triple("dark", "Deep Black Dark Mode", Icons.Default.DarkMode),
+                    Triple("system", "System Default", Icons.Default.SettingsBrightness),
                     Triple("light", "Professional Light Mode", Icons.Default.LightMode),
-                    Triple("system", "System Default", Icons.Default.SettingsBrightness)
+                    Triple("dark", "Deep Black Dark Mode", Icons.Default.DarkMode),
+                    Triple("pencil_art", "Pencil Art – Graphite Sketch", com.example.ui.theme.PencilArtIcons.Pencil),
+                    Triple("pencil_art_dark", "Pencil Art – Dark Graphite", com.example.ui.theme.PencilArtIcons.Pencil)
                 ).forEach { (mode, label, icon) ->
                     val isSelected = currentTheme.equals(mode, ignoreCase = true)
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(if (c.isPencilArt) 6.dp else 12.dp),
                         color = if (isSelected) c.accent.copy(alpha = 0.14f) else c.secondarySurface,
+                        border = if (c.isPencilArt) androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) c.accent else c.outline) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {

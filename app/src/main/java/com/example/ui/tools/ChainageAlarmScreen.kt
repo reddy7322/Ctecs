@@ -65,6 +65,7 @@ import com.example.navigation.KmStoneMonitoringForegroundService
 import com.example.ui.MainViewModel
 import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.pencilPaperBackground
 
 private sealed interface AlarmPopupTarget {
     data object Add : AlarmPopupTarget
@@ -189,7 +190,13 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.background)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilPaperBackground()
+                } else {
+                    Modifier.background(c.background)
+                }
+            )
             .testTag("chainage_alarm_screen")
     ) {
         // Minimalist Header

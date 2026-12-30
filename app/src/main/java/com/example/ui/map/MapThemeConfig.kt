@@ -6,7 +6,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.example.ui.theme.DarkCtecsColorTokens
 import com.example.ui.theme.LightCtecsColorTokens
+import com.example.ui.theme.PencilArtDarkCtecsColorTokens
+import com.example.ui.theme.PencilArtLightCtecsColorTokens
 import com.example.ui.theme.isAppDarkTheme
+import com.example.ui.theme.isAppPencilArtTheme
 
 /**
  * Supported map display types.
@@ -35,7 +38,8 @@ enum class MapThemeMode(
 ) {
     SYSTEM("system", "System Default"),
     LIGHT("light", "Light"),
-    DARK("dark", "Dark");
+    DARK("dark", "Dark"),
+    PENCIL_ART("pencil_art", "Pencil Art");
 
     companion object {
         fun fromId(id: String?): MapThemeMode {
@@ -46,7 +50,7 @@ enum class MapThemeMode(
 
 /**
  * Centralized theme colors and styling for all map components throughout the CTECS app.
- * Synchronized with AMOLED Deep Black Dark Mode and Professional Light Mode.
+ * Synchronized with AMOLED Deep Black Dark Mode, Professional Light Mode, and Pencil Art – Graphite Sketch.
  */
 data class MapThemeColors(
     val isDark: Boolean,
@@ -159,7 +163,68 @@ object MapThemeConfig {
         attributionBg = LightCtecsColorTokens.background.copy(alpha = 0.80f)
     )
 
-    fun getColors(isDark: Boolean): MapThemeColors = if (isDark) DarkColors else LightColors
+    val PencilArtLightColors = MapThemeColors(
+        isDark = false,
+        mapBackground = PencilArtLightCtecsColorTokens.background,
+        gridLineColor = PencilArtLightCtecsColorTokens.textPrimary.copy(alpha = 0.12f),
+        containerBorder = PencilArtLightCtecsColorTokens.outline,
+        containerBackground = PencilArtLightCtecsColorTokens.surface.copy(alpha = 0.96f),
+        routeCasingColor = PencilArtLightCtecsColorTokens.textPrimary,
+        routeCenterColor = PencilArtLightCtecsColorTokens.accentSecondary,
+        routeArrowColor = PencilArtLightCtecsColorTokens.accent,
+        markerDotColor = PencilArtLightCtecsColorTokens.accent,
+        markerBorderColor = PencilArtLightCtecsColorTokens.surface,
+        markerTextColor = PencilArtLightCtecsColorTokens.textPrimary,
+        markerBadgeBg = PencilArtLightCtecsColorTokens.surface.copy(alpha = 0.94f),
+        userPinColor = PencilArtLightCtecsColorTokens.accentSecondary,
+        userPinInnerColor = PencilArtLightCtecsColorTokens.surface,
+        userPulseColor = PencilArtLightCtecsColorTokens.accent.copy(alpha = 0.24f),
+        userBearingColor = PencilArtLightCtecsColorTokens.textPrimary,
+        mapControlBg = PencilArtLightCtecsColorTokens.surface.copy(alpha = 0.95f),
+        mapControlIconColor = PencilArtLightCtecsColorTokens.textPrimary,
+        mapControlBorder = PencilArtLightCtecsColorTokens.outline,
+        compassBorderColor = PencilArtLightCtecsColorTokens.outline,
+        badgeBg = PencilArtLightCtecsColorTokens.surface.copy(alpha = 0.94f),
+        badgeTextColor = PencilArtLightCtecsColorTokens.textPrimary,
+        badgeBorderColor = PencilArtLightCtecsColorTokens.outline,
+        attributionTextColor = PencilArtLightCtecsColorTokens.textSecondary,
+        attributionBg = PencilArtLightCtecsColorTokens.background.copy(alpha = 0.88f)
+    )
+
+    val PencilArtDarkColors = MapThemeColors(
+        isDark = true,
+        mapBackground = PencilArtDarkCtecsColorTokens.background,
+        gridLineColor = PencilArtDarkCtecsColorTokens.textPrimary.copy(alpha = 0.08f),
+        containerBorder = PencilArtDarkCtecsColorTokens.outline,
+        containerBackground = PencilArtDarkCtecsColorTokens.surface.copy(alpha = 0.95f),
+        routeCasingColor = PencilArtDarkCtecsColorTokens.textPrimary.copy(alpha = 0.85f),
+        routeCenterColor = PencilArtDarkCtecsColorTokens.accentSecondary,
+        routeArrowColor = PencilArtDarkCtecsColorTokens.accent,
+        markerDotColor = PencilArtDarkCtecsColorTokens.accent,
+        markerBorderColor = PencilArtDarkCtecsColorTokens.background,
+        markerTextColor = PencilArtDarkCtecsColorTokens.textPrimary,
+        markerBadgeBg = PencilArtDarkCtecsColorTokens.surface.copy(alpha = 0.92f),
+        userPinColor = PencilArtDarkCtecsColorTokens.accentSecondary,
+        userPinInnerColor = PencilArtDarkCtecsColorTokens.textPrimary,
+        userPulseColor = PencilArtDarkCtecsColorTokens.accent.copy(alpha = 0.28f),
+        userBearingColor = PencilArtDarkCtecsColorTokens.accent,
+        mapControlBg = PencilArtDarkCtecsColorTokens.surface.copy(alpha = 0.94f),
+        mapControlIconColor = PencilArtDarkCtecsColorTokens.textPrimary,
+        mapControlBorder = PencilArtDarkCtecsColorTokens.outline,
+        compassBorderColor = PencilArtDarkCtecsColorTokens.outline,
+        badgeBg = PencilArtDarkCtecsColorTokens.surface.copy(alpha = 0.92f),
+        badgeTextColor = PencilArtDarkCtecsColorTokens.textPrimary,
+        badgeBorderColor = PencilArtDarkCtecsColorTokens.outline,
+        attributionTextColor = PencilArtDarkCtecsColorTokens.textSecondary,
+        attributionBg = PencilArtDarkCtecsColorTokens.background.copy(alpha = 0.84f)
+    )
+
+    fun getColors(isDark: Boolean, isPencilArt: Boolean = false): MapThemeColors = when {
+        isPencilArt && isDark -> PencilArtDarkColors
+        isPencilArt -> PencilArtLightColors
+        isDark -> DarkColors
+        else -> LightColors
+    }
 
     fun resolveIsDark(mapThemePreference: String, appIsDark: Boolean): Boolean {
         return when (mapThemePreference.lowercase()) {
@@ -173,13 +238,14 @@ object MapThemeConfig {
 @Composable
 @ReadOnlyComposable
 fun rememberMapThemeColors(isDark: Boolean = isAppDarkTheme()): MapThemeColors {
-    return MapThemeConfig.getColors(isDark)
+    return MapThemeConfig.getColors(isDark = isDark, isPencilArt = isAppPencilArtTheme())
 }
 
 @Composable
 @ReadOnlyComposable
 fun rememberResolvedMapColors(mapThemePreference: String = "system"): MapThemeColors {
     val isAppDark = isAppDarkTheme()
+    val isPencil = isAppPencilArtTheme() || mapThemePreference.equals("pencil_art", ignoreCase = true)
     val isDark = MapThemeConfig.resolveIsDark(mapThemePreference, isAppDark)
-    return MapThemeConfig.getColors(isDark)
+    return MapThemeConfig.getColors(isDark = isDark, isPencilArt = isPencil)
 }

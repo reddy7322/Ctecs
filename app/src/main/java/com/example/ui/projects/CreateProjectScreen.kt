@@ -1099,7 +1099,7 @@ internal fun ProjectDropdownWithCustom(
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                containerColor = if (c.isDark) Color(0xFF12161C) else c.surface
+                containerColor = if (c.isDark && !c.isPencilArt) Color(0xFF12161C) else c.surface
             ) {
                 options.forEach { option ->
                     val isSelected = if (option == ManagedProject.CUSTOM_OPTION_LABEL) {

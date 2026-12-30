@@ -144,13 +144,15 @@ fun WeatherShareMenuDialog(
                     targetOffsetY = { it / 3 }
                 ) + fadeOut(animationSpec = tween(150))
             ) {
+                val dlgColors = com.example.ui.theme.CtecsTheme.colors
+                val sheetShape = RoundedCornerShape(if (dlgColors.isPencilArt) 8.dp else 22.dp)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 420.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF050A14))
-                        .border(1.dp, Color(0xFF1D3252), RoundedCornerShape(22.dp))
+                        .clip(sheetShape)
+                        .background(if (dlgColors.isPencilArt) dlgColors.surface else Color(0xFF050A14))
+                        .border(1.dp, if (dlgColors.isPencilArt) dlgColors.outline else Color(0xFF1D3252), sheetShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,

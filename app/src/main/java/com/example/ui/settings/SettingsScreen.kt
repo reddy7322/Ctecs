@@ -173,6 +173,7 @@ import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilPaperBackground
 import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
@@ -471,7 +472,13 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(c.background)
+                    .then(
+                        if (c.isPencilArt) {
+                            Modifier.pencilPaperBackground()
+                        } else {
+                            Modifier.background(c.background)
+                        }
+                    )
                     .statusBarsPadding()
             ) {
                 Row(
@@ -683,7 +690,13 @@ fun SettingsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.background)
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier.pencilPaperBackground()
+                    } else {
+                        Modifier.background(c.background)
+                    }
+                )
                 .padding(innerPadding)
                 .imePadding(),
             contentAlignment = Alignment.TopCenter
@@ -4294,30 +4307,63 @@ private fun SettingsDestinationRow(
     }
 }
 
-private fun settingsCategoryIcon(category: SettingsCategory): androidx.compose.ui.graphics.vector.ImageVector =
-    when (category) {
-        SettingsCategory.CAMERA_MEDIA -> Icons.Default.CameraAlt
-        SettingsCategory.GPS_MAP -> Icons.Default.MyLocation
-        SettingsCategory.NAVIGATION_ALERTS -> Icons.Default.NotificationsActive
-        SettingsCategory.DISPLAY_WIDGETS -> Icons.Default.Palette
-        SettingsCategory.BACKUP_SYSTEM -> Icons.Default.Backup
+@Composable
+private fun settingsCategoryIcon(category: SettingsCategory): androidx.compose.ui.graphics.vector.ImageVector {
+    val isPencil = com.example.ui.theme.isAppPencilArtTheme()
+    return if (isPencil) {
+        when (category) {
+            SettingsCategory.CAMERA_MEDIA -> com.example.ui.theme.PencilArtIcons.Camera
+            SettingsCategory.GPS_MAP -> com.example.ui.theme.PencilArtIcons.GpsCrosshair
+            SettingsCategory.NAVIGATION_ALERTS -> com.example.ui.theme.PencilArtIcons.Alarm
+            SettingsCategory.DISPLAY_WIDGETS -> com.example.ui.theme.PencilArtIcons.Pencil
+            SettingsCategory.BACKUP_SYSTEM -> com.example.ui.theme.PencilArtIcons.Storage
+        }
+    } else {
+        when (category) {
+            SettingsCategory.CAMERA_MEDIA -> Icons.Default.CameraAlt
+            SettingsCategory.GPS_MAP -> Icons.Default.MyLocation
+            SettingsCategory.NAVIGATION_ALERTS -> Icons.Default.NotificationsActive
+            SettingsCategory.DISPLAY_WIDGETS -> Icons.Default.Palette
+            SettingsCategory.BACKUP_SYSTEM -> Icons.Default.Backup
+        }
     }
+}
 
-private fun settingsDestinationIcon(destination: SettingsDestination): androidx.compose.ui.graphics.vector.ImageVector =
-    when (destination) {
-        SettingsDestination.CAMERA_VIDEO -> Icons.Default.PhotoCamera
-        SettingsDestination.TIMESTAMP_WATERMARK -> Icons.Default.BrandingWatermark
-        SettingsDestination.LOGO_BRANDING -> Icons.Default.AddPhotoAlternate
-        SettingsDestination.STORAGE_FILENAMES -> Icons.Default.Storage
-        SettingsDestination.GPS_COORDINATES -> Icons.Default.MyLocation
-        SettingsDestination.MINI_MAP -> Icons.Default.Map
-        SettingsDestination.NAVIGATION_NOTIFICATIONS -> Icons.Default.NotificationsActive
-        SettingsDestination.GLOBAL_VOICE -> Icons.Default.RecordVoiceOver
-        SettingsDestination.KM_STONE_ALERTS -> Icons.Default.Vibration
-        SettingsDestination.APPEARANCE -> Icons.Default.Palette
-        SettingsDestination.SCREENSAVER -> Icons.Default.Bedtime
-        SettingsDestination.BACKUP_RESTORE -> Icons.Default.Backup
+@Composable
+private fun settingsDestinationIcon(destination: SettingsDestination): androidx.compose.ui.graphics.vector.ImageVector {
+    val isPencil = com.example.ui.theme.isAppPencilArtTheme()
+    return if (isPencil) {
+        when (destination) {
+            SettingsDestination.CAMERA_VIDEO -> com.example.ui.theme.PencilArtIcons.Camera
+            SettingsDestination.TIMESTAMP_WATERMARK -> com.example.ui.theme.PencilArtIcons.ChainageMarker
+            SettingsDestination.LOGO_BRANDING -> com.example.ui.theme.PencilArtIcons.Gallery
+            SettingsDestination.STORAGE_FILENAMES -> com.example.ui.theme.PencilArtIcons.Storage
+            SettingsDestination.GPS_COORDINATES -> com.example.ui.theme.PencilArtIcons.GpsCrosshair
+            SettingsDestination.MINI_MAP -> com.example.ui.theme.PencilArtIcons.MapFold
+            SettingsDestination.NAVIGATION_NOTIFICATIONS -> com.example.ui.theme.PencilArtIcons.NavigationArrow
+            SettingsDestination.GLOBAL_VOICE -> com.example.ui.theme.PencilArtIcons.Voice
+            SettingsDestination.KM_STONE_ALERTS -> com.example.ui.theme.PencilArtIcons.Alarm
+            SettingsDestination.APPEARANCE -> com.example.ui.theme.PencilArtIcons.Pencil
+            SettingsDestination.SCREENSAVER -> com.example.ui.theme.PencilArtIcons.SpeedGauge
+            SettingsDestination.BACKUP_RESTORE -> com.example.ui.theme.PencilArtIcons.Update
+        }
+    } else {
+        when (destination) {
+            SettingsDestination.CAMERA_VIDEO -> Icons.Default.PhotoCamera
+            SettingsDestination.TIMESTAMP_WATERMARK -> Icons.Default.BrandingWatermark
+            SettingsDestination.LOGO_BRANDING -> Icons.Default.AddPhotoAlternate
+            SettingsDestination.STORAGE_FILENAMES -> Icons.Default.Storage
+            SettingsDestination.GPS_COORDINATES -> Icons.Default.MyLocation
+            SettingsDestination.MINI_MAP -> Icons.Default.Map
+            SettingsDestination.NAVIGATION_NOTIFICATIONS -> Icons.Default.NotificationsActive
+            SettingsDestination.GLOBAL_VOICE -> Icons.Default.RecordVoiceOver
+            SettingsDestination.KM_STONE_ALERTS -> Icons.Default.Vibration
+            SettingsDestination.APPEARANCE -> Icons.Default.Palette
+            SettingsDestination.SCREENSAVER -> Icons.Default.Bedtime
+            SettingsDestination.BACKUP_RESTORE -> Icons.Default.Backup
+        }
     }
+}
 
 @Composable
 private fun CompactSwitchRow(

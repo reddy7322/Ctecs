@@ -156,8 +156,8 @@ fun GalleryDetailsCard(
             Box(
                 modifier = Modifier
                     .size(72.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF0A0D12)),
+                    .clip(RoundedCornerShape(if (com.example.ui.theme.CtecsTheme.colors.isPencilArt) 5.dp else 8.dp))
+                    .background(com.example.ui.theme.CtecsTheme.colors.secondarySurface),
                 contentAlignment = Alignment.Center
             ) {
                 if (isVideo && videoThumbnail != null) {

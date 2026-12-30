@@ -44,6 +44,32 @@ data class DialogThemeTokens(
 @Composable
 fun rememberDialogColors(): DialogThemeTokens {
     val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        return DialogThemeTokens(
+            containerColor = c.surface,
+            surfaceColor = c.secondaryBackground,
+            surfaceVariantColor = c.secondarySurface,
+            titleColor = c.textPrimary,
+            textColor = c.textPrimary,
+            textSecondaryColor = c.textSecondary,
+            borderColor = c.outline,
+            inputBackground = c.background,
+            inputBorder = c.subtleSeparator,
+            isDark = c.isDark,
+            shape = RoundedCornerShape(8.dp),
+            primaryAccent = c.accent,
+            secondaryAccent = c.accentSecondary,
+            successColor = c.success,
+            warningColor = c.warning,
+            errorColor = c.error,
+            tonalElevation = 0.dp,
+            cornerRadius = 8.dp,
+            dividerColor = c.subtleSeparator,
+            surfaceCardColor = c.background,
+            inputFocusedBorder = c.accent,
+            inputUnfocusedBorder = c.subtleSeparator
+        )
+    }
     return if (c.isDark) {
         DialogThemeTokens(
             containerColor = c.surface,             // #0D111A

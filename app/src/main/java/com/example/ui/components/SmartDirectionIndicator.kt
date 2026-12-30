@@ -75,15 +75,11 @@ fun SmartDirectionIndicatorBadge(
     val isRhs = confirmedSide.equals("RHS", ignoreCase = true)
     val isOtherConfirmed = directionState.hasConfirmedDirection && !isLhs && !isRhs
 
-    val tokens = if (isDark) {
-        com.example.ui.theme.DarkCtecsColorTokens
-    } else {
-        com.example.ui.theme.LightCtecsColorTokens
-    }
+    val tokens = com.example.ui.theme.CtecsTheme.colors
 
     val targetAccent = when {
         isLhs -> tokens.success
-        isRhs -> tokens.accent
+        isRhs -> if (tokens.isPencilArt) tokens.accentSecondary else tokens.accent
         isOtherConfirmed -> tokens.accentSecondary
         directionState.detectionState == DirectionDetectionState.DIRECTION_CHANGING -> tokens.warning
         directionState.detectionState == DirectionDetectionState.GPS_SIGNAL_WEAK -> tokens.error
@@ -91,8 +87,8 @@ fun SmartDirectionIndicatorBadge(
     }
 
     val targetBg = when {
-        isLhs -> tokens.success.copy(alpha = if (isDark) 0.16f else 0.12f)
-        isRhs -> tokens.accent.copy(alpha = if (isDark) 0.18f else 0.12f)
+        isLhs -> tokens.success.copy(alpha = if (isDark) 0.18f else 0.12f)
+        isRhs -> (if (tokens.isPencilArt) tokens.accentSecondary else tokens.accent).copy(alpha = if (isDark) 0.18f else 0.12f)
         isOtherConfirmed -> tokens.accentSecondary.copy(alpha = if (isDark) 0.18f else 0.12f)
         directionState.detectionState == DirectionDetectionState.DIRECTION_CHANGING ->
             tokens.warning.copy(alpha = if (isDark) 0.16f else 0.14f)

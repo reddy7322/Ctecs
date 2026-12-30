@@ -269,13 +269,15 @@ fun WeatherReportShareDialog(
                 .padding(horizontal = 12.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {
+            val shareColors = com.example.ui.theme.CtecsTheme.colors
+            val shareShape = RoundedCornerShape(if (shareColors.isPencilArt) 8.dp else 20.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 980.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF070D18))
-                    .border(1.dp, Color(0xFF1E3252), RoundedCornerShape(20.dp))
+                    .clip(shareShape)
+                    .background(if (shareColors.isPencilArt) shareColors.surface else Color(0xFF070D18))
+                    .border(1.dp, if (shareColors.isPencilArt) shareColors.outline else Color(0xFF1E3252), shareShape)
                     .padding(14.dp)
                     .testTag("weather_report_preview_dialog"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

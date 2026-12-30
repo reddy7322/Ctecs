@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.pencilPaperBackground
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -203,7 +204,13 @@ fun CalculationReportPreviewScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF070D19))
+            .then(
+                if (com.example.ui.theme.CtecsTheme.colors.isPencilArt) {
+                    Modifier.pencilPaperBackground()
+                } else {
+                    Modifier.background(com.example.ui.theme.CtecsTheme.colors.background)
+                }
+            )
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .testTag("calc_report_preview_screen")
@@ -415,10 +422,11 @@ private fun ReportPreviewImagePane(
     contentDescription: String,
     modifier: Modifier = Modifier
 ) {
+    val c = com.example.ui.theme.CtecsTheme.colors
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0B1324))
+            .clip(RoundedCornerShape(if (c.isPencilArt) 8.dp else 16.dp))
+            .background(c.surface)
             .verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.Center
     ) {
@@ -430,8 +438,12 @@ private fun ReportPreviewImagePane(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(color = Color(0xFF38BDF8), modifier = Modifier.size(32.dp))
-                Text("Generating report image…", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                if (c.isPencilArt) {
+                    com.example.ui.theme.PencilLoadingIndicator(size = 34.dp, color = c.textPrimary, accentColor = c.accent)
+                } else {
+                    CircularProgressIndicator(color = c.accent, modifier = Modifier.size(32.dp))
+                }
+                Text("Generating report image…", color = c.textSecondary, fontSize = 13.sp)
             }
         } else {
             Image(

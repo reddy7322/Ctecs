@@ -117,7 +117,7 @@ enum class SettingsDestination(
         id = "appearance",
         title = "Appearance",
         sectionKey = "appearance",
-        searchKeywords = "display appearance theme mode dark light amoled black white"
+        searchKeywords = "display appearance theme mode dark light amoled black white pencil art graphite sketch ivory charcoal"
     ),
     SCREENSAVER(
         id = "screensaver",

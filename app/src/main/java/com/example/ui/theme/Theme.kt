@@ -44,7 +44,9 @@ data class CtecsColorTokens(
     val warning: Color,
     val error: Color,
     val scrim: Color,
-    val subtleSeparator: Color
+    val subtleSeparator: Color,
+    val isPencilArt: Boolean = false,
+    val outline: Color = subtleSeparator
 )
 
 /** Deep Charcoal Dark Mode — preserved for legacy callers */
@@ -225,6 +227,7 @@ val CtecsShapes = Shapes(
 
 val LocalIsDarkTheme = compositionLocalOf { false }
 val LocalIsAmoledTheme = compositionLocalOf { false }
+val LocalIsPencilArtTheme = compositionLocalOf { false }
 val LocalCtecsColors = staticCompositionLocalOf { LightCtecsColorTokens }
 
 object CtecsTheme {
@@ -242,6 +245,10 @@ fun isAppDarkTheme(): Boolean = LocalIsDarkTheme.current
 @ReadOnlyComposable
 fun isAppAmoledTheme(): Boolean = LocalIsAmoledTheme.current
 
+@Composable
+@ReadOnlyComposable
+fun isAppPencilArtTheme(): Boolean = LocalIsPencilArtTheme.current
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -250,9 +257,11 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /**
  * Supports instant theme switching across:
- * - "dark" / "amoled": True black (#000000) AMOLED-friendly Dark Mode with soft charcoal secondary surfaces
- * - "light": Clean white Light Mode with soft light grey secondary surfaces
  * - "system": Follows OS dark/light preference (uses True Black Dark Mode when OS is dark)
+ * - "light": Clean white Light Mode with soft light grey secondary surfaces
+ * - "dark" / "amoled": True black (#000000) AMOLED-friendly Dark Mode with soft charcoal secondary surfaces
+ * - "pencil_art" / "pencil" / "pencil_art_light": Pencil Art – Graphite Sketch on warm natural ivory paper (#F7F3EA)
+ * - "pencil_art_dark": Pencil Art – Dark Graphite Mode on charcoal paper (#1E1D1A)
  */
 @Composable
 fun MyApplicationTheme(
@@ -261,15 +270,31 @@ fun MyApplicationTheme(
 ) {
     val normalized = themeMode.trim().lowercase()
     val systemDark = isSystemInDarkTheme()
+    val isPencilArt = normalized == "pencil_art" ||
+        normalized == "pencil" ||
+        normalized == "pencil_art_light" ||
+        normalized == "pencil_art_dark"
     val darkTheme = when (normalized) {
-        "amoled", "dark" -> true
-        "light" -> false
+        "amoled", "dark", "pencil_art_dark" -> true
+        "light", "pencil_art", "pencil", "pencil_art_light" -> false
         else -> systemDark
     }
-    val isAmoled = darkTheme
+    val isAmoled = !isPencilArt && darkTheme
 
-    val colorScheme = if (darkTheme) AmoledColorScheme else LightColorScheme
-    val ctecsColors = if (darkTheme) AmoledCtecsColorTokens else LightCtecsColorTokens
+    val colorScheme = when {
+        isPencilArt && darkTheme -> PencilArtDarkColorScheme
+        isPencilArt -> PencilArtLightColorScheme
+        darkTheme -> AmoledColorScheme
+        else -> LightColorScheme
+    }
+    val ctecsColors = when {
+        isPencilArt && darkTheme -> PencilArtDarkCtecsColorTokens
+        isPencilArt -> PencilArtLightCtecsColorTokens
+        darkTheme -> AmoledCtecsColorTokens
+        else -> LightCtecsColorTokens
+    }
+    val appTypography = if (isPencilArt) PencilArtTypography else Typography
+    val appShapes = if (isPencilArt) PencilArtShapes else CtecsShapes
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -288,12 +313,13 @@ fun MyApplicationTheme(
     CompositionLocalProvider(
         LocalIsDarkTheme provides darkTheme,
         LocalIsAmoledTheme provides isAmoled,
+        LocalIsPencilArtTheme provides isPencilArt,
         LocalCtecsColors provides ctecsColors
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = Typography,
-            shapes = CtecsShapes,
+            typography = appTypography,
+            shapes = appShapes,
             content = content
         )
     }

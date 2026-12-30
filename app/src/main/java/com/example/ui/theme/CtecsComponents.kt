@@ -204,6 +204,10 @@ fun SmartFadeDivider(
     modifier: Modifier = Modifier,
     color: Color = CtecsTheme.colors.subtleSeparator
 ) {
+    if (CtecsTheme.colors.isPencilArt) {
+        PencilDivider(modifier = modifier, color = color)
+        return
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -231,6 +235,19 @@ fun CtecsFlatContainer(
     contentPadding: PaddingValues = PaddingValues(14.dp),
     content: @Composable BoxScope.() -> Unit
 ) {
+    val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        val sketchRadius = cornerRadius.coerceAtMost(8.dp)
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(sketchRadius))
+                .background(containerColor)
+                .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = sketchRadius)
+                .padding(contentPadding),
+            content = content
+        )
+        return
+    }
     val bgModifier = if (useFadeEdges) {
         Modifier.smartFadeSurface(
             surfaceColor = containerColor,
@@ -266,7 +283,15 @@ fun CtecsFlatTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(c.background)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier
+                        .pencilPaperBackground()
+                        .pencilUnderline(color = c.subtleSeparator, strokeWidth = 1.dp, horizontalInset = 8.dp)
+                } else {
+                    Modifier.background(c.background)
+                }
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -328,11 +353,14 @@ fun CtecsPrimaryButton(
     contentColor: Color = CtecsTheme.colors.onAccent,
     shape: Shape = RoundedCornerShape(14.dp)
 ) {
+    val c = CtecsTheme.colors
+    val resolvedShape = if (c.isPencilArt) RoundedCornerShape(6.dp) else shape
     Button(
         onClick = onClick,
         enabled = enabled,
-        shape = shape,
+        shape = resolvedShape,
         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+        border = if (c.isPencilArt) androidx.compose.foundation.BorderStroke(1.dp, c.textPrimary.copy(alpha = if (enabled) 0.48f else 0.2f)) else null,
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = contentColor,
@@ -374,11 +402,14 @@ fun CtecsSecondaryButton(
     contentColor: Color = CtecsTheme.colors.textPrimary,
     shape: Shape = RoundedCornerShape(14.dp)
 ) {
+    val c = CtecsTheme.colors
+    val resolvedShape = if (c.isPencilArt) RoundedCornerShape(6.dp) else shape
     Button(
         onClick = onClick,
         enabled = enabled,
-        shape = shape,
+        shape = resolvedShape,
         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+        border = if (c.isPencilArt) androidx.compose.foundation.BorderStroke(1.dp, c.outline) else null,
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = contentColor,
@@ -419,9 +450,9 @@ fun ctecsBorderlessInputColors(
         focusedContainerColor = containerColor,
         unfocusedContainerColor = containerColor,
         disabledContainerColor = containerColor.copy(alpha = 0.5f),
-        focusedBorderColor = accentColor.copy(alpha = 0.70f),
-        unfocusedBorderColor = Color.Transparent,
-        disabledBorderColor = Color.Transparent,
+        focusedBorderColor = accentColor.copy(alpha = if (c.isPencilArt) 0.90f else 0.70f),
+        unfocusedBorderColor = if (c.isPencilArt) c.outline else Color.Transparent,
+        disabledBorderColor = if (c.isPencilArt) c.subtleSeparator else Color.Transparent,
         errorBorderColor = c.error,
         focusedTextColor = c.textPrimary,
         unfocusedTextColor = c.textPrimary,
@@ -506,12 +537,20 @@ fun CtecsLoadingState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        CircularProgressIndicator(
-            color = c.accent,
-            trackColor = c.secondarySurface,
-            strokeWidth = 2.5.dp,
-            modifier = Modifier.size(32.dp)
-        )
+        if (c.isPencilArt) {
+            PencilLoadingIndicator(
+                size = 34.dp,
+                color = c.textPrimary,
+                accentColor = c.accent
+            )
+        } else {
+            CircularProgressIndicator(
+                color = c.accent,
+                trackColor = c.secondarySurface,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(32.dp)
+            )
+        }
         Text(
             text = message,
             color = c.textSecondary,
@@ -594,14 +633,30 @@ fun CtecsPillChip(
     accentColor: Color = CtecsTheme.colors.accent
 ) {
     val c = CtecsTheme.colors
-    val bg = if (selected) accentColor.copy(alpha = if (c.isDark) 0.22f else 0.14f) else c.surface
+    val bg = if (c.isPencilArt) {
+        if (selected) accentColor.copy(alpha = if (c.isDark) 0.24f else 0.14f) else c.surface
+    } else {
+        if (selected) accentColor.copy(alpha = if (c.isDark) 0.22f else 0.14f) else c.surface
+    }
     val fg = if (selected) accentColor else c.textSecondary
+    val chipShape = if (c.isPencilArt) RoundedCornerShape(5.dp) else RoundedCornerShape(12.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(chipShape)
             .background(bg)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilOutline(
+                        color = if (selected) accentColor else c.outline,
+                        strokeWidth = 1.dp,
+                        cornerRadius = 5.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {

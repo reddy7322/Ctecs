@@ -659,8 +659,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferencesManager.updateThemeMode(normalized)
             }
         }
+        val label = when (normalized) {
+            "pencil_art", "pencil", "pencil_art_light" -> "Pencil Art"
+            "pencil_art_dark" -> "Pencil Art (Dark Graphite)"
+            "system" -> "System Default"
+            else -> normalized.replaceFirstChar { it.uppercase() }
+        }
         viewModelScope.launch {
-            _uiMessages.emit(UiMessage.Info("Theme updated to ${normalized.replaceFirstChar { it.uppercase() }}"))
+            _uiMessages.emit(UiMessage.Info("Theme updated to $label"))
         }
     }
 

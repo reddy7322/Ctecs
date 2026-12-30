@@ -296,8 +296,8 @@ fun PhotosScreen(
             if (isSelectionMode) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color(0xFF141821),
-                        titleContentColor = Color.White
+                        containerColor = if (c.isPencilArt) c.surface else Color(0xFF141821),
+                        titleContentColor = if (c.isPencilArt) c.textPrimary else Color.White
                     ),
                     navigationIcon = {
                         IconButton(
@@ -640,9 +640,9 @@ fun PhotosScreen(
                     },
                     placeholder = { Text("Search chainage, activity…", fontSize = 13.sp) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(if (c.isPencilArt) 6.dp else 14.dp),
                     colors = ctecsBorderlessInputColors(
-                        containerColor = Color(0xFF141821),
+                        containerColor = if (c.isPencilArt) c.surface else Color(0xFF141821),
                         accentColor = c.accent
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

@@ -37,6 +37,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -239,7 +241,13 @@ import com.example.ui.map.miniMapNavigationGestures
 import com.example.ui.guide.guideAnchor
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilArtIcons
+import com.example.ui.theme.PencilNumeralFontFamily
+import com.example.ui.theme.PencilOdometerSeparator
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilOutline
+import com.example.ui.theme.pencilPaperBackground
+import com.example.ui.theme.pencilUnderline
 import com.example.ui.theme.smartFadeSurface
 import com.example.ui.theme.smartMapEdgeFade
 import kotlinx.coroutines.delay
@@ -584,7 +592,13 @@ fun HomeScreen(
             modifier = modifier
                 .then(interactionModifier)
                 .fillMaxSize()
-                .background(pageBgColor)
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier.pencilPaperBackground(enabled = true, isDarkGraphite = isDark)
+                    } else {
+                        Modifier.background(pageBgColor)
+                    }
+                )
                 .onGloballyPositioned { coords ->
                     homeRootTopLeft = coords.boundsInRoot().topLeft
                 }
@@ -730,7 +744,11 @@ fun HomeScreen(
                     cardBgColor = cardBgColor,
                     isCompact = isCompactHeight,
                     onToggleTheme = {
-                        viewModel.setThemeMode(if (isDark) "light" else "dark")
+                        if (c.isPencilArt) {
+                            viewModel.setThemeMode(if (isDark) "pencil_art" else "pencil_art_dark")
+                        } else {
+                            viewModel.setThemeMode(if (isDark) "light" else "dark")
+                        }
                     }
                 )
                 Box(modifier = Modifier.weight(1f)) {
@@ -1122,11 +1140,19 @@ internal fun HomeTinyThemeSwitcherButton(
     val iconCanvasSize = if (isCompact) 16.dp else 18.dp
     val actionLabel = if (isDark) "Switch to Light Theme" else "Switch to Dark Theme"
 
+    val c = CtecsTheme.colors
     Box(
         modifier = modifier
             .size(buttonSize)
             .clip(CircleShape)
             .background(containerColor)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.border(1.dp, c.outline, CircleShape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 role = androidx.compose.ui.semantics.Role.Button,
                 onClick = onToggleTheme
@@ -1247,16 +1273,25 @@ fun TopTelemetryHeaderRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Unified Flat Borderless Telemetry Pill: GPS + Sats + Speed
+        // Unified Telemetry Pill: GPS + Sats + Speed
         Row(
             modifier = Modifier
                 .weight(1.35f)
                 .fillMaxHeight()
-                .smartFadeSurface(
-                    surfaceColor = cardBgColor,
-                    cornerRadius = 12.dp,
-                    edgeAlpha = 0.72f,
-                    centerAlpha = 1f
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(cardBgColor)
+                            .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = 6.dp)
+                    } else {
+                        Modifier.smartFadeSurface(
+                            surfaceColor = cardBgColor,
+                            cornerRadius = 12.dp,
+                            edgeAlpha = 0.72f,
+                            centerAlpha = 1f
+                        )
+                    }
                 )
                 .padding(horizontal = 9.dp)
                 .guideAnchor("home_gps_badge"),
@@ -1301,10 +1336,10 @@ fun TopTelemetryHeaderRow(
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.SatelliteAlt,
+                    imageVector = if (c.isPencilArt) PencilArtIcons.Satellite else Icons.Default.SatelliteAlt,
                     contentDescription = "Satellites",
-                    tint = c.accentSecondary,
-                    modifier = Modifier.size(12.dp)
+                    tint = if (c.isPencilArt) mainTextColor else c.accentSecondary,
+                    modifier = Modifier.size(if (c.isPencilArt) 13.dp else 12.dp)
                 )
                 Text(
                     text = if (hasFix) "$satellitesCount" else "--",
@@ -1323,10 +1358,10 @@ fun TopTelemetryHeaderRow(
                 horizontalArrangement = Arrangement.spacedBy(2.5.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Speed,
+                    imageVector = if (c.isPencilArt) PencilArtIcons.SpeedGauge else Icons.Default.Speed,
                     contentDescription = "Speed",
-                    tint = c.success,
-                    modifier = Modifier.size(12.dp)
+                    tint = if (c.isPencilArt) c.accent else c.success,
+                    modifier = Modifier.size(if (c.isPencilArt) 13.dp else 12.dp)
                 )
                 SmoothTelemetrySpeedText(
                     speedKmh = speedKmh,
@@ -1343,16 +1378,25 @@ fun TopTelemetryHeaderRow(
             }
         }
 
-        // Compact Borderless Project & Stretch Pill (No "PROJECT"/"STRETCH" labels, no pencil icon, tap to edit)
+        // Compact Project & Stretch Pill
         Box(
             modifier = Modifier
                 .weight(0.95f)
                 .fillMaxHeight()
-                .smartFadeSurface(
-                    surfaceColor = cardBgColor,
-                    cornerRadius = 12.dp,
-                    edgeAlpha = 0.72f,
-                    centerAlpha = 1f
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(cardBgColor)
+                            .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = 6.dp)
+                    } else {
+                        Modifier.smartFadeSurface(
+                            surfaceColor = cardBgColor,
+                            cornerRadius = 12.dp,
+                            edgeAlpha = 0.72f,
+                            centerAlpha = 1f
+                        )
+                    }
                 )
                 .clickable(onClick = onEditProjectStretch)
                 .padding(horizontal = 10.dp)
@@ -1515,12 +1559,32 @@ fun CentralChainageDisplay(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .smartFadeSurface(
-                surfaceColor = c.secondaryBackground,
-                accentGlowColor = subtleGlowAccent,
-                cornerRadius = 18.dp,
-                edgeAlpha = 0.0f,
-                centerAlpha = if (isDark) 0.72f else 0.85f
+            .then(
+                if (c.isPencilArt) {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surface.copy(alpha = 0.94f))
+                        .pencilOutline(
+                            color = if (subtleGlowAccent != Color.Transparent) subtleGlowAccent else c.outline,
+                            strokeWidth = 1.15.dp,
+                            cornerRadius = 8.dp,
+                            doubleStroke = true
+                        )
+                        .pencilUnderline(
+                            color = c.accent.copy(alpha = 0.55f),
+                            strokeWidth = 1.6.dp,
+                            horizontalInset = 32.dp,
+                            verticalOffset = (-2).dp
+                        )
+                } else {
+                    Modifier.smartFadeSurface(
+                        surfaceColor = c.secondaryBackground,
+                        accentGlowColor = subtleGlowAccent,
+                        cornerRadius = 18.dp,
+                        edgeAlpha = 0.0f,
+                        centerAlpha = if (isDark) 0.72f else 0.85f
+                    )
+                }
             )
             .clickable { onClick() }
             .guideAnchor("home_chainage_card")
@@ -1983,13 +2047,16 @@ fun OdometerSingleDigit(
     isPlusSeparator: Boolean = char == '+',
     testTagName: String? = null
 ) {
-    val activeAccent = CtecsTheme.colors.accent
-    val effectiveSpacing = if (digitFontSize < 34.sp) 0.sp else (-0.6).sp
-    val tabularStyle = remember(digitFontSize, effectiveSpacing) {
+    val c = CtecsTheme.colors
+    val isPencilArt = c.isPencilArt
+    val activeAccent = c.accent
+    val effectiveSpacing = if (digitFontSize < 34.sp) 0.sp else if (isPencilArt) 0.2.sp else (-0.6).sp
+    val tabularStyle = remember(digitFontSize, effectiveSpacing, isPencilArt) {
         TextStyle(
+            fontFamily = if (isPencilArt) PencilNumeralFontFamily else FontFamily.Default,
             fontSize = digitFontSize,
             lineHeight = digitFontSize * 1.02f,
-            fontWeight = FontWeight.Black,
+            fontWeight = if (isPencilArt) FontWeight.Light else FontWeight.Black,
             letterSpacing = effectiveSpacing,
             fontFeatureSettings = "tnum",
             textAlign = TextAlign.Center
@@ -1997,26 +2064,48 @@ fun OdometerSingleDigit(
     }
 
     if (!char.isDigit()) {
-        Text(
-            text = char.toString(),
-            color = if (isPlusSeparator) activeAccent else mainTextColor,
-            style = tabularStyle,
-            softWrap = false,
-            maxLines = 1,
-            modifier = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
-        )
+        if (isPencilArt && isPlusSeparator) {
+            PencilOdometerSeparator(
+                color = activeAccent,
+                fontSize = digitFontSize,
+                modifier = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
+            )
+        } else {
+            Text(
+                text = char.toString(),
+                color = if (isPlusSeparator) activeAccent else mainTextColor,
+                style = tabularStyle,
+                softWrap = false,
+                maxLines = 1,
+                modifier = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
+            )
+        }
     } else {
-        // Subtle, zero-layout-jump tabular crossfade: no vertical bouncing, no AnimatedVisibility height jitter,
-        // and no timer restarts on rapid GPS updates.
+        // Animate ONLY digits that actually change; Pencil Art uses refined rolling mechanical odometer motion.
         AnimatedContent(
             targetState = char,
             contentKey = { it },
             transitionSpec = {
-                fadeIn(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                    .togetherWith(fadeOut(animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing)))
-                    .using(SizeTransform(clip = false))
+                if (isPencilArt) {
+                    val rollingUp = targetState >= initialState
+                    (slideInVertically(
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    ) { height -> if (rollingUp) height / 2 else -height / 2 } +
+                        fadeIn(animationSpec = tween(durationMillis = 160)))
+                        .togetherWith(
+                            slideOutVertically(
+                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                            ) { height -> if (rollingUp) -height / 2 else height / 2 } +
+                                fadeOut(animationSpec = tween(durationMillis = 130))
+                        )
+                        .using(SizeTransform(clip = true))
+                } else {
+                    fadeIn(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing)))
+                        .using(SizeTransform(clip = false))
+                }
             },
-            label = "digit_smooth_fade"
+            label = "digit_smooth_odometer"
         ) { targetChar ->
             Text(
                 text = targetChar.toString(),
@@ -2890,11 +2979,20 @@ fun NextChainageCard(
     Box(
         modifier = modifier
             .height(if (isCompact) 54.dp else 58.dp)
-            .smartFadeSurface(
-                surfaceColor = cardBgColor,
-                cornerRadius = 16.dp,
-                edgeAlpha = 0.62f,
-                centerAlpha = 0.98f
+            .then(
+                if (c.isPencilArt) {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(cardBgColor)
+                        .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = 8.dp)
+                } else {
+                    Modifier.smartFadeSurface(
+                        surfaceColor = cardBgColor,
+                        cornerRadius = 16.dp,
+                        edgeAlpha = 0.62f,
+                        centerAlpha = 0.98f
+                    )
+                }
             )
             .testTag("next_chainage_card")
     ) {

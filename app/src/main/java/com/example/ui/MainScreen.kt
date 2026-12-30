@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.example.ui.theme.pencilPaperBackground
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -532,19 +534,36 @@ fun MainScreen(
         bottomBar = {
             if (!showDocumentScanner && !showUsageStatistics && currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
                 val c = com.example.ui.theme.CtecsTheme.colors
-                val selectedPillBg = c.accent.copy(alpha = if (c.isDark) 0.16f else 0.12f)
-                val selectedIconColor = c.accent
+                val isPencilArt = c.isPencilArt
+                val selectedPillBg = if (isPencilArt) Color.Transparent else c.accent.copy(alpha = if (c.isDark) 0.16f else 0.12f)
+                val selectedIconColor = if (isPencilArt) c.textPrimary else c.accent
                 val unselectedIconColor = c.textMuted
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.24f to c.background.copy(alpha = if (c.isDark) 0.88f else 0.94f),
-                                1.0f to c.background
-                            )
+                        .then(
+                            if (isPencilArt) {
+                                Modifier
+                                    .background(c.surface)
+                                    .drawBehind {
+                                        val sw = 1.dp.toPx()
+                                        drawLine(
+                                            color = c.outline,
+                                            start = androidx.compose.ui.geometry.Offset(12.dp.toPx(), sw / 2f),
+                                            end = androidx.compose.ui.geometry.Offset(size.width - 12.dp.toPx(), sw / 2f),
+                                            strokeWidth = sw
+                                        )
+                                    }
+                            } else {
+                                Modifier.background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.24f to c.background.copy(alpha = if (c.isDark) 0.88f else 0.94f),
+                                        1.0f to c.background
+                                    )
+                                )
+                            }
                         )
                         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
                         .guideAnchor("main_bottom_nav")
@@ -565,10 +584,10 @@ fun MainScreen(
                         )
 
                         val tabs = listOf(
-                            Triple(AppTab.HOME, Icons.Default.Home, "Home"),
-                            Triple(AppTab.CAMERA, Icons.Default.CameraAlt, "Camera"),
-                            Triple(AppTab.PHOTOS, Icons.Default.PhotoLibrary, "Gallery"),
-                            Triple(AppTab.SETTINGS, Icons.Default.Settings, "Settings")
+                            Triple(AppTab.HOME, if (isPencilArt) com.example.ui.theme.PencilArtIcons.Home else Icons.Default.Home, "Home"),
+                            Triple(AppTab.CAMERA, if (isPencilArt) com.example.ui.theme.PencilArtIcons.Camera else Icons.Default.CameraAlt, "Camera"),
+                            Triple(AppTab.PHOTOS, if (isPencilArt) com.example.ui.theme.PencilArtIcons.Gallery else Icons.Default.PhotoLibrary, "Gallery"),
+                            Triple(AppTab.SETTINGS, if (isPencilArt) com.example.ui.theme.PencilArtIcons.Settings else Icons.Default.Settings, "Settings")
                         )
 
                         tabs.forEach { (tab, icon, label) ->
@@ -595,7 +614,7 @@ fun MainScreen(
 
                             Column(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(if (isPencilArt) 6.dp else 12.dp))
                                     .clickable {
                                         previousTabBeforePhotos = null
                                         previousTabBeforeQuickTarget = null
@@ -622,7 +641,7 @@ fun MainScreen(
                                             scaleX = itemScale
                                             scaleY = itemScale
                                         }
-                                        .clip(RoundedCornerShape(13.dp))
+                                        .clip(RoundedCornerShape(if (isPencilArt) 4.dp else 13.dp))
                                         .drawBehind {
                                             drawRect(color = bgTintState.value)
                                         },
@@ -631,8 +650,8 @@ fun MainScreen(
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = label,
-                                        tint = iconTint,
-                                        modifier = Modifier.size(19.dp)
+                                        tint = if (isPencilArt && isSelected) c.accent else iconTint,
+                                        modifier = Modifier.size(if (isPencilArt) 20.dp else 19.dp)
                                     )
                                 }
                                 Text(
@@ -642,6 +661,21 @@ fun MainScreen(
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1
                                 )
+                                // Hand-drawn orange selected-state underline in Pencil Art mode
+                                if (isPencilArt) {
+                                    val underlineAlpha by animateFloatAsState(
+                                        targetValue = if (isSelected) 1f else 0f,
+                                        animationSpec = tween(220),
+                                        label = "pencil_nav_underline"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (isSelected) 24.dp else 8.dp)
+                                            .height(2.dp)
+                                            .graphicsLayer { alpha = underlineAlpha }
+                                            .background(c.accent, RoundedCornerShape(1.dp))
+                                    )
+                                }
                             }
                         }
                     }
@@ -653,6 +687,13 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (com.example.ui.theme.isAppPencilArtTheme()) {
+                        Modifier.pencilPaperBackground()
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(innerPadding)
         ) {
             val isToolsOverlayVisible by remember(currentTab) {
