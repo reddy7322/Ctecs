@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-30T23:09:07Z",
+  "last_updated": "2026-12-31T20:08:31Z",
   "stable": {
     "latest_version": "1.0.46",
     "latest_build": "100477",
@@ -337,9 +337,26 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.47-beta.3",
-    "latest_build": "100480",
+    "latest_version": "1.0.47-beta.4",
+    "latest_build": "100481",
     "releases": [
+      {
+        "version": "1.0.47-beta.4",
+        "build": "100481",
+        "previous_version": "1.0.47-beta.3",
+        "previous_build": "100480",
+        "date": "2026-12-31",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add pencil art background and scale rulers support.",
+              "Enhance swipe-up tools UX and add release verification improvements."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.47-beta.3",
         "build": "100480",
