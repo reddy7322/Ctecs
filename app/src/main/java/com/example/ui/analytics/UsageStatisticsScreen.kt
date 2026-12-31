@@ -110,6 +110,12 @@ import com.example.system.DeviceBatteryPerformanceSnapshot
 import com.example.system.DevicePerformanceInspector
 import com.example.system.SystemAodInspector
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilArtActionIcons
+import com.example.ui.theme.PencilArtSpacing
+import com.example.ui.theme.PencilArtToolbar
+import com.example.ui.theme.PencilHandFontFamily
+import com.example.ui.theme.pencilNotebookSurface
+import com.example.ui.theme.pencilOutline
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -208,8 +214,16 @@ fun UsageStatisticsScreen(
         }
     }
 
-    val cardBg = if (isDark) Color(0xFF0C1018) else Color(0xFFF4F7FB)
-    val cardElevatedBg = if (isDark) Color(0xFF121826) else Color(0xFFEAF0F8)
+    val cardBg = when {
+        c.isPencilArt -> c.surface.copy(alpha = 0.92f)
+        isDark -> Color(0xFF0C1018)
+        else -> Color(0xFFF4F7FB)
+    }
+    val cardElevatedBg = when {
+        c.isPencilArt -> c.secondarySurface
+        isDark -> Color(0xFF121826)
+        else -> Color(0xFFEAF0F8)
+    }
     val lastUpdatedFormatted = remember(snapshot.lastUpdatedMs) {
         SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(snapshot.lastUpdatedMs))
     }
@@ -217,89 +231,141 @@ fun UsageStatisticsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(if (c.isPencilArt) Color.Transparent else c.background)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilNotebookSurface(enabled = true, isDark = isDark)
+                } else {
+                    Modifier.background(c.background)
+                }
+            )
             .testTag("usage_statistics_screen")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .then(if (c.isPencilArt) Modifier else Modifier.statusBarsPadding())
                 .navigationBarsPadding()
         ) {
             // ============================================================
             // HEADER: Back + Title + Reporting Period + Last Updated + Refresh
             // ============================================================
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onNavigateBack,
+            if (c.isPencilArt) {
+                PencilArtToolbar(
+                    title = "Usage Statistics",
+                    subtitle = "${snapshot.reportingPeriodLabel} • Updated $lastUpdatedFormatted",
+                    onNavigateBack = onNavigateBack,
+                    backTestTag = "usage_stats_back_button",
+                    titleTestTag = "usage_stats_title",
+                    subtitleTestTag = "usage_stats_reporting_period",
+                    applyStatusBarsPadding = true,
+                    showBottomRule = true,
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                analyticsStore.checkpointActiveDurations()
+                                refreshNonce++
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("usage_stats_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = PencilArtActionIcons.Refresh,
+                                contentDescription = "Refresh Statistics",
+                                tint = c.accent,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                )
+            } else {
+                Row(
                     modifier = Modifier
-                        .size(40.dp)
-                        .testTag("usage_stats_back_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = c.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("usage_stats_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = c.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 4.dp)
-                ) {
-                    Text(
-                        text = "Usage Statistics",
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = c.textPrimary,
-                        maxLines = 1,
-                        modifier = Modifier.testTag("usage_stats_title")
-                    )
-                    Text(
-                        text = "${snapshot.reportingPeriodLabel} • Updated $lastUpdatedFormatted",
-                        fontSize = 11.sp,
-                        color = c.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("usage_stats_reporting_period")
-                    )
-                }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = "Usage Statistics",
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("usage_stats_title")
+                        )
+                        Text(
+                            text = "${snapshot.reportingPeriodLabel} • Updated $lastUpdatedFormatted",
+                            fontSize = 11.sp,
+                            color = c.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("usage_stats_reporting_period")
+                        )
+                    }
 
-                IconButton(
-                    onClick = {
-                        analyticsStore.checkpointActiveDurations()
-                        refreshNonce++
-                    },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("usage_stats_refresh_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Statistics",
-                        tint = c.accent,
-                        modifier = Modifier.size(19.dp)
-                    )
+                    IconButton(
+                        onClick = {
+                            analyticsStore.checkpointActiveDurations()
+                            refreshNonce++
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("usage_stats_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh Statistics",
+                            tint = c.accent,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
             // ============================================================
             // COMPACT DATE RANGE SELECTOR: Today | 7 Days | 30 Days | All Time
             // ============================================================
+            val rangeShape = RoundedCornerShape(if (c.isPencilArt) PencilArtSpacing.CardCornerRadius else 11.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(
+                        horizontal = if (c.isPencilArt) PencilArtSpacing.ContentHorizontalPadding else 14.dp,
+                        vertical = if (c.isPencilArt) 6.dp else 4.dp
+                    )
                     .height(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(rangeShape)
                     .background(cardBg)
+                    .then(
+                        if (c.isPencilArt) {
+                            Modifier.pencilOutline(
+                                color = c.outline.copy(alpha = 0.55f),
+                                strokeWidth = 0.9.dp,
+                                cornerRadius = PencilArtSpacing.CardCornerRadius
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(3.dp)
                     .testTag("usage_stats_date_range_selector"),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -347,8 +413,11 @@ fun UsageStatisticsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("usage_stats_scroll_list"),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(
+                        horizontal = if (c.isPencilArt) PencilArtSpacing.ContentHorizontalPadding else 14.dp,
+                        vertical = if (c.isPencilArt) 8.dp else 10.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (c.isPencilArt) 10.dp else 12.dp)
                 ) {
                     // A. OVERVIEW STATISTICS (2x3 Compact Animated Cards)
                     item(key = "overview_section") {
@@ -467,21 +536,23 @@ fun UsageStatisticsScreen(
                     }
                 }
 
-                // Subtle top & bottom fade margins
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .align(Alignment.TopCenter)
-                        .background(Brush.verticalGradient(listOf(c.background, Color.Transparent)))
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(14.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, c.background)))
-                )
+                // Subtle top & bottom fade margins (skipped in Pencil Art to preserve notebook ruling)
+                if (!c.isPencilArt) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .align(Alignment.TopCenter)
+                            .background(Brush.verticalGradient(listOf(c.background, Color.Transparent)))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, c.background)))
+                    )
+                }
             }
         }
     }

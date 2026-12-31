@@ -428,35 +428,52 @@ fun AlwaysVisibleAppInfoSection(
         }
     }
 
-    val appInfoGradient = remember(c.isDark) {
-        if (c.isDark) {
-            Brush.verticalGradient(
+    val appInfoGradient = remember(c.isDark, c.isPencilArt, c.surface) {
+        when {
+            c.isPencilArt -> Brush.verticalGradient(
+                0.0f to c.surface.copy(alpha = 0.94f),
+                1.0f to c.surface.copy(alpha = 0.88f)
+            )
+            c.isDark -> Brush.verticalGradient(
                 0.0f to Color(0xFF161C28).copy(alpha = 0.86f),
                 1.0f to Color(0xFF0E131D).copy(alpha = 0.82f)
             )
-        } else {
-            Brush.verticalGradient(
+            else -> Brush.verticalGradient(
                 0.0f to Color(0xFFFFFFFF).copy(alpha = 0.94f),
                 1.0f to Color(0xFFF1F5FA).copy(alpha = 0.90f)
             )
         }
     }
-    val softActionSurface = if (c.isDark) {
-        Color.White.copy(alpha = 0.06f)
-    } else {
-        Color(0xFF0F172A).copy(alpha = 0.045f)
+    val softActionSurface = when {
+        c.isPencilArt -> c.secondarySurface.copy(alpha = 0.86f)
+        c.isDark -> Color.White.copy(alpha = 0.06f)
+        else -> Color(0xFF0F172A).copy(alpha = 0.045f)
     }
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardCorner = if (c.isPencilArt) com.example.ui.theme.PencilArtSpacing.CardCornerRadius else 14.dp
+    val cardShape = RoundedCornerShape(cardCorner)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
             .background(appInfoGradient)
-            .border(width = 0.75.dp, color = subtleBorderColor, shape = cardShape)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilOutline(
+                        color = c.outline.copy(alpha = 0.62f),
+                        strokeWidth = 1.dp,
+                        cornerRadius = cardCorner
+                    )
+                } else {
+                    Modifier.border(width = 0.75.dp, color = subtleBorderColor, shape = cardShape)
+                }
+            )
+            .padding(
+                horizontal = if (c.isPencilArt) com.example.ui.theme.PencilArtSpacing.CardPaddingHorizontal else 12.dp,
+                vertical = if (c.isPencilArt) com.example.ui.theme.PencilArtSpacing.CardPaddingVertical else 10.dp
+            )
             .testTag("settings_app_info_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (c.isPencilArt) 7.dp else 8.dp)
     ) {
         // 1. Minimal App Info Header: [Logo] CTECS / Version X.Y.Z + [Share]
         Row(

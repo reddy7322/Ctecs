@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.example.ui.theme.pencilOutline
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -107,13 +108,38 @@ fun SettingsWatermarkBackgroundLayer(
     val c = CtecsTheme.colors
     val logoResId = if (isDark) R.drawable.ctecs_logo_dark else R.drawable.ctecs_logo_light
 
-    // Softly refined monochrome-leaning color matrix so the 10% watermark blends naturally
-    // into both pure AMOLED black and clean white surfaces without visual distraction.
+    // Softly refined monochrome-leaning color matrix so the watermark blends naturally
+    // into AMOLED black, clean white, and Pencil Art notebook paper without distraction.
     val watermarkColorFilter = remember(isDark) {
         val matrix = ColorMatrix().apply {
             setToSaturation(if (isDark) 0.25f else 0.18f)
         }
         ColorFilter.colorMatrix(matrix)
+    }
+
+    if (c.isPencilArt) {
+        // Strict Pencil Art isolation: keep the continuous engineering notebook paper visible
+        // behind the subtle watermark instead of painting an opaque black/white backdrop.
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .testTag("settings_watermark_background"),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = logoResId),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                alpha = 0.065f,
+                colorFilter = watermarkColorFilter,
+                modifier = Modifier
+                    .fillMaxWidth(0.62f)
+                    .widthIn(min = 190.dp, max = 290.dp)
+                    .aspectRatio(1f)
+                    .testTag("settings_watermark_logo")
+            )
+        }
+        return
     }
 
     val ambientVerticalBrush = remember(isDark, c.background) {
@@ -212,6 +238,8 @@ fun SettingsLegalAndPrivacySection(
     )
     val groupContainerColor by animateColorAsState(
         targetValue = when {
+            c.isPencilArt && expanded -> c.secondarySurface.copy(alpha = 0.94f)
+            c.isPencilArt -> c.surface.copy(alpha = 0.88f)
             expanded && c.isDark -> Color(0xFF10141D).copy(alpha = 0.78f)
             expanded && !c.isDark -> Color(0xFFF1F5F9).copy(alpha = 0.84f)
             c.isDark -> Color(0xFF0C0F16).copy(alpha = 0.42f)
@@ -220,13 +248,25 @@ fun SettingsLegalAndPrivacySection(
         animationSpec = tween(durationMillis = 170),
         label = "settings_legal_bg"
     )
+    val groupCorner = if (c.isPencilArt) com.example.ui.theme.PencilArtSpacing.CardCornerRadius else 14.dp
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(groupCorner))
             .background(groupContainerColor)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilOutline(
+                        color = c.outline.copy(alpha = 0.55f),
+                        strokeWidth = 0.9.dp,
+                        cornerRadius = groupCorner
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -439,26 +479,41 @@ fun SettingsCompactBottomInfoStrip(
     val context = LocalContext.current
     var showCommunityDialog by remember { mutableStateOf(false) }
 
-    val stripGradient = remember(c.isDark) {
-        if (c.isDark) {
-            Brush.verticalGradient(
+    val stripGradient = remember(c.isDark, c.isPencilArt, c.surface) {
+        when {
+            c.isPencilArt -> Brush.verticalGradient(
+                0.0f to c.surface.copy(alpha = 0.88f),
+                1.0f to c.surface.copy(alpha = 0.82f)
+            )
+            c.isDark -> Brush.verticalGradient(
                 0.0f to Color(0xFF131722).copy(alpha = 0.78f),
                 1.0f to Color(0xFF0A0D14).copy(alpha = 0.62f)
             )
-        } else {
-            Brush.verticalGradient(
+            else -> Brush.verticalGradient(
                 0.0f to Color(0xFFF3F6FB).copy(alpha = 0.88f),
                 1.0f to Color(0xFFEAF0F7).copy(alpha = 0.72f)
             )
         }
     }
+    val stripCorner = if (c.isPencilArt) com.example.ui.theme.PencilArtSpacing.CardCornerRadius else 15.dp
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(15.dp))
+            .clip(RoundedCornerShape(stripCorner))
             .background(stripGradient)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilOutline(
+                        color = c.outline.copy(alpha = 0.55f),
+                        strokeWidth = 0.9.dp,
+                        cornerRadius = stripCorner
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 6.dp, vertical = if (c.isPencilArt) 5.dp else 6.dp)
             .testTag("settings_compact_bottom_info_strip")
     ) {
         Row(
@@ -531,19 +586,20 @@ private fun CompactStripCell(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    val cellBg = if (c.isDark) {
-        Color(0xFF181E2B).copy(alpha = if (isActive) 0.56f else 0.34f)
-    } else {
-        Color(0xFFFFFFFF).copy(alpha = if (isActive) 0.82f else 0.60f)
+    val cellBg = when {
+        c.isPencilArt -> c.secondarySurface.copy(alpha = if (isActive) 0.92f else 0.64f)
+        c.isDark -> Color(0xFF181E2B).copy(alpha = if (isActive) 0.56f else 0.34f)
+        else -> Color(0xFFFFFFFF).copy(alpha = if (isActive) 0.82f else 0.60f)
     }
+    val cellCorner = if (c.isPencilArt) 6.dp else 11.dp
 
     Column(
         modifier = modifier
-            .defaultMinSize(minHeight = 52.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .defaultMinSize(minHeight = if (c.isPencilArt) 48.dp else 52.dp)
+            .clip(RoundedCornerShape(cellCorner))
             .background(cellBg)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = if (c.isPencilArt) 5.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {

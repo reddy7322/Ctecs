@@ -59,6 +59,7 @@ import com.example.guide.GuideScreenId
 import com.example.guide.GuideStep
 import androidx.compose.ui.graphics.Color
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.pencilNotebookSurface
 
 // ============================================================================
 // 1. TINY CONTEXTUAL "?" HELP ICON BUTTON
@@ -438,7 +439,13 @@ fun BeginnerGuideHubScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(if (c.isPencilArt) Color.Transparent else c.background)
+      .then(
+        if (c.isPencilArt) {
+          Modifier.pencilNotebookSurface(enabled = true, isDark = c.isDark)
+        } else {
+          Modifier.background(c.background)
+        }
+      )
       .statusBarsPadding()
       .navigationBarsPadding()
       .testTag("beginner_guide_hub_screen"),

@@ -113,6 +113,7 @@ import com.example.scanner.DocumentImageProcessor
 import com.example.scanner.DocumentOcrEngine
 import com.example.scanner.DocumentQuad
 import com.example.scanner.OcrLanguage
+import com.example.ui.theme.pencilNotebookSurface
 import com.example.scanner.ScanAlignmentGuidance
 import com.example.scanner.ScanFilterMode
 import com.example.scanner.ScanMode
@@ -1289,7 +1290,13 @@ private fun ScannerReviewStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (c.isPencilArt) Color.Transparent else c.background)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilNotebookSurface(enabled = true, isDark = c.isDark)
+                } else {
+                    Modifier.background(c.background)
+                }
+            )
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("scanner_review_stage")
@@ -1790,7 +1797,13 @@ private fun ScannerLibraryStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (c.isPencilArt) Color.Transparent else c.background)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilNotebookSurface(enabled = true, isDark = c.isDark)
+                } else {
+                    Modifier.background(c.background)
+                }
+            )
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("scanner_library_stage")

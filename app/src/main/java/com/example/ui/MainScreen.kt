@@ -14,6 +14,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.example.ui.theme.PencilArtSpacing
+import com.example.ui.theme.PencilRulerFooter
 import com.example.ui.theme.PencilRulerOrientation
 import com.example.ui.theme.PencilScaleRuler
 import com.example.ui.theme.PencilStrokeStyle
@@ -534,6 +536,15 @@ fun MainScreen(
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         containerColor = if (com.example.ui.theme.CtecsTheme.colors.isPencilArt) Color.Transparent else MaterialTheme.colorScheme.background,
+        modifier = modifier.then(
+            if (showUsageStatistics) {
+                Modifier
+                    .graphicsLayer { alpha = 0f }
+                    .clearAndSetSemantics {}
+            } else {
+                Modifier
+            }
+        ),
         bottomBar = {
             if (!showDocumentScanner && !showUsageStatistics && currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
                 val c = com.example.ui.theme.CtecsTheme.colors
@@ -562,13 +573,8 @@ fun MainScreen(
                         .guideAnchor("main_bottom_nav")
                 ) {
                     if (isPencilArt) {
-                        PencilScaleRuler(
-                            orientation = PencilRulerOrientation.HORIZONTAL,
-                            tickStep = 12.dp,
-                            showLabels = false,
-                            style = PencilStrokeStyle.FINE_GRAPHITE,
-                            flipTicks = true,
-                            modifier = Modifier.padding(horizontal = 8.dp)
+                        PencilRulerFooter(
+                            tickStep = 12.dp
                         )
                     }
                     Row(
@@ -684,8 +690,7 @@ fun MainScreen(
                     }
                 }
             }
-        },
-        modifier = modifier
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -1334,11 +1339,23 @@ fun MainScreen(
         BackHandler {
             showUsageStatistics = false
         }
-        com.example.ui.analytics.UsageStatisticsScreen(
-            analyticsStore = viewModel.localUsageAnalytics,
-            onNavigateBack = { showUsageStatistics = false },
-            modifier = Modifier.fillMaxSize()
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent()
+                        }
+                    }
+                }
+        ) {
+            com.example.ui.analytics.UsageStatisticsScreen(
+                analyticsStore = viewModel.localUsageAnalytics,
+                onNavigateBack = { showUsageStatistics = false },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
     }
 }

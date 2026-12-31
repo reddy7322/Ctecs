@@ -171,12 +171,19 @@ import com.example.model.ProjectProfile
 import com.example.ui.MainViewModel
 import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilArtSectionDivider
+import com.example.ui.theme.PencilArtSpacing
+import com.example.ui.theme.PencilArtToolbar
+import com.example.ui.theme.PencilDraftingSlider
+import com.example.ui.theme.PencilHandFontFamily
 import com.example.ui.theme.PencilRulerOrientation
 import com.example.ui.theme.PencilScaleRuler
 import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.SmartFadeDivider
+import com.example.ui.theme.computeIntegerSliderTicks
 import com.example.ui.theme.ctecsBorderlessInputColors
 import com.example.ui.theme.pencilDraftingSheetBackground
+import com.example.ui.theme.pencilOutline
 import com.example.ui.theme.pencilPaperBackground
 import kotlinx.coroutines.delay
 import java.io.File
@@ -470,19 +477,209 @@ fun SettingsScreen(
     androidx.compose.runtime.CompositionLocalProvider(
         LocalSettingsAutoSaveCoordinator provides viewModel.settingsAutoSaveCoordinator
     ) {
-    Scaffold(
+    val isMainSearchActive = selectedDestination == null && (isSearchExpanded || searchQuery.isNotEmpty())
+    val onToolbarBackClick: () -> Unit = {
+        when {
+            selectedDestination != null && shouldDirectReturnOnBack -> onNavigateBack()
+            selectedDestination != null -> selectedDestination = null
+            isMainSearchActive -> closeSearch()
+            else -> onNavigateBack()
+        }
+    }
+    val toolbarTitleSlot: @Composable () -> Unit = {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isMainSearchActive,
+            enter = fadeIn(animationSpec = tween(durationMillis = 170, delayMillis = 50)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 110))
+        ) {
+            Text(
+                text = selectedDestination?.title ?: "Settings",
+                fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHeadingFontFamily else null,
+                fontSize = if (c.isPencilArt) 16.5.sp else 16.sp,
+                fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
+                color = c.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp)
+                    .testTag("settings_screen_title")
+            )
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isMainSearchActive,
+            enter = fadeIn(animationSpec = tween(durationMillis = 180)) +
+                expandHorizontally(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.End
+                ),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)) +
+                shrinkHorizontally(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.End
+                )
+        ) {
+            val pillBg = if (c.isPencilArt) {
+                c.surface.copy(alpha = 0.94f)
+            } else if (isDark) {
+                Color(0xFF141822).copy(alpha = 0.88f)
+            } else {
+                Color(0xFFF0F4FA).copy(alpha = 0.94f)
+            }
+            val pillBorder = if (c.isPencilArt) {
+                c.outline.copy(alpha = 0.65f)
+            } else if (isDark) {
+                Color.White.copy(alpha = 0.11f)
+            } else {
+                Color.Black.copy(alpha = 0.08f)
+            }
+            val pillShape = RoundedCornerShape(if (c.isPencilArt) 6.dp else 12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (c.isPencilArt) 34.dp else 36.dp)
+                    .clip(pillShape)
+                    .background(pillBg)
+                    .border(0.75.dp, pillBorder, pillShape)
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Search else Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = c.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search settings",
+                            color = c.textMuted,
+                            fontFamily = if (c.isPencilArt) PencilHandFontFamily else null,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            color = c.textPrimary,
+                            fontFamily = if (c.isPencilArt) PencilHandFontFamily else null,
+                            fontSize = 13.sp
+                        ),
+                        cursorBrush = SolidColor(c.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
+                            .testTag("settings_search_input")
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable { searchQuery = "" }
+                            .padding(6.dp)
+                            .testTag("settings_search_clear_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Clear else Icons.Default.Clear,
+                            contentDescription = "Clear search",
+                            tint = c.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+    val toolbarActionsSlot: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        if (selectedDestination == SettingsDestination.TIMESTAMP_WATERMARK) {
+            IconButton(
+                onClick = { showTimestampPreviewPopup = true },
+                modifier = Modifier.testTag("top_timestamp_preview_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.BrandingWatermark,
+                    contentDescription = "Timestamp Live Preview",
+                    tint = primaryAccent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else if (selectedDestination == null) {
+            if (isMainSearchActive) {
+                IconButton(
+                    onClick = closeSearch,
+                    modifier = Modifier.testTag("settings_search_close_button")
+                ) {
+                    Icon(
+                        imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Close else Icons.Default.Close,
+                        contentDescription = "Close search",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = { isSearchExpanded = true },
+                    modifier = Modifier.testTag("settings_search_button")
+                ) {
+                    Icon(
+                        imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Search else Icons.Default.Search,
+                        contentDescription = "Search settings",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (onOpenHelp != null) {
+                    Box(modifier = Modifier.padding(end = 4.dp)) {
+                        com.example.ui.guide.ContextualHelpIconButton(
+                            onClick = onOpenHelp,
+                            tag = "settings_help_button"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsLayoutContainer(
+        isPencilArt = c.isPencilArt,
+        isDark = c.isDark,
+        modifier = modifier,
+        pencilToolbar = {
+            PencilArtToolbar(
+                title = selectedDestination?.title ?: "Settings",
+                onNavigateBack = onToolbarBackClick,
+                backTestTag = "settings_back_button",
+                applyStatusBarsPadding = true,
+                showBottomRule = true,
+                titleContent = toolbarTitleSlot,
+                actions = toolbarActionsSlot
+            )
+        },
         topBar = {
-            val isMainSearchActive = selectedDestination == null && (isSearchExpanded || searchQuery.isNotEmpty())
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (c.isPencilArt) {
-                            Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark, showMarginTicks = false)
-                        } else {
-                            Modifier.background(c.background)
-                        }
-                    )
+                    .background(c.background)
                     .statusBarsPadding()
             ) {
                 Row(
@@ -493,18 +690,11 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = {
-                            when {
-                                selectedDestination != null && shouldDirectReturnOnBack -> onNavigateBack()
-                                selectedDestination != null -> selectedDestination = null
-                                isMainSearchActive -> closeSearch()
-                                else -> onNavigateBack()
-                            }
-                        },
+                        onClick = onToolbarBackClick,
                         modifier = Modifier.testTag("settings_back_button")
                     ) {
                         Icon(
-                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.ArrowBack else Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = if (isMainSearchActive) "Close search" else "Back",
                             tint = c.textPrimary,
                             modifier = Modifier.size(20.dp)
@@ -517,214 +707,34 @@ fun SettingsScreen(
                             .padding(horizontal = 2.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !isMainSearchActive,
-                            enter = fadeIn(animationSpec = tween(durationMillis = 170, delayMillis = 50)),
-                            exit = fadeOut(animationSpec = tween(durationMillis = 110))
-                        ) {
-                            Text(
-                                text = selectedDestination?.title ?: "Settings",
-                                fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHeadingFontFamily else null,
-                                fontSize = 16.sp,
-                                fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
-                                color = c.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp)
-                                    .testTag("settings_screen_title")
-                            )
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = isMainSearchActive,
-                            enter = fadeIn(animationSpec = tween(durationMillis = 180)) +
-                                expandHorizontally(
-                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                                    expandFrom = Alignment.End
-                                ),
-                            exit = fadeOut(animationSpec = tween(durationMillis = 120)) +
-                                shrinkHorizontally(
-                                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                                    shrinkTowards = Alignment.End
-                                )
-                        ) {
-                            val pillBg = if (c.isPencilArt) {
-                                c.surface
-                            } else if (isDark) {
-                                Color(0xFF141822).copy(alpha = 0.88f)
-                            } else {
-                                Color(0xFFF0F4FA).copy(alpha = 0.94f)
-                            }
-                            val pillBorder = if (c.isPencilArt) {
-                                c.outline
-                            } else if (isDark) {
-                                Color.White.copy(alpha = 0.11f)
-                            } else {
-                                Color.Black.copy(alpha = 0.08f)
-                            }
-                            val pillShape = RoundedCornerShape(if (c.isPencilArt) 6.dp else 12.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(36.dp)
-                                    .clip(pillShape)
-                                    .background(pillBg)
-                                    .border(0.75.dp, pillBorder, pillShape)
-                                    .padding(start = 10.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Search else Icons.Default.Search,
-                                    contentDescription = "Search",
-                                    tint = c.accent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Box(
-                                    modifier = Modifier.weight(1f),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search settings",
-                                            color = c.textMuted,
-                                            fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHandFontFamily else null,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        singleLine = true,
-                                        textStyle = androidx.compose.ui.text.TextStyle(
-                                            color = c.textPrimary,
-                                            fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHandFontFamily else null,
-                                            fontSize = 13.sp
-                                        ),
-                                        cursorBrush = SolidColor(c.accent),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(
-                                            onSearch = {
-                                                keyboardController?.hide()
-                                                focusManager.clearFocus()
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(searchFocusRequester)
-                                            .testTag("settings_search_input")
-                                    )
-                                }
-                                if (searchQuery.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(CircleShape)
-                                            .clickable { searchQuery = "" }
-                                            .padding(6.dp)
-                                            .testTag("settings_search_clear_button"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Clear else Icons.Default.Clear,
-                                            contentDescription = "Clear search",
-                                            tint = c.textSecondary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        toolbarTitleSlot()
                     }
 
-                    if (selectedDestination == SettingsDestination.TIMESTAMP_WATERMARK) {
-                        IconButton(
-                            onClick = { showTimestampPreviewPopup = true },
-                            modifier = Modifier.testTag("top_timestamp_preview_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.BrandingWatermark,
-                                contentDescription = "Timestamp Live Preview",
-                                tint = primaryAccent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    } else if (selectedDestination == null) {
-                        if (isMainSearchActive) {
-                            IconButton(
-                                onClick = closeSearch,
-                                modifier = Modifier.testTag("settings_search_close_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Close else Icons.Default.Close,
-                                    contentDescription = "Close search",
-                                    tint = c.textSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(0.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { isSearchExpanded = true },
-                                    modifier = Modifier.testTag("settings_search_button")
-                                ) {
-                                    Icon(
-                                        imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Search else Icons.Default.Search,
-                                        contentDescription = "Search settings",
-                                        tint = c.textSecondary,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                                if (onOpenHelp != null) {
-                                    Box(modifier = Modifier.padding(end = 4.dp)) {
-                                        com.example.ui.guide.ContextualHelpIconButton(
-                                            onClick = onOpenHelp,
-                                            tag = "settings_help_button"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        content = toolbarActionsSlot
+                    )
                 }
             }
-        },
-        containerColor = if (c.isPencilArt) Color.Transparent else c.background,
-        modifier = modifier
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
                     if (c.isPencilArt) {
-                        Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
+                        Modifier
                     } else {
-                        Modifier.background(c.background)
+                        Modifier
+                            .background(c.background)
+                            .padding(innerPadding)
                     }
                 )
-                .padding(innerPadding)
                 .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
-            if (c.isPencilArt) {
-                PencilScaleRuler(
-                    orientation = PencilRulerOrientation.HORIZONTAL,
-                    tickStep = 10.dp,
-                    showLabels = false,
-                    style = PencilStrokeStyle.FINE_GRAPHITE,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 10.dp)
-                )
-            }
-            // Fixed, non-interactive transparent CTECS logo watermark at exactly 10% visibility
+            // Fixed, non-interactive transparent CTECS logo watermark at subtle visibility
             SettingsWatermarkBackgroundLayer(
                 isDark = isDark,
                 modifier = Modifier.fillMaxSize()
@@ -823,7 +833,10 @@ fun SettingsScreen(
                                 })
                             }
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(
+                                horizontal = if (c.isPencilArt) PencilArtSpacing.ContentHorizontalPadding else 16.dp,
+                                vertical = if (c.isPencilArt) PencilArtSpacing.HeaderToContentGap else 12.dp
+                            )
                             .testTag("settings_detail_${activeDestination.name.lowercase()}")
                     ) {
                         when (activeDestination) {
@@ -2649,18 +2662,35 @@ fun SettingsScreen(
                         tag = "switch_show_coordinates"
                     )
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(if (c.isPencilArt) 4.dp else 6.dp))
                     Text("Coordinate Format", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (c.isPencilArt) PencilArtSpacing.ChipSpacing else 6.dp)
                     ) {
                         CoordinateFormat.entries.forEach { format ->
+                            val isSelected = currentCameraSettings.coordinateFormat == format
                             FilterChip(
-                                selected = currentCameraSettings.coordinateFormat == format,
+                                selected = isSelected,
                                 onClick = { viewModel.saveCameraSettingsSilent(currentCameraSettings.copy(coordinateFormat = format)) },
-                                label = { Text(format.name, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                                border = null,
+                                label = {
+                                    Text(
+                                        format.name,
+                                        fontFamily = if (c.isPencilArt) PencilHandFontFamily else null,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                border = if (c.isPencilArt) {
+                                    FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = c.outline.copy(alpha = 0.55f),
+                                        selectedBorderColor = gpsAccent,
+                                        borderWidth = 0.9.dp,
+                                        selectedBorderWidth = 1.1.dp
+                                    )
+                                } else null,
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = gpsAccent,
                                     selectedLabelColor = gpsAccentContent,
@@ -2679,9 +2709,13 @@ fun SettingsScreen(
                         valueText = "${currentOverlay.coordinatePrecision} Decimals"
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    SmartFadeDivider()
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(if (c.isPencilArt) 6.dp else 10.dp))
+                    if (c.isPencilArt) {
+                        PencilArtSectionDivider()
+                    } else {
+                        SmartFadeDivider()
+                    }
+                    Spacer(modifier = Modifier.height(if (c.isPencilArt) 4.dp else 8.dp))
 
                     CompactSwitchRow(
                         title = "Auto Project Switching",
@@ -2695,7 +2729,7 @@ fun SettingsScreen(
                     AnimatedVisibility(visible = autoProjectSettings.enabled) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(if (c.isPencilArt) 5.dp else 6.dp)
                         ) {
                             Text(
                                 "Detection Radius",
@@ -2704,7 +2738,7 @@ fun SettingsScreen(
                             )
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (c.isPencilArt) PencilArtSpacing.ChipSpacing else 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 com.example.model.AutoProjectSwitchingSettings.RADIUS_PRESET_METRES.forEach { radM ->
@@ -2717,8 +2751,24 @@ fun SettingsScreen(
                                                 autoProjectSettings.copy(detectionRadiusMetres = radM)
                                             )
                                         },
-                                        label = { Text("$km km", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                                        border = null,
+                                        label = {
+                                            Text(
+                                                "$km km",
+                                                fontFamily = if (c.isPencilArt) PencilHandFontFamily else null,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        border = if (c.isPencilArt) {
+                                            FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = c.outline.copy(alpha = 0.55f),
+                                                selectedBorderColor = gpsAccent,
+                                                borderWidth = 0.9.dp,
+                                                selectedBorderWidth = 1.1.dp
+                                            )
+                                        } else null,
                                         modifier = Modifier.testTag("auto_project_radius_${km}km"),
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = gpsAccent,
@@ -2737,7 +2787,7 @@ fun SettingsScreen(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(if (c.isPencilArt) PencilArtSpacing.ChipSpacing else 6.dp)
                             ) {
                                 com.example.model.AutoProjectSwitchingSettings.STABILITY_PRESETS.forEach { count ->
                                     val selected = autoProjectSettings.sanitizedStabilitySamples == count
@@ -2748,8 +2798,24 @@ fun SettingsScreen(
                                                 autoProjectSettings.copy(stabilityRequiredSamples = count)
                                             )
                                         },
-                                        label = { Text("$count fixes", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                                        border = null,
+                                        label = {
+                                            Text(
+                                                "$count fixes",
+                                                fontFamily = if (c.isPencilArt) PencilHandFontFamily else null,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        border = if (c.isPencilArt) {
+                                            FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = c.outline.copy(alpha = 0.55f),
+                                                selectedBorderColor = gpsAccent,
+                                                borderWidth = 0.9.dp,
+                                                selectedBorderWidth = 1.1.dp
+                                            )
+                                        } else null,
                                         modifier = Modifier.testTag("auto_project_stability_$count"),
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = gpsAccent,
@@ -2768,7 +2834,7 @@ fun SettingsScreen(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(if (c.isPencilArt) PencilArtSpacing.ChipSpacing else 6.dp)
                             ) {
                                 com.example.model.AutoProjectSwitchingSettings.MARGIN_PRESET_METRES.forEach { marginM ->
                                     val selected = kotlin.math.abs(autoProjectSettings.sanitizedSwitchingMarginMetres - marginM) < 1.0
@@ -2779,8 +2845,24 @@ fun SettingsScreen(
                                                 autoProjectSettings.copy(switchingMarginMetres = marginM)
                                             )
                                         },
-                                        label = { Text("${marginM.toInt()} m", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                                        border = null,
+                                        label = {
+                                            Text(
+                                                "${marginM.toInt()} m",
+                                                fontFamily = if (c.isPencilArt) PencilHandFontFamily else null,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        border = if (c.isPencilArt) {
+                                            FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = c.outline.copy(alpha = 0.55f),
+                                                selectedBorderColor = gpsAccent,
+                                                borderWidth = 0.9.dp,
+                                                selectedBorderWidth = 1.1.dp
+                                            )
+                                        } else null,
                                         modifier = Modifier.testTag("auto_project_margin_${marginM.toInt()}m"),
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = gpsAccent,
@@ -4013,14 +4095,29 @@ private fun SettingsCategoryIndex(
                         val matchedHint = remember(destination, categoryTitle, trimmedQuery) {
                             buildSearchMatchHint(destination, categoryTitle, trimmedQuery)
                         }
+                        val searchCardCorner = if (c.isPencilArt) PencilArtSpacing.CardCornerRadius else 12.dp
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(searchCardCorner))
                                 .background(
-                                    if (c.isDark) Color(0xFF0E121B).copy(alpha = 0.56f)
-                                    else Color(0xFFF5F8FC).copy(alpha = 0.72f)
+                                    when {
+                                        c.isPencilArt -> c.surface.copy(alpha = 0.88f)
+                                        c.isDark -> Color(0xFF0E121B).copy(alpha = 0.56f)
+                                        else -> Color(0xFFF5F8FC).copy(alpha = 0.72f)
+                                    }
+                                )
+                                .then(
+                                    if (c.isPencilArt) {
+                                        Modifier.pencilOutline(
+                                            color = c.outline.copy(alpha = 0.52f),
+                                            strokeWidth = 0.9.dp,
+                                            cornerRadius = searchCardCorner
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                         ) {
                             SettingsDestinationRow(
@@ -4070,8 +4167,11 @@ private fun SettingsCategoryIndex(
                     .fillMaxSize()
                     .background(Color.Transparent)
                     .testTag("settings_category_index"),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                contentPadding = PaddingValues(
+                    top = PencilArtSpacing.HeaderToContentGap,
+                    bottom = if (c.isPencilArt) 14.dp else 22.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (c.isPencilArt) PencilArtSpacing.CardGap else 5.dp)
             ) {
                 // 1. Borderless Compact App Information
                 item(key = "settings_app_info_permanent") {
@@ -4093,6 +4193,8 @@ private fun SettingsCategoryIndex(
                     )
                     val groupBg by androidx.compose.animation.animateColorAsState(
                         targetValue = when {
+                            c.isPencilArt && isExpanded -> c.secondarySurface.copy(alpha = 0.94f)
+                            c.isPencilArt -> c.surface.copy(alpha = 0.88f)
                             isExpanded && c.isDark -> Color(0xFF10141D).copy(alpha = 0.78f)
                             isExpanded && !c.isDark -> Color(0xFFF1F5F9).copy(alpha = 0.84f)
                             c.isDark -> Color(0xFF0C0F16).copy(alpha = 0.42f)
@@ -4101,13 +4203,25 @@ private fun SettingsCategoryIndex(
                         animationSpec = tween(durationMillis = 170),
                         label = "settings_category_bg_${category.id}"
                     )
+                    val categoryCorner = if (c.isPencilArt) PencilArtSpacing.CardCornerRadius else 14.dp
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(categoryCorner))
                             .background(groupBg)
+                            .then(
+                                if (c.isPencilArt) {
+                                    Modifier.pencilOutline(
+                                        color = c.outline.copy(alpha = if (isExpanded) 0.65f else 0.46f),
+                                        strokeWidth = 0.9.dp,
+                                        cornerRadius = categoryCorner
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -4229,32 +4343,69 @@ private fun SettingsCategoryIndex(
             }
         }
 
-        // Subtle top smart fade margin blending scrolled content under the borderless header
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(10.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to c.background,
-                        1.0f to Color.Transparent
+        if (!c.isPencilArt) {
+            // Subtle top smart fade margin blending scrolled content under the borderless header
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to c.background,
+                            1.0f to Color.Transparent
+                        )
                     )
-                )
-        )
+            )
 
-        // Subtle bottom smart fade margin blending scrolled content into the bottom navigation
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(12.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        1.0f to c.background
+            // Subtle bottom smart fade margin blending scrolled content into the bottom navigation
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            1.0f to c.background
+                        )
                     )
-                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsLayoutContainer(
+    isPencilArt: Boolean,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+    pencilToolbar: @Composable () -> Unit,
+    topBar: @Composable () -> Unit,
+    content: @Composable (PaddingValues) -> Unit
+) {
+    if (isPencilArt) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .pencilDraftingSheetBackground(enabled = true, isDarkGraphite = isDark)
+        ) {
+            pencilToolbar()
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                content(PaddingValues(0.dp))
+            }
+        }
+    } else {
+        Scaffold(
+            topBar = topBar,
+            containerColor = CtecsTheme.colors.background,
+            modifier = modifier,
+            content = content
         )
     }
 }
@@ -4496,28 +4647,40 @@ private fun SliderRow(
             }
             Text(valueText, style = MaterialTheme.typography.labelSmall, color = sliderAccent, fontWeight = FontWeight.Bold)
         }
-        Slider(
-            value = value,
-            onValueChange = { newVal ->
-                if (coordinator != null) {
-                    coordinator.withControlAction(
-                        controlTag = sliderTag,
-                        sectionKeyOverride = sectionKey,
-                        debounceMs = com.example.settings.SettingsAutoSaveCoordinator.CONTINUOUS_INPUT_DEBOUNCE_MS
-                    ) {
-                        onValueChange(newVal)
-                    }
-                } else {
+        val dispatchSliderChange: (Float) -> Unit = { newVal ->
+            if (coordinator != null) {
+                coordinator.withControlAction(
+                    controlTag = sliderTag,
+                    sectionKeyOverride = sectionKey,
+                    debounceMs = com.example.settings.SettingsAutoSaveCoordinator.CONTINUOUS_INPUT_DEBOUNCE_MS
+                ) {
                     onValueChange(newVal)
                 }
-            },
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = sliderAccent,
-                activeTrackColor = sliderAccent,
-                inactiveTrackColor = c.secondarySurface
+            } else {
+                onValueChange(newVal)
+            }
+        }
+        if (c.isPencilArt) {
+            PencilDraftingSlider(
+                value = value,
+                onValueChange = dispatchSliderChange,
+                valueRange = valueRange,
+                accentColor = sliderAccent,
+                discreteTicks = computeIntegerSliderTicks(valueRange),
+                modifier = Modifier.testTag(sliderTag)
             )
-        )
+        } else {
+            Slider(
+                value = value,
+                onValueChange = dispatchSliderChange,
+                valueRange = valueRange,
+                colors = SliderDefaults.colors(
+                    thumbColor = sliderAccent,
+                    activeTrackColor = sliderAccent,
+                    inactiveTrackColor = c.secondarySurface
+                )
+            )
+        }
     }
 }
 
@@ -4580,16 +4743,26 @@ private fun PaddingSliderWithDirectInput(
                 )
             }
         }
-        Slider(
-            value = valueDp.toFloat(),
-            onValueChange = { onValueChange(it.toInt()) },
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = padAccent,
-                activeTrackColor = padAccent,
-                inactiveTrackColor = c.secondarySurface
+        if (c.isPencilArt) {
+            PencilDraftingSlider(
+                value = valueDp.toFloat(),
+                onValueChange = { onValueChange(it.toInt()) },
+                valueRange = range,
+                accentColor = padAccent,
+                discreteTicks = computeIntegerSliderTicks(range)
             )
-        )
+        } else {
+            Slider(
+                value = valueDp.toFloat(),
+                onValueChange = { onValueChange(it.toInt()) },
+                valueRange = range,
+                colors = SliderDefaults.colors(
+                    thumbColor = padAccent,
+                    activeTrackColor = padAccent,
+                    inactiveTrackColor = c.secondarySurface
+                )
+            )
+        }
     }
 }
 
@@ -4983,21 +5156,26 @@ private fun UsageStatisticsSettingsButton(
         animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
         label = "usage_stats_btn_scale"
     )
-    val bgBrush = remember(c.isDark, c.accent) {
-        if (c.isDark) {
-            Brush.horizontalGradient(
+    val bgBrush = remember(c.isDark, c.isPencilArt, c.accent, c.surface) {
+        when {
+            c.isPencilArt -> Brush.horizontalGradient(
+                0.0f to c.accent.copy(alpha = if (c.isDark) 0.14f else 0.10f),
+                0.55f to c.surface.copy(alpha = 0.90f),
+                1.0f to c.surface.copy(alpha = 0.86f)
+            )
+            c.isDark -> Brush.horizontalGradient(
                 0.0f to c.accent.copy(alpha = 0.14f),
                 0.55f to Color(0xFF101522).copy(alpha = 0.72f),
                 1.0f to Color(0xFF0C1018).copy(alpha = 0.54f)
             )
-        } else {
-            Brush.horizontalGradient(
+            else -> Brush.horizontalGradient(
                 0.0f to c.accent.copy(alpha = 0.10f),
                 0.6f to Color(0xFFF1F6FC).copy(alpha = 0.88f),
                 1.0f to Color(0xFFEAF2FA).copy(alpha = 0.78f)
             )
         }
     }
+    val cardCorner = if (c.isPencilArt) PencilArtSpacing.CardCornerRadius else 12.dp
 
     Row(
         modifier = modifier
@@ -5005,8 +5183,19 @@ private fun UsageStatisticsSettingsButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .background(bgBrush)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilOutline(
+                        color = c.accent.copy(alpha = 0.45f),
+                        strokeWidth = 0.9.dp,
+                        cornerRadius = cardCorner
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.material3.ripple(color = c.accent.copy(alpha = 0.2f)),
