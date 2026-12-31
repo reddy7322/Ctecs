@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-31T21:06:12Z",
+  "last_updated": "2026-12-31T22:04:47Z",
   "stable": {
     "latest_version": "1.0.46",
     "latest_build": "100477",
@@ -337,9 +337,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.47-beta.5",
-    "latest_build": "100482",
+    "latest_version": "1.0.47-beta.6",
+    "latest_build": "100483",
     "releases": [
+      {
+        "version": "1.0.47-beta.6",
+        "build": "100483",
+        "previous_version": "1.0.47-beta.5",
+        "previous_build": "100482",
+        "date": "2026-12-31",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Add pencil art theme styling to various screens."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.47-beta.5",
         "build": "100482",
