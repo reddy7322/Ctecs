@@ -182,7 +182,9 @@ class AutoSaveAndStartupLoaderTest {
             }
         }
 
-        // Toggle to Light mode
+        // Toggle to Light mode via Appearance dropdown
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_light").performClick()
 
         composeRule.waitUntil(timeoutMillis = 3_000L) {
@@ -224,6 +226,8 @@ class AutoSaveAndStartupLoaderTest {
             }
         }
 
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_light").performClick()
 
         // Must enter FAILED state and NEVER display SAVED while failing

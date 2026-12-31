@@ -710,9 +710,9 @@ fun HomeScreen(
             val isUltraCompact = maxH < 570.dp
             val isCompactHeight = maxH < 670.dp
             val verticalGap = when {
-                isUltraCompact -> 5.dp
-                isCompactHeight -> 6.5.dp
-                else -> 8.dp
+                isUltraCompact -> 3.5.dp
+                isCompactHeight -> 4.5.dp
+                else -> 6.dp
             }
 
         if (c.isPencilArt) {
@@ -746,8 +746,8 @@ fun HomeScreen(
                 .padding(
                     start = 10.dp,
                     end = 10.dp,
-                    top = if (isUltraCompact) 4.dp else if (isCompactHeight) 6.dp else 8.dp,
-                    bottom = if (isUltraCompact) 2.dp else 4.dp
+                    top = if (isUltraCompact) 2.dp else if (isCompactHeight) 4.dp else 5.dp,
+                    bottom = 1.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(verticalGap)
         ) {

@@ -149,8 +149,8 @@ fun RoutesScreen(
                     else Modifier
                 )
                 .padding(innerPadding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (c.isPencilArt) {
                 item(key = "pencil_routes_top_ruler") {

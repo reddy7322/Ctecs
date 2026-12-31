@@ -806,8 +806,8 @@ fun SmartHighwayToolsScreen(
                         .fillMaxSize()
                         .verticalScroll(toolsListScrollState)
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // 1. QUICK ACCESS (KMZ, Survey, Notes, Calculators, Compass, Camera Tools)
                     if (filteredQuickAccess.isNotEmpty()) {
@@ -1057,7 +1057,7 @@ private fun ToolsSectionHeading(
             modifier = modifier
                 .fillMaxWidth()
                 .pencilGuideLines(enabled = true, lineSpacing = 14.dp, showBaselineAccent = false, seed = title.hashCode())
-                .padding(top = 6.dp, bottom = 2.dp),
+                .padding(top = 3.dp, bottom = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {

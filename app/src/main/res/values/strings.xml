@@ -1,6 +1,4 @@
 <resources>
     <string name="app_name">Ctecs</string>
-    <string name="home_swipe_up_for_tools">Swipe up for Tools</string>
-    <string name="home_release_for_tools">Release for Tools</string>
     <string name="home_swipe_up_tools_cd">Swipe up or tap to open Tools</string>
 </resources>

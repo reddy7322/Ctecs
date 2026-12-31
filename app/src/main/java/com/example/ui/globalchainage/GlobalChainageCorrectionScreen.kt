@@ -922,7 +922,7 @@ fun GlobalChainageCorrectionScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
@@ -988,8 +988,8 @@ fun GlobalChainageCorrectionScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("gcc_converter_list"),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // 1. Upload KMZ/KML Row
                     item(key = "upload_section") {

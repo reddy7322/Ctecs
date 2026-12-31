@@ -208,7 +208,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -279,7 +279,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(if (c.isPencilArt) Color.Transparent else c.background)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {

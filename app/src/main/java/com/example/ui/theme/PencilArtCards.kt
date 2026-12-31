@@ -56,7 +56,7 @@ fun PencilEngineeringCard(
     cornerRadius: Dp = 6.dp,
     doubleStroke: Boolean = false,
     showCornerTicks: Boolean = true,
-    contentPadding: PaddingValues = PaddingValues(14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = CtecsSpacing.CardPaddingHorizontal, vertical = CtecsSpacing.CardPaddingVertical),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -149,9 +149,9 @@ fun PencilSectionPanel(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(9.dp))
+        Spacer(modifier = Modifier.height(CtecsSpacing.SM))
         PencilDivider(color = c.subtleSeparator)
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(CtecsSpacing.SM))
         content()
     }
 }
@@ -176,7 +176,7 @@ fun PencilQuickToolCard(
 
     Box(
         modifier = modifier
-            .heightIn(min = 108.dp)
+            .heightIn(min = 94.dp)
             .drawBehind {
                 val off = (1.8.dp - shift).toPx().coerceAtLeast(0.3f)
                 drawLine(c.outline.copy(alpha = 0.25f), Offset(off + 4f, size.height + off), Offset(size.width + off, size.height + off), 1.3.dp.toPx(), StrokeCap.Round)
@@ -202,7 +202,7 @@ fun PencilQuickToolCard(
                 indication = ripple(bounded = true, color = accentColor),
                 onClick = onClick
             )
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -212,7 +212,7 @@ fun PencilQuickToolCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(42.dp)
                     .clip(RoundedCornerShape(7.dp))
                     .background(accentColor.copy(alpha = if (c.isDark) 0.16f else 0.11f))
                     .pencilOutline(
@@ -227,10 +227,10 @@ fun PencilQuickToolCard(
                     imageVector = icon,
                     contentDescription = title,
                     tint = c.textPrimary,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(9.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
                 color = c.textPrimary,
@@ -265,7 +265,7 @@ fun PencilToolCard(
 
     Box(
         modifier = modifier
-            .heightIn(min = 108.dp)
+            .heightIn(min = 94.dp)
             .pencilCornerTicks(color = c.outline.copy(alpha = 0.45f), tickLength = 4.dp)
             .offset(x = shift, y = shift)
             .clip(shape)
@@ -288,7 +288,7 @@ fun PencilToolCard(
                 indication = ripple(bounded = true, color = accentColor),
                 onClick = onClick
             )
-            .padding(13.dp)
+            .padding(10.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),

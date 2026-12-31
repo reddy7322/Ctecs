@@ -42,7 +42,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w411dp-h915dp")
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class PencilArtThemeTest {
 
     @get:Rule
@@ -121,6 +121,8 @@ class PencilArtThemeTest {
         }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_system").assertIsDisplayed()
         composeRule.onNodeWithTag("theme_mode_light").assertIsDisplayed()
         composeRule.onNodeWithTag("theme_mode_dark").assertIsDisplayed()
@@ -128,6 +130,8 @@ class PencilArtThemeTest {
         composeRule.waitUntil(3000L) { vm.themeMode.value == "pencil_art" }
         assertEquals("pencil_art", vm.themeMode.value)
 
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_pencil_art_dark").assertIsDisplayed().performClick()
         composeRule.waitUntil(3000L) { vm.themeMode.value == "pencil_art_dark" }
         assertEquals("pencil_art_dark", vm.themeMode.value)

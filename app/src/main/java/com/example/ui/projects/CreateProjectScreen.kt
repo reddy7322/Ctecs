@@ -346,8 +346,8 @@ fun CreateProjectScreen(
                     .fillMaxWidth()
                     .widthIn(max = 620.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 // 2. Basic Project Details
                 CompactSectionLabel("BASIC PROJECT DETAILS")

@@ -134,6 +134,8 @@ class HomeThemeSwitcherTest {
         assertEquals("light", vm.themeMode.value)
 
         // Switching back in Settings updates the exact same global themeMode state read by Home
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_dark").performClick()
         composeRule.waitUntil(3000L) { vm.themeMode.value == "dark" }
         assertEquals("dark", vm.themeMode.value)

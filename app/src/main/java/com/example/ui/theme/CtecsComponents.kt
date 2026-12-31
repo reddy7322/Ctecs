@@ -232,7 +232,7 @@ fun CtecsFlatContainer(
     containerColor: Color = CtecsTheme.colors.surface,
     cornerRadius: Dp = 16.dp,
     useFadeEdges: Boolean = true,
-    contentPadding: PaddingValues = PaddingValues(14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = CtecsSpacing.CardPaddingHorizontal, vertical = CtecsSpacing.CardPaddingVertical),
     content: @Composable BoxScope.() -> Unit
 ) {
     val c = CtecsTheme.colors
@@ -302,7 +302,7 @@ fun CtecsFlatTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = CtecsSpacing.HeaderPaddingHorizontal, vertical = CtecsSpacing.HeaderPaddingVertical),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onNavigateBack != null) {
@@ -547,9 +547,9 @@ fun CtecsEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 36.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
@@ -612,9 +612,9 @@ fun CtecsLoadingState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(24.dp),
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (c.isPencilArt) {
             PencilLoadingIndicator(
@@ -654,9 +654,9 @@ fun CtecsErrorState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(24.dp),
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier

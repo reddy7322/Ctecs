@@ -19,14 +19,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [33], qualifiers = "w411dp-h915dp")
 class HomeSwipeUpToolsCueTest {
 
     @get:Rule
     val composeRule = createComposeRule()
 
     @Test
-    fun cue_showsAnimatedHandleChevronsAndLabel_andUpdatesPastCommitThreshold() {
+    fun cue_showsTinyChevronIconWithoutInstructionalText_andHidesWhenExpanded() {
         var progress by mutableFloatStateOf(0f)
 
         composeRule.setContent {
@@ -43,18 +43,17 @@ class HomeSwipeUpToolsCueTest {
         }
 
         composeRule.onNodeWithTag("home_bottom_swipe_zone").assertIsDisplayed()
-        composeRule.onNodeWithTag("home_tools_swipe_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_tools_swipe_handle", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("home_swipe_up_chevrons", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("home_swipe_up_tools_label", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .assertTextEquals("Swipe up for Tools")
+        composeRule.onNodeWithTag("home_swipe_up_tools_label", useUnmergedTree = true).assertDoesNotExist()
 
-        composeRule.runOnIdle { progress = 0.25f }
+        composeRule.runOnIdle { progress = 0.95f }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_bottom_swipe_zone").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("home_swipe_up_tools_label", useUnmergedTree = true)
-            .assertIsDisplayed()
-            .assertTextEquals("Release for Tools")
+        composeRule.runOnIdle { progress = 0f }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_bottom_swipe_zone").assertIsDisplayed()
     }
 
     @Test
@@ -79,28 +78,26 @@ class HomeSwipeUpToolsCueTest {
     }
 
     @Test
-    fun cue_rendersCleanlyInPencilArtThemes() {
-        val themeState = androidx.compose.runtime.mutableStateOf("pencil_art")
+    fun cue_rendersCleanlyInAllFiveThemes() {
+        val themeState = androidx.compose.runtime.mutableStateOf("system")
         composeRule.setContent {
             val mode = themeState.value
             MyApplicationTheme(themeMode = mode) {
                 HomeSwipeUpToolsCue(
                     swipeProgress = 0f,
                     animationsEnabled = true,
-                    isDark = mode == "pencil_art_dark",
+                    isDark = mode == "dark" || mode == "pencil_art_dark",
                     isCompact = false,
                     subTextColor = CtecsTheme.colors.textSecondary,
                     onOpenTools = {}
                 )
             }
         }
-        for (mode in listOf("pencil_art", "pencil_art_dark")) {
+        for (mode in listOf("system", "light", "dark", "pencil_art", "pencil_art_dark")) {
             composeRule.runOnIdle { themeState.value = mode }
             composeRule.onNodeWithTag("home_bottom_swipe_zone").assertIsDisplayed()
-            composeRule.onNodeWithTag("home_tools_swipe_handle").assertIsDisplayed()
-            composeRule.onNodeWithTag("home_swipe_up_tools_label", useUnmergedTree = true)
-                .assertIsDisplayed()
-                .assertTextEquals("Swipe up for Tools")
+            composeRule.onNodeWithTag("home_tools_swipe_handle", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("home_swipe_up_chevrons", useUnmergedTree = true).assertIsDisplayed()
         }
     }
 }

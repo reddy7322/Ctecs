@@ -440,7 +440,7 @@ fun PencilScaleRuler(
     val sizedModifier = if (orientation == PencilRulerOrientation.HORIZONTAL) {
         modifier
             .fillMaxWidth()
-            .height(if (showLabels) 18.dp else 11.dp)
+            .height(if (showLabels) 15.dp else 8.dp)
     } else {
         modifier
             .width(if (showLabels) 20.dp else 10.dp)
@@ -563,7 +563,7 @@ fun PencilScaleDivider(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(10.dp)
+            .height(7.dp)
     ) {
         val midY = size.height * 0.5f
         val left = 2f

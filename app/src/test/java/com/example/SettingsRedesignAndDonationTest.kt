@@ -102,10 +102,14 @@ class SettingsRedesignAndDonationTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("settings_appearance_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_light").performClick()
         composeRule.waitUntil(3000L) { vm.themeMode.value == "light" }
         assertEquals("light", vm.themeMode.value)
 
+        composeRule.onNodeWithTag("theme_mode_dropdown_trigger").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_mode_dark").performClick()
         composeRule.waitUntil(3000L) { vm.themeMode.value == "dark" }
         assertEquals("dark", vm.themeMode.value)

@@ -670,7 +670,7 @@ fun PencilNotebookPaper(
     cornerRadius: Dp = 8.dp,
     showMarginLine: Boolean = true,
     showScaleBorder: Boolean = true,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = CtecsSpacing.CardPaddingHorizontal, vertical = CtecsSpacing.CardPaddingVertical),
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = isAppDarkTheme()
@@ -716,7 +716,7 @@ fun PencilSketchCard(
     doubleStroke: Boolean = true,
     showScaleTicks: Boolean = true,
     onClick: (() -> Unit)? = null,
-    contentPadding: PaddingValues = PaddingValues(14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = CtecsSpacing.CardPaddingHorizontal, vertical = CtecsSpacing.CardPaddingVertical),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val c = CtecsTheme.colors
