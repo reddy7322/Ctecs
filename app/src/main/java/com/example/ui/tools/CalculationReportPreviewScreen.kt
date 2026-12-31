@@ -215,6 +215,14 @@ fun CalculationReportPreviewScreen(
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .testTag("calc_report_preview_screen")
     ) {
+        val isPencil = CtecsTheme.colors.isPencilArt
+        val topInk = if (isPencil) c.textPrimary else Color(0xFFF8FAFC)
+        val topSub = if (isPencil) c.textSecondary else Color(0xFF94A3B8)
+        val barBg = if (isPencil) c.surface else Color(0xFF0E1729)
+        val barBorder = if (isPencil) c.outline else Color(0xFF223352)
+        val actionInk = if (isPencil) c.textPrimary else Color(0xFFE2E8F0)
+        val actionAccent = if (isPencil) c.accent else Color(0xFF38BDF8)
+
         // Compact Top Header
         Row(
             modifier = Modifier
@@ -227,23 +235,25 @@ fun CalculationReportPreviewScreen(
                 modifier = Modifier.testTag("calc_report_back_button")
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    imageVector = if (isPencil) com.example.ui.theme.PencilArtActionIcons.ArrowBack else Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Calculator",
-                    tint = Color(0xFFF8FAFC)
+                    tint = topInk
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Calculation Report Preview",
-                    color = Color(0xFFF8FAFC),
+                    color = topInk,
+                    fontFamily = if (isPencil) com.example.ui.theme.PencilHeadingFontFamily else null,
                     fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = if (isPencil) FontWeight.Normal else FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = caption,
-                    color = Color(0xFF94A3B8),
+                    color = topSub,
+                    fontFamily = if (isPencil) com.example.ui.theme.PencilHandFontFamily else null,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -255,9 +265,9 @@ fun CalculationReportPreviewScreen(
                 modifier = Modifier.testTag("calc_report_regenerate_icon")
             ) {
                 Icon(
-                    imageVector = Icons.Default.Refresh,
+                    imageVector = if (isPencil) com.example.ui.theme.PencilArtActionIcons.Refresh else Icons.Default.Refresh,
                     contentDescription = "Regenerate Report Image",
-                    tint = Color(0xFF38BDF8)
+                    tint = actionAccent
                 )
             }
         }
@@ -313,8 +323,8 @@ fun CalculationReportPreviewScreen(
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                     Surface(
-                        color = Color(0xFF0E1729),
-                        border = BorderStroke(1.dp, Color(0xFF223352)),
+                        color = barBg,
+                        border = BorderStroke(1.dp, barBorder),
                         modifier = Modifier
                             .fillMaxWidth()
                             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
@@ -329,82 +339,127 @@ fun CalculationReportPreviewScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Button(
-                                    onClick = handleShareImage,
-                                    enabled = reportBitmap != null && !isGenerating && !isBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = c.accent,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("calc_report_share_button")
-                                ) {
-                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share Image", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                }
-                                Button(
-                                    onClick = handleWhatsAppShare,
-                                    enabled = reportBitmap != null && !isGenerating && !isBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF16A34A),
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("calc_report_whatsapp_button")
-                                ) {
-                                    Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("WhatsApp", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                if (isPencil) {
+                                    com.example.ui.theme.PencilPrimaryButton(
+                                        text = "Share Image",
+                                        icon = com.example.ui.theme.PencilArtActionIcons.Share,
+                                        enabled = reportBitmap != null && !isGenerating && !isBusy,
+                                        onClick = handleShareImage,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("calc_report_share_button")
+                                    )
+                                    com.example.ui.theme.PencilPrimaryButton(
+                                        text = "WhatsApp",
+                                        icon = Icons.Default.Chat,
+                                        accentColor = c.success,
+                                        enabled = reportBitmap != null && !isGenerating && !isBusy,
+                                        onClick = handleWhatsAppShare,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("calc_report_whatsapp_button")
+                                    )
+                                } else {
+                                    Button(
+                                        onClick = handleShareImage,
+                                        enabled = reportBitmap != null && !isGenerating && !isBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = c.accent,
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("calc_report_share_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Share Image", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    Button(
+                                        onClick = handleWhatsAppShare,
+                                        enabled = reportBitmap != null && !isGenerating && !isBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF16A34A),
+                                            contentColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("calc_report_whatsapp_button")
+                                    ) {
+                                        Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("WhatsApp", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
                                 }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = handleSaveImage,
-                                    enabled = reportBitmap != null && !isGenerating && !isBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF334E73)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("calc_report_save_button")
-                                ) {
-                                    Icon(
-                                        Icons.Default.Download,
-                                        contentDescription = null,
-                                        tint = Color(0xFFE2E8F0),
-                                        modifier = Modifier.size(18.dp)
+                                if (isPencil) {
+                                    com.example.ui.theme.PencilOutlinedButton(
+                                        text = "Save Image",
+                                        icon = com.example.ui.theme.PencilArtActionIcons.Download,
+                                        enabled = reportBitmap != null && !isGenerating && !isBusy,
+                                        onClick = handleSaveImage,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("calc_report_save_button")
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Save Image", color = Color(0xFFE2E8F0), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = { if (!isGenerating && !isBusy) regenTick += 1 },
-                                    enabled = !isGenerating && !isBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF334E73)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("calc_report_regenerate_button")
-                                ) {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        tint = Color(0xFF38BDF8),
-                                        modifier = Modifier.size(18.dp)
+                                    com.example.ui.theme.PencilOutlinedButton(
+                                        text = "Regenerate",
+                                        icon = com.example.ui.theme.PencilArtActionIcons.Refresh,
+                                        enabled = !isGenerating && !isBusy,
+                                        strokeColor = actionAccent,
+                                        contentColor = actionAccent,
+                                        onClick = { if (!isGenerating && !isBusy) regenTick += 1 },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("calc_report_regenerate_button")
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Regenerate", color = Color(0xFF38BDF8), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                } else {
+                                    OutlinedButton(
+                                        onClick = handleSaveImage,
+                                        enabled = reportBitmap != null && !isGenerating && !isBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFF334E73)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("calc_report_save_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = actionInk,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Save Image", color = actionInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { if (!isGenerating && !isBusy) regenTick += 1 },
+                                        enabled = !isGenerating && !isBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFF334E73)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("calc_report_regenerate_button")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            tint = actionAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Regenerate", color = actionAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -463,6 +518,23 @@ private fun ReportCaptionCard(
     caption: String,
     reportData: CalculationReportData
 ) {
+    val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        com.example.ui.theme.PencilEngineeringCard(doubleStroke = true) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("REPORT CAPTION", color = c.accent, fontFamily = com.example.ui.theme.PencilHeadingFontFamily, fontSize = 11.sp)
+                Text(caption, color = c.textPrimary, fontFamily = com.example.ui.theme.PencilHandFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Includes latest inputs, results & active project details (${reportData.formattedDateTime()}).",
+                    color = c.textSecondary,
+                    fontFamily = com.example.ui.theme.PencilHandFontFamily,
+                    fontSize = 11.5.sp
+                )
+            }
+        }
+        return
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF131F35),
@@ -494,6 +566,41 @@ private fun ReportActionButtonsColumn(
     onRegenerate: () -> Unit
 ) {
     val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.example.ui.theme.PencilPrimaryButton(
+                text = "Share Image",
+                icon = com.example.ui.theme.PencilArtActionIcons.Share,
+                enabled = enabled,
+                onClick = onShareImage,
+                modifier = Modifier.fillMaxWidth().testTag("calc_report_share_button")
+            )
+            com.example.ui.theme.PencilPrimaryButton(
+                text = "WhatsApp",
+                icon = Icons.Default.Chat,
+                accentColor = c.success,
+                enabled = enabled,
+                onClick = onWhatsApp,
+                modifier = Modifier.fillMaxWidth().testTag("calc_report_whatsapp_button")
+            )
+            com.example.ui.theme.PencilOutlinedButton(
+                text = "Save Image",
+                icon = com.example.ui.theme.PencilArtActionIcons.Download,
+                enabled = enabled,
+                onClick = onSaveImage,
+                modifier = Modifier.fillMaxWidth().testTag("calc_report_save_button")
+            )
+            com.example.ui.theme.PencilOutlinedButton(
+                text = "Regenerate",
+                icon = com.example.ui.theme.PencilArtActionIcons.Refresh,
+                strokeColor = c.accent,
+                contentColor = c.accent,
+                onClick = onRegenerate,
+                modifier = Modifier.fillMaxWidth().testTag("calc_report_regenerate_button")
+            )
+        }
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = onShareImage,

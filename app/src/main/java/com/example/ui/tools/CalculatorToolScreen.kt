@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
+import com.example.ui.theme.pencilOutline
 import java.math.BigDecimal
 import java.math.MathContext
 import java.util.Locale
@@ -683,7 +684,7 @@ fun UnifiedCalculatorToolScreen(
                             modifier = Modifier.testTag("calculator_copy_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ContentCopy,
+                                imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Copy else Icons.Default.ContentCopy,
                                 contentDescription = "Copy Result",
                                 tint = c.accent,
                                 modifier = Modifier.size(19.dp)
@@ -703,7 +704,7 @@ fun UnifiedCalculatorToolScreen(
                         color = c.textPrimary,
                         fontSize = if (expression.length > 16) 24.sp else 32.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilNumeralFontFamily else FontFamily.Monospace,
                         maxLines = 1,
                         textAlign = TextAlign.End,
                         modifier = Modifier.testTag("calculator_expression_text")
@@ -728,7 +729,7 @@ fun UnifiedCalculatorToolScreen(
                         color = if (explicitError != null) c.error else c.accent,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilNumeralFontFamily else FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("calculator_result_text")
@@ -850,7 +851,7 @@ fun UnifiedCalculatorToolScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.History,
+                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.History else Icons.Default.History,
                             contentDescription = null,
                             tint = c.textSecondary,
                             modifier = Modifier.size(16.dp)
@@ -858,8 +859,9 @@ fun UnifiedCalculatorToolScreen(
                         Text(
                             text = "Session History",
                             color = c.textSecondary,
+                            fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHeadingFontFamily else null,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold
                         )
                     }
                     history.take(5).forEach { entry ->
@@ -937,16 +939,35 @@ private fun CalculatorPadButton(
         else -> 21.sp
     }
 
+    val isPencil = c.isPencilArt
+    val keyShape = RoundedCornerShape(if (isPencil) 6.dp else 16.dp)
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = keyShape,
         color = containerColor,
-        border = if (spec.role == CalcKeyRole.DIGIT) {
+        border = if (!isPencil && spec.role == CalcKeyRole.DIGIT) {
             BorderStroke(1.dp, c.subtleSeparator.copy(alpha = if (c.isDark) 0.45f else 0.7f))
         } else null,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .height(heightDp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(keyShape)
+            .then(
+                if (isPencil) {
+                    Modifier.pencilOutline(
+                        color = when (spec.role) {
+                            CalcKeyRole.EQUALS -> c.textPrimary.copy(alpha = 0.72f)
+                            CalcKeyRole.ACTION_CLEAR -> c.error.copy(alpha = 0.65f)
+                            CalcKeyRole.OPERATOR -> c.accent.copy(alpha = 0.72f)
+                            else -> c.outline
+                        },
+                        strokeWidth = if (spec.role == CalcKeyRole.EQUALS) 1.3.dp else 1.0.dp,
+                        cornerRadius = 6.dp,
+                        doubleStroke = spec.role == CalcKeyRole.EQUALS || spec.role == CalcKeyRole.DIGIT
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .let { base -> if (spec.testTag != null) base.testTag(spec.testTag) else base }
     ) {
@@ -954,6 +975,11 @@ private fun CalculatorPadButton(
             Text(
                 text = spec.label,
                 color = contentColor,
+                fontFamily = if (isPencil) {
+                    if (spec.role == CalcKeyRole.DIGIT) com.example.ui.theme.PencilNumeralFontFamily else com.example.ui.theme.PencilHandFontFamily
+                } else {
+                    null
+                },
                 fontSize = fontSizeSp,
                 fontWeight = if (spec.role == CalcKeyRole.DIGIT) FontWeight.SemiBold else FontWeight.Bold,
                 maxLines = 1

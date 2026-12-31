@@ -2669,6 +2669,15 @@ fun ToolChoiceChip(
 ) {
     val displayLabel = if (text.isNotBlank()) text else label
     val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        com.example.ui.theme.PencilActionChip(
+            label = displayLabel,
+            selected = selected,
+            onClick = onClick,
+            modifier = modifier
+        )
+        return
+    }
     val containerColor = if (selected) c.accent.copy(alpha = if (c.isDark) 0.22f else 0.14f) else c.secondarySurface
     val textColor = if (selected) c.accent else c.textPrimary
 

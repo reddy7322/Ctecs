@@ -500,7 +500,7 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_back_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.ArrowBack else Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = if (isMainSearchActive) "Close search" else "Back",
                             tint = c.textPrimary,
                             modifier = Modifier.size(20.dp)
@@ -520,8 +520,9 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 text = selectedDestination?.title ?: "Settings",
+                                fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHeadingFontFamily else null,
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
                                 color = c.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -545,29 +546,34 @@ fun SettingsScreen(
                                     shrinkTowards = Alignment.End
                                 )
                         ) {
-                            val pillBg = if (isDark) {
+                            val pillBg = if (c.isPencilArt) {
+                                c.surface
+                            } else if (isDark) {
                                 Color(0xFF141822).copy(alpha = 0.88f)
                             } else {
                                 Color(0xFFF0F4FA).copy(alpha = 0.94f)
                             }
-                            val pillBorder = if (isDark) {
+                            val pillBorder = if (c.isPencilArt) {
+                                c.outline
+                            } else if (isDark) {
                                 Color.White.copy(alpha = 0.11f)
                             } else {
                                 Color.Black.copy(alpha = 0.08f)
                             }
+                            val pillShape = RoundedCornerShape(if (c.isPencilArt) 6.dp else 12.dp)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(pillShape)
                                     .background(pillBg)
-                                    .border(0.75.dp, pillBorder, RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, pillBorder, pillShape)
                                     .padding(start = 10.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Search,
+                                    imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Search else Icons.Default.Search,
                                     contentDescription = "Search",
                                     tint = c.accent,
                                     modifier = Modifier.size(16.dp)
@@ -580,6 +586,7 @@ fun SettingsScreen(
                                         Text(
                                             text = "Search settings",
                                             color = c.textMuted,
+                                            fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHandFontFamily else null,
                                             fontSize = 13.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -591,6 +598,7 @@ fun SettingsScreen(
                                         singleLine = true,
                                         textStyle = androidx.compose.ui.text.TextStyle(
                                             color = c.textPrimary,
+                                            fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHandFontFamily else null,
                                             fontSize = 13.sp
                                         ),
                                         cursorBrush = SolidColor(c.accent),
@@ -618,7 +626,7 @@ fun SettingsScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Clear,
+                                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Clear else Icons.Default.Clear,
                                             contentDescription = "Clear search",
                                             tint = c.textSecondary,
                                             modifier = Modifier.size(15.dp)
@@ -648,7 +656,7 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("settings_search_close_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
+                                    imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Close else Icons.Default.Close,
                                     contentDescription = "Close search",
                                     tint = c.textSecondary,
                                     modifier = Modifier.size(19.dp)
@@ -664,7 +672,7 @@ fun SettingsScreen(
                                     modifier = Modifier.testTag("settings_search_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Search,
+                                        imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Search else Icons.Default.Search,
                                         contentDescription = "Search settings",
                                         tint = c.textSecondary,
                                         modifier = Modifier.size(19.dp)

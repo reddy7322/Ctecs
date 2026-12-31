@@ -756,7 +756,15 @@ jobs:
                 echo "::error::Release APK appears to be signed with the Android Debug certificate! Aborting release."
                 exit 1
               fi
-              SIGNER_SHA256=$(echo "$VERIFY_OUT" | grep -m1 "certificate SHA-256 digest:" | awk -F': ' '{print $2}' | tr -d ' \r\n' || true)
+              SIGNER_SHA256=$(printf '%s\n' "$VERIFY_OUT" \
+                | grep -i "certificate SHA-256 digest:" \
+                | head -n 1 \
+                | sed -E 's/.*[Cc]ertificate[[:space:]]+SHA-256[[:space:]]+digest:[[:space:]]*//' \
+                | tr -d ':\r\n ' \
+                | grep -oE '^[0-9a-fA-F]{64}' || true)
+              if [ -z "$SIGNER_SHA256" ]; then
+                echo "::warning::Could not parse a valid 64-character Signer SHA-256 digest from apksigner output."
+              fi
             else
               echo "::warning::apksigner not found in ANDROID_HOME/build-tools; skipping apksigner certificate verification."
             fi
@@ -851,26 +859,134 @@ jobs:
           PYEOF
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        with:
-          name: ${{ env.RELEASE_TITLE }}
-          tag_name: ${{ env.NEW_TAG }}
-          draft: false
-          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
-          generate_release_notes: true
-          body: |
-            Version: ${{ env.NEW_VERSION }}
-            Version Code: ${{ env.NEW_CODE }}
-            Channel: ${{ env.CHANNEL }}
-            SHA-256: ${{ env.APK_SHA256 }}
-            Signer SHA-256: ${{ env.SIGNER_SHA256 }}
-          files: |
-            release_artifacts/*.apk
-            release_artifacts/*.apk.sha256
-            release_artifacts/*.aab
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          NEW_TAG: ${{ env.NEW_TAG }}
+          NEW_VERSION: ${{ env.NEW_VERSION }}
+          NEW_CODE: ${{ env.NEW_CODE }}
+          CHANNEL: ${{ env.CHANNEL }}
+          IS_PRERELEASE: ${{ env.IS_PRERELEASE }}
+          RELEASE_TITLE: ${{ env.RELEASE_TITLE }}
+          APK_SHA256: ${{ env.APK_SHA256 }}
+          SIGNER_SHA256: ${{ env.SIGNER_SHA256 }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Collect release assets cleanly (fail fast if nothing was packaged)
+          ASSETS=()
+          shopt -s nullglob
+          for f in release_artifacts/*.apk release_artifacts/*.apk.sha256 release_artifacts/*.aab; do
+            if [ -f "$f" ] && [ -s "$f" ]; then
+              ASSETS+=("$f")
+            fi
+          done
+          shopt -u nullglob
+
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "::error::No non-empty release artifacts found in release_artifacts/."
+            exit 1
+          fi
+
+          BODY_FILE="$(mktemp)"
+          cat > "$BODY_FILE" <<EOF
+          Version: ${NEW_VERSION}
+          Version Code: ${NEW_CODE}
+          Channel: ${CHANNEL}
+          SHA-256: ${APK_SHA256}
+          Signer SHA-256: ${SIGNER_SHA256}
+          EOF
+
+          retry() {
+            local desc="$1"
+            shift
+            local max_attempts=4
+            local delay=5
+            for attempt in $(seq 1 "$max_attempts"); do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                echo "::warning::${desc} failed (attempt ${attempt}/${max_attempts}). Retrying in ${delay}s..."
+                sleep "$delay"
+                delay=$(( delay * 2 ))
+              else
+                echo "::error::${desc} failed after ${max_attempts} attempts."
+                return 1
+              fi
+            done
+          }
+
+          PRERELEASE_FLAG="--prerelease=false"
+          CREATE_PRERELEASE_ARGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease=true"
+            CREATE_PRERELEASE_ARGS=(--prerelease)
+          fi
+
+          # Create as draft first (or update an existing draft from an interrupted run) so
+          # transient upload drops can never leave a half-uploaded published release.
+          RELEASE_STATE=$(gh release view "$NEW_TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo "missing")
+          if [ "$RELEASE_STATE" = "missing" ]; then
+            echo "Creating draft GitHub release for tag ${NEW_TAG}..."
+            TARGET_ARGS=()
+            if ! git rev-parse -q --verify "refs/tags/${NEW_TAG}" >/dev/null 2>&1; then
+              TARGET_ARGS=(--target "$TARGET_SHA")
+            fi
+            retry "Create draft release ${NEW_TAG}" \
+              gh release create "$NEW_TAG" \
+                --title "$RELEASE_TITLE" \
+                --notes-file "$BODY_FILE" \
+                --generate-notes \
+                --draft \
+                "${CREATE_PRERELEASE_ARGS[@]}" \
+                "${TARGET_ARGS[@]}"
+          elif [ "$RELEASE_STATE" = "draft" ]; then
+            echo "Updating existing draft GitHub release for tag ${NEW_TAG}..."
+            retry "Update draft release ${NEW_TAG}" \
+              gh release edit "$NEW_TAG" \
+                --title "$RELEASE_TITLE" \
+                --notes-file "$BODY_FILE" \
+                "$PRERELEASE_FLAG"
+          else
+            echo "::error::Published release '${NEW_TAG}' already exists; aborting to prevent overwriting a published release."
+            rm -f "$BODY_FILE"
+            exit 1
+          fi
+          rm -f "$BODY_FILE"
+
+          # Upload each asset sequentially with retries to avoid concurrent keep-alive drops ("other side closed").
+          for asset in "${ASSETS[@]}"; do
+            asset_name="$(basename "$asset")"
+            echo "Uploading ${asset_name}..."
+            retry "Upload ${asset_name}" \
+              gh release upload "$NEW_TAG" "$asset" --clobber
+            echo "Uploaded ${asset_name}."
+          done
+
+          # Verify every expected asset is attached and non-empty before publishing.
+          REMOTE_ASSETS=$(retry "Verify release assets" \
+            gh release view "$NEW_TAG" --json assets --jq '.assets[] | "\(.name)\t\(.size)"')
+          echo "Attached release assets:"
+          echo "$REMOTE_ASSETS"
+          for asset in "${ASSETS[@]}"; do
+            asset_name="$(basename "$asset")"
+            remote_size=$(printf '%s\n' "$REMOTE_ASSETS" | awk -F'\t' -v name="$asset_name" '$1 == name {print $2}' | head -n 1 || true)
+            if [ -z "$remote_size" ] || [ "$remote_size" -le 0 ]; then
+              echo "::error::Expected asset '${asset_name}' is missing or empty on release '${NEW_TAG}'."
+              exit 1
+            fi
+          done
+
+          # Publish only after every artifact upload has been verified.
+          echo "Publishing GitHub release ${NEW_TAG}..."
+          retry "Publish release ${NEW_TAG}" \
+            gh release edit "$NEW_TAG" --draft=false "$PRERELEASE_FLAG"
+          echo "Published GitHub release ${NEW_TAG} successfully."
 
   update-changelog:
     name: Update Dynamic Changelog

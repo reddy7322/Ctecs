@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import com.example.ui.theme.pencilDraftingSheetBackground
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -585,47 +586,67 @@ fun SmartActivityShareScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val isPencil = c.isPencilArt
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = handleCopy,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, c.subtleSeparator),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("smart_share_copy_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = null,
-                            tint = c.textPrimary,
-                            modifier = Modifier.size(16.dp)
+                    if (isPencil) {
+                        com.example.ui.theme.PencilOutlinedButton(
+                            text = "Copy",
+                            icon = com.example.ui.theme.PencilArtActionIcons.Copy,
+                            onClick = handleCopy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("smart_share_copy_button")
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                        com.example.ui.theme.PencilPrimaryButton(
+                            text = "Share",
+                            icon = com.example.ui.theme.PencilArtActionIcons.Share,
+                            onClick = handleNativeShare,
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("smart_share_native_button")
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = handleCopy,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, c.subtleSeparator),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("smart_share_copy_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = c.textPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy", color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
 
-                    Button(
-                        onClick = handleNativeShare,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(48.dp)
-                            .testTag("smart_share_native_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Button(
+                            onClick = handleNativeShare,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(48.dp)
+                                .testTag("smart_share_native_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
                 }
 
@@ -633,46 +654,66 @@ fun SmartActivityShareScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = handleWhatsAppShare,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF16A34A),
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .height(48.dp)
-                            .testTag("smart_share_whatsapp_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Chat,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                    if (isPencil) {
+                        com.example.ui.theme.PencilPrimaryButton(
+                            text = "WhatsApp",
+                            icon = Icons.Default.Chat,
+                            accentColor = c.success,
+                            onClick = handleWhatsAppShare,
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .testTag("smart_share_whatsapp_button")
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("WhatsApp", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
+                        com.example.ui.theme.PencilOutlinedButton(
+                            text = "More Apps",
+                            icon = com.example.ui.theme.PencilArtActionIcons.MoreVert,
+                            onClick = handleNativeShare,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("smart_share_more_apps_button")
+                        )
+                    } else {
+                        Button(
+                            onClick = handleWhatsAppShare,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF16A34A),
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .height(48.dp)
+                                .testTag("smart_share_whatsapp_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Chat,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("WhatsApp", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
 
-                    OutlinedButton(
-                        onClick = handleNativeShare,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, c.subtleSeparator),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("smart_share_more_apps_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreHoriz,
-                            contentDescription = null,
-                            tint = c.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("More Apps", color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        OutlinedButton(
+                            onClick = handleNativeShare,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, c.subtleSeparator),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("smart_share_more_apps_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = null,
+                                tint = c.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("More Apps", color = c.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -682,7 +723,13 @@ fun SmartActivityShareScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(c.background)
+            .then(
+                if (c.isPencilArt) {
+                    Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
+                } else {
+                    Modifier.background(c.background)
+                }
+            )
             .testTag("smart_activity_share_screen")
     ) {
         val isWideLayout = maxWidth >= 680.dp

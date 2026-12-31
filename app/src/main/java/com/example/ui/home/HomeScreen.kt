@@ -163,6 +163,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -572,6 +574,8 @@ fun HomeScreen(
         }
     ) { interactionModifier ->
         val swipeDensity = LocalDensity.current
+        val hapticFeedback = LocalHapticFeedback.current
+        var swipeUpToolsProgress by remember { mutableFloatStateOf(0f) }
         val latestSwipeUpEnabled by rememberUpdatedState(onSwipeUpToolsProgress != null)
         val isBlockingToolsSwipeModal = showChainageManagementDialog ||
             showNavigateToChainageDialog ||
@@ -604,7 +608,7 @@ fun HomeScreen(
                 }
                 .pointerInput(Unit) {
                     val touchSlop = viewConfiguration.touchSlop
-                    val bottomZoneHeightPx = with(swipeDensity) { 64.dp.toPx() }
+                    val bottomZoneHeightPx = with(swipeDensity) { 76.dp.toPx() }
                     val flingVelocityThresholdPxPerSec = with(swipeDensity) { 520.dp.toPx() }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -612,7 +616,7 @@ fun HomeScreen(
                             return@awaitEachGesture
                         }
                         val containerH = size.height.toFloat().coerceAtLeast(1f)
-                        val effectiveZoneH = minOf(bottomZoneHeightPx, containerH * 0.16f)
+                        val effectiveZoneH = minOf(bottomZoneHeightPx, containerH * 0.18f)
                         val startPos = down.position
                         if (startPos.y < containerH - effectiveZoneH) {
                             return@awaitEachGesture
@@ -625,6 +629,7 @@ fun HomeScreen(
                         val velocityTracker = VelocityTracker()
                         velocityTracker.addPosition(down.uptimeMillis, startPos)
                         var isTrackingUpwardSwipe = false
+                        var didFireThresholdHaptic = false
                         var latestProgress = 0f
 
                         while (true) {
@@ -632,6 +637,7 @@ fun HomeScreen(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
                             if (change == null) {
                                 if (isTrackingUpwardSwipe) {
+                                    swipeUpToolsProgress = 0f
                                     latestOnSwipeUpCancel?.invoke()
                                 }
                                 break
@@ -642,6 +648,7 @@ fun HomeScreen(
                                     val vy = velocityTracker.calculateVelocity().y
                                     val shouldCommit = latestProgress >= 0.18f ||
                                         (vy <= -flingVelocityThresholdPxPerSec && latestProgress >= 0.04f)
+                                    swipeUpToolsProgress = 0f
                                     latestOnSwipeUpEnd?.invoke(latestProgress, shouldCommit)
                                 }
                                 break
@@ -663,6 +670,11 @@ fun HomeScreen(
                                 change.consume()
                                 val upwardPx = (startPos.y - change.position.y).coerceAtLeast(0f)
                                 latestProgress = (upwardPx / fullDragDistancePx).coerceIn(0f, 1f)
+                                swipeUpToolsProgress = latestProgress
+                                if (latestProgress >= 0.18f && !didFireThresholdHaptic) {
+                                    didFireThresholdHaptic = true
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                                 latestOnSwipeUpProgress?.invoke(latestProgress)
                             }
                         }
@@ -1083,24 +1095,16 @@ fun HomeScreen(
                 )
             }
 
-            // 6. Subtle Bottom Swipe-Up Cue for Tools Navigation
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 8.dp)
-                    .guideAnchor("home_quick_actions")
-                    .testTag("home_bottom_swipe_zone"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(34.dp)
-                        .height(3.5.dp)
-                        .clip(CircleShape)
-                        .background(subTextColor.copy(alpha = 0.35f))
-                        .testTag("home_tools_swipe_handle")
-                )
-            }
+            // 6. Animated Bottom Swipe-Up Cue for Discoverable Tools Navigation
+            HomeSwipeUpToolsCue(
+                swipeProgress = swipeUpToolsProgress,
+                animationsEnabled = weatherIntelligenceSettings.animationsEnabled && isHomeAnimationsActive,
+                isDark = isDark,
+                isCompact = isCompactHeight || isUltraCompact,
+                subTextColor = subTextColor,
+                onOpenTools = onNavigateToTools,
+                modifier = Modifier.guideAnchor("home_quick_actions")
+            )
             }
         }
         }

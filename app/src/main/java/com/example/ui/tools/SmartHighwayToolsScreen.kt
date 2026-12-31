@@ -45,9 +45,25 @@ import com.example.data.QcRecordEntity
 import com.example.ui.AppTab
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilArtActionIcons
+import com.example.ui.theme.PencilArtToolIcons
+import com.example.ui.theme.PencilEngineeringCard
+import com.example.ui.theme.PencilHandFontFamily
+import com.example.ui.theme.PencilHeadingFontFamily
+import com.example.ui.theme.PencilNumeralFontFamily
+import com.example.ui.theme.PencilQuickToolCard
+import com.example.ui.theme.PencilResultCard
+import com.example.ui.theme.PencilSearchField
+import com.example.ui.theme.PencilSectionPanel
+import com.example.ui.theme.PencilTextButton
+import com.example.ui.theme.PencilToolCard
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
 import com.example.ui.theme.isAppDarkTheme
+import com.example.ui.theme.pencilDimensionRule
+import com.example.ui.theme.pencilDraftingSheetBackground
+import com.example.ui.theme.pencilIconForMaterial
+import com.example.ui.theme.pencilOutline
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -529,9 +545,10 @@ fun SmartHighwayToolsScreen(
         }.distinctBy { it.id }
     }
 
-    val pageBackground = if (isDark) Color(0xFF0A0E17) else Color(0xFFF8FAFC)
-    val headerTextColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val subTextColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val isPencil = c.isPencilArt
+    val pageBackground = if (isPencil) c.background else if (isDark) Color(0xFF0A0E17) else Color(0xFFF8FAFC)
+    val headerTextColor = if (isPencil) c.textPrimary else if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+    val subTextColor = if (isPencil) c.textSecondary else if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
 
     // Standalone full-screen KMZ / KML Converter (uses its own standalone TopAppBar & BackHandler)
     if (activeToolId == "kmz_kml_converter") {
@@ -568,7 +585,10 @@ fun SmartHighwayToolsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageBackground)
+            .then(
+                if (isPencil) Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
+                else Modifier.background(pageBackground)
+            )
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .testTag("tools_screen_root")
@@ -597,7 +617,7 @@ fun SmartHighwayToolsScreen(
                     modifier = Modifier.testTag("tools_back_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        imageVector = if (isPencil) PencilArtActionIcons.ArrowBack else Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
                         tint = headerTextColor,
                         modifier = Modifier.size(22.dp)
@@ -615,8 +635,9 @@ fun SmartHighwayToolsScreen(
                 Text(
                     text = currentTitle,
                     color = headerTextColor,
+                    fontFamily = if (isPencil) PencilHeadingFontFamily else null,
                     fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = if (isPencil) FontWeight.Normal else FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("tools_page_title")
@@ -634,7 +655,11 @@ fun SmartHighwayToolsScreen(
                         modifier = Modifier.testTag("tools_search_button")
                     ) {
                         Icon(
-                            imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            imageVector = if (isPencil) {
+                                if (isSearchExpanded) PencilArtActionIcons.Close else PencilArtActionIcons.Search
+                            } else {
+                                if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search
+                            },
                             contentDescription = "Search Tools",
                             tint = headerTextColor,
                             modifier = Modifier.size(21.dp)
@@ -645,7 +670,7 @@ fun SmartHighwayToolsScreen(
                         modifier = Modifier.testTag("tools_standards_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MenuBook,
+                            imageVector = if (isPencil) PencilArtActionIcons.MenuBook else Icons.Default.MenuBook,
                             contentDescription = "MoRTH Standards",
                             tint = headerTextColor,
                             modifier = Modifier.size(21.dp)
@@ -656,7 +681,7 @@ fun SmartHighwayToolsScreen(
                         modifier = Modifier.testTag("tools_notes_shortcut_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.EditNote,
+                            imageVector = if (isPencil) PencilArtActionIcons.EditNote else Icons.Default.EditNote,
                             contentDescription = "Site Activity DPR",
                             tint = headerTextColor,
                             modifier = Modifier.size(21.dp)
@@ -667,7 +692,7 @@ fun SmartHighwayToolsScreen(
                         modifier = Modifier.testTag("tools_share_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Share,
+                            imageVector = if (isPencil) PencilArtActionIcons.Share else Icons.Default.Share,
                             contentDescription = "Share Highway Activity",
                             tint = headerTextColor,
                             modifier = Modifier.size(21.dp)
@@ -684,31 +709,42 @@ fun SmartHighwayToolsScreen(
         }
 
         if (activeToolId == null && isSearchExpanded) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = updateSearchQuery,
-                placeholder = { Text("Search tools, tests, MoRTH clauses...", fontSize = 13.5.sp) },
-                singleLine = true,
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null, tint = subTextColor)
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { updateSearchQuery("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear", tint = subTextColor)
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .testTag("tools_search_input"),
-                shape = RoundedCornerShape(16.dp),
-                colors = ctecsBorderlessInputColors(
-                    containerColor = ToolColors.cardBg,
-                    accentColor = ToolColors.accentBlue
+            if (isPencil) {
+                PencilSearchField(
+                    value = searchQuery,
+                    onValueChange = updateSearchQuery,
+                    placeholder = "Search tools, tests, MoRTH clauses...",
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("tools_search_input")
                 )
-            )
+            } else {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = updateSearchQuery,
+                    placeholder = { Text("Search tools, tests, MoRTH clauses...", fontSize = 13.5.sp) },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = subTextColor)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { updateSearchQuery("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear", tint = subTextColor)
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("tools_search_input"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ctecsBorderlessInputColors(
+                        containerColor = ToolColors.cardBg,
+                        accentColor = ToolColors.accentBlue
+                    )
+                )
+            }
         }
 
         if (activeToolId == null) {
@@ -844,29 +880,55 @@ fun SmartHighwayToolsScreen(
                             }
                         }
                     } else if (filteredQuickAccess.isEmpty() && trimmedQuery.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = c.surface,
-                            border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.65f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp)
-                        ) {
-                            Column(
+                        if (isPencil) {
+                            PencilEngineeringCard(
+                                modifier = Modifier.padding(top = 12.dp),
+                                doubleStroke = true,
+                                contentPadding = PaddingValues(24.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "No matching tools",
+                                        color = c.textPrimary,
+                                        fontFamily = PencilHeadingFontFamily,
+                                        fontSize = 15.sp
+                                    )
+                                    PencilTextButton(
+                                        text = "Clear Search",
+                                        onClick = { updateSearchQuery("") },
+                                        color = c.accent
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = c.surface,
+                                border = BorderStroke(1.dp, c.subtleSeparator.copy(alpha = 0.65f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .padding(top = 12.dp)
                             ) {
-                                Text(
-                                    text = "No matching tools",
-                                    color = c.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                TextButton(onClick = { updateSearchQuery("") }) {
-                                    Text("Clear Search", color = c.accent, fontWeight = FontWeight.Bold)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "No matching tools",
+                                        color = c.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    TextButton(onClick = { updateSearchQuery("") }) {
+                                        Text("Clear Search", color = c.accent, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -953,6 +1015,34 @@ private fun ToolsSectionHeading(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                color = c.textPrimary,
+                fontFamily = PencilHeadingFontFamily,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.3.sp
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(10.dp)
+                    .pencilDimensionRule(
+                        color = c.outline.copy(alpha = 0.75f),
+                        accentColor = c.accent
+                    )
+            )
+        }
+        return
+    }
     Text(
         text = title,
         color = c.textPrimary,
@@ -970,6 +1060,16 @@ private fun QuickAccessBigCard(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        PencilQuickToolCard(
+            title = item.title,
+            icon = PencilArtToolIcons.iconForToolId(item.id),
+            accentColor = item.accentColor,
+            onClick = onClick,
+            modifier = modifier
+        )
+        return
+    }
     val cardBorder = BorderStroke(
         width = 1.dp,
         color = item.accentColor.copy(alpha = if (c.isDark) 0.34f else 0.26f)
@@ -1028,6 +1128,16 @@ private fun ToolsBigCard(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
+    if (c.isPencilArt) {
+        PencilToolCard(
+            title = item.title,
+            icon = PencilArtToolIcons.iconForToolId(item.id),
+            accentColor = item.badgeBg,
+            onClick = onClick,
+            modifier = modifier
+        )
+        return
+    }
     val cardBorder = BorderStroke(
         width = 1.dp,
         color = c.subtleSeparator.copy(alpha = if (c.isDark) 0.55f else 0.75f)
@@ -1145,79 +1255,117 @@ fun StandardsLibraryBrowserScreen(context: Context) {
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search clause, test, material...", fontSize = 13.sp) },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ToolColors.textSecondary) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear", tint = ToolColors.textSecondary)
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ctecsBorderlessInputColors(
-                    containerColor = ToolColors.cardBgElevated,
-                    accentColor = ToolColors.accentBlue
+            if (CtecsTheme.colors.isPencilArt) {
+                PencilSearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = "Search clause, test, material..."
                 )
-            )
+            } else {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search clause, test, material...", fontSize = 13.sp) },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ToolColors.textSecondary) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear", tint = ToolColors.textSecondary)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ctecsBorderlessInputColors(
+                        containerColor = ToolColors.cardBgElevated,
+                        accentColor = ToolColors.accentBlue
+                    )
+                )
+            }
         }
 
+        val isPencil = CtecsTheme.colors.isPencilArt
         Text(
             text = "VERIFIED CLAUSES (${filteredClauses.size})",
             color = ToolColors.accentBlue,
+            fontFamily = if (isPencil) PencilHeadingFontFamily else null,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = if (isPencil) FontWeight.Normal else FontWeight.Bold,
             letterSpacing = 0.5.sp
         )
 
         filteredClauses.forEach { clause ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = ToolColors.cardBg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            val clauseContent: @Composable ColumnScope.() -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(if (isPencil) 4.dp else 8.dp),
+                        color = ToolColors.accentBlue.copy(alpha = 0.14f),
+                        modifier = if (isPencil) {
+                            Modifier.pencilOutline(ToolColors.accentBlue.copy(alpha = 0.65f), 0.9.dp, 4.dp)
+                        } else {
+                            Modifier
+                        }
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = ToolColors.accentBlue.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = "${clause.codeNumber} • Cl. ${clause.clauseNumber}",
-                                color = ToolColors.accentBlue,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                copyToolResult(
-                                    context,
-                                    "${clause.codeNumber} Cl. ${clause.clauseNumber} (${clause.workItem}):\nCriteria: ${clause.acceptanceCriteria}\nFrequency: ${clause.samplingFrequency}\nSource: ${clause.sourceDocument}"
-                                )
-                            },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Clause", tint = ToolColors.textSecondary, modifier = Modifier.size(16.dp))
-                        }
+                        Text(
+                            text = "${clause.codeNumber} • Cl. ${clause.clauseNumber}",
+                            color = ToolColors.accentBlue,
+                            fontFamily = if (isPencil) PencilNumeralFontFamily else null,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
-                    Text(clause.title, color = ToolColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("Work Item: ${clause.workItem} | Material: ${clause.materialCategory}", color = ToolColors.textSecondary, fontSize = 11.sp)
-                    SmartFadeDivider(modifier = Modifier.padding(vertical = 2.dp))
-                    Text("Test Requirement: ${clause.testRequirement}", color = ToolColors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("Acceptance Criteria: ${clause.acceptanceCriteria}", color = ToolColors.accentGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Sampling Frequency: ${clause.samplingFrequency}", color = ToolColors.textSecondary, fontSize = 11.sp)
-                    Text("Table Reference: ${clause.tableOrFigure}", color = ToolColors.textSecondary, fontSize = 10.5.sp)
+                    IconButton(
+                        onClick = {
+                            copyToolResult(
+                                context,
+                                "${clause.codeNumber} Cl. ${clause.clauseNumber} (${clause.workItem}):\nCriteria: ${clause.acceptanceCriteria}\nFrequency: ${clause.samplingFrequency}\nSource: ${clause.sourceDocument}"
+                            )
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            if (isPencil) PencilArtActionIcons.Copy else Icons.Default.ContentCopy,
+                            contentDescription = "Copy Clause",
+                            tint = ToolColors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Text(
+                    clause.title,
+                    color = ToolColors.textPrimary,
+                    fontFamily = if (isPencil) PencilHeadingFontFamily else null,
+                    fontWeight = if (isPencil) FontWeight.Normal else FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text("Work Item: ${clause.workItem} | Material: ${clause.materialCategory}", color = ToolColors.textSecondary, fontSize = 11.sp)
+                SmartFadeDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text("Test Requirement: ${clause.testRequirement}", color = ToolColors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("Acceptance Criteria: ${clause.acceptanceCriteria}", color = ToolColors.accentGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Sampling Frequency: ${clause.samplingFrequency}", color = ToolColors.textSecondary, fontSize = 11.sp)
+                Text("Table Reference: ${clause.tableOrFigure}", color = ToolColors.textSecondary, fontSize = 10.5.sp)
+            }
+            if (isPencil) {
+                PencilEngineeringCard(
+                    doubleStroke = false,
+                    showCornerTicks = true,
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = clauseContent)
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ToolColors.cardBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = clauseContent)
                 }
             }
         }
@@ -2025,36 +2173,63 @@ private fun BcTemperatureRegisterForm(viewModel: MainViewModel, context: Context
                         fontSize = 14.sp
                     )
                 }
-                Button(
-                    onClick = {
-                        coroutineScope.launch {
-                            viewModel.saveQcRecord(
-                                QcRecordEntity(
-                                    type = "BC_TEMP",
-                                    projectId = viewModel.activeProjectKey(),
-                                    dateString = todayDate,
-                                    chainage = chainage,
-                                    side = side,
-                                    layer = "BC",
-                                    title = "BC Temp Check • Laydown ${laydownTemp}°C | Rolling ${rollingTemp}°C",
-                                    detailsJson = "Ambient: ${ambientTemp}°C | Plant: ${plantTemp}°C | Arrival: ${arrivalTemp}°C | Laydown: ${laydownTemp}°C | Breakdown: ${rollingTemp}°C | Finish: ${finishTemp}°C",
-                                    status = statusText,
-                                    inspectorName = inspector
+                if (CtecsTheme.colors.isPencilArt) {
+                    com.example.ui.theme.PencilPrimaryButton(
+                        text = "Save Temperature Record",
+                        icon = PencilArtActionIcons.Save,
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "BC_TEMP",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = chainage,
+                                        side = side,
+                                        layer = "BC",
+                                        title = "BC Temp Check • Laydown ${laydownTemp}°C | Rolling ${rollingTemp}°C",
+                                        detailsJson = "Ambient: ${ambientTemp}°C | Plant: ${plantTemp}°C | Arrival: ${arrivalTemp}°C | Laydown: ${laydownTemp}°C | Breakdown: ${rollingTemp}°C | Finish: ${finishTemp}°C",
+                                        status = statusText,
+                                        inspectorName = inspector
+                                    )
                                 )
-                            )
-                            Toast.makeText(context, "BC Temperature Record Saved", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ToolColors.accentBlue,
-                        contentColor = Color.White
+                                Toast.makeText(context, "BC Temperature Record Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Temperature Record", fontWeight = FontWeight.Bold)
+                } else {
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "BC_TEMP",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = chainage,
+                                        side = side,
+                                        layer = "BC",
+                                        title = "BC Temp Check • Laydown ${laydownTemp}°C | Rolling ${rollingTemp}°C",
+                                        detailsJson = "Ambient: ${ambientTemp}°C | Plant: ${plantTemp}°C | Arrival: ${arrivalTemp}°C | Laydown: ${laydownTemp}°C | Breakdown: ${rollingTemp}°C | Finish: ${finishTemp}°C",
+                                        status = statusText,
+                                        inspectorName = inspector
+                                    )
+                                )
+                                Toast.makeText(context, "BC Temperature Record Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ToolColors.accentBlue,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save Temperature Record", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -2214,36 +2389,63 @@ private fun GlassGridInspectionForm(viewModel: MainViewModel, context: Context) 
                         fontSize = 13.sp
                     )
                 }
-                Button(
-                    onClick = {
-                        coroutineScope.launch {
-                            viewModel.saveQcRecord(
-                                QcRecordEntity(
-                                    type = "GLASS_GRID",
-                                    projectId = viewModel.activeProjectKey(),
-                                    dateString = todayDate,
-                                    chainage = "$fromCh to $toCh",
-                                    side = side,
-                                    layer = "Glass Grid",
-                                    title = String.format(Locale.US, "Glass Grid %.1f m² (Gross %.1f m²)", netArea, grossAreaWithOverlap),
-                                    detailsJson = "Overlap L:${longOverlapMm}mm T:${transOverlapMm}mm | Clean:$surfaceClean | Tension:$tensionOk | TackCured:$tackCured",
-                                    status = if (allPassed) "APPROVED" else "HOLD",
-                                    inspectorName = "Site QC Engineer"
+                if (CtecsTheme.colors.isPencilArt) {
+                    com.example.ui.theme.PencilPrimaryButton(
+                        text = "Log Glass Grid Inspection",
+                        icon = PencilArtActionIcons.Save,
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "GLASS_GRID",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = "$fromCh to $toCh",
+                                        side = side,
+                                        layer = "Glass Grid",
+                                        title = String.format(Locale.US, "Glass Grid %.1f m² (Gross %.1f m²)", netArea, grossAreaWithOverlap),
+                                        detailsJson = "Overlap L:${longOverlapMm}mm T:${transOverlapMm}mm | Clean:$surfaceClean | Tension:$tensionOk | TackCured:$tackCured",
+                                        status = if (allPassed) "APPROVED" else "HOLD",
+                                        inspectorName = "Site QC Engineer"
+                                    )
                                 )
-                            )
-                            Toast.makeText(context, "Glass Grid Inspection Saved", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ToolColors.accentBlue,
-                        contentColor = Color.White
+                                Toast.makeText(context, "Glass Grid Inspection Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Log Glass Grid Inspection", fontWeight = FontWeight.Bold)
+                } else {
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "GLASS_GRID",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = "$fromCh to $toCh",
+                                        side = side,
+                                        layer = "Glass Grid",
+                                        title = String.format(Locale.US, "Glass Grid %.1f m² (Gross %.1f m²)", netArea, grossAreaWithOverlap),
+                                        detailsJson = "Overlap L:${longOverlapMm}mm T:${transOverlapMm}mm | Clean:$surfaceClean | Tension:$tensionOk | TackCured:$tackCured",
+                                        status = if (allPassed) "APPROVED" else "HOLD",
+                                        inspectorName = "Site QC Engineer"
+                                    )
+                                )
+                                Toast.makeText(context, "Glass Grid Inspection Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ToolColors.accentBlue,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Log Glass Grid Inspection", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -2334,36 +2536,63 @@ private fun TackCoatVerificationForm(viewModel: MainViewModel, context: Context)
                         fontSize = 12.sp
                     )
                 }
-                Button(
-                    onClick = {
-                        coroutineScope.launch {
-                            viewModel.saveQcRecord(
-                                QcRecordEntity(
-                                    type = "TACK_COAT",
-                                    projectId = viewModel.activeProjectKey(),
-                                    dateString = todayDate,
-                                    chainage = chainage,
-                                    side = "Full Width",
-                                    layer = "Tack Coat",
-                                    title = String.format(Locale.US, "Tack Coat Spread: %.3f kg/m² (Target %.2f)", actualRateKgSqm, target),
-                                    detailsJson = "Tray Wt Before: ${trayWeightBeforeG}g | After: ${trayWeightAfterG}g | Tray Area: ${trayAreaSqm}m²",
-                                    status = if (tolerancePass) "PASS" else "RE-ADJUST",
-                                    inspectorName = "Field Lab Tech"
+                if (CtecsTheme.colors.isPencilArt) {
+                    com.example.ui.theme.PencilPrimaryButton(
+                        text = "Save Field Test",
+                        icon = PencilArtActionIcons.Save,
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "TACK_COAT",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = chainage,
+                                        side = "Full Width",
+                                        layer = "Tack Coat",
+                                        title = String.format(Locale.US, "Tack Coat Spread: %.3f kg/m² (Target %.2f)", actualRateKgSqm, target),
+                                        detailsJson = "Tray Wt Before: ${trayWeightBeforeG}g | After: ${trayWeightAfterG}g | Tray Area: ${trayAreaSqm}m²",
+                                        status = if (tolerancePass) "PASS" else "RE-ADJUST",
+                                        inspectorName = "Field Lab Tech"
+                                    )
                                 )
-                            )
-                            Toast.makeText(context, "Tack Coat Test Saved", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ToolColors.accentBlue,
-                        contentColor = Color.White
+                                Toast.makeText(context, "Tack Coat Test Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Field Test", fontWeight = FontWeight.Bold)
+                } else {
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "TACK_COAT",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = chainage,
+                                        side = "Full Width",
+                                        layer = "Tack Coat",
+                                        title = String.format(Locale.US, "Tack Coat Spread: %.3f kg/m² (Target %.2f)", actualRateKgSqm, target),
+                                        detailsJson = "Tray Wt Before: ${trayWeightBeforeG}g | After: ${trayWeightAfterG}g | Tray Area: ${trayAreaSqm}m²",
+                                        status = if (tolerancePass) "PASS" else "RE-ADJUST",
+                                        inspectorName = "Field Lab Tech"
+                                    )
+                                )
+                                Toast.makeText(context, "Tack Coat Test Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ToolColors.accentBlue,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save Field Test", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -2453,36 +2682,63 @@ private fun PreConstructionSurveyForm(viewModel: MainViewModel, context: Context
                         fontSize = 12.sp
                     )
                 }
-                Button(
-                    onClick = {
-                        coroutineScope.launch {
-                            viewModel.saveQcRecord(
-                                QcRecordEntity(
-                                    type = "PRE_SURVEY",
-                                    projectId = viewModel.activeProjectKey(),
-                                    dateString = todayDate,
-                                    chainage = chainage,
-                                    side = benchmarkId,
-                                    layer = "Survey",
-                                    title = String.format(Locale.US, "Joint Survey @ %s (ΔRL: %+.1f mm)", benchmarkId, diffMm),
-                                    detailsJson = "Design RL: ${designRl}m | Observed RL: ${actualRl}m | Notes: $remarks",
-                                    status = if (abs(diffMm) <= 10.0) "VERIFIED" else "CHECK LEVEL",
-                                    inspectorName = "Chief Surveyor"
+                if (CtecsTheme.colors.isPencilArt) {
+                    com.example.ui.theme.PencilPrimaryButton(
+                        text = "Save Survey Log",
+                        icon = PencilArtActionIcons.Save,
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "PRE_SURVEY",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = chainage,
+                                        side = benchmarkId,
+                                        layer = "Survey",
+                                        title = String.format(Locale.US, "Joint Survey @ %s (ΔRL: %+.1f mm)", benchmarkId, diffMm),
+                                        detailsJson = "Design RL: ${designRl}m | Observed RL: ${actualRl}m | Notes: $remarks",
+                                        status = if (abs(diffMm) <= 10.0) "VERIFIED" else "CHECK LEVEL",
+                                        inspectorName = "Chief Surveyor"
+                                    )
                                 )
-                            )
-                            Toast.makeText(context, "Survey Record Saved", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ToolColors.accentBlue,
-                        contentColor = Color.White
+                                Toast.makeText(context, "Survey Record Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save Survey Log", fontWeight = FontWeight.Bold)
+                } else {
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                viewModel.saveQcRecord(
+                                    QcRecordEntity(
+                                        type = "PRE_SURVEY",
+                                        projectId = viewModel.activeProjectKey(),
+                                        dateString = todayDate,
+                                        chainage = chainage,
+                                        side = benchmarkId,
+                                        layer = "Survey",
+                                        title = String.format(Locale.US, "Joint Survey @ %s (ΔRL: %+.1f mm)", benchmarkId, diffMm),
+                                        detailsJson = "Design RL: ${designRl}m | Observed RL: ${actualRl}m | Notes: $remarks",
+                                        status = if (abs(diffMm) <= 10.0) "VERIFIED" else "CHECK LEVEL",
+                                        inspectorName = "Chief Surveyor"
+                                    )
+                                )
+                                Toast.makeText(context, "Survey Record Saved", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ToolColors.accentBlue,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save Survey Log", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -2545,36 +2801,63 @@ private fun SiteObservationLogForm(viewModel: MainViewModel, context: Context) {
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Button(
-            onClick = {
-                coroutineScope.launch {
-                    viewModel.saveQcRecord(
-                        QcRecordEntity(
-                            type = "SITE_OBS",
-                            projectId = viewModel.activeProjectKey(),
-                            dateString = todayDate,
-                            chainage = chainage,
-                            side = category,
-                            layer = category,
-                            title = "[$priority] $category Observation",
-                            detailsJson = observation,
-                            status = priority,
-                            inspectorName = "Resident Engineer"
+        if (CtecsTheme.colors.isPencilArt) {
+            com.example.ui.theme.PencilPrimaryButton(
+                text = "Log Site Observation",
+                icon = PencilArtActionIcons.Confirm,
+                onClick = {
+                    coroutineScope.launch {
+                        viewModel.saveQcRecord(
+                            QcRecordEntity(
+                                type = "SITE_OBS",
+                                projectId = viewModel.activeProjectKey(),
+                                dateString = todayDate,
+                                chainage = chainage,
+                                side = category,
+                                layer = category,
+                                title = "[$priority] $category Observation",
+                                detailsJson = observation,
+                                status = priority,
+                                inspectorName = "Resident Engineer"
+                            )
                         )
-                    )
-                    Toast.makeText(context, "Site Observation Logged", Toast.LENGTH_SHORT).show()
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = ToolColors.accentBlue,
-                contentColor = Color.White
+                        Toast.makeText(context, "Site Observation Logged", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
-        ) {
-            Icon(Icons.Default.AddTask, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Log Site Observation", fontWeight = FontWeight.Bold)
+        } else {
+            Button(
+                onClick = {
+                    coroutineScope.launch {
+                        viewModel.saveQcRecord(
+                            QcRecordEntity(
+                                type = "SITE_OBS",
+                                projectId = viewModel.activeProjectKey(),
+                                dateString = todayDate,
+                                chainage = chainage,
+                                side = category,
+                                layer = category,
+                                title = "[$priority] $category Observation",
+                                detailsJson = observation,
+                                status = priority,
+                                inspectorName = "Resident Engineer"
+                            )
+                        )
+                        Toast.makeText(context, "Site Observation Logged", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ToolColors.accentBlue,
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(Icons.Default.AddTask, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Log Site Observation", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -2640,36 +2923,64 @@ private fun NcrQualityTrackerForm(viewModel: MainViewModel, context: Context) {
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Button(
-            onClick = {
-                coroutineScope.launch {
-                    viewModel.saveQcRecord(
-                        QcRecordEntity(
-                            type = "NCR",
-                            projectId = viewModel.activeProjectKey(),
-                            dateString = todayDate,
-                            chainage = chainage,
-                            side = "QA/QC",
-                            layer = "NCR",
-                            title = "NCR: $defectTitle",
-                            detailsJson = "Root Cause: $rootCause | Action: $correctiveAction",
-                            status = status,
-                            inspectorName = "QA/QC Manager"
+        if (CtecsTheme.colors.isPencilArt) {
+            com.example.ui.theme.PencilPrimaryButton(
+                text = "Register NCR Entry",
+                icon = PencilArtActionIcons.WarningTriangle,
+                accentColor = ToolColors.accentRed,
+                onClick = {
+                    coroutineScope.launch {
+                        viewModel.saveQcRecord(
+                            QcRecordEntity(
+                                type = "NCR",
+                                projectId = viewModel.activeProjectKey(),
+                                dateString = todayDate,
+                                chainage = chainage,
+                                side = "QA/QC",
+                                layer = "NCR",
+                                title = "NCR: $defectTitle",
+                                detailsJson = "Root Cause: $rootCause | Action: $correctiveAction",
+                                status = status,
+                                inspectorName = "QA/QC Manager"
+                            )
                         )
-                    )
-                    Toast.makeText(context, "NCR Record Saved", Toast.LENGTH_SHORT).show()
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = ToolColors.accentRed,
-                contentColor = Color.White
+                        Toast.makeText(context, "NCR Record Saved", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
-        ) {
-            Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Register NCR Entry", fontWeight = FontWeight.Bold)
+        } else {
+            Button(
+                onClick = {
+                    coroutineScope.launch {
+                        viewModel.saveQcRecord(
+                            QcRecordEntity(
+                                type = "NCR",
+                                projectId = viewModel.activeProjectKey(),
+                                dateString = todayDate,
+                                chainage = chainage,
+                                side = "QA/QC",
+                                layer = "NCR",
+                                title = "NCR: $defectTitle",
+                                detailsJson = "Root Cause: $rootCause | Action: $correctiveAction",
+                                status = status,
+                                inspectorName = "QA/QC Manager"
+                            )
+                        )
+                        Toast.makeText(context, "NCR Record Saved", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ToolColors.accentRed,
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Register NCR Entry", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -2687,9 +2998,17 @@ private fun SavedQcRecordItem(
         else -> ToolColors.accentOrange
     }
 
+    val isPencil = CtecsTheme.colors.isPencilArt
+    val cardModifier = if (isPencil) {
+        Modifier
+            .fillMaxWidth()
+            .pencilOutline(CtecsTheme.colors.outline, 1.dp, 6.dp)
+    } else {
+        Modifier.fillMaxWidth()
+    }
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        modifier = cardModifier,
+        shape = RoundedCornerShape(if (isPencil) 6.dp else 14.dp),
         color = ToolColors.cardBgElevated
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -2704,19 +3023,20 @@ private fun SavedQcRecordItem(
                     modifier = Modifier.weight(1f)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(if (isPencil) 4.dp else 6.dp),
                         color = ToolColors.accentBlue.copy(alpha = 0.14f)
                     ) {
                         Text(
                             text = "CH ${record.chainage}",
                             color = ToolColors.accentBlue,
+                            fontFamily = if (isPencil) PencilNumeralFontFamily else null,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(if (isPencil) 4.dp else 6.dp),
                         color = statusColor.copy(alpha = 0.14f)
                     ) {
                         Text(
@@ -2729,17 +3049,17 @@ private fun SavedQcRecordItem(
                     }
                 }
                 Row {
-                    IconButton(onClick = onCopy, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onCopy, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            Icons.Default.ContentCopy,
+                            if (isPencil) PencilArtActionIcons.Copy else Icons.Default.ContentCopy,
                             contentDescription = "Copy",
                             tint = ToolColors.textSecondary,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            Icons.Default.DeleteOutline,
+                            if (isPencil) PencilArtActionIcons.Delete else Icons.Default.DeleteOutline,
                             contentDescription = "Delete",
                             tint = ToolColors.accentRed,
                             modifier = Modifier.size(16.dp)
@@ -2934,6 +3254,15 @@ internal fun ToolSectionCard(
     icon: ImageVector,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (CtecsTheme.colors.isPencilArt) {
+        PencilSectionPanel(
+            title = title,
+            subtitle = subtitle,
+            icon = pencilIconForMaterial(icon),
+            content = content
+        )
+        return
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -2992,6 +3321,7 @@ internal fun ToolTextField(
 ) {
     val focusManager = LocalFocusManager.current
     var hadFocus by remember { mutableStateOf(false) }
+    val isPencil = CtecsTheme.colors.isPencilArt
 
     val completeChainageFormatting = {
         if (isChainage && value.isNotBlank()) {
@@ -3014,6 +3344,7 @@ internal fun ToolTextField(
         label = {
             Text(
                 label,
+                fontFamily = if (isPencil) PencilHandFontFamily else null,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -3038,9 +3369,18 @@ internal fun ToolTextField(
                 completeChainageFormatting()
             }
         },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(if (isPencil) 5.dp else 12.dp),
         textStyle = LocalTextStyle.current.copy(
             color = ToolColors.textPrimary,
+            fontFamily = if (isPencil) {
+                if (isChainage || keyboardType == KeyboardType.Number || keyboardType == KeyboardType.Decimal || keyboardType == KeyboardType.Phone) {
+                    PencilNumeralFontFamily
+                } else {
+                    PencilHandFontFamily
+                }
+            } else {
+                null
+            },
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp
         ),
@@ -3059,11 +3399,8 @@ internal fun ResultBox(
     shareTestTag: String? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = ToolColors.cardBgElevated
-    ) {
+    val isPencil = CtecsTheme.colors.isPencilArt
+    val rowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3086,7 +3423,7 @@ internal fun ResultBox(
                         val shareMod = if (shareTestTag != null) Modifier.testTag(shareTestTag) else Modifier
                         IconButton(onClick = onShare, modifier = shareMod) {
                             Icon(
-                                Icons.Default.Share,
+                                if (isPencil) PencilArtActionIcons.Share else Icons.Default.Share,
                                 contentDescription = shareContentDescription,
                                 tint = ToolColors.accentGreen,
                                 modifier = Modifier.size(18.dp)
@@ -3096,7 +3433,7 @@ internal fun ResultBox(
                     if (onCopy != null) {
                         IconButton(onClick = onCopy) {
                             Icon(
-                                Icons.Default.ContentCopy,
+                                if (isPencil) PencilArtActionIcons.Copy else Icons.Default.ContentCopy,
                                 contentDescription = "Copy Result",
                                 tint = ToolColors.accentBlue,
                                 modifier = Modifier.size(16.dp)
@@ -3105,6 +3442,19 @@ internal fun ResultBox(
                     }
                 }
             }
+        }
+    }
+    if (isPencil) {
+        PencilResultCard(contentPadding = PaddingValues(0.dp)) {
+            rowContent()
+        }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = ToolColors.cardBgElevated
+        ) {
+            rowContent()
         }
     }
 }

@@ -296,17 +296,26 @@ fun CtecsFlatTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onNavigateBack != null) {
-            IconButton(
-                onClick = onNavigateBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            if (c.isPencilArt) {
+                PencilIconButton(
+                    icon = PencilArtActionIcons.ArrowBack,
                     contentDescription = "Back",
+                    onClick = onNavigateBack,
                     tint = c.textPrimary
                 )
+            } else {
+                IconButton(
+                    onClick = onNavigateBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = c.textPrimary
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(4.dp))
         }
@@ -315,8 +324,10 @@ fun CtecsFlatTopBar(
             Text(
                 text = title,
                 color = c.textPrimary,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLarge.let {
+                    if (c.isPencilArt) it.copy(fontFamily = PencilHeadingFontFamily, fontWeight = FontWeight.Normal) else it
+                },
+                fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -324,7 +335,9 @@ fun CtecsFlatTopBar(
                 Text(
                     text = subtitle,
                     color = c.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.let {
+                        if (c.isPencilArt) it.copy(fontFamily = PencilHandFontFamily) else it
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -354,7 +367,19 @@ fun CtecsPrimaryButton(
     shape: Shape = RoundedCornerShape(14.dp)
 ) {
     val c = CtecsTheme.colors
-    val resolvedShape = if (c.isPencilArt) RoundedCornerShape(6.dp) else shape
+    if (c.isPencilArt) {
+        PencilPrimaryButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            icon = icon,
+            accentColor = containerColor,
+            contentColor = contentColor
+        )
+        return
+    }
+    val resolvedShape = shape
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -403,7 +428,19 @@ fun CtecsSecondaryButton(
     shape: Shape = RoundedCornerShape(14.dp)
 ) {
     val c = CtecsTheme.colors
-    val resolvedShape = if (c.isPencilArt) RoundedCornerShape(6.dp) else shape
+    if (c.isPencilArt) {
+        PencilSecondaryButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            icon = icon,
+            containerColor = containerColor,
+            contentColor = contentColor
+        )
+        return
+    }
+    val resolvedShape = shape
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -487,14 +524,26 @@ fun CtecsEmptyState(
         Box(
             modifier = Modifier
                 .size(56.dp)
-                .clip(CircleShape)
-                .background(c.surface),
+                .clip(if (c.isPencilArt) RoundedCornerShape(8.dp) else CircleShape)
+                .background(c.surface)
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier.pencilOutline(
+                            color = c.outline,
+                            strokeWidth = 1.15.dp,
+                            cornerRadius = 8.dp,
+                            doubleStroke = true
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = if (c.isPencilArt) pencilIconForMaterial(icon) else icon,
                 contentDescription = title,
-                tint = c.accent,
+                tint = if (c.isPencilArt) c.textPrimary else c.accent,
                 modifier = Modifier.size(26.dp)
             )
         }
@@ -582,12 +631,19 @@ fun CtecsErrorState(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(CircleShape)
-                .background(c.error.copy(alpha = 0.14f)),
+                .clip(if (c.isPencilArt) RoundedCornerShape(7.dp) else CircleShape)
+                .background(c.error.copy(alpha = 0.14f))
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier.pencilOutline(color = c.error.copy(alpha = 0.72f), strokeWidth = 1.1.dp, cornerRadius = 7.dp)
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.ErrorOutline,
+                imageVector = if (c.isPencilArt) PencilArtActionIcons.ErrorCircle else Icons.Rounded.ErrorOutline,
                 contentDescription = title,
                 tint = c.error,
                 modifier = Modifier.size(24.dp)
@@ -596,26 +652,38 @@ fun CtecsErrorState(
         Text(
             text = title,
             color = c.textPrimary,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium.let {
+                if (c.isPencilArt) it.copy(fontFamily = PencilHeadingFontFamily, fontWeight = FontWeight.Normal) else it
+            },
+            fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
             textAlign = TextAlign.Center
         )
         Text(
             text = description,
             color = c.textSecondary,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.let {
+                if (c.isPencilArt) it.copy(fontFamily = PencilHandFontFamily) else it
+            },
             textAlign = TextAlign.Center
         )
         if (retryLabel != null && onRetry != null) {
-            TextButton(
-                onClick = onRetry,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text(
+            if (c.isPencilArt) {
+                PencilTextButton(
                     text = retryLabel,
-                    color = c.accent,
-                    fontWeight = FontWeight.SemiBold
+                    onClick = onRetry,
+                    color = c.accent
                 )
+            } else {
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(
+                        text = retryLabel,
+                        color = c.accent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
@@ -633,13 +701,19 @@ fun CtecsPillChip(
     accentColor: Color = CtecsTheme.colors.accent
 ) {
     val c = CtecsTheme.colors
-    val bg = if (c.isPencilArt) {
-        if (selected) accentColor.copy(alpha = if (c.isDark) 0.24f else 0.14f) else c.surface
-    } else {
-        if (selected) accentColor.copy(alpha = if (c.isDark) 0.22f else 0.14f) else c.surface
+    if (c.isPencilArt) {
+        PencilActionChip(
+            label = label,
+            selected = selected,
+            onClick = onClick,
+            modifier = modifier,
+            accentColor = accentColor
+        )
+        return
     }
+    val bg = if (selected) accentColor.copy(alpha = if (c.isDark) 0.22f else 0.14f) else c.surface
     val fg = if (selected) accentColor else c.textSecondary
-    val chipShape = if (c.isPencilArt) RoundedCornerShape(5.dp) else RoundedCornerShape(12.dp)
+    val chipShape = RoundedCornerShape(12.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier

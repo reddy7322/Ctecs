@@ -991,6 +991,15 @@ fun MainScreen(
                         .graphicsLayer {
                             val p = toolsTransitionProgress.value.coerceIn(0f, 1f)
                             translationY = (1f - p) * size.height
+                            if (p in 0.001f..0.995f) {
+                                val cornerPx = (24.dp.toPx() * (1f - p)).coerceAtLeast(0f)
+                                shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
+                                clip = true
+                                shadowElevation = 18.dp.toPx() * p
+                            } else {
+                                clip = false
+                                shadowElevation = 0f
+                            }
                         }
                         .pointerInput(Unit) {
                             awaitPointerEventScope {

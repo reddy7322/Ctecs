@@ -58,6 +58,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.ChainageAlarmItem
 import com.example.model.ChainageAlarmLifecycleState
+import com.example.ui.theme.pencilDraftingSheetBackground
 import com.example.model.ChainageAlarmSettings
 import com.example.navigation.ChainageAlarmLivePhase
 import com.example.navigation.ChainageAlarmLiveStatus
@@ -192,7 +193,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
             .fillMaxSize()
             .then(
                 if (c.isPencilArt) {
-                    Modifier.pencilPaperBackground()
+                    Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
                 } else {
                     Modifier.background(c.background)
                 }
@@ -215,8 +216,9 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                     Text(
                         text = "CHAINAGE ALARM",
                         color = c.textPrimary,
+                        fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHeadingFontFamily else null,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
                         letterSpacing = 0.9.sp
                     )
                     Spacer(modifier = Modifier.height(2.dp))
@@ -224,7 +226,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                         text = "Current Chainage: $currentChText",
                         color = c.accent,
                         fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilNumeralFontFamily else FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.testTag("chainage_alarm_current_chainage")
                     )
@@ -243,13 +245,14 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                             .testTag("chainage_alarm_add_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.Add else Icons.Default.Add,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Add Alarm",
+                            fontFamily = if (c.isPencilArt) com.example.ui.theme.PencilHandFontFamily else null,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -260,7 +263,7 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
                         modifier = Modifier.testTag("chainage_alarm_settings_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Settings,
+                            imageVector = if (c.isPencilArt) com.example.ui.theme.pencilIconForMaterial(Icons.Default.Settings) else Icons.Default.Settings,
                             contentDescription = "Global Alarm Settings",
                             tint = c.textPrimary,
                             modifier = Modifier.size(22.dp)
@@ -308,10 +311,10 @@ fun ChainageAlarmScreen(viewModel: MainViewModel) {
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        imageVector = Icons.Default.NotificationsNone,
+                        imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtToolIcons.ChainageAlarm else Icons.Default.NotificationsNone,
                         contentDescription = null,
-                        tint = c.textSecondary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(36.dp)
+                        tint = if (c.isPencilArt) c.textPrimary.copy(alpha = 0.72f) else c.textSecondary.copy(alpha = 0.5f),
+                        modifier = Modifier.size(38.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
@@ -513,15 +516,23 @@ private fun CompactChainageAlarmRow(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            Switch(
-                checked = alarm.enabled,
-                onCheckedChange = onToggleEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = c.accent
-                ),
-                modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
-            )
+            if (c.isPencilArt) {
+                com.example.ui.theme.PencilSwitch(
+                    checked = alarm.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
+                )
+            } else {
+                Switch(
+                    checked = alarm.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = c.accent
+                    ),
+                    modifier = Modifier.testTag("chainage_alarm_toggle_${alarm.id}")
+                )
+            }
 
             Box {
                 IconButton(
@@ -529,7 +540,7 @@ private fun CompactChainageAlarmRow(
                     modifier = Modifier.testTag("chainage_alarm_menu_${alarm.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
+                        imageVector = if (c.isPencilArt) com.example.ui.theme.PencilArtActionIcons.MoreVert else Icons.Default.MoreVert,
                         contentDescription = "Alarm options",
                         tint = c.textSecondary,
                         modifier = Modifier.size(20.dp)
