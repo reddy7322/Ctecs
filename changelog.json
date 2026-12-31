@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2026-12-31T20:08:31Z",
+  "last_updated": "2026-12-31T21:06:12Z",
   "stable": {
     "latest_version": "1.0.46",
     "latest_build": "100477",
@@ -337,9 +337,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.47-beta.4",
-    "latest_build": "100481",
+    "latest_version": "1.0.47-beta.5",
+    "latest_build": "100482",
     "releases": [
+      {
+        "version": "1.0.47-beta.5",
+        "build": "100482",
+        "previous_version": "1.0.47-beta.4",
+        "previous_build": "100481",
+        "date": "2026-12-31",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "Performance Improvements",
+            "items": [
+              "Optimize padding and spacing across screens."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.47-beta.4",
         "build": "100481",
