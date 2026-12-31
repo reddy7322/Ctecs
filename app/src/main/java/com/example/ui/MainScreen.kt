@@ -14,6 +14,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.pencilPaperBackground
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -530,7 +533,7 @@ fun MainScreen(
     ) {
     Scaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = if (com.example.ui.theme.CtecsTheme.colors.isPencilArt) Color.Transparent else MaterialTheme.colorScheme.background,
         bottomBar = {
             if (!showDocumentScanner && !showUsageStatistics && currentTab != AppTab.CAMERA && currentTab != AppTab.SURVEY && currentTab != AppTab.WEATHER) {
                 val c = com.example.ui.theme.CtecsTheme.colors
@@ -544,17 +547,7 @@ fun MainScreen(
                         .fillMaxWidth()
                         .then(
                             if (isPencilArt) {
-                                Modifier
-                                    .background(c.surface)
-                                    .drawBehind {
-                                        val sw = 1.dp.toPx()
-                                        drawLine(
-                                            color = c.outline,
-                                            start = androidx.compose.ui.geometry.Offset(12.dp.toPx(), sw / 2f),
-                                            end = androidx.compose.ui.geometry.Offset(size.width - 12.dp.toPx(), sw / 2f),
-                                            strokeWidth = sw
-                                        )
-                                    }
+                                Modifier.background(c.surface)
                             } else {
                                 Modifier.background(
                                     androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -568,6 +561,16 @@ fun MainScreen(
                         .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
                         .guideAnchor("main_bottom_nav")
                 ) {
+                    if (isPencilArt) {
+                        PencilScaleRuler(
+                            orientation = PencilRulerOrientation.HORIZONTAL,
+                            tickStep = 12.dp,
+                            showLabels = false,
+                            style = PencilStrokeStyle.FINE_GRAPHITE,
+                            flipTicks = true,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -122,3 +122,31 @@ fun rememberDialogColors(): DialogThemeTokens {
         )
     }
 }
+
+/**
+ * Applies a subtle hand-drawn double-stroke scale frame around dialogs, sheets, and popups
+ * strictly when Pencil Art theme is active. No-op for all other themes.
+ */
+@Composable
+fun androidx.compose.ui.Modifier.pencilDialogFrame(
+    cornerRadius: Dp = 8.dp
+): androidx.compose.ui.Modifier {
+    val c = CtecsTheme.colors
+    return if (c.isPencilArt) {
+        this
+            .pencilNotebookSurface(enabled = true, isDark = c.isDark, showMarginLine = true, lineSpacing = 24.dp)
+            .pencilScaleBorder(
+                enabled = true,
+                style = PencilStrokeStyle.DOUBLE_PENCIL_STROKE,
+                cornerRadius = cornerRadius,
+                topTicks = true,
+                bottomTicks = true,
+                startTicks = false,
+                endTicks = false,
+                showCornerMarks = true,
+                tickStep = 16.dp
+            )
+    } else {
+        this
+    }
+}

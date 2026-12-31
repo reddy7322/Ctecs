@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.settings.isSystemReducedMotionEnabled
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.pencilNotebookSurface
 
 /**
  * Resolves the appropriate transparent CTECS logo resource for Dark Mode vs Light Mode.
@@ -118,7 +119,13 @@ fun CtecsStartupLoader(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(c.background)
+                .then(
+                    if (c.isPencilArt) {
+                        Modifier.pencilNotebookSurface(enabled = true, isDark = c.isDark)
+                    } else {
+                        Modifier.background(c.background)
+                    }
+                )
                 .testTag("ctecs_startup_loader"),
             contentAlignment = Alignment.Center
         ) {

@@ -72,8 +72,12 @@ import com.example.geo.OfflineMapSyncState
 import com.example.ui.camera.MiniMapPreview
 import com.example.ui.map.OfflineMapSyncStatusStrip
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.isAppDarkTheme
+import com.example.ui.theme.pencilDraftingSheetBackground
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -109,7 +113,7 @@ fun RoutesScreen(
     val c = CtecsTheme.colors
 
     Scaffold(
-        containerColor = c.background,
+        containerColor = if (c.isPencilArt) Color.Transparent else c.background,
         topBar = {
             TopAppBar(
                 title = {
@@ -130,7 +134,7 @@ fun RoutesScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = c.background,
+                    containerColor = if (c.isPencilArt) Color.Transparent else c.background,
                     titleContentColor = c.textPrimary
                 )
             )
@@ -140,10 +144,25 @@ fun RoutesScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (c.isPencilArt) Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
+                    else Modifier
+                )
                 .padding(innerPadding)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (c.isPencilArt) {
+                item(key = "pencil_routes_top_ruler") {
+                    PencilScaleRuler(
+                        orientation = PencilRulerOrientation.HORIZONTAL,
+                        tickStep = 10.dp,
+                        showLabels = true,
+                        labelIntervalTicks = 8,
+                        style = PencilStrokeStyle.FINE_GRAPHITE
+                    )
+                }
+            }
             // 1. Active Route Hero Card
             item {
                 ActiveRouteCard(

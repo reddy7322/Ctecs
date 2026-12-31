@@ -217,7 +217,7 @@ fun UsageStatisticsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(c.background)
+            .background(if (c.isPencilArt) Color.Transparent else c.background)
             .testTag("usage_statistics_screen")
     ) {
         Column(

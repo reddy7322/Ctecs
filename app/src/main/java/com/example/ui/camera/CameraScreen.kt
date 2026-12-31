@@ -70,8 +70,12 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.statusBarsPadding
 import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
 import androidx.compose.foundation.rememberScrollState
@@ -1231,6 +1235,30 @@ fun CameraScreen(
             animationStyle = cameraSettings.captureAnimationStyle,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Ultra-light engineering scale ticks along camera edges strictly in Pencil Art mode (non-blocking)
+        if (CtecsTheme.colors.isPencilArt) {
+            PencilScaleRuler(
+                orientation = PencilRulerOrientation.HORIZONTAL,
+                tickStep = 14.dp,
+                showLabels = false,
+                style = PencilStrokeStyle.LIGHT_SKETCH,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp)
+            )
+            PencilScaleRuler(
+                orientation = PencilRulerOrientation.VERTICAL,
+                tickStep = 18.dp,
+                showLabels = false,
+                style = PencilStrokeStyle.LIGHT_SKETCH,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight(0.65f)
+                    .padding(start = 2.dp)
+            )
+        }
 
         // 2. Composition Grid Lines (Off, 3x3, 4x4) — bounded strictly inside the live FIT_CENTER camera frame
         if (cameraSettings.gridMode != CameraGridMode.OFF) {

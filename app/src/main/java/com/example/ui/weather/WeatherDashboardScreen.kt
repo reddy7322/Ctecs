@@ -362,7 +362,7 @@ fun WeatherDashboardScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(c.background)
+            .background(if (c.isPencilArt) Color.Transparent else c.background)
             .windowInsetsPadding(WindowInsets.statusBars)
             .testTag("weather_dashboard_screen")
     ) {

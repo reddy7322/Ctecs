@@ -197,7 +197,7 @@ fun WhatsAppCommunitySettingsRow(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .background(c.background)
+            .background(if (c.isPencilArt) Color.Transparent else c.background)
             .clickable { onToggle(!enabled) }
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .testTag("settings_whatsapp_community_row"),

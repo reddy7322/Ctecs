@@ -246,9 +246,17 @@ import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.PencilArtIcons
 import com.example.ui.theme.PencilNumeralFontFamily
 import com.example.ui.theme.PencilOdometerSeparator
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleDivider
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
+import com.example.ui.theme.PencilTechnicalGrid
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilDraftingSheetBackground
+import com.example.ui.theme.pencilGuideLines
 import com.example.ui.theme.pencilOutline
 import com.example.ui.theme.pencilPaperBackground
+import com.example.ui.theme.pencilScaleBorder
 import com.example.ui.theme.pencilUnderline
 import com.example.ui.theme.smartFadeSurface
 import com.example.ui.theme.smartMapEdgeFade
@@ -598,7 +606,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .then(
                     if (c.isPencilArt) {
-                        Modifier.pencilPaperBackground(enabled = true, isDarkGraphite = isDark)
+                        Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = isDark)
                     } else {
                         Modifier.background(pageBgColor)
                     }
@@ -707,6 +715,15 @@ fun HomeScreen(
                 else -> 8.dp
             }
 
+        if (c.isPencilArt) {
+            PencilTechnicalGrid(
+                modifier = Modifier.matchParentSize(),
+                cellSize = 36.dp,
+                showCrossMarks = true,
+                showDiagonalHairlines = false
+            )
+        }
+
         HomePullToRefreshContainer(
             refreshState = homeGlobalRefreshState,
             onRefreshTriggered = { viewModel.refreshHomeAll(sourceTag = "home_pull_to_refresh") },
@@ -787,6 +804,17 @@ fun HomeScreen(
                         isCompact = isCompactHeight
                     )
                 }
+            }
+
+            if (c.isPencilArt) {
+                PencilScaleRuler(
+                    orientation = PencilRulerOrientation.HORIZONTAL,
+                    tickStep = 10.dp,
+                    showLabels = true,
+                    labelIntervalTicks = 8,
+                    style = PencilStrokeStyle.FINE_GRAPHITE,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
             }
 
             if (showProjectQuickSettings && activeManagedProject != null) {
@@ -1287,7 +1315,15 @@ fun TopTelemetryHeaderRow(
                         Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(cardBgColor)
-                            .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = 6.dp)
+                            .pencilScaleBorder(
+                                enabled = true,
+                                style = PencilStrokeStyle.MEDIUM_GRAPHITE,
+                                cornerRadius = 6.dp,
+                                topTicks = true,
+                                bottomTicks = false,
+                                showCornerMarks = true,
+                                tickStep = 16.dp
+                            )
                     } else {
                         Modifier.smartFadeSurface(
                             surfaceColor = cardBgColor,
@@ -1392,7 +1428,16 @@ fun TopTelemetryHeaderRow(
                         Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(cardBgColor)
-                            .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = 6.dp)
+                            .pencilScaleBorder(
+                                enabled = true,
+                                style = PencilStrokeStyle.MEDIUM_GRAPHITE,
+                                cornerRadius = 6.dp,
+                                topTicks = true,
+                                bottomTicks = false,
+                                showCornerMarks = true,
+                                tickStep = 16.dp,
+                                seed = 41
+                            )
                     } else {
                         Modifier.smartFadeSurface(
                             surfaceColor = cardBgColor,
@@ -1568,11 +1613,17 @@ fun CentralChainageDisplay(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(c.surface.copy(alpha = 0.94f))
-                        .pencilOutline(
-                            color = if (subtleGlowAccent != Color.Transparent) subtleGlowAccent else c.outline,
-                            strokeWidth = 1.15.dp,
+                        .pencilScaleBorder(
+                            enabled = true,
+                            style = PencilStrokeStyle.DOUBLE_PENCIL_STROKE,
                             cornerRadius = 8.dp,
-                            doubleStroke = true
+                            topTicks = true,
+                            bottomTicks = true,
+                            startTicks = false,
+                            endTicks = false,
+                            showCornerMarks = true,
+                            tickStep = 16.dp,
+                            seed = 7
                         )
                         .pencilUnderline(
                             color = c.accent.copy(alpha = 0.55f),
@@ -2988,7 +3039,16 @@ fun NextChainageCard(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(cardBgColor)
-                        .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = 8.dp)
+                        .pencilScaleBorder(
+                            enabled = true,
+                            style = PencilStrokeStyle.DOUBLE_PENCIL_STROKE,
+                            cornerRadius = 8.dp,
+                            topTicks = true,
+                            bottomTicks = false,
+                            showCornerMarks = true,
+                            tickStep = 16.dp,
+                            seed = 63
+                        )
                 } else {
                     Modifier.smartFadeSurface(
                         surfaceColor = cardBgColor,

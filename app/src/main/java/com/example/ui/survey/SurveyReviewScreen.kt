@@ -154,7 +154,7 @@ fun SurveyReviewScreen(
                 )
             )
         },
-        containerColor = colors.background
+        containerColor = if (com.example.ui.theme.CtecsTheme.colors.isPencilArt) androidx.compose.ui.graphics.Color.Transparent else colors.background
     ) { innerPadding ->
         if (isLoadingData) {
             Box(

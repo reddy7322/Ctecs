@@ -110,32 +110,23 @@ fun Modifier.pencilUnderline(
 }
 
 /**
- * Fine hand-drawn graphite horizontal divider rule.
+ * Fine hand-drawn graphite horizontal divider rule with balanced engineering scale ticks.
  */
 @Composable
 fun PencilDivider(
     modifier: Modifier = Modifier,
     color: Color = CtecsTheme.colors.subtleSeparator,
-    thickness: Dp = 1.dp
+    thickness: Dp = 1.dp,
+    style: PencilStrokeStyle = if (thickness >= 1.3.dp) PencilStrokeStyle.HEAVY_GRAPHITE else PencilStrokeStyle.MEDIUM_GRAPHITE,
+    showTicks: Boolean = true
 ) {
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(thickness + 2.dp)
-    ) {
-        val midY = size.height / 2f
-        val sw = thickness.toPx().coerceAtLeast(0.75f)
-        val path = Path().apply {
-            moveTo(2f, midY + sw * 0.2f)
-            quadraticTo(size.width * 0.28f, midY - sw * 0.35f, size.width * 0.62f, midY + sw * 0.25f)
-            lineTo(size.width - 2f, midY - sw * 0.15f)
-        }
-        drawPath(
-            path = path,
-            color = color.copy(alpha = color.alpha.coerceAtLeast(0.65f)),
-            style = Stroke(width = sw, cap = StrokeCap.Round)
-        )
-    }
+    PencilSketchDivider(
+        modifier = modifier,
+        style = style,
+        showTicks = showTicks,
+        showEndArrows = false,
+        showCenterMark = false
+    )
 }
 
 /**

@@ -119,7 +119,11 @@ import com.example.data.PhotoRecordEntity
 import com.example.model.CaptureAnimationStyle
 import com.example.ui.MainViewModel
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilDraftingSheetBackground
 import com.example.ui.theme.rememberDialogColors
 import com.example.ui.video.VideoExportProgressPill
 import java.io.File
@@ -272,7 +276,7 @@ fun PhotosScreen(
         groupGalleryMedia(filteredSortedPhotos, effectiveGroupMode)
     }
 
-    val galleryBg = Color(0xFF0B0D12)
+    val galleryBg = if (c.isPencilArt) c.background else Color(0xFF0B0D12)
 
     BackHandler(enabled = isSelectionMode || showOptionsSheet || showDateFilterSheet || isSearchVisible) {
         when {
@@ -290,8 +294,11 @@ fun PhotosScreen(
     }
 
     Scaffold(
-        modifier = modifier,
-        containerColor = galleryBg,
+        modifier = modifier.then(
+            if (c.isPencilArt) Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
+            else Modifier
+        ),
+        containerColor = if (c.isPencilArt) Color.Transparent else galleryBg,
         topBar = {
             if (isSelectionMode) {
                 TopAppBar(
@@ -388,7 +395,7 @@ fun PhotosScreen(
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = galleryBg,
-                        titleContentColor = Color.White
+                        titleContentColor = if (c.isPencilArt) c.textPrimary else Color.White
                     ),
                     navigationIcon = {
                         IconButton(
@@ -398,7 +405,7 @@ fun PhotosScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                tint = Color.White
+                                tint = if (c.isPencilArt) c.textPrimary else Color.White
                             )
                         }
                     },
@@ -407,7 +414,7 @@ fun PhotosScreen(
                             text = "Gallery",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 17.sp,
-                            color = Color.White
+                            color = if (c.isPencilArt) c.textPrimary else Color.White
                         )
                     },
                     actions = {

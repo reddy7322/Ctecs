@@ -94,7 +94,11 @@ import com.example.ui.MainViewModel
 import com.example.ui.routes.ActiveRouteCard
 import com.example.ui.routes.KmlUrlImportDialog
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilDraftingSheetBackground
 import com.example.ui.theme.rememberDialogColors
 import java.util.Locale
 
@@ -267,7 +271,10 @@ fun CreateProjectScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(screenBg)
+            .then(
+                if (c.isPencilArt) Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
+                else Modifier.background(screenBg)
+            )
             .imePadding()
             .testTag("create_project_screen")
     ) {
@@ -313,7 +320,17 @@ fun CreateProjectScreen(
                         )
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
+                if (c.isPencilArt) {
+                    PencilScaleRuler(
+                        orientation = PencilRulerOrientation.HORIZONTAL,
+                        tickStep = 12.dp,
+                        showLabels = false,
+                        style = PencilStrokeStyle.FINE_GRAPHITE,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                } else {
+                    HorizontalDivider(thickness = 0.5.dp, color = c.subtleSeparator)
+                }
             }
         }
 

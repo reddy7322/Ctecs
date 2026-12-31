@@ -181,8 +181,9 @@ fun Modifier.pencilDimensionRule(
 }
 
 /**
- * Draws an authentic engineering drawing sheet border with faint ruler ticks around the margins
- * atop the cached paper texture background. Zero allocations per frame.
+ * Draws an authentic engineering drawing sheet border with irregular balanced ruler ticks
+ * along both margins, subtle horizontal broken construction guide lines, and corner registration
+ * cross marks atop the cached paper texture background. Zero allocations per frame.
  */
 @Composable
 fun Modifier.pencilDraftingSheetBackground(
@@ -191,34 +192,98 @@ fun Modifier.pencilDraftingSheetBackground(
     showMarginTicks: Boolean = true
 ): Modifier {
     if (!enabled) return this
-    val c = CtecsTheme.colors
-    val tickColor = if (isDarkGraphite) {
-        c.outline.copy(alpha = 0.22f)
-    } else {
-        c.outline.copy(alpha = 0.18f)
-    }
+    val scaleColors = rememberPencilScaleColors(isDark = isDarkGraphite)
     return this
         .pencilPaperBackground(enabled = true, isDarkGraphite = isDarkGraphite)
         .then(
             if (showMarginTicks) {
                 Modifier.drawWithCache {
-                    val tickStep = 28.dp.toPx()
-                    val tickLen = 3.5.dp.toPx()
-                    val path = Path().apply {
-                        var y = tickStep
-                        while (y < size.height - tickStep) {
-                            moveTo(0f, y)
-                            lineTo(tickLen, y)
-                            moveTo(size.width - tickLen, y)
-                            lineTo(size.width, y)
-                            y += tickStep
+                    val tickStep = 14.dp.toPx().coerceAtLeast(10f)
+                    val shortLen = 2.6.dp.toPx()
+                    val medLen = 4.6.dp.toPx()
+                    val longLen = 7.0.dp.toPx()
+                    val minorTicks = Path()
+                    val majorTicks = Path()
+                    val guides = Path()
+                    val crossMarks = Path()
+                    val w = size.width
+                    val h = size.height
+
+                    var i = 1
+                    var y = tickStep
+                    while (y < h - tickStep * 0.5f) {
+                        val wobble = pencilNoise(i, 37) * 1.15f
+                        val yy = (y + wobble).coerceIn(2f, h - 2f)
+                        val isMajor = i % 8 == 0
+                        val isMed = !isMajor && i % 4 == 0
+                        val len = when {
+                            isMajor -> longLen
+                            isMed -> medLen
+                            else -> shortLen
                         }
+                        val dst = if (isMajor) majorTicks else minorTicks
+                        // Left edge tick
+                        dst.moveTo(0f, yy)
+                        dst.lineTo(len, yy)
+                        // Right edge tick (subtle slight asymmetry for hand-drawn feel)
+                        val rLen = len * (0.9f + kotlin.math.abs(pencilNoise(i, 59)) * 0.2f)
+                        dst.moveTo(w - rLen, yy)
+                        dst.lineTo(w, yy)
+
+                        // Occasional faint horizontal engineering construction guide
+                        if (i % 16 == 0 && w > 80f) {
+                            val j = pencilNoise(i, 71) * 0.7f
+                            guides.moveTo(longLen + 4f, yy + j)
+                            guides.lineTo(w - longLen - 4f, yy - j * 0.6f)
+                            val arm = 3.0.dp.toPx()
+                            val cx = longLen + 14.dp.toPx()
+                            crossMarks.moveTo(cx - arm, yy)
+                            crossMarks.lineTo(cx + arm, yy)
+                            crossMarks.moveTo(cx, yy - arm)
+                            crossMarks.lineTo(cx, yy + arm)
+                        }
+                        i++
+                        y += tickStep
                     }
+
+                    // Faint top-edge spine hairlines near left & right corners
+                    val marginX = 12.dp.toPx()
+                    val armTop = 3.5.dp.toPx()
+                    crossMarks.moveTo(marginX - armTop, 10.dp.toPx())
+                    crossMarks.lineTo(marginX + armTop, 10.dp.toPx())
+                    crossMarks.moveTo(marginX, 10.dp.toPx() - armTop)
+                    crossMarks.lineTo(marginX, 10.dp.toPx() + armTop)
+                    crossMarks.moveTo(w - marginX - armTop, 10.dp.toPx())
+                    crossMarks.lineTo(w - marginX + armTop, 10.dp.toPx())
+                    crossMarks.moveTo(w - marginX, 10.dp.toPx() - armTop)
+                    crossMarks.lineTo(w - marginX, 10.dp.toPx() + armTop)
+
+                    val dashEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                        floatArrayOf(12f, 8f, 4f, 8f), 0f
+                    )
+                    val fineSw = 0.65.dp.toPx()
+                    val majorSw = 0.95.dp.toPx()
+
                     onDrawBehind {
                         drawPath(
-                            path = path,
-                            color = tickColor,
-                            style = Stroke(width = 0.75.dp.toPx(), cap = StrokeCap.Round)
+                            path = guides,
+                            color = scaleColors.lightSketch,
+                            style = Stroke(width = fineSw, cap = StrokeCap.Round, pathEffect = dashEffect)
+                        )
+                        drawPath(
+                            path = minorTicks,
+                            color = scaleColors.fineGuide,
+                            style = Stroke(width = fineSw, cap = StrokeCap.Round)
+                        )
+                        drawPath(
+                            path = majorTicks,
+                            color = scaleColors.mediumSeparator.copy(alpha = scaleColors.mediumSeparator.alpha * 0.85f),
+                            style = Stroke(width = majorSw, cap = StrokeCap.Round)
+                        )
+                        drawPath(
+                            path = crossMarks,
+                            color = scaleColors.fineGuide.copy(alpha = scaleColors.fineGuide.alpha * 1.1f),
+                            style = Stroke(width = fineSw, cap = StrokeCap.Round)
                         )
                     }
                 }

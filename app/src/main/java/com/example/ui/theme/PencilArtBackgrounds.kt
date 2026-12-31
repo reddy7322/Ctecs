@@ -11,6 +11,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import kotlin.random.Random
 
 /**
@@ -94,7 +95,8 @@ object PencilPaperTextureCache {
 }
 
 /**
- * Draws the subtle cached ivory paper (or charcoal graphite paper) grain across a screen background.
+ * Draws the subtle cached ivory paper (or charcoal graphite paper) with fine horizontal ruled lines,
+ * vertical margin line, and soft ageing across a screen background.
  * When Pencil Art theme is inactive, this modifier is a complete no-op.
  */
 @Composable
@@ -103,35 +105,12 @@ fun Modifier.pencilPaperBackground(
     isDarkGraphite: Boolean = isAppDarkTheme()
 ): Modifier {
     if (!enabled) return this
-    val tile = remember(isDarkGraphite) { PencilPaperTextureCache.getPaperTile(isDarkGraphite) }
-    val shadeColor = if (isDarkGraphite) {
-        ColorFilterTintShadeDark
-    } else {
-        ColorFilterTintShadeLight
-    }
-    return this.drawBehind {
-        val tw = tile.width
-        val th = tile.height
-        if (tw > 0 && th > 0) {
-            var y = 0
-            while (y < size.height) {
-                var x = 0
-                while (x < size.width) {
-                    drawImage(
-                        image = tile,
-                        topLeft = Offset(x.toFloat(), y.toFloat())
-                    )
-                    x += tw
-                }
-                y += th
-            }
-        }
-        // Soft natural graphite vignette along extreme edges
-        drawRect(
-            color = shadeColor,
-            size = size
-        )
-    }
+    return this.pencilNotebookSurface(
+        enabled = true,
+        isDark = isDarkGraphite,
+        showMarginLine = true,
+        lineSpacing = 28.dp
+    )
 }
 
 private val ColorFilterTintShadeLight = androidx.compose.ui.graphics.Color(0x045D5953)

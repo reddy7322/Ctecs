@@ -98,6 +98,7 @@ import com.example.ui.map.MiniMapOfflineCoverageBadge
 import com.example.ui.map.MiniMapViewportMath
 import com.example.ui.map.miniMapNavigationGestures
 import com.example.ui.theme.SmartFadeDivider
+import com.example.ui.theme.pencilDraftingSheetBackground
 import com.example.ui.theme.pencilPaperBackground
 import com.example.ui.theme.smartMapEdgeFade
 import kotlinx.coroutines.launch
@@ -332,7 +333,7 @@ fun SurveyScreen(
             .fillMaxSize()
             .then(
                 if (com.example.ui.theme.isAppPencilArtTheme()) {
-                    Modifier.pencilPaperBackground()
+                    Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = com.example.ui.theme.isAppDarkTheme())
                 } else {
                     Modifier.background(colors.background)
                 }

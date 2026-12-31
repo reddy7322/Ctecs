@@ -242,7 +242,15 @@ fun CtecsFlatContainer(
             modifier = modifier
                 .clip(RoundedCornerShape(sketchRadius))
                 .background(containerColor)
-                .pencilOutline(color = c.outline, strokeWidth = 1.dp, cornerRadius = sketchRadius)
+                .pencilScaleBorder(
+                    enabled = true,
+                    style = PencilStrokeStyle.MEDIUM_GRAPHITE,
+                    cornerRadius = sketchRadius,
+                    topTicks = true,
+                    bottomTicks = false,
+                    showCornerMarks = true,
+                    tickStep = 18.dp
+                )
                 .padding(contentPadding),
             content = content
         )
@@ -280,75 +288,97 @@ fun CtecsFlatTopBar(
     modifier: Modifier = Modifier
 ) {
     val c = CtecsTheme.colors
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .then(
                 if (c.isPencilArt) {
-                    Modifier
-                        .pencilPaperBackground()
-                        .pencilUnderline(color = c.subtleSeparator, strokeWidth = 1.dp, horizontalInset = 8.dp)
+                    Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark, showMarginTicks = false)
                 } else {
                     Modifier.background(c.background)
                 }
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        if (onNavigateBack != null) {
-            if (c.isPencilArt) {
-                PencilIconButton(
-                    icon = PencilArtActionIcons.ArrowBack,
-                    contentDescription = "Back",
-                    onClick = onNavigateBack,
-                    tint = c.textPrimary
-                )
-            } else {
-                IconButton(
-                    onClick = onNavigateBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onNavigateBack != null) {
+                if (c.isPencilArt) {
+                    PencilIconButton(
+                        icon = PencilArtActionIcons.ArrowBack,
                         contentDescription = "Back",
+                        onClick = onNavigateBack,
                         tint = c.textPrimary
                     )
+                } else {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = c.textPrimary
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.width(4.dp))
             }
-            Spacer(modifier = Modifier.width(4.dp))
-        }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = c.textPrimary,
-                style = MaterialTheme.typography.titleLarge.let {
-                    if (c.isPencilArt) it.copy(fontFamily = PencilHeadingFontFamily, fontWeight = FontWeight.Normal) else it
-                },
-                fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (c.isPencilArt) {
+                            Modifier.pencilGuideLines(enabled = true, lineSpacing = 16.dp, showBaselineAccent = false)
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
                 Text(
-                    text = subtitle,
-                    color = c.textSecondary,
-                    style = MaterialTheme.typography.bodySmall.let {
-                        if (c.isPencilArt) it.copy(fontFamily = PencilHandFontFamily) else it
+                    text = title,
+                    color = c.textPrimary,
+                    style = MaterialTheme.typography.titleLarge.let {
+                        if (c.isPencilArt) it.copy(fontFamily = PencilHeadingFontFamily, fontWeight = FontWeight.Normal) else it
                     },
+                    fontWeight = if (c.isPencilArt) FontWeight.Normal else FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = c.textSecondary,
+                        style = MaterialTheme.typography.bodySmall.let {
+                            if (c.isPencilArt) it.copy(fontFamily = PencilHandFontFamily) else it
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-        }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            content = actions
-        )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                content = actions
+            )
+        }
+        if (c.isPencilArt) {
+            PencilScaleRuler(
+                orientation = PencilRulerOrientation.HORIZONTAL,
+                showLabels = false,
+                tickStep = 12.dp,
+                style = PencilStrokeStyle.FINE_GRAPHITE,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+        }
     }
 }
 

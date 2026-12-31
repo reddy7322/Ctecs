@@ -71,12 +71,17 @@ fun PencilEngineeringCard(
                 }
             )
             .clip(shape)
-            .background(containerColor)
-            .pencilOutline(
-                color = outlineColor,
-                strokeWidth = 1.05.dp,
+            .background(containerColor.copy(alpha = (containerColor.alpha * 0.92f).coerceIn(0f, 1f)))
+            .pencilScaleBorder(
+                enabled = true,
+                style = if (doubleStroke) PencilStrokeStyle.DOUBLE_PENCIL_STROKE else PencilStrokeStyle.MEDIUM_GRAPHITE,
                 cornerRadius = cornerRadius,
-                doubleStroke = doubleStroke
+                topTicks = showCornerTicks,
+                bottomTicks = false,
+                startTicks = false,
+                endTicks = false,
+                showCornerMarks = showCornerTicks,
+                tickStep = 18.dp
             )
             .padding(contentPadding),
         content = content
@@ -100,7 +105,9 @@ fun PencilSectionPanel(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .pencilGuideLines(enabled = true, lineSpacing = 14.dp, showBaselineAccent = false, seed = title.hashCode())
         ) {
             if (icon != null) {
                 Box(
@@ -178,11 +185,17 @@ fun PencilQuickToolCard(
             .clip(shape)
             .background(if (pressed) c.secondarySurface else c.surface)
             .pencilHatchShading(accentColor.copy(alpha = if (c.isDark) 0.14f else 0.10f), spacing = 5.5.dp, cornerOnly = true)
-            .pencilOutline(
-                color = if (pressed) accentColor else c.outline,
-                strokeWidth = if (pressed) 1.3.dp else 1.05.dp,
+            .pencilScaleBorder(
+                enabled = true,
+                style = if (pressed) PencilStrokeStyle.HEAVY_GRAPHITE else PencilStrokeStyle.DOUBLE_PENCIL_STROKE,
                 cornerRadius = 7.dp,
-                doubleStroke = true
+                topTicks = true,
+                bottomTicks = false,
+                startTicks = true,
+                endTicks = false,
+                showCornerMarks = true,
+                tickStep = 16.dp,
+                seed = title.hashCode()
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -258,11 +271,17 @@ fun PencilToolCard(
             .clip(shape)
             .background(if (pressed) c.secondarySurface else c.surface)
             .pencilHatchShading(c.outline.copy(alpha = if (c.isDark) 0.10f else 0.08f), spacing = 6.dp, cornerOnly = true)
-            .pencilOutline(
-                color = if (pressed) accentColor else c.outline,
-                strokeWidth = if (pressed) 1.3.dp else 1.0.dp,
+            .pencilScaleBorder(
+                enabled = true,
+                style = if (pressed) PencilStrokeStyle.HEAVY_GRAPHITE else PencilStrokeStyle.DOUBLE_PENCIL_STROKE,
                 cornerRadius = 6.dp,
-                doubleStroke = true
+                topTicks = true,
+                bottomTicks = false,
+                startTicks = false,
+                endTicks = true,
+                showCornerMarks = true,
+                tickStep = 16.dp,
+                seed = title.hashCode() + 11
             )
             .clickable(
                 interactionSource = interactionSource,
@@ -308,7 +327,15 @@ fun PencilToolCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            PencilScaleDivider(
+                style = PencilStrokeStyle.LIGHT_SKETCH,
+                showTicks = true,
+                showEndArrows = false,
+                seed = title.hashCode() + 3,
+                modifier = Modifier.height(6.dp)
+            )
+            Spacer(modifier = Modifier.height(3.dp))
 
             Text(
                 text = title,
@@ -417,13 +444,29 @@ fun PencilMeasurementCard(
 ) {
     val c = CtecsTheme.colors
     PencilEngineeringCard(
-        modifier = modifier,
+        modifier = modifier.pencilScaleBorder(
+            enabled = true,
+            style = PencilStrokeStyle.FINE_GRAPHITE,
+            cornerRadius = 5.dp,
+            topTicks = true,
+            bottomTicks = true,
+            showCornerMarks = true,
+            tickStep = 12.dp,
+            seed = label.hashCode()
+        ),
         containerColor = c.surface,
         outlineColor = c.outline,
         cornerRadius = 5.dp,
+        showCornerTicks = false,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        Text(label, color = c.textSecondary, fontFamily = PencilHandFontFamily, fontSize = 11.sp)
+        Text(
+            label,
+            color = c.textSecondary,
+            fontFamily = PencilHandFontFamily,
+            fontSize = 11.sp,
+            modifier = Modifier.pencilGuideLines(enabled = true, lineSpacing = 12.dp, showBaselineAccent = false)
+        )
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(value, color = c.textPrimary, fontFamily = PencilNumeralFontFamily, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             if (unit.isNotBlank()) {

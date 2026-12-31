@@ -171,8 +171,12 @@ import com.example.model.ProjectProfile
 import com.example.ui.MainViewModel
 import com.example.ui.ToastType
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilDraftingSheetBackground
 import com.example.ui.theme.pencilPaperBackground
 import kotlinx.coroutines.delay
 import java.io.File
@@ -474,7 +478,7 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .then(
                         if (c.isPencilArt) {
-                            Modifier.pencilPaperBackground()
+                            Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark, showMarginTicks = false)
                         } else {
                             Modifier.background(c.background)
                         }
@@ -692,7 +696,7 @@ fun SettingsScreen(
                 }
             }
         },
-        containerColor = c.background,
+        containerColor = if (c.isPencilArt) Color.Transparent else c.background,
         modifier = modifier
     ) { innerPadding ->
         Box(
@@ -700,7 +704,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .then(
                     if (c.isPencilArt) {
-                        Modifier.pencilPaperBackground()
+                        Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = c.isDark)
                     } else {
                         Modifier.background(c.background)
                     }
@@ -709,6 +713,17 @@ fun SettingsScreen(
                 .imePadding(),
             contentAlignment = Alignment.TopCenter
         ) {
+            if (c.isPencilArt) {
+                PencilScaleRuler(
+                    orientation = PencilRulerOrientation.HORIZONTAL,
+                    tickStep = 10.dp,
+                    showLabels = false,
+                    style = PencilStrokeStyle.FINE_GRAPHITE,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 10.dp)
+                )
+            }
             // Fixed, non-interactive transparent CTECS logo watermark at exactly 10% visibility
             SettingsWatermarkBackgroundLayer(
                 isDark = isDark,

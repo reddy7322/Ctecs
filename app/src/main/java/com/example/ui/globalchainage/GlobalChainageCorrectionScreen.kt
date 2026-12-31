@@ -126,6 +126,10 @@ import com.example.location.LocationState
 import com.example.model.Chainage
 import com.example.model.ManagedProject
 import com.example.ui.theme.CtecsTheme
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleRuler
+import com.example.ui.theme.PencilStrokeStyle
+import com.example.ui.theme.pencilDraftingSheetBackground
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -907,7 +911,10 @@ fun GlobalChainageCorrectionScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
+            .then(
+                if (colors.isPencilArt) Modifier.pencilDraftingSheetBackground(enabled = true, isDarkGraphite = colors.isDark)
+                else Modifier.background(colors.background)
+            )
             .statusBarsPadding()
             .testTag("global_chainage_correction_screen")
     ) {
@@ -951,7 +958,17 @@ fun GlobalChainageCorrectionScreen(
                 )
             }
         }
-        HorizontalDivider(color = colors.subtleSeparator, thickness = 0.5.dp)
+        if (colors.isPencilArt) {
+            PencilScaleRuler(
+                orientation = PencilRulerOrientation.HORIZONTAL,
+                tickStep = 10.dp,
+                showLabels = false,
+                style = PencilStrokeStyle.FINE_GRAPHITE,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+        } else {
+            HorizontalDivider(color = colors.subtleSeparator, thickness = 0.5.dp)
+        }
 
         // Smooth transition between Converter and History
         AnimatedContent(

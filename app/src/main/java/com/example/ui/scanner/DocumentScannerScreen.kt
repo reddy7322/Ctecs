@@ -1289,7 +1289,7 @@ private fun ScannerReviewStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.background)
+            .background(if (c.isPencilArt) Color.Transparent else c.background)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("scanner_review_stage")
@@ -1790,7 +1790,7 @@ private fun ScannerLibraryStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.background)
+            .background(if (c.isPencilArt) Color.Transparent else c.background)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("scanner_library_stage")

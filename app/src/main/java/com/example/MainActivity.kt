@@ -142,8 +142,28 @@ class MainActivity : ComponentActivity() {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
 
             MyApplicationTheme(themeMode = themeMode) {
-                Surface(modifier = Modifier.fillMaxSize(), color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
-                    MainScreen(viewModel = viewModel)
+                val isPencilArt = com.example.ui.theme.CtecsTheme.colors.isPencilArt
+                val isDark = com.example.ui.theme.CtecsTheme.colors.isDark
+                if (isPencilArt) {
+                    com.example.ui.theme.PencilNotebookBackground(
+                        modifier = Modifier.fillMaxSize(),
+                        enabled = true,
+                        isDark = isDark
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = androidx.compose.ui.graphics.Color.Transparent
+                        ) {
+                            MainScreen(viewModel = viewModel)
+                        }
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.background
+                    ) {
+                        MainScreen(viewModel = viewModel)
+                    }
                 }
             }
         }

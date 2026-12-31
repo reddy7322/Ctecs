@@ -134,6 +134,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.SmartFadeDivider
 import com.example.ui.theme.ctecsBorderlessInputColors
+import com.example.ui.theme.pencilNotebookSurface
 import com.example.util.DprPdfGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -968,7 +969,7 @@ fun SmartNotesScreen(
     val ctecsColors = CtecsTheme.colors
 
     Scaffold(
-        containerColor = ctecsColors.background,
+        containerColor = if (ctecsColors.isPencilArt) Color.Transparent else ctecsColors.background,
         topBar = {
             TopAppBar(
                 title = {
@@ -1612,11 +1613,17 @@ fun SmartNotesScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
+                    .then(
+                        if (ctecsColors.isPencilArt) {
+                            Modifier.pencilNotebookSurface(enabled = true, isDark = ctecsColors.isDark)
+                        } else {
+                            Modifier.background(MaterialTheme.colorScheme.background)
+                        }
+                    )
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding(),
-                color = MaterialTheme.colorScheme.background
+                color = if (ctecsColors.isPencilArt) Color.Transparent else MaterialTheme.colorScheme.background
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Top Header Bar

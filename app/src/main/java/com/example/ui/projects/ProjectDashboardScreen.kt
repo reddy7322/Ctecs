@@ -137,8 +137,16 @@ fun ProjectDashboardScreen(
         }
     }
 
-    val screenBg = if (c.isDark) androidx.compose.ui.graphics.Color(0xFF000000) else c.background
-    val headerBg = if (c.isDark) androidx.compose.ui.graphics.Color(0xFF05070A) else c.background
+    val screenBg = when {
+        c.isPencilArt -> androidx.compose.ui.graphics.Color.Transparent
+        c.isDark -> androidx.compose.ui.graphics.Color(0xFF000000)
+        else -> c.background
+    }
+    val headerBg = when {
+        c.isPencilArt -> androidx.compose.ui.graphics.Color.Transparent
+        c.isDark -> androidx.compose.ui.graphics.Color(0xFF05070A)
+        else -> c.background
+    }
 
     Scaffold(
         containerColor = screenBg,

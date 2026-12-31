@@ -57,6 +57,7 @@ import com.example.BuildConfig
 import com.example.guide.GuideCategoryId
 import com.example.guide.GuideScreenId
 import com.example.guide.GuideStep
+import androidx.compose.ui.graphics.Color
 import com.example.ui.theme.CtecsTheme
 
 // ============================================================================
@@ -437,7 +438,7 @@ fun BeginnerGuideHubScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(c.background)
+      .background(if (c.isPencilArt) Color.Transparent else c.background)
       .statusBarsPadding()
       .navigationBarsPadding()
       .testTag("beginner_guide_hub_screen"),

@@ -53,8 +53,13 @@ import com.example.ui.theme.PencilHeadingFontFamily
 import com.example.ui.theme.PencilNumeralFontFamily
 import com.example.ui.theme.PencilQuickToolCard
 import com.example.ui.theme.PencilResultCard
+import com.example.ui.theme.PencilRulerOrientation
+import com.example.ui.theme.PencilScaleDivider
+import com.example.ui.theme.PencilScaleRuler
 import com.example.ui.theme.PencilSearchField
 import com.example.ui.theme.PencilSectionPanel
+import com.example.ui.theme.PencilStrokeStyle
+import com.example.ui.theme.PencilTechnicalGrid
 import com.example.ui.theme.PencilTextButton
 import com.example.ui.theme.PencilToolCard
 import com.example.ui.theme.SmartFadeDivider
@@ -62,6 +67,7 @@ import com.example.ui.theme.ctecsBorderlessInputColors
 import com.example.ui.theme.isAppDarkTheme
 import com.example.ui.theme.pencilDimensionRule
 import com.example.ui.theme.pencilDraftingSheetBackground
+import com.example.ui.theme.pencilGuideLines
 import com.example.ui.theme.pencilIconForMaterial
 import com.example.ui.theme.pencilOutline
 import kotlinx.coroutines.launch
@@ -708,6 +714,17 @@ fun SmartHighwayToolsScreen(
             }
         }
 
+        if (isPencil && activeToolId == null) {
+            PencilScaleRuler(
+                orientation = PencilRulerOrientation.HORIZONTAL,
+                tickStep = 10.dp,
+                showLabels = true,
+                labelIntervalTicks = 8,
+                style = PencilStrokeStyle.FINE_GRAPHITE,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+        }
+
         if (activeToolId == null && isSearchExpanded) {
             if (isPencil) {
                 PencilSearchField(
@@ -762,6 +779,26 @@ fun SmartHighwayToolsScreen(
                     maxWidth < 600.dp -> 2
                     maxWidth < 840.dp -> 3
                     else -> 4
+                }
+
+                if (isPencil) {
+                    PencilTechnicalGrid(
+                        modifier = Modifier.matchParentSize(),
+                        cellSize = 32.dp,
+                        parallaxOffsetY = toolsListScrollState.value.toFloat(),
+                        parallaxFactor = 0.14f,
+                        showCrossMarks = true,
+                        showDiagonalHairlines = false
+                    )
+                    PencilScaleRuler(
+                        orientation = PencilRulerOrientation.VERTICAL,
+                        tickStep = 14.dp,
+                        showLabels = false,
+                        style = PencilStrokeStyle.LIGHT_SKETCH,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                    )
                 }
 
                 Column(
@@ -1019,6 +1056,7 @@ private fun ToolsSectionHeading(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .pencilGuideLines(enabled = true, lineSpacing = 14.dp, showBaselineAccent = false, seed = title.hashCode())
                 .padding(top = 6.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1031,14 +1069,13 @@ private fun ToolsSectionHeading(
                 fontWeight = FontWeight.Normal,
                 letterSpacing = 0.3.sp
             )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(10.dp)
-                    .pencilDimensionRule(
-                        color = c.outline.copy(alpha = 0.75f),
-                        accentColor = c.accent
-                    )
+            PencilScaleDivider(
+                style = PencilStrokeStyle.MEDIUM_GRAPHITE,
+                showTicks = true,
+                showEndArrows = true,
+                showCenterMark = false,
+                seed = title.hashCode() + 5,
+                modifier = Modifier.weight(1f)
             )
         }
         return
