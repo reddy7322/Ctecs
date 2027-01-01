@@ -95,6 +95,11 @@ import com.example.model.KmzManualCalibration
 import com.example.model.MiniMapOrientationMode
 import com.example.model.RouteData
 import com.example.model.SmartCalibrationNavSummary
+import com.example.ui.home.GpsMarkerAnimationController
+import com.example.ui.home.rememberHomeAmbientAnimationController
+import com.example.ui.home.rememberHomeLifecycleActive
+import com.example.ui.home.rememberSmoothCompassRotation
+import com.example.ui.home.rememberStableBearing
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.smartMapEdgeFade
 import java.util.Locale
@@ -258,86 +263,40 @@ fun HomeKmzCentrelineMiniMap(
     val hasCentreline = mapModel.hasCentreline
     val hasGps = location != null
 
-    // High-precision GPS position smoothing using local metre delta relative to an anchor GeoPoint
-    // (avoids Float lat/lng precision loss while preventing sudden marker jumps or stationary jitter;
-    // strictly display-only and never alters real GPS coordinates or chainage calculations).
-    var gpsAnchor by remember(mapModel.routeId) { mutableStateOf(location) }
-    var visualDeltaTargetX by remember(mapModel.routeId) { mutableFloatStateOf(0f) }
-    var visualDeltaTargetY by remember(mapModel.routeId) { mutableFloatStateOf(0f) }
-    LaunchedEffect(location?.latitude, location?.longitude, isStationary) {
-        val loc = location ?: return@LaunchedEffect
-        val anchor = gpsAnchor
-        if (anchor == null || GeoUtils.distanceMetres(anchor, loc) > 25_000.0) {
-            gpsAnchor = loc
-            visualDeltaTargetX = 0f
-            visualDeltaTargetY = 0f
-        } else {
-            val projected = KmzCentrelineMiniMapEngine.projectToLocalMetres(loc, anchor)
-            val nextX = projected.xMetres.toFloat()
-            val nextY = projected.yMetres.toFloat()
-            val deltaMetres = hypot((nextX - visualDeltaTargetX).toDouble(), (nextY - visualDeltaTargetY).toDouble())
-            // Visual-only micro-jitter deadband when stationary so GPS marker stays calm and steady
-            if (!isStationary || deltaMetres >= 1.5 || (visualDeltaTargetX == 0f && visualDeltaTargetY == 0f)) {
-                visualDeltaTargetX = nextX
-                visualDeltaTargetY = nextY
-            }
-        }
+    // High-precision, velocity-preserving GPS marker controller using local metre delta
+    // relative to an anchor GeoPoint (strictly display-only; never alters real GPS coordinates).
+    val gpsMarkerController = remember(mapModel.routeId) {
+        GpsMarkerAnimationController(initialRouteId = mapModel.routeId)
+    }
+    val isLifecycleActive = rememberHomeLifecycleActive(isVisible = isVisible)
+    val shouldAnimate = isLifecycleActive && animationsEnabled
+
+    LaunchedEffect(location?.latitude, location?.longitude, isStationary, shouldAnimate) {
+        gpsMarkerController.resetIfRouteChanged(mapModel.routeId)
+        gpsMarkerController.updateTarget(
+            location = location,
+            isStationary = isStationary,
+            shouldAnimate = shouldAnimate
+        )
     }
 
-    val shouldAnimate = isVisible && animationsEnabled
-
-    // Velocity-preserving critically damped springs kept as State<Float> so draw phase reads them
-    // directly with zero 60fps composition recompositions.
-    val animGpsDxState = animateFloatAsState(
-        targetValue = visualDeltaTargetX,
-        animationSpec = if (shouldAnimate) {
-            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
-        } else {
-            snap()
-        },
-        label = "home_minimap_gps_dx_spring"
-    )
-    val animGpsDyState = animateFloatAsState(
-        targetValue = visualDeltaTargetY,
-        animationSpec = if (shouldAnimate) {
-            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
-        } else {
-            snap()
-        },
-        label = "home_minimap_gps_dy_spring"
-    )
-
-    // Hold last reliable bearing smoothly so stationary devices do not spin erratically
-    var lastStableBearing by remember(mapModel.routeId) { mutableStateOf<Float?>(null) }
-    val validIncomingBearing = bearing?.takeIf { it.isFinite() }?.let { ((it % 360f) + 360f) % 360f }
+    // Hold last reliable bearing smoothly with jitter deadband so stationary devices never spin erratically
     val movingFastEnoughForBearing = !isStationary && (speedMps == null || speedMps >= 0.35f)
-    LaunchedEffect(validIncomingBearing, movingFastEnoughForBearing) {
-        if (validIncomingBearing != null && (movingFastEnoughForBearing || lastStableBearing == null)) {
-            lastStableBearing = validIncomingBearing
-        }
-    }
-    val effectiveBearing = when {
-        validIncomingBearing != null && movingFastEnoughForBearing -> validIncomingBearing
-        lastStableBearing != null -> lastStableBearing
-        else -> validIncomingBearing
-    }
+    val effectiveBearing = rememberStableBearing(
+        routeId = mapModel.routeId,
+        incomingBearingDeg = bearing,
+        isMovingForBearing = movingFastEnoughForBearing
+    )
 
     val isDirectionUpActive = activeOrientation != MiniMapOrientationMode.NORTH_UP && effectiveBearing != null
     val targetRotationDeg = if (isDirectionUpActive && effectiveBearing != null) -effectiveBearing else 0f
 
-    var unwrappedRotation by remember { mutableFloatStateOf(targetRotationDeg) }
-    LaunchedEffect(targetRotationDeg) {
-        unwrappedRotation = MiniMapViewportMath.unwrapShortestAngle(unwrappedRotation, targetRotationDeg)
-    }
-    val animatedRotationDegState = animateFloatAsState(
-        targetValue = unwrappedRotation,
-        animationSpec = if (shouldAnimate) {
-            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
-        } else {
-            snap()
-        },
-        label = "home_minimap_rotation_spring"
+    // Smooth shortest-path 0°/360° angular unwrap with spring interpolation (never flips backward)
+    val animatedRotationDegState = rememberSmoothCompassRotation(
+        targetAngleDeg = targetRotationDeg,
+        shouldAnimate = shouldAnimate
     )
+    val unwrappedRotation = animatedRotationDegState.value
 
     // Split route into behind vs ahead using actual KMZ/KML geometry (never modifies source coordinates)
     val splitRoute = remember(
@@ -353,33 +312,16 @@ fun HomeKmzCentrelineMiniMap(
         )
     }
 
-    // Purely visual infinite animations merged into ONE shared transition and kept as State<Float>
-    // read exclusively inside Canvas draw phase (eliminating 60fps composable recomposition).
-    val sharedInfiniteTransition = if (shouldAnimate) {
-        rememberInfiniteTransition(label = "home_kmz_minimap_shared_visual")
-    } else {
-        null
-    }
-    val pulsePhaseState: State<Float>? = sharedInfiniteTransition?.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "milestone_glow_phase"
+    // Single shared lifecycle-aware ambient controller (independent of GPS update arrivals — never restarts pulse!)
+    val ambientController = rememberHomeAmbientAnimationController(
+        active = shouldAnimate,
+        includeMilestoneGlow = true
     )
-    val gpsPulsePhaseState: State<Float>? = sharedInfiniteTransition?.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "gps_ring_phase"
-    )
-    val flowingLightPhaseState: State<Float>? = if (sharedInfiniteTransition != null && showCalibrationRanges && calSnapshot.activeCalibration != null) {
-        sharedInfiniteTransition.animateFloat(
+    val pulsePhaseState: State<Float>? = ambientController.milestoneGlowPhase
+    val gpsPulsePhaseState: State<Float>? = ambientController.gpsPulsePhase
+    val flowingLightPhaseState: State<Float>? = if (shouldAnimate && showCalibrationRanges && calSnapshot.activeCalibration != null) {
+        val flowingTransition = rememberInfiniteTransition(label = "home_kmz_minimap_flowing_light")
+        flowingTransition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -406,6 +348,8 @@ fun HomeKmzCentrelineMiniMap(
         label = "home_minimap_cal_progress"
     )
     val calMarkerHits = remember { mutableListOf<Pair<KmzManualCalibration, Offset>>() }
+    val reusableStoneDiamondPath = remember { Path() }
+    val reusableGpsArrowPath = remember { Path() }
 
     // Smooth visual crossfade flash when switching Normal <-> Satellite
     var layerSwitchSeq by remember { mutableStateOf(0) }
@@ -470,11 +414,13 @@ fun HomeKmzCentrelineMiniMap(
         val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val isTightMiniMapWidth = maxWidth < 290.dp
 
-        // Default ~1 km top-down view around live GPS; fit full route if GPS unavailable
+        // Default ~1 km top-down view around live GPS; quantize latitude bucket (~1.1 km) so
+        // micro GPS movement never recreates defaultCamera or triggers zoom jitter.
+        val quantizedLatBucket = location?.let { (it.latitude * 100.0).toInt() }
         val defaultCamera = remember(
             mapModel.routeId,
             location != null,
-            location?.latitude,
+            quantizedLatBucket,
             viewportWidthPx,
             viewportHeightPx,
             defaultGroundRangeMetres
@@ -482,7 +428,7 @@ fun HomeKmzCentrelineMiniMap(
             when {
                 location != null -> {
                     val zoom = MiniMapViewportMath.computeZoomForGroundRangeMetres(
-                        latitude = location.latitude,
+                        latitude = quantizedLatBucket!! / 100.0,
                         viewportWidthPx = viewportWidthPx,
                         viewportHeightPx = viewportHeightPx,
                         groundRangeMetres = defaultGroundRangeMetres
@@ -583,15 +529,7 @@ fun HomeKmzCentrelineMiniMap(
         }
 
         // Helper evaluated only inside Canvas draw phase and discrete touch gesture callbacks
-        fun resolveLiveGpsGeo(): GeoPoint? {
-            val anchor = gpsAnchor
-            if (location == null || anchor == null) return null
-            val cosLat = cos(Math.toRadians(anchor.latitude)).coerceAtLeast(0.1)
-            return GeoPoint(
-                latitude = (anchor.latitude - animGpsDyState.value.toDouble() / 110_540.0).coerceIn(-85.05, 85.05),
-                longitude = anchor.longitude + animGpsDxState.value.toDouble() / (111_320.0 * cosLat)
-            )
-        }
+        fun resolveLiveGpsGeo(): GeoPoint? = gpsMarkerController.resolveDrawGeo(location)
 
         fun resolveLiveCameraCenter(
             liveGpsGeo: GeoPoint? = resolveLiveGpsGeo(),
@@ -667,8 +605,10 @@ fun HomeKmzCentrelineMiniMap(
             )
             hypot(offset.x, offset.y)
         }
-        if (driftFromTileAnchor > 44f) {
-            tileAnchorCenter = discreteCameraCenter
+        LaunchedEffect(discreteCameraCenter, driftFromTileAnchor) {
+            if (driftFromTileAnchor > 44f) {
+                tileAnchorCenter = discreteCameraCenter
+            }
         }
         val tileResult = remember(
             tileAnchorCenter.latitude,
@@ -1108,16 +1048,15 @@ fun HomeKmzCentrelineMiniMap(
                 val fill = if (isMile) sourceMileColor else sourceKmColor
                 val r = (if (isMile) 5.0f else 4.5f).dp.toPx()
 
-                val diamond = Path().apply {
-                    moveTo(pos.x, pos.y - r)
-                    lineTo(pos.x + r, pos.y)
-                    lineTo(pos.x, pos.y + r)
-                    lineTo(pos.x - r, pos.y)
-                    close()
-                }
-                drawPath(path = diamond, color = fill)
+                reusableStoneDiamondPath.reset()
+                reusableStoneDiamondPath.moveTo(pos.x, pos.y - r)
+                reusableStoneDiamondPath.lineTo(pos.x + r, pos.y)
+                reusableStoneDiamondPath.lineTo(pos.x, pos.y + r)
+                reusableStoneDiamondPath.lineTo(pos.x - r, pos.y)
+                reusableStoneDiamondPath.close()
+                drawPath(path = reusableStoneDiamondPath, color = fill)
                 drawPath(
-                    path = diamond,
+                    path = reusableStoneDiamondPath,
                     color = if (isMile) Color(0xFF78350F) else routeAheadCasing,
                     style = Stroke(width = 1.4.dp.toPx())
                 )
@@ -1133,106 +1072,21 @@ fun HomeKmzCentrelineMiniMap(
                 }
             }
 
-            // 7. Prominent Google Maps-Style CTECS Blue Live GPS Puck + Accuracy Circle + Heading Cone
+            // 7. Continuous, non-blinking SmoothGpsMarker with independent pulse phase & zero allocations
             if (animatedGpsGeo != null) {
                 val gPos = toScreen(animatedGpsGeo)
-                val cosLat = cos(Math.toRadians(animatedGpsGeo.latitude.coerceIn(-85.0, 85.0))).coerceAtLeast(0.05)
-                val metresPerPx = (MiniMapViewportMath.EARTH_EQUATORIAL_CIRCUMFERENCE_METRES * cosLat) /
-                    (MiniMapViewportMath.TILE_SIZE * 2.0.pow(liveZoom.toDouble()))
-
-                val scaledAccRadius = if (gpsAccuracy.isFinite() && gpsAccuracy > 0f && metresPerPx > 0.0) {
-                    (gpsAccuracy / metresPerPx).toFloat().coerceIn(10.dp.toPx(), min(w, h) * 0.28f)
-                } else {
-                    12.dp.toPx()
-                }
-                drawCircle(
-                    color = gpsAccentColor.copy(alpha = if (isWeakGps) 0.20f else 0.16f),
-                    radius = scaledAccRadius,
-                    center = gPos
-                )
-                drawCircle(
-                    color = gpsAccentColor.copy(alpha = if (isWeakGps) 0.50f else 0.38f),
-                    radius = scaledAccRadius,
-                    center = gPos,
-                    style = Stroke(width = 1.2.dp.toPx())
-                )
-
-                // Expanding gentle pulse ring
-                val ringRadius = (9f + 13f * gpsPulsePhase).dp.toPx()
-                val ringAlpha = (1f - gpsPulsePhase) * 0.42f
-                drawCircle(
-                    color = gpsAccentColor.copy(alpha = ringAlpha),
-                    radius = ringRadius,
-                    center = gPos
-                )
-
-                // Reliable directional heading cone & crisp arrow
                 val effectiveScreenBearingDeg = effectiveBearing?.let { rawB -> rawB + liveRotationDeg }
-                if (effectiveScreenBearingDeg != null && !isWeakGps) {
-                    val coneRadius = 24.dp.toPx()
-                    val startAngleDeg = effectiveScreenBearingDeg - 90f - 28f
-                    drawArc(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                gpsAccentColor.copy(alpha = 0.48f),
-                                gpsAccentColor.copy(alpha = 0.0f)
-                            ),
-                            center = gPos,
-                            radius = coneRadius
-                        ),
-                        startAngle = startAngleDeg,
-                        sweepAngle = 56f,
-                        useCenter = true,
-                        topLeft = Offset(gPos.x - coneRadius, gPos.y - coneRadius),
-                        size = Size(coneRadius * 2f, coneRadius * 2f)
-                    )
-
-                    val rad = Math.toRadians((effectiveScreenBearingDeg - 90f).toDouble())
-                    val tipDist = 13.5.dp.toPx()
-                    val wingDist = 6.5.dp.toPx()
-                    val wingSpread = Math.toRadians(136.0)
-                    val tip = Offset(
-                        gPos.x + (cos(rad) * tipDist).toFloat(),
-                        gPos.y + (sin(rad) * tipDist).toFloat()
-                    )
-                    val leftWing = Offset(
-                        gPos.x + (cos(rad + wingSpread) * wingDist).toFloat(),
-                        gPos.y + (sin(rad + wingSpread) * wingDist).toFloat()
-                    )
-                    val rightWing = Offset(
-                        gPos.x + (cos(rad - wingSpread) * wingDist).toFloat(),
-                        gPos.y + (sin(rad - wingSpread) * wingDist).toFloat()
-                    )
-                    val arrow = Path().apply {
-                        moveTo(tip.x, tip.y)
-                        lineTo(leftWing.x, leftWing.y)
-                        lineTo(gPos.x, gPos.y)
-                        lineTo(rightWing.x, rightWing.y)
-                        close()
-                    }
-                    drawPath(path = arrow, color = Color.White)
-                    drawPath(
-                        path = arrow,
-                        color = gpsAccentColor,
-                        style = Stroke(width = 1.2.dp.toPx(), join = StrokeJoin.Round)
-                    )
-                }
-
-                // Crisp white navigation puck ring + luminous CTECS blue (or amber when weak) core
-                drawCircle(
-                    color = Color(0x55000000),
-                    radius = 7.6.dp.toPx(),
-                    center = Offset(gPos.x, gPos.y + 1.dp.toPx())
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = 6.8.dp.toPx(),
-                    center = gPos
-                )
-                drawCircle(
-                    color = gpsAccentColor,
-                    radius = 4.7.dp.toPx(),
-                    center = gPos
+                drawSmoothGpsMarker(
+                    center = gPos,
+                    latitude = animatedGpsGeo.latitude,
+                    liveZoom = liveZoom,
+                    gpsAccuracyMetres = gpsAccuracy,
+                    isWeakGps = isWeakGps,
+                    isUnavailable = !hasGps,
+                    accentColor = gpsAccentColor,
+                    pulsePhase = gpsPulsePhase,
+                    effectiveScreenBearingDeg = effectiveScreenBearingDeg,
+                    reusableArrowPath = reusableGpsArrowPath
                 )
             }
         }

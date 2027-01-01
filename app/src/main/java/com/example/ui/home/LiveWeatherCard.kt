@@ -278,6 +278,9 @@ fun HomeLiveWeatherCard(
                                         fontSize = if (isCompact) 21.sp else 25.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = (-0.5).sp,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.testTag("weather_temp_text")
                                     )
                                     Text(

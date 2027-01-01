@@ -151,6 +151,7 @@ internal fun HomeChainageStatusBulb(
     isDark: Boolean,
     animationsEnabled: Boolean,
     bulbSize: Dp = 14.dp,
+    ambientPulseState: State<Float>? = null,
     modifier: Modifier = Modifier
 ) {
     val animatedColor by animateColorAsState(
@@ -160,19 +161,21 @@ internal fun HomeChainageStatusBulb(
     )
 
     val shouldPulse = animationsEnabled && quality != HomeChainageBulbQuality.UNAVAILABLE
-    val pulseFractionState: State<Float>? = if (shouldPulse) {
-        val infiniteTransition = rememberInfiniteTransition(label = "home_chainage_bulb_pulse")
-        infiniteTransition.animateFloat(
-            initialValue = 0.28f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1550, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "home_chainage_bulb_alpha"
-        )
-    } else {
-        null
+    val pulseFractionState: State<Float>? = when {
+        !shouldPulse -> null
+        ambientPulseState != null -> ambientPulseState
+        else -> {
+            val infiniteTransition = rememberInfiniteTransition(label = "home_chainage_bulb_pulse")
+            infiniteTransition.animateFloat(
+                initialValue = 0.68f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "home_chainage_bulb_alpha"
+            )
+        }
     }
 
     Canvas(

@@ -72,6 +72,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -294,7 +295,6 @@ fun HomeScreen(
     val routeCalibrations by viewModel.routeKmzCalibrationsList.collectAsStateWithLifecycle()
     val smartCalibrationNavSummary by viewModel.smartCalibrationNavSummary.collectAsStateWithLifecycle()
     val projectProfile by viewModel.projectProfile.collectAsStateWithLifecycle()
-    val compassState by viewModel.compassState.collectAsStateWithLifecycle()
     val mapHeadingState by viewModel.mapHeadingState.collectAsStateWithLifecycle()
 
     val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -343,8 +343,6 @@ fun HomeScreen(
     val lastKmStoneHubEvent by viewModel.lastKmStoneHubEvent.collectAsStateWithLifecycle()
     val cameraSettings by viewModel.cameraSettings.collectAsStateWithLifecycle()
     val kmStoneAlertSettings by viewModel.kmStoneAlertSettings.collectAsStateWithLifecycle()
-    val weatherUiState by viewModel.weatherUiState.collectAsStateWithLifecycle()
-    val weatherForecastBundle by viewModel.weatherForecastBundle.collectAsStateWithLifecycle()
     val weatherIntelligenceSettings by viewModel.weatherIntelligenceSettings.collectAsStateWithLifecycle()
     LaunchedEffect(isScreensaverVisible) {
         viewModel.setScreensaverActive(isScreensaverVisible)
@@ -532,11 +530,12 @@ fun HomeScreen(
         onWakeFromScreenOff = { viewModel.setScreensaverScreenOff(false) },
         onExitAod = { viewModel.setScreensaverAodActive(false) },
         screensaverContent = { dismissScreensaver ->
+            val screensaverCompassState by viewModel.compassState.collectAsStateWithLifecycle()
             ChainageScreensaverOverlay(
                 displayState = screensaverDisplayState,
                 location = locationState.point,
                 bearing = locationState.bearing,
-                compassHeading = compassState.azimuthDegrees,
+                compassHeading = screensaverCompassState.azimuthDegrees,
                 routeData = activeRoute,
                 mapThemePreference = mapThemePreference,
                 mapTypePreference = mapTypePreference,
@@ -941,20 +940,14 @@ fun HomeScreen(
                 )
             }
 
-            // 3. Smart Home Weather Card with Full-Day Hourly Forecast (Double-Tap -> Weather Dashboard)
-            val todayHourlyForecast = remember(weatherForecastBundle) {
-                weatherForecastBundle?.todayFullDayHours().orEmpty()
-            }
-            val currentWeatherLocalHour = remember(weatherForecastBundle) {
-                weatherForecastBundle?.currentLocalHour() ?: -1
-            }
+            // 3. Isolated Smart Home Weather Card Slot (GPS ticks never recompose weather forecast derivation)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .guideAnchor("home_weather_shortcut")
             ) {
-                HomeLiveWeatherCard(
-                    weatherUiState = weatherUiState,
+                HomeWeatherCardSlot(
+                    viewModel = viewModel,
                     resolvedLocationName = vmLocationName,
                     is24HourFormat = cameraSettings.is24HourFormat,
                     isDark = isDark,
@@ -962,13 +955,6 @@ fun HomeScreen(
                     subTextColor = subTextColor,
                     isCompact = isCompactHeight || isUltraCompact,
                     isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
-                    onRefresh = {},
-                    hourlyForecast = todayHourlyForecast,
-                    currentLocalHour = currentWeatherLocalHour,
-                    temperatureUnit = weatherIntelligenceSettings.temperatureUnit,
-                    animationsEnabled = weatherIntelligenceSettings.animationsEnabled,
-                    showHourlyStrip = weatherIntelligenceSettings.showHomeHourlyStrip,
-                    showRainProbability = weatherIntelligenceSettings.showRainProbabilityOnHomeCard,
                     isHourlyExpanded = isWeatherHourlyExpanded,
                     onToggleHourlyExpanded = { isWeatherHourlyExpanded = !isWeatherHourlyExpanded },
                     onOpenWeatherDashboard = onNavigateToWeather
@@ -1510,22 +1496,57 @@ private fun SmoothTelemetrySpeedText(
     speedKmh: Float,
     mainTextColor: Color
 ) {
-    val animatedSpeed by animateFloatAsState(
-        targetValue = speedKmh.coerceAtLeast(0f),
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "speed_spring_anim"
-    )
-    Text(
-        text = String.format(Locale.US, "%.0f", animatedSpeed),
-        color = mainTextColor,
+    SmoothSpeedReadout(
+        speedKmh = speedKmh,
+        mainTextColor = mainTextColor,
         fontSize = 11.5.sp,
         fontWeight = FontWeight.Bold,
-        style = TextStyle(fontFeatureSettings = "tnum"),
-        maxLines = 1,
-        softWrap = false
+        minWidth = 20.dp
+    )
+}
+
+@Composable
+private fun HomeWeatherCardSlot(
+    viewModel: MainViewModel,
+    resolvedLocationName: String,
+    is24HourFormat: Boolean,
+    isDark: Boolean,
+    mainTextColor: Color,
+    subTextColor: Color,
+    isCompact: Boolean,
+    isVisible: Boolean,
+    isHourlyExpanded: Boolean,
+    onToggleHourlyExpanded: () -> Unit,
+    onOpenWeatherDashboard: () -> Unit
+) {
+    val weatherUiState by viewModel.weatherUiState.collectAsStateWithLifecycle()
+    val weatherForecastBundle by viewModel.weatherForecastBundle.collectAsStateWithLifecycle()
+    val weatherIntelligenceSettings by viewModel.weatherIntelligenceSettings.collectAsStateWithLifecycle()
+    val todayHourlyForecast = remember(weatherForecastBundle) {
+        weatherForecastBundle?.todayFullDayHours().orEmpty()
+    }
+    val currentWeatherLocalHour = remember(weatherForecastBundle) {
+        weatherForecastBundle?.currentLocalHour() ?: -1
+    }
+    HomeLiveWeatherCard(
+        weatherUiState = weatherUiState,
+        resolvedLocationName = resolvedLocationName,
+        is24HourFormat = is24HourFormat,
+        isDark = isDark,
+        mainTextColor = mainTextColor,
+        subTextColor = subTextColor,
+        isCompact = isCompact,
+        isVisible = isVisible,
+        onRefresh = {},
+        hourlyForecast = todayHourlyForecast,
+        currentLocalHour = currentWeatherLocalHour,
+        temperatureUnit = weatherIntelligenceSettings.temperatureUnit,
+        animationsEnabled = weatherIntelligenceSettings.animationsEnabled,
+        showHourlyStrip = weatherIntelligenceSettings.showHomeHourlyStrip,
+        showRainProbability = weatherIntelligenceSettings.showRainProbabilityOnHomeCard,
+        isHourlyExpanded = isHourlyExpanded,
+        onToggleHourlyExpanded = onToggleHourlyExpanded,
+        onOpenWeatherDashboard = onOpenWeatherDashboard
     )
 }
 
@@ -1724,31 +1745,27 @@ fun CentralChainageDisplay(
                                 )
                                 val locationDisplayText = cleanLocationName.ifEmpty { "Locating…" }
                                 val isPlaceholderLocation = cleanLocationName.isEmpty()
-                                AnimatedContent(
-                                    targetState = locationDisplayText,
-                                    transitionSpec = {
-                                        fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
-                                            fadeOut(tween(150, easing = FastOutSlowInEasing)) using
-                                            SizeTransform(clip = false)
+                                val locationTextColor by animateColorAsState(
+                                    targetValue = if (isPlaceholderLocation) {
+                                        subTextColor.copy(alpha = if (isDark) 0.65f else 0.68f)
+                                    } else {
+                                        subTextColor.copy(alpha = if (isDark) 0.92f else 0.90f)
                                     },
-                                    label = "home_chainage_location_crossfade",
-                                    modifier = Modifier.weight(1f, fill = false)
-                                ) { targetLocation ->
-                                    Text(
-                                        text = targetLocation,
-                                        color = if (isPlaceholderLocation) {
-                                            subTextColor.copy(alpha = if (isDark) 0.65f else 0.68f)
-                                        } else {
-                                            subTextColor.copy(alpha = if (isDark) 0.92f else 0.90f)
-                                        },
-                                        fontSize = if (isCompact) 10.5.sp else 11.sp,
-                                        fontWeight = if (isPlaceholderLocation) FontWeight.Medium else FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        softWrap = false,
-                                        modifier = Modifier.testTag("home_chainage_location_name")
-                                    )
-                                }
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                    label = "home_chainage_location_color"
+                                )
+                                Text(
+                                    text = locationDisplayText,
+                                    color = locationTextColor,
+                                    fontSize = if (isCompact) 10.5.sp else 11.sp,
+                                    fontWeight = if (isPlaceholderLocation) FontWeight.Medium else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("home_chainage_location_name")
+                                )
                             }
                         }
 
@@ -2074,23 +2091,15 @@ fun OdometerChainageRow(
     digitFontSize: TextUnit = 72.sp,
     isDark: Boolean = false
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-        modifier = Modifier.testTag("home_chainage_digits_row")
-    ) {
-        val chars = chainageText.toCharArray()
-        chars.forEachIndexed { idx, ch ->
-            OdometerSingleDigit(
-                char = ch,
-                mainTextColor = mainTextColor,
-                digitFontSize = digitFontSize,
-                isDark = isDark,
-                isPlusSeparator = ch == '+',
-                testTagName = if (ch == '+') "home_chainage_plus_separator_$idx" else null
-            )
-        }
-    }
+    SmoothChainageDisplay(
+        chainageText = chainageText,
+        mainTextColor = mainTextColor,
+        digitFontSize = digitFontSize,
+        usePencilSeparator = true,
+        animationsEnabled = true,
+        testTagName = "home_chainage_digits_row",
+        separatorTestTagPrefix = "home_chainage_plus_separator"
+    )
 }
 
 @Composable
@@ -2105,6 +2114,7 @@ fun OdometerSingleDigit(
     val c = CtecsTheme.colors
     val isPencilArt = c.isPencilArt
     val activeAccent = c.accent
+    val density = LocalDensity.current
     val effectiveSpacing = if (digitFontSize < 34.sp) 0.sp else if (isPencilArt) 0.2.sp else (-0.6).sp
     val tabularStyle = remember(digitFontSize, effectiveSpacing, isPencilArt) {
         TextStyle(
@@ -2136,40 +2146,21 @@ fun OdometerSingleDigit(
             )
         }
     } else {
-        // Animate ONLY digits that actually change; Pencil Art uses refined rolling mechanical odometer motion.
-        AnimatedContent(
-            targetState = char,
-            contentKey = { it },
-            transitionSpec = {
-                if (isPencilArt) {
-                    val rollingUp = targetState >= initialState
-                    (slideInVertically(
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                    ) { height -> if (rollingUp) height / 2 else -height / 2 } +
-                        fadeIn(animationSpec = tween(durationMillis = 160)))
-                        .togetherWith(
-                            slideOutVertically(
-                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-                            ) { height -> if (rollingUp) -height / 2 else height / 2 } +
-                                fadeOut(animationSpec = tween(durationMillis = 130))
-                        )
-                        .using(SizeTransform(clip = true))
-                } else {
-                    fadeIn(animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                        .togetherWith(fadeOut(animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing)))
-                        .using(SizeTransform(clip = false))
-                }
-            },
-            label = "digit_smooth_odometer"
-        ) { targetChar ->
-            Text(
-                text = targetChar.toString(),
-                color = mainTextColor,
-                style = tabularStyle,
-                softWrap = false,
-                maxLines = 1
-            )
+        val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val fixedSlotWidth = remember(tabularStyle, density) {
+            val wPx = (0..9).maxOf { d ->
+                textMeasurer.measure(d.toString(), style = tabularStyle, softWrap = false, maxLines = 1).size.width
+            }
+            with(density) { kotlin.math.ceil(wPx.toDouble()).toFloat().toDp() }
         }
+        RollingDigitSlot(
+            digit = char,
+            slotWidth = fixedSlotWidth,
+            textColor = mainTextColor,
+            style = tabularStyle,
+            animationsEnabled = true,
+            modifier = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
+        )
     }
 }
 
@@ -3015,21 +3006,8 @@ fun NextChainageCard(
     val distancePillBg = if (isReliable) c.accent else c.secondarySurface
     val distancePillText = if (isReliable) c.onAccent else c.textSecondary
 
-    // Deferred draw-phase pulse State — read strictly inside graphicsLayer so NextChainageCard never recomposes at 60 FPS
-    val badgePulseAlphaState: State<Float>? = if (isAnimating && isReliable) {
-        val infiniteTransition = rememberInfiniteTransition(label = "km_badge_pulse")
-        infiniteTransition.animateFloat(
-            initialValue = 0.90f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1100, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "badgePulse"
-        )
-    } else {
-        null
-    }
+    // Stable, calm distance pill without distracting continuous opacity flashing
+    val badgePulseAlphaState: State<Float>? = null
 
     Box(
         modifier = modifier
@@ -3114,27 +3092,17 @@ fun NextChainageCard(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AnimatedContent(
-                                targetState = nextChainage,
-                                transitionSpec = {
-                                    fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing)) togetherWith
-                                        fadeOut(animationSpec = tween(140, easing = FastOutSlowInEasing)) using
-                                        SizeTransform(clip = false)
-                                },
-                                label = "next_km_chainage_anim"
-                            ) { targetChainage ->
-                                Text(
-                                    text = targetChainage,
-                                    color = mainTextColor,
-                                    fontSize = if (isCompact) 15.5.sp else 17.sp,
-                                    lineHeight = 18.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 0.2.sp,
-                                    style = TextStyle(fontFeatureSettings = "tnum"),
-                                    maxLines = 1,
-                                    modifier = Modifier.testTag("next_km_stone_value")
-                                )
-                            }
+                            SmoothChainageDisplay(
+                                chainageText = nextChainage,
+                                mainTextColor = mainTextColor,
+                                digitFontSize = if (isCompact) 15.5.sp else 17.sp,
+                                fontWeight = FontWeight.Black,
+                                usePencilSeparator = false,
+                                animationsEnabled = isAnimating,
+                                valueTestTag = "next_km_stone_value",
+                                separatorTestTagPrefix = null,
+                                exposeMergedText = true
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
@@ -3196,8 +3164,11 @@ fun NextChainageCard(
                         color = distancePillText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                         style = TextStyle(fontFeatureSettings = "tnum"),
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 38.dp)
                     )
                 }
             }
