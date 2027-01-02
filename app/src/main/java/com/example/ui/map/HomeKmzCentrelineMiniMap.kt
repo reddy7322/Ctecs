@@ -95,10 +95,11 @@ import com.example.model.KmzManualCalibration
 import com.example.model.MiniMapOrientationMode
 import com.example.model.RouteData
 import com.example.model.SmartCalibrationNavSummary
-import com.example.ui.home.GpsMarkerAnimationController
+import com.example.ui.home.ContinuousGeoMotionState
+import com.example.ui.home.RunContinuousFrameClock
+import com.example.ui.home.rememberContinuousCompassState
 import com.example.ui.home.rememberHomeAmbientAnimationController
-import com.example.ui.home.rememberHomeLifecycleActive
-import com.example.ui.home.rememberSmoothCompassRotation
+import com.example.ui.home.rememberHomeMotionProfile
 import com.example.ui.home.rememberStableBearing
 import com.example.ui.theme.CtecsTheme
 import com.example.ui.theme.smartMapEdgeFade
@@ -263,21 +264,58 @@ fun HomeKmzCentrelineMiniMap(
     val hasCentreline = mapModel.hasCentreline
     val hasGps = location != null
 
-    // High-precision, velocity-preserving GPS marker controller using local metre delta
-    // relative to an anchor GeoPoint (strictly display-only; never alters real GPS coordinates).
-    val gpsMarkerController = remember(mapModel.routeId) {
-        GpsMarkerAnimationController(initialRouteId = mapModel.routeId)
+    // Frame-clock-driven, zero-overshoot local-metre motion states for marker and camera follow.
+    // Updating targets inside SideEffect NEVER restarts the animation coroutine on GPS updates.
+    val gpsMarkerMotion = remember(mapModel.routeId) {
+        ContinuousGeoMotionState(
+            initialRouteId = mapModel.routeId,
+            positionOmega = 6.6,
+            stationaryDeadbandMetres = 1.5
+        )
     }
-    val isLifecycleActive = rememberHomeLifecycleActive(isVisible = isVisible)
-    val shouldAnimate = isLifecycleActive && animationsEnabled
+    val cameraFollowMotion = remember(mapModel.routeId) {
+        ContinuousGeoMotionState(
+            initialRouteId = mapModel.routeId,
+            positionOmega = 4.9,
+            stationaryDeadbandMetres = 2.0
+        )
+    }
+    val motionProfile = rememberHomeMotionProfile(
+        isVisible = isVisible,
+        animationsEnabled = animationsEnabled
+    )
+    val shouldAnimate = motionProfile.shouldAnimate
+    val isPoorAccuracySafetyHold = isWeakGps && gpsAccuracy.isFinite() && gpsAccuracy > 35f
 
-    LaunchedEffect(location?.latitude, location?.longitude, isStationary, shouldAnimate) {
-        gpsMarkerController.resetIfRouteChanged(mapModel.routeId)
-        gpsMarkerController.updateTarget(
+    androidx.compose.runtime.SideEffect {
+        gpsMarkerMotion.resetIfRouteChanged(mapModel.routeId)
+        gpsMarkerMotion.updateTarget(
             location = location,
             isStationary = isStationary,
-            shouldAnimate = shouldAnimate
+            shouldAnimate = shouldAnimate,
+            isPoorAccuracySafetyHold = false
         )
+        cameraFollowMotion.resetIfRouteChanged(mapModel.routeId)
+        cameraFollowMotion.updateTarget(
+            location = location,
+            isStationary = isStationary,
+            shouldAnimate = shouldAnimate,
+            isPoorAccuracySafetyHold = isPoorAccuracySafetyHold
+        )
+        if (!cameraFollowMotion.isSettled) {
+            gpsMarkerMotion.notifyWake()
+        }
+    }
+
+    RunContinuousFrameClock(
+        active = shouldAnimate,
+        key = mapModel.routeId,
+        hasWork = { !gpsMarkerMotion.isSettled || !cameraFollowMotion.isSettled },
+        awaitWake = { gpsMarkerMotion.awaitWake() }
+    ) { dt, _ ->
+        val m = gpsMarkerMotion.step(dt)
+        val c = cameraFollowMotion.step(dt)
+        m || c
     }
 
     // Hold last reliable bearing smoothly with jitter deadband so stationary devices never spin erratically
@@ -291,8 +329,8 @@ fun HomeKmzCentrelineMiniMap(
     val isDirectionUpActive = activeOrientation != MiniMapOrientationMode.NORTH_UP && effectiveBearing != null
     val targetRotationDeg = if (isDirectionUpActive && effectiveBearing != null) -effectiveBearing else 0f
 
-    // Smooth shortest-path 0°/360° angular unwrap with spring interpolation (never flips backward)
-    val animatedRotationDegState = rememberSmoothCompassRotation(
+    // Single frame-clock shortest-path 0°/360° angular unwrap (never flips backward or restarts)
+    val animatedRotationDegState = rememberContinuousCompassState(
         targetAngleDeg = targetRotationDeg,
         shouldAnimate = shouldAnimate
     )
@@ -529,17 +567,18 @@ fun HomeKmzCentrelineMiniMap(
         }
 
         // Helper evaluated only inside Canvas draw phase and discrete touch gesture callbacks
-        fun resolveLiveGpsGeo(): GeoPoint? = gpsMarkerController.resolveDrawGeo(location)
+        fun resolveLiveGpsGeo(): GeoPoint? = gpsMarkerMotion.resolveDrawGeo(location)
 
         fun resolveLiveCameraCenter(
             liveGpsGeo: GeoPoint? = resolveLiveGpsGeo(),
             liveZoom: Float = animatedZoomState.value,
             liveRotationDeg: Float = animatedRotationDegState.value
         ): GeoPoint {
-            val baseFollow = if (liveGpsGeo != null) {
+            val followAnchorGeo = cameraFollowMotion.resolveDrawGeo(liveGpsGeo) ?: liveGpsGeo
+            val baseFollow = if (followAnchorGeo != null) {
                 if (isDirectionUpActive) {
                     MiniMapViewportMath.computeFollowCameraCenter(
-                        vehicleGeo = liveGpsGeo,
+                        vehicleGeo = followAnchorGeo,
                         continuousZoom = liveZoom,
                         viewportHeightPx = viewportHeightPx,
                         mapRotationDeg = liveRotationDeg,
@@ -547,7 +586,7 @@ fun HomeKmzCentrelineMiniMap(
                         followYFraction = 0.56f
                     )
                 } else {
-                    liveGpsGeo
+                    followAnchorGeo
                 }
             } else {
                 defaultCamera.first

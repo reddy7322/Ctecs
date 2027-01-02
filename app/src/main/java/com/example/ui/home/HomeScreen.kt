@@ -397,10 +397,13 @@ fun HomeScreen(
         label = "home_sub_text"
     )
 
-    // Active Home UI animation gate (paused while full-screen Screensaver / Screen OFF / AOD is active)
-    // Individual animated dots/indicators isolate their own draw-phase infinite transitions so
-    // the top-level HomeScreen never recomposes at 60 FPS.
-    val isHomeAnimationsActive = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive
+    // Adaptive lifecycle + visibility + reduced-motion accessibility gate.
+    // Individual animated indicators isolate their own draw-phase state so HomeScreen never recomposes per frame.
+    val homeMotionProfile = rememberHomeMotionProfile(
+        isVisible = !isScreensaverVisible && !isScreensaverScreenOff && !isScreensaverAodActive,
+        animationsEnabled = weatherIntelligenceSettings.animationsEnabled
+    )
+    val isHomeAnimationsActive = homeMotionProfile.shouldAnimate
 
     val vmLocationName by viewModel.currentLocationName.collectAsStateWithLifecycle()
     val screensaverContext = LocalContext.current
@@ -883,6 +886,39 @@ fun HomeScreen(
                 null
             }
 
+            val authoritativeChainageMetres: Double? = when {
+                activeRoute == null || matchResult.chainage == null -> null
+                matchResult.source == ChainageSource.MANUAL || matchResult.isManual -> matchResult.chainage?.metres?.toDouble()
+                else -> matchResult.effectivePreciseMillimetres?.let { it / 1000.0 }
+                    ?: matchResult.chainage?.metres?.toDouble()
+            }
+            val authoritativeChainageMeasurement = remember(
+                authoritativeChainageMetres,
+                locationState.speed,
+                locationState.lastFixTime,
+                locationState.accuracy,
+                locationState.point != null,
+                matchResult.isGpsStaleOrUnavailable,
+                matchResult.travelDirection,
+                matchResult.source,
+                matchResult.isManual
+            ) {
+                authoritativeChainageMetres?.let { m ->
+                    val isStationaryFix = (locationState.speed ?: 0f) < 0.25f &&
+                        matchResult.travelDirection == com.example.model.TravelChainageDirection.STATIONARY
+                    AuthoritativeChainageMeasurement(
+                        metres = m,
+                        speedMps = locationState.speed,
+                        timestampMs = locationState.lastFixTime,
+                        accuracyMetres = locationState.accuracy.takeIf { locationState.point != null && it > 0f },
+                        isGpsStaleOrUnavailable = matchResult.isGpsStaleOrUnavailable,
+                        isExplicitReverse = matchResult.travelDirection == com.example.model.TravelChainageDirection.REVERSE,
+                        isManualOverride = matchResult.source == ChainageSource.MANUAL || matchResult.isManual,
+                        isStationary = isStationaryFix
+                    )
+                }
+            }
+
             CentralChainageDisplay(
                 chainageText = displayChainageText,
                 detectedSide = detectedSide,
@@ -912,6 +948,7 @@ fun HomeScreen(
                 speedKmh = speedKmh.takeIf { locationState.speed != null && locationState.point != null && !matchResult.isGpsStaleOrUnavailable },
                 autoProjectStatusText = autoProjectStatus.compactStatusText.takeIf { it.isNotBlank() },
                 animationsEnabled = isHomeAnimationsActive,
+                continuousMeasurement = authoritativeChainageMeasurement,
                 onClick = { showChainageManagementDialog = true },
                 onSelectManualSide = { chosenSide ->
                     viewModel.updateSide(chosenSide)
@@ -1587,7 +1624,8 @@ fun CentralChainageDisplay(
     hasGpsFix: Boolean = !isGpsStaleOrUnavailable,
     speedKmh: Float? = null,
     autoProjectStatusText: String? = null,
-    animationsEnabled: Boolean = true
+    animationsEnabled: Boolean = true,
+    continuousMeasurement: AuthoritativeChainageMeasurement? = null
 ) {
     val c = CtecsTheme.colors
     var showDirectionMenu by remember { mutableStateOf(false) }
@@ -1830,11 +1868,13 @@ fun CentralChainageDisplay(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        OdometerChainageRow(
+                        ContinuousChainageDigitsSlot(
                             chainageText = chainageText,
                             mainTextColor = mainTextColor,
                             digitFontSize = digitFontSize,
-                            isDark = isDark
+                            isDark = isDark,
+                            animationsEnabled = animationsEnabled,
+                            continuousMeasurement = continuousMeasurement
                         )
                     }
                 } else {
@@ -1864,11 +1904,13 @@ fun CentralChainageDisplay(
                             )
                         }
 
-                        OdometerChainageRow(
+                        ContinuousChainageDigitsSlot(
                             chainageText = chainageText,
                             mainTextColor = mainTextColor,
                             digitFontSize = digitFontSize,
-                            isDark = isDark
+                            isDark = isDark,
+                            animationsEnabled = animationsEnabled,
+                            continuousMeasurement = continuousMeasurement
                         )
 
                         Box(modifier = Modifier.padding(start = if (containerWidth < 360.dp) 5.dp else 8.dp)) {
@@ -2085,18 +2127,93 @@ fun CentralChainageDisplay(
 }
 
 @Composable
+private fun ContinuousChainageDigitsSlot(
+    chainageText: String,
+    mainTextColor: Color,
+    digitFontSize: TextUnit,
+    isDark: Boolean,
+    animationsEnabled: Boolean,
+    continuousMeasurement: AuthoritativeChainageMeasurement?
+) {
+    val canDriveContinuously = continuousMeasurement != null &&
+        chainageText.contains('+') &&
+        chainageText.none { it.isLetter() }
+    if (!canDriveContinuously) {
+        OdometerChainageRow(
+            chainageText = chainageText,
+            mainTextColor = mainTextColor,
+            digitFontSize = digitFontSize,
+            isDark = isDark,
+            animationsEnabled = animationsEnabled
+        )
+        return
+    }
+    val engine = remember { ContinuousChainagePresentationEngine(initialMetres = continuousMeasurement?.metres) }
+    androidx.compose.runtime.SideEffect {
+        if (continuousMeasurement != null) {
+            engine.onMeasurement(
+                measurement = continuousMeasurement,
+                snapImmediately = !animationsEnabled
+            )
+        }
+    }
+    RunContinuousFrameClock(
+        active = animationsEnabled,
+        key = engine,
+        hasWork = { engine.needsFrames(animationsEnabled) },
+        awaitWake = { engine.awaitWake() }
+    ) { dt, nowMs ->
+        engine.step(dtSeconds = dt, nowMs = nowMs, animationsEnabled = animationsEnabled)
+    }
+    val displayMetresState = remember(engine) {
+        androidx.compose.runtime.derivedStateOf { engine.displayMetres }
+    }
+    val showEstimateMark by remember(engine) {
+        androidx.compose.runtime.derivedStateOf { engine.isExtrapolating && animationsEnabled }
+    }
+    val c = CtecsTheme.colors
+    Box(contentAlignment = Alignment.Center) {
+        SmoothChainageDisplay(
+            chainageText = chainageText,
+            mainTextColor = mainTextColor,
+            digitFontSize = digitFontSize,
+            usePencilSeparator = true,
+            animationsEnabled = animationsEnabled,
+            continuousMetresState = displayMetresState,
+            testTagName = "home_chainage_digits_row",
+            separatorTestTagPrefix = "home_chainage_plus_separator"
+        )
+        if (showEstimateMark) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 8.dp, y = 2.dp)
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(c.accentSecondary.copy(alpha = 0.78f))
+                    .semantics {
+                        contentDescription = "Display estimate smoothly interpolated between validated GPS fixes"
+                    }
+                    .testTag("home_chainage_presentation_est_dot")
+            )
+        }
+    }
+}
+
+@Composable
 fun OdometerChainageRow(
     chainageText: String,
     mainTextColor: Color,
     digitFontSize: TextUnit = 72.sp,
-    isDark: Boolean = false
+    isDark: Boolean = false,
+    animationsEnabled: Boolean = true
 ) {
     SmoothChainageDisplay(
         chainageText = chainageText,
         mainTextColor = mainTextColor,
         digitFontSize = digitFontSize,
         usePencilSeparator = true,
-        animationsEnabled = true,
+        animationsEnabled = animationsEnabled,
         testTagName = "home_chainage_digits_row",
         separatorTestTagPrefix = "home_chainage_plus_separator"
     )
@@ -3159,16 +3276,15 @@ fun NextChainageCard(
                             .background(distancePillText)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = distanceLabel,
-                        color = distancePillText,
+                    SmoothDistanceReadout(
+                        distanceMetres = distanceMetres,
+                        fallbackLabel = distanceLabel,
+                        isReliable = isReliable,
+                        textColor = distancePillText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.widthIn(min = 38.dp)
+                        minWidth = 38.dp,
+                        animationsEnabled = isAnimating
                     )
                 }
             }
