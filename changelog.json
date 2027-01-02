@@ -1,6 +1,6 @@
 {
   "app": "CTECS",
-  "last_updated": "2027-01-02T14:11:18Z",
+  "last_updated": "2027-01-02T16:48:52Z",
   "stable": {
     "latest_version": "1.0.46",
     "latest_build": "100477",
@@ -337,9 +337,25 @@
     ]
   },
   "beta": {
-    "latest_version": "1.0.47-beta.7",
-    "latest_build": "100484",
+    "latest_version": "1.0.47-beta.8",
+    "latest_build": "100485",
     "releases": [
+      {
+        "version": "1.0.47-beta.8",
+        "build": "100485",
+        "previous_version": "1.0.47-beta.7",
+        "previous_build": "100484",
+        "date": "2027-01-02",
+        "channel": "beta",
+        "changes": [
+          {
+            "category": "New Features",
+            "items": [
+              "Introduce advanced presentation engine and smooth odometer."
+            ]
+          }
+        ]
+      },
       {
         "version": "1.0.47-beta.7",
         "build": "100484",
